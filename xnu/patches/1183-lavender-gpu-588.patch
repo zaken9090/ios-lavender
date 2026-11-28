@@ -1,0 +1,24 @@
+lavender: GPU governor top clock 588 MHz by default again (647 by hand: lv_gpu_hi=647)
+
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index ab2d0ec..3d642c4 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -404,7 +404,7 @@ lv_branch(volatile uint32_t *b, uint32_t off, const char *name)
+  */
+ extern "C" volatile uint32_t lv_gpu_now_mhz;    /* the gfx3d clock now (LavenderMetrics.cpp) */
+ volatile uint32_t lv_gpu_now_mhz = 300;
+-static uint32_t lv_gpu_hi_mhz = 647;            /* lv_gpu_hi: the governor's top clock (mk_gpu647.py) */
++static uint32_t lv_gpu_hi_mhz = 588;            /* lv_gpu_hi: the governor's top clock (mk_gpu588.py: 647 by hand) */
+ static bool lv_gpu_pll_ok;                      /* GPU PLL0 runs at 2 x lv_gpu_hi_mhz */
+ 
+ /* GPU PLL `which` to 2 x mhz and on; false: no lock, left off */
+@@ -544,7 +544,7 @@ lavender_gpu_probe(uint32_t level)
+ 		}
+ 	}
+ 	if (lv_gpu_hi_mhz <= 300 || lv_gpu_hi_mhz > 647) {
+-		lv_gpu_hi_mhz = 647;            /* this chip's bin (fuse 0x7841a0: 0x87) ends at 647 MHz */
++		lv_gpu_hi_mhz = 588;            /* mk_gpu588.py: 647 hangs / computes noise on 848 mV now and then */
+ 	}
+ 	PE_parse_boot_argn("lv_gfx_lvl", &lvl, sizeof(lvl));
+ 	if (lvl) {

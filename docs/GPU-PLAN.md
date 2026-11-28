@@ -787,3 +787,9 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   drags 1-4 %, fast flicks 4-8 %. Cause: CoreAnimation's display thread in backboardd is busy all the time
   (QuartzCore 39 %, Mesa front end 26 %, eagl 12 %, kernel 12 %). Tried: MESA_NO_ERROR (no change), glthread
   (crash loop, removed). Tools: late.py ticks, glpace, sweetprof_full (1180), SPT by thread (1181).
+- 2026-11-29 14:20, **647 MHz not reliable**: with 1179's defaults the GPU hung in pg3, da1, ea3 (3 of ~12
+  boots), the first hang always at 647 MHz (ea3 right after boot, so its 3-minute hot test ran at 588 after
+  1182's fallback, and hung once more there). pg5 (index userland, 647, no hang): the blur under the dock
+  and in the App Library turned to coloured noise after minutes of scrolling. ea1 (index userland,
+  lv_gpu_hi=588) and ea2 (old userland, 647, short) were clean. xnu 1183 (mk_gpu588.py): top clock 588 MHz
+  by default again, 647 by hand (lv_gpu_hi=647); gating 0x7fd and the 1182 fallback stay.
