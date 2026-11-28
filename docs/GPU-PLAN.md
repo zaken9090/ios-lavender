@@ -686,3 +686,13 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     the SP input clock (RBBM_CLOCK_CNTL 0x55) while the gating table is written; we wrote it with the clock
     running (and ISDB_CNT 0 instead of 0x180 with gating off). xnu 1178 (mk_gpuhwcg2.py) takes KGSL's
     sequence. Plan: gating on at the default 300 <-> 588 MHz for hangs first, then 635 / 647 with gating.
+  - ck1 (xnu 1178, gpu_hwcg=1, governor 300 <-> 588): GPU hang at fence 17 (recovered), Settings 50.9 fps.
+    KGSL's sequence does not stop the gating hangs: 1178 removed (LEFTOVERS).
+  - **Result for 647 MHz (2026-11-29):** not reachable now. The RPM gives CX at most 848 mV and owns both
+    phases (S4 stays off whatever we ask); at that voltage this chip holds 620 MHz (ci1, full bench) and
+    stops at 635 (cj1, at once, cold) and 647 (bu1, ch1). The chip's own GFX fuses ask 870 mV at 588 and
+    925 mV at 647, so the edge near 620-630 fits the missing ~50-75 mV. 620 MHz brought no measurable gain
+    (home 24.7, Settings 59.3 vs 25.1-25.2 / 58.8-59.7 with 300 <-> 588), so the default stays 300 <-> 588
+    (lv_gpu_hi=620 can be set by hand). Left: clock gating (finding the block that hangs) would cut the
+    GPU's current; a higher CX only through the RPM (unknown request) - no AP writes to RPM-owned PMIC
+    peripherals.
