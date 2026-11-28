@@ -838,3 +838,9 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     lv_gpu_wd_ms (2000) is reported ("no progress") and the GPU reset, for the silent stops (gpu 100 %, sub 0).
   - ga1 (1184 + gpu_identity=0, to turn a bad GPU address into an SMMU fault with the address): the
     kernel stopped at "cp: ... allocating ring" - the translating mode does not come up; phone hung (keys).
+  - gb1 (kernel 1184 run-46199173344, 2.44 GB, no extra boot-arg): two benches clean, no hang and no false
+    watchdog report (no "no progress"); Settings 58.9 / 56.5 fps. The watchdog's catch itself is not yet
+    seen (needs a silent stop). Known-good now: kernel run-46199173344 (to 1184) + userland 46196312541
+    + ADT with RAM from 0xe2000000. Note: the zeroed IB1 in ck1/cx2 may be a dump artefact (the kernel
+    reads the IB through a cached mapping; zeros from the allocation may still sit in the cache) - flush
+    before the dump to tell.
