@@ -1,0 +1,67 @@
+lavender: GPU clock gating by block (boot-arg gpu_hwcg_mask) to find the block whose gating hangs
+
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 2a082b7..4fcde98 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -975,6 +975,35 @@ static const uint32_t a512_hwcg[][2] = {        /* Linux a5xx_gpu.c a512_hwcg */
+ };
+ 
+ static inline void g_w(uint32_t reg, uint32_t v) { lv_w(lv_gpu, reg * 4, v); }
++
++/* lavender (mk_gpuhwcgmask.py): the gpu_hwcg_mask bit of an a512_hwcg register's block */
++static unsigned
++a512_hwcg_group(uint32_t reg)
++{
++	switch (reg) {
++	case 0x68: case 0x69: case 0x6c: case 0x6d: case 0x70: case 0x71: case 0x74: case 0x75:
++		return 0;                       /* SP */
++	case 0x4a: case 0x4b: case 0x4e: case 0x4f: case 0x52: case 0x53: case 0xb0: case 0xb1: case 0xb4:
++	case 0xb5: case 0xb8: case 0xb9: case 0xa4: case 0xa5: case 0xa8: case 0xa9: case 0xac: case 0xad:
++		return 1;                       /* TP */
++	case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f:
++		return 2;                       /* UCHE */
++	case 0x78: case 0x79: case 0x7c: case 0x7d:
++		return 3;                       /* RB */
++	case 0x82: case 0x83: case 0x86: case 0x87: case 0x8c: case 0x8d:
++		return 4;                       /* CCU */
++	case 0x8a: case 0x8b: case 0x80: case 0x81:
++		return 5;                       /* RAC */
++	case 0x63: case 0x64: case 0x65:
++		return 6;                       /* TSE_RAS_RBBM */
++	case 0x60: case 0x62: case 0x61:
++		return 7;                       /* GPC */
++	case 0x91: case 0x90: case 0x92:
++		return 8;                       /* VFD */
++	default:
++		return 9;                       /* HLSQ (0x66) */
++	}
++}
+ static inline uint32_t g_r(uint32_t reg) { return lv_r(lv_gpu, reg * 4); }
+ static inline void g_w64(uint32_t reg, uint64_t v) { g_w(reg, (uint32_t)v); g_w(reg + 1, (uint32_t)(v >> 32)); }
+ static inline void g_rmw(uint32_t reg, uint32_t clr, uint32_t set) { g_w(reg, (g_r(reg) & ~clr) | set); }
+@@ -1057,11 +1086,21 @@ a5_hw_init(void)
+ 	uint32_t hwcg = 1;
+ 	PE_parse_boot_argn("gpu_hwcg", &hwcg, sizeof(hwcg));
+ 	if (hwcg != 0) {
++		uint32_t mask = 0x7ff;          /* gpu_hwcg_mask (mk_gpuhwcgmask.py): the blocks that gate */
++		PE_parse_boot_argn("gpu_hwcg_mask", &mask, sizeof(mask));
+ 		for (unsigned i = 0; i < sizeof(a512_hwcg) / sizeof(a512_hwcg[0]); i++) {
+-			g_w(a512_hwcg[i][0], a512_hwcg[i][1]);
++			g_w(a512_hwcg[i][0], (mask >> a512_hwcg_group(a512_hwcg[i][0])) & 1 ? a512_hwcg[i][1] : 0);
++		}
++		g_w(A5_RBBM_CLOCK_CNTL, mask & (1u << 10) ? 0xAAA8AA00 : 0);
++		g_w(A5_RBBM_ISDB_CNT, mask & (1u << 10) ? 0x182 : 0);
++		static bool said;
++		if (!said) {
++			said = true;
++			LOG("LVGPU hwcg mask %#x:%s%s%s%s%s%s%s%s%s%s%s", mask, mask & 1 ? " SP" : "", mask & 2 ? " TP" : "",
++			    mask & 4 ? " UCHE" : "", mask & 8 ? " RB" : "", mask & 16 ? " CCU" : "", mask & 32 ? " RAC" : "",
++			    mask & 64 ? " TSE_RAS" : "", mask & 128 ? " GPC" : "", mask & 256 ? " VFD" : "",
++			    mask & 512 ? " HLSQ" : "", mask & 1024 ? " top" : "");
+ 		}
+-		g_w(A5_RBBM_CLOCK_CNTL, 0xAAA8AA00);
+-		g_w(A5_RBBM_ISDB_CNT, 0x182);
+ 	} else {
+ 		for (unsigned i = 0; i < sizeof(a512_hwcg) / sizeof(a512_hwcg[0]); i++) {
+ 			g_w(a512_hwcg[i][0], 0);        /* as KGSL a5xx_hwcg_set(false) */
