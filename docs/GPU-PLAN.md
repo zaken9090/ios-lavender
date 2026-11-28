@@ -776,3 +776,14 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     application thread) get a calloc'ed transfer that unmap frees (as radeonsi does). Test: cz3.
   - cz3 (glthread on with freedreno-glthread.patch): backboardd crash loop (sig 11, pc 0x0), console text
     on the screen (user). Removed (LEFTOVERS); userland 46181687410 installed again (da1).
+  - da1 (kernel 1182, userland 46181687410 again, no extra boot-arg): GPU hang at fence 250 -> xnu 1182's
+    fallback worked ("LVGPU safe": gating off, top clock 588 MHz), but the GPU hung 3 more times after it
+    (same signature: RBBM_STATUS 800001c1 = CP busy only, IB1 rem 231 / 215). So these hangs are not
+    gating's and not 647 MHz's: pg3 (21), da1 (4), cx2 (1) - rare boots where the GPU keeps stopping in
+    the same kind of IB. Safari is started in every boot (no correlation); da1's bench ended in Safari's tab
+    view (FAST page), so its fps are not comparable. Open: the cause of the CP-only hang (decode the IB at
+    the hang; which process submitted it).
+- 2026-11-29 00:00, **S5 state**: real dropped frames = panel ticks without a new frame: Settings slow
+  drags 1-4 %, fast flicks 4-8 %. Cause: CoreAnimation's display thread in backboardd is busy all the time
+  (QuartzCore 39 %, Mesa front end 26 %, eagl 12 %, kernel 12 %). Tried: MESA_NO_ERROR (no change), glthread
+  (crash loop, removed). Tools: late.py ticks, glpace, sweetprof_full (1180), SPT by thread (1181).
