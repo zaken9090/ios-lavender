@@ -26,7 +26,10 @@ if m:
     total = int(m.group(1))
 by = collections.Counter()
 listed = 0
-for off, n in re.findall(r'SPF \S+ in libOSMesa\.8\.dylib \+0x([0-9a-f]+) n (\d+)', log):
+pieces = re.findall(r'SPR \S+ libOSMesa\.8\.dylib \+0x([0-9a-f]+) n (\d+)', log)   # sweetprof_full=1 (xnu 1180)
+if not pieces:
+    pieces = re.findall(r'SPF \S+ in libOSMesa\.8\.dylib \+0x([0-9a-f]+) n (\d+)', log)
+for off, n in pieces:
     i = bisect.bisect_right(addrs, int(off, 16)) - 1
     by[names[i] if i >= 0 else '?'] += int(n)
     listed += int(n)
