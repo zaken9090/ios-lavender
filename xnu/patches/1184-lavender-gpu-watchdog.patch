@@ -1,0 +1,70 @@
+lavender: GPU watchdog - a submission not done for 2 s is reported and the GPU reset (lv_gpu_wd_ms)
+
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index 2fde110..db7d2a7 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -56,6 +56,7 @@ extern "C" bool redwood_gpu_counters(uint64_t *out, uint32_t count);
+ extern "C" bool redwood_gpu_vbif(uint64_t *out, const uint8_t *sel_next);
+ static uint32_t vbif_sel, vbif_sweep;      /* lv_vbif, lv_vbif_sweep (mk_gpuvbif.py) */
+ extern "C" bool redwood_gpu_stats(uint64_t *busy, uint32_t *mhz, uint32_t *submits, uint32_t *recovered, uint32_t *failed);
++extern "C" void redwood_gpu_watchdog(void);     /* RedwoodGPU.cpp (mk_gpuwatchdog.py) */
+ 
+ static volatile uint32_t *tm, *pll_gold, *pll_silver, *gold_rcg, *apcs_common;
+ static volatile uint32_t *gfx_cc;               /* GPU clock controller page with the gfx3d RCG (xnu/src/mk_spmilock.py) */
+@@ -895,6 +896,7 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
+ 		    tsens(6, &ok), tsens(8, &ok), max);
+ 		thermal_guard(max);
+ 
++		redwood_gpu_watchdog();                 /* lavender: mk_gpuwatchdog.py */
+ 		uint64_t busy = 0;
+ 		uint32_t mhz = 0, sub = 0, rec = 0, fail = 0;
+ 		if (redwood_gpu_stats(&busy, &mhz, &sub, &rec, &fail) && mhz != 0) {
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index 3d87b71..d6af6c3 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -217,6 +217,43 @@ gpuHung(const char * why)
+ 	}
+ }
+ 
++/*
++ * lavender (mk_gpuwatchdog.py): once a second from LavenderMetrics - the newest submission not done is
++ * watched; still not done lv_gpu_wd_ms later (default 2000, 0 off): reported and reset as gpuWait() does.
++ */
++extern "C" void redwood_gpu_watchdog(void);
++void
++redwood_gpu_watchdog(void)
++{
++	static int limit_ms = -1;
++	static uint32_t watched;
++	static uint64_t since;
++
++	if (limit_ms < 0) {
++		uint32_t v = 2000;
++		PE_parse_boot_argn("lv_gpu_wd_ms", &v, sizeof(v));
++		limit_ms = (int)v;
++	}
++	if (limit_ms == 0 || gGPULock == NULL || !redwood_gpu_ready()) {
++		return;
++	}
++	IOLockLock(gGPULock);
++	uint64_t now = mach_absolute_time(), ns = 0;
++	if (watched != 0 && !redwood_gpu_done(watched)) {
++		absolutetime_to_nanoseconds(now - since, &ns);
++		if (ns >= (uint64_t)limit_ms * NSEC_PER_MSEC && !gGPUReported) {
++			IOLog("RedwoodGPU: submission %u not done after %llu ms\n", watched, ns / NSEC_PER_MSEC);
++			gpuHung("no progress");
++			watched = 0;
++		}
++	} else {
++		uint32_t last = redwood_gpu_last();
++		watched = last != 0 && !redwood_gpu_done(last) ? last : 0;
++		since = now;
++	}
++	IOLockUnlock(gGPULock);
++}
++
+ /* Wait for the 3D core to be done with submission `fence`; with the lock held, which is let go of while waiting. */
+ static bool
+ gpuWait(uint32_t fence, uint64_t milliseconds)
