@@ -793,3 +793,30 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   and in the App Library turned to coloured noise after minutes of scrolling. ea1 (index userland,
   lv_gpu_hi=588) and ea2 (old userland, 647, short) were clean. xnu 1183 (mk_gpu588.py): top clock 588 MHz
   by default again, 647 by hand (lv_gpu_hi=647); gating 0x7fd and the 1182 fallback stay.
+- 2026-11-29 15:00, **pg6** (kernel 1183: 300 <-> 588; userland 46196312541: image index + dup counters):
+  no artefacts on home / App Library; CA display thread: libtopaz-gl 1110 of 10771 samples (pg4: 1294 of
+  10804 -> eagl 12 % -> 10 %); ticks without a frame 3.2 % (pg4 3.8 %). Dup counters over 171 busy s:
+  glUseProgram 929498 calls, 0 the same program; glBindTexture 669178, 0 already bound; glUniformMatrix4fv
+  213816, 0 the same floats; glActiveTexture 92629, 11 % the same unit; glVertexAttribPointer 88020, 0.
+  CoreAnimation sends no redundant state: no filter worth adding. One GPU hang at 588 MHz with gating 0x7fd
+  in the App Library (same CP signature, IB1 rem 231): the rare hangs are not 647's or gating's.
+- 2026-11-29 15:05, **RAM** (user: lock screen shows a red-black gradient after boot, black wallpaper after
+  unlocking): in the boot minute all 4 cores are at 100 % and free memory drops to ~20 MB (compressor not
+  yet working), PosterBoard starts late and wallpaper / widget extensions die on "extension check-in
+  timeout". iOS gets only the upper bank (0x100000000 + 0x7e000000 = 1.97 GB) of the phone's 4 GB; the stock
+  DT's fixed reservations end at 0xa0400000 (pstore), so 0xa2000000 .. 0xffffffff is free RAM that runs on
+  into the upper bank. shim/out/lavender-full-bt-ram.adt: dram-base 0xa2000000, dram-size 0xdc000000
+  (3.44 GB). Also: scanout surfaces want contiguous RAM below 4 GB (SweetSurface), which never existed.
+  Test ra1.
+  - ra1 (dram-base 0xa2000000): booted with 2816 MB free, then hung: the low bank is not idle - the GPU pool
+    is 0xa1000000 + 1 GB (TopazAdreno GPU_POOL_BASE/SIZE) and the modem pool 0xe1000000 + 16 MB; the kernel's
+    RAM ran over them ("IOMemoryDescriptor physical with managed page 0xa1000000"). Free and contiguous with
+    the upper bank: 0xe2000000 .. 0xffffffff (480 MB). lavender-full-bt-ram.adt now: dram-base 0xe2000000,
+    dram-size 0x9c000000 (2.44 GB, +24 %). Next: ra2; later, how much of the 1 GB GPU pool is used.
+  - ra2 (2.44 GB): booted fine, 2231 MB free at start (ea2: 1790), still down to ~20 MB within the busy
+    minute (file cache: normal for iOS). Lock screen right after boot: the red-to-black gradient the user
+    describes; home screen right after unlocking: the blue wallpaper at once (the user saw it black before).
+    The lock screen gradient is not new: run e90 (2026-11-26) showed it red-to-blue - PosterBoard shows a
+    gradient poster, not the lock screen wallpaper (its bottom half now black). The bench ran into a silent
+    GPU stop (gpu 100 %, sub 0, rec 0/0: the known unnoticed stop), no frames. ra3: same, plus the lock
+    screen again after minutes.
