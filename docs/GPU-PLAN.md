@@ -737,3 +737,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   - cx1, kernel run-46180130362 (1180), full mask 0x7ff + lv_gpu_ctr=0, governor 300 <-> 647: two benches
     clean; Settings 59.3 / 56.0 fps. cx2 repeats it. xnu 1181 (mk_gpuctrungate.py): the counters are read
     with TP and UCHE clocked (their clock controls 0 for the read, under the GPU lock), to keep LVG.
+  - cx2 (same as cx1): GPU hang at fence 307 (recovered), Settings 51.9 / 53.8 fps. Gating TP with UCHE hangs
+    the GPU with or without the counters; 1180 / 1181 removed (LEFTOVERS). Result: TP stays ungated
+    (mask 0x7fd by default, 1179); its gating brought no measurable gain in current or fps.
+    Known-good stays kernel run-46178104383.
