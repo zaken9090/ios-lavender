@@ -1,0 +1,31 @@
+lavender: sweetprof_full=1 - the profiler prints every sampled piece of the busiest images (sum by function)
+
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index a642256..6521113 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1380,6 +1380,24 @@ lvp_by_image(const char *name, vm_map_t map, uint32_t n)
+ 			}
+ 		}
+ 		qsort(buf, m, sizeof(buf[0]), lvp_cmp);
++		{
++			/* lavender (mk_proffull.py): sweetprof_full=1 - every piece of the 4 busiest images */
++			static int full = -1;
++			if (full < 0) {
++				full = 0;
++				PE_parse_boot_argn("sweetprof_full", &full, sizeof(full));
++			}
++			if (full && a < 5) {
++				for (uint32_t i = 0; i < m;) {
++					uint32_t j = i;
++					while (j < m && buf[j] == buf[i]) {
++						j++;
++					}
++					printf("SPR %s %s +0x%llx n %u\n", name, lvp_img[k].name, buf[i], j - i);
++					i = j;
++				}
++			}
++		}
+ 		for (int t = 0; t < 25; t++) {
+ 			uint64_t best = 0;
+ 			uint32_t bestn = 0, run = 0;
