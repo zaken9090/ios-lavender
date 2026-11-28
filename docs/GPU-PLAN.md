@@ -825,3 +825,16 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     gradient poster with its blue half not drawn yet. The lock screen shows a gradient poster, never the
     wallpaper (open). Default now: tools/mkadt.py and all shim/out/*.adt with dram-base 0xe2000000, dram-size
     0x9c000000 (old ones kept as *-1.97g.adt). Next for RAM: how much of the 1 GB GPU pool is used.
+- 2026-11-29 16:00, **GPU hangs, decoded** (pg6 dump; same start in pg3, da1, ea3, cj1):
+  - IB1 (343 dwords): CP_SET_RENDER_MODE, then 5 registers from 0x0e91 with 0x12 last (Mesa a5xx
+    fd5_cache_flush: UCHE_CACHE_INVALIDATE_MIN/MAX + INVALIDATE), CP_WAIT_FOR_IDLE at 0x0c, then
+    fd5_emit_restore's state and the IB2 with the draws at 0x13c. rem 231 = the CP fetched 112 dwords
+    (to 0x70); with the prefetch the CP itself waits earlier: most likely the WFI right after the UCHE
+    invalidate, i.e. the UCHE never finishes - as when a memory request of it is never answered.
+  - rem 215 (ck1, cx2): the IB1 read back as zeros at the dump: the command buffer was freed and zeroed
+    before the CP read it. RedwoodGPU defers frees of buffers named by pending submissions (fLeft), so
+    the gap is not obvious.
+  - xnu 1184 (mk_gpuwatchdog.py): watchdog in LavenderMetrics' thread - a submission still not done after
+    lv_gpu_wd_ms (2000) is reported ("no progress") and the GPU reset, for the silent stops (gpu 100 %, sub 0).
+  - ga1 (1184 + gpu_identity=0, to turn a bad GPU address into an SMMU fault with the address): the
+    kernel stopped at "cp: ... allocating ring" - the translating mode does not come up; phone hung (keys).
