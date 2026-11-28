@@ -858,3 +858,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     cp_start(); the clock governor pauses meanwhile (lv_gpu_down), ready = false keeps the metrics off the
     registers. The watchdog retries a failed recovery every 10 s, 3 times. lv_gpu_deep_recover=0 off;
     lv_gpu_deep_test=1 goes straight to the power cycle (to test it on the first hang).
+  - ds1 (1186, lv_gpu_deep_test=1, 647): first hang at fence 58 (rem 231); the soft reset had worked (CP up),
+    the test switch forced the power cycle: GX off fine, the bring-up stopped after "gfx BHS on"; then the
+    phone hung (keys). 1186 removed (LEFTOVERS). State: kernel run-46199173344 (to 1184) stays known-good;
+    the hangs' cause (UCHE invalidate never finishing) is open; at 588 MHz they are rare and the soft
+    recovery cures most.
