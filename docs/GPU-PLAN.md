@@ -761,3 +761,18 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     (RBBM_STATUS 800001c1, IB1 rem 231) and again after each of 20 recoveries: 14 fps. Temperature (44 C)
     and battery as in the 12 clean boots with mask 0x7fd (cr1 .. pg2: no hang). xnu 1182 (mk_gpusafe.py):
     on the first recovery with gating on, gating off and top clock 588 MHz for the rest of the boot.
+  - pg4 (kernel 1182, by thread, 155 s of fast flicks, 58.3 fps, 3.8 % ticks without a frame, rec 0/0):
+    CoreAnimation's display thread (com.apple.coreanimation.display.primary) 10804 of 16384 samples -
+    busy all the time: QuartzCore 4206, libOSMesa 2786 (Mesa's GL front end), libtopaz-gl 1294 (eagl),
+    kernel 1296. Mesa's driver thread (gdrv0, threaded context) 3311 runs beside it, not in the way;
+    render-server 483. So the frames are lost on one thread: CA + Mesa front end + eagl. Levers: Mesa
+    without GL error checks (glenv=MESA_NO_ERROR=1, cz1), less eagl work on that thread, Mesa's glthread.
+  - cz1 glenv=MESA_NO_ERROR=1: no measurable change (fast flicks 7.8 % ticks without a frame vs 8.1 %).
+  - cz2 glenv=mesa_glthread=true: "osmesa: glthread NOT on". Mesa 25.0.7 _mesa_glthread_init needs the
+    screen caps map_unsynchronized_thread_safe and allow_mapped_buffers_during_execution; freedreno does not
+    set the first (its unsynchronized maps take a transfer from the frontend thread's slab child). Mesa's
+    frontend is 26 % of CA's display thread (pg4), the thread that loses the frames. userland
+    freedreno-glthread.patch: the cap set, and PIPE_MAP_THREAD_SAFE maps (glthread's uploads from the
+    application thread) get a calloc'ed transfer that unmap frees (as radeonsi does). Test: cz3.
+  - cz3 (glthread on with freedreno-glthread.patch): backboardd crash loop (sig 11, pc 0x0), console text
+    on the screen (user). Removed (LEFTOVERS); userland 46181687410 installed again (da1).
