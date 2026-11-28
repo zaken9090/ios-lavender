@@ -1,0 +1,119 @@
+lavender: a failed soft GPU recovery is followed by a GX power cycle and the boot bring-up; the watchdog retries failed recoveries
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index d6af6c3..a43bd9d 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -239,6 +239,20 @@ redwood_gpu_watchdog(void)
+ 	}
+ 	IOLockLock(gGPULock);
+ 	uint64_t now = mach_absolute_time(), ns = 0;
++	{
++		/* lavender (mk_gpudeeprecover.py): a recovery that failed is tried again, every 10 s, 3 times */
++		static uint64_t tried_at;
++		static unsigned retries;
++		uint64_t since_try = 0;
++		absolutetime_to_nanoseconds(now - tried_at, &since_try);
++		if (gGPUReported && retries < 3 && (tried_at == 0 || since_try >= 10 * NSEC_PER_SEC)) {
++			retries++;
++			tried_at = now;
++			gGPUReported = false;
++			IOLog("RedwoodGPU: recovery failed before: trying again (%u)\n", retries);
++			gpuHung("retry");
++		}
++	}
+ 	if (watched != 0 && !redwood_gpu_done(watched)) {
+ 		absolutetime_to_nanoseconds(now - since, &ns);
+ 		if (ns >= (uint64_t)limit_ms * NSEC_PER_MSEC && !gGPUReported) {
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 440366b..fc44990 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -1350,6 +1350,9 @@ redwood_gpu_stats(uint64_t *busy, uint32_t *mhz, uint32_t *submits, uint32_t *re
+ }
+ 
+ extern "C" volatile uint32_t lv_gpu_gated, lv_gpu_safe;      /* TopazRpm.cpp (mk_gpusafe.py) */
++extern "C" volatile uint32_t lv_gpu_down;                     /* TopazRpm.cpp (mk_gpudeeprecover.py) */
++extern "C" void lavender_gpu_power_off(void);
++extern "C" bool lavender_gpu_bringup(void);
+ 
+ bool
+ redwood_gpu_recover(void)
+@@ -1389,6 +1392,37 @@ redwood_gpu_recover(void)
+ 		gpu_wr(0x3080, 0);
+ 		ok = cp_start();
+ 	} while (!ok && ++tries < 2);
++	{
++		/* lavender (mk_gpudeeprecover.py): the soft reset did not do: power-cycle GX and start again */
++		static int deep = -1;
++		if (deep < 0) {
++			uint32_t v = 1;
++			PE_parse_boot_argn("lv_gpu_deep_recover", &v, sizeof(v));
++			deep = v != 0;
++		}
++		static int deep_test = -1;      /* lv_gpu_deep_test=1: straight to the power cycle (to test it) */
++		if (deep_test < 0) {
++			uint32_t v = 0;
++			PE_parse_boot_argn("lv_gpu_deep_test", &v, sizeof(v));
++			deep_test = v != 0;
++		}
++		if (deep_test) {
++			ok = false;
++		}
++		if (!ok && deep) {
++			IOLog("TopazGPU: soft recovery failed (RBBM_STATUS %08x): power-cycling the GPU\n", gpu_rd(0x4f5));
++			ready = false;
++			lv_gpu_down = 1;
++			lavender_gpu_power_off();
++			IODelay(1000);
++			bool up = lavender_gpu_bringup();
++			lv_gpu_down = 0;
++			ok = up && cp_start();
++			ready = true;
++			tries++;
++			IOLog("TopazGPU: power cycle %s (bring-up %s)\n", ok ? "done" : "FAILED", up ? "ok" : "FAILED");
++		}
++	}
+ 	lv_gpu_recovered += ok ? 1 : 0;                 /* lavender: counted for the LVM line (mk_metrics.py) */
+ 	lv_gpu_recover_failed += ok ? 0 : 1;
+ 	if (ok && mem.va != NULL) {
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 3d642c4..24e668b 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1230,6 +1230,24 @@ lavender_gpu_cp(void)
+ 	LOG("LVCP fence = %#x -> %s", fence[0], fence[0] == 0x5EED0001 ? "GPU WROTE MEMORY (fence ok)" : "no fence");
+ }
+ 
++/* lavender (mk_gpudeeprecover.py): the GX domain down for a recovery; lavender_gpu_bringup() brings it up */
++extern "C" volatile uint32_t lv_gpu_down;
++volatile uint32_t lv_gpu_down;
++
++extern "C" void
++lavender_gpu_power_off(void)
++{
++	uint32_t before = lv_r(lv_gpucc, 0x1094);
++
++	lv_w(lv_gpucc, 0x1094, before | 1u);                    /* GX GDSC: SW_COLLAPSE */
++	for (int i = 0; i < 1000 && (lv_r(lv_gpucc, 0x1094) & 0x80000000u); i++) {
++		IODelay(10);
++	}
++	IODelay(1);
++	lv_w(lv_gpucc, 0x130, lv_r(lv_gpucc, 0x130) | 1u);      /* then clamp, as msm gdsc_disable */
++	LOG("LVGPU power off: gx %#x -> %#x clamp %#x", before, lv_r(lv_gpucc, 0x1094), lv_r(lv_gpucc, 0x130));
++}
++
+ /* ---- for the RedwoodGPU driver (TopazAdreno.cpp, patch 1014) ---- */
+ extern "C" bool
+ lavender_gpu_bringup(void)
+@@ -1379,6 +1397,10 @@ lv_gpu_dvfs_loop(void)
+ 	    lv_gpu_pll_ok ? lv_gpu_hi_mhz : 600, lv_gpu_pll_ok ? "GPU PLL0" : "GPLL0");
+ 	for (;;) {
+ 		IOSleep(period);
++		if (lv_gpu_down) {
++			high = false;                   /* mk_gpudeeprecover.py: the GPU is being power-cycled */
++			continue;
++		}
+ 		if (lv_gpu_safe && lv_gpu_pll_ok && lv_gpu_hi_mhz > 588) {
+ 			/* mk_gpusafe.py: down to GPLL0 / 2, PLL0 again at 2 x 588, then the governor as before */
+ 			if (high) {

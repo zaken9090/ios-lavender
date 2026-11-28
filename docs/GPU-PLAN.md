@@ -851,3 +851,10 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   before each submission's IBs (lv_gpu_sub_wfi=1) and SET_RENDER_MODE 0 after them (lv_gpu_sub_rmode=1).
   Test plan: several boots at lv_gpu_hi=647 (where the hang came in 3 of ~12 boots) with home / App
   Library swipes.
+  - hs1-hs4 (1185, 647 MHz): hangs in 2 of 4 boots, same signature; hs2's recovery failed ("ring stuck:
+    rptr 0 wptr 9", RBBM_STATUS c00001c1) and the screen froze mid-swipe (user). 1185 removed (LEFTOVERS).
+  - xnu 1186 (mk_gpudeeprecover.py): when the two soft tries fail, the GX GDSC is collapsed and clamped,
+    then the boot bring-up runs again (GX BCR + AON reset, GDSC, unclamp, clocks, votes, zap, SMMU) and
+    cp_start(); the clock governor pauses meanwhile (lv_gpu_down), ready = false keeps the metrics off the
+    registers. The watchdog retries a failed recovery every 10 s, 3 times. lv_gpu_deep_recover=0 off;
+    lv_gpu_deep_test=1 goes straight to the power cycle (to test it on the first hang).
