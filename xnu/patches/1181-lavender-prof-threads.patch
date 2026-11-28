@@ -1,0 +1,99 @@
+lavender: the profiler's samples by thread (SPT lines: busiest threads and their images)
+
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 6521113..bb0244e 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1196,6 +1196,7 @@ void lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs);
+ 
+ #define LVP_N 16384
+ static uint64_t lvp_pc[LVP_N], lvp_lr[LVP_N];
++static uint64_t lvp_tid[LVP_N];                 /* lavender: each sample's thread (mk_profthreads.py) */
+ static uint8_t lvp_user[LVP_N];
+ static volatile uint32_t lvp_n, lvp_looks;
+ static task_t lvp_task;
+@@ -1217,6 +1218,7 @@ lvp_handler(void *arg __unused)
+ 	lvp_user[i] = (get_saved_state_cpsr(is) & PSR64_MODE_EL_MASK) == PSR64_MODE_EL0;
+ 	lvp_pc[i] = get_saved_state_pc(is);
+ 	lvp_lr[i] = get_saved_state_lr(is);
++	lvp_tid[i] = thread_tid(th);
+ }
+ 
+ static int
+@@ -1449,6 +1451,76 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
+ 	printf("SPF %s: %u samples (user %u, kernel %u), %u looks\n", name, n, nu, nk, lvp_looks);
+ 	vm_map_t map = get_task_map(task);
+ 	lvp_by_image(name, map, n);
++	{
++		/* lavender (mk_profthreads.py): the busiest threads, and their busiest images */
++		static uint64_t tids[32];
++		static uint32_t tn[32], tu[32], timg[32][LVP_IMGS];
++		static char tname[32][64];
++		int nt = 0;
++		bzero(tn, sizeof(tn));
++		bzero(tu, sizeof(tu));
++		bzero(timg, sizeof(timg));
++		bzero(tname, sizeof(tname));
++		for (uint32_t i = 0; i < n; i++) {
++			int t = 0;
++			while (t < nt && tids[t] != lvp_tid[i]) {
++				t++;
++			}
++			if (t == nt) {
++				if (nt == 32) {
++					continue;
++				}
++				tids[nt++] = lvp_tid[i];
++			}
++			tn[t]++;
++			if (lvp_user[i]) {
++				tu[t]++;
++				if (lvp_simg[i] < LVP_IMGS) {
++					timg[t][lvp_simg[i]]++;
++				}
++			}
++		}
++		thread_t thread;
++		task_lock(task);
++		queue_iterate(&task->threads, thread, thread_t, task_threads) {
++			uint64_t tid = thread_tid(thread);
++			for (int t = 0; t < nt; t++) {
++				if (tids[t] == tid) {
++					thread_get_thread_name(thread, tname[t]);
++				}
++			}
++		}
++		task_unlock(task);
++		for (int r = 0; r < 10 && r < nt; r++) {
++			int b = -1;
++			for (int t = 0; t < nt; t++) {
++				if (tn[t] != 0 && (b < 0 || tn[t] > tn[b])) {
++					b = t;
++				}
++			}
++			if (b < 0) {
++				break;
++			}
++			int top3[3] = { -1, -1, -1 };
++			for (int k = 0; k < LVP_IMGS; k++) {
++				for (int s = 0; s < 3; s++) {
++					if (timg[b][k] != 0 && (top3[s] < 0 || timg[b][k] > timg[b][top3[s]])) {
++						for (int z = 2; z > s; z--) {
++							top3[z] = top3[z - 1];
++						}
++						top3[s] = k;
++						break;
++					}
++				}
++			}
++			printf("SPT %s tid %llu n %u user %u kernel %u name %s | %s %u %s %u %s %u\n", name, tids[b], tn[b], tu[b], tn[b] - tu[b],
++			    tname[b][0] ? tname[b] : "-",
++			    top3[0] >= 0 ? lvp_img[top3[0]].name : "-", top3[0] >= 0 ? timg[b][top3[0]] : 0,
++			    top3[1] >= 0 ? lvp_img[top3[1]].name : "-", top3[1] >= 0 ? timg[b][top3[1]] : 0,
++			    top3[2] >= 0 ? lvp_img[top3[2]].name : "-", top3[2] >= 0 ? timg[b][top3[2]] : 0);
++			tn[b] = 0;
++		}
++	}
+ 	lvp_top(name, "u pc", ubuf, nu, 30, map);
+ 	lvp_top(name, "k pc", kbuf, nk, 30, NULL);
+ 	nu = 0;
