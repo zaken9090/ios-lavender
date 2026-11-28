@@ -741,3 +741,19 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     the GPU with or without the counters; 1180 / 1181 removed (LEFTOVERS). Result: TP stays ungated
     (mask 0x7fd by default, 1179); its gating brought no measurable gain in current or fps.
     Known-good stays kernel run-46178104383.
+- 2026-11-29, **S5: what late frames really are** (kernel run-46178104383, userland 46181687410):
+  - The kernel's "late" (a swap more than 20 ms after the one before) counts presentation jitter: seconds
+    of 60-61 frames in ~1005 ms still showed 1-10 "late" with a longest gap of 20-25 ms. A frame is shown
+    at the next panel tick, so the honest count is ticks without a new frame = second / 16.67 ms - frames
+    (tools/late.py now prints it). Settings slow drags: 1-4 % of ticks (cy1: 11 of 1027, 12 of 17 s none);
+    fast flicks: 7-8 % (cy1b 59 of 732; cv1b 104 of 1278). The old 4-8 % "floor" is mostly jitter.
+  - userland patch_pace.py (glpace=1): a line a second on backboardd's frames. Its "frames" include
+    every frame_end of backboardd's contexts (~200-300 a second), not only display frames; of its late
+    ones most began late (start 162 vs long 37 in pg1): the time before the first GL call - CA's layer
+    tree update - not the GL work or the GPU.
+  - pg1 (sweetprof=backboardd, 246 s of fast Settings flicks, 58.0 fps, 4.2 % ticks without a frame):
+    QuartzCore 28 % (Updater::prepare_layer0 / layer_node / prepare_layer, HitTestTree::append_layer_node,
+    LayerNodeAllocator / delete_node: CA rebuilding its layer nodes each frame), libOSMesa 28 % (flat:
+    _mesa_use_program, fd_submit_append_bo, state validation), kernel 18 %, libtopaz-gl 8 %, malloc ~5 %.
+    backboardd 108-143 % of a core, Preferences 38-49 %, biomed / wifid / chronod 12-17 % each.
+    xnu 1180: sweetprof_full=1 prints every sampled piece of the 4 busiest images (tools/mesasym.py).

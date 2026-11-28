@@ -33,7 +33,9 @@ for f in sorted(os.listdir(symdir)):
     addrs = [s[0] for s in syms]
     c = collections.Counter()
     total = 0
-    for m in re.finditer(r'SPF \S+ in %s \+(0x[0-9a-f]+) n (\d+)' % re.escape(name), log):
+    full = r'SPR \S+ %s \+(0x[0-9a-f]+) n (\d+)' % re.escape(name)          # sweetprof_full=1 (xnu 1180)
+    pat = full if re.search(full, log) else r'SPF \S+ in %s \+(0x[0-9a-f]+) n (\d+)' % re.escape(name)
+    for m in re.finditer(pat, log):
         a = cache_base + int(m.group(1), 16)
         i = bisect.bisect_right(addrs, a) - 1
         c[syms[i][1] if i >= 0 else '?'] += int(m.group(2))
