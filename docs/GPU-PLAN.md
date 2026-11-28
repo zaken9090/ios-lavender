@@ -844,3 +844,10 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     + ADT with RAM from 0xe2000000. Note: the zeroed IB1 in ck1/cx2 may be a dump artefact (the kernel
     reads the IB through a cached mapping; zeros from the allocation may still sit in the cache) - flush
     before the dump to tell.
+- 2026-11-29 17:00, Mesa 25.0.7 a5xx: fd5_cache_flush() = UCHE_CACHE_INVALIDATE_MIN/MAX + INVALIDATE (0x12),
+  then fd_wfi(); called by fd5_emit_restore() at the start of every command buffer and in tile_fini.
+  Linux a5xx_submit() puts CP_SET_RENDER_MODE 0,0,0,0,0 after a submission's IBs (before CACHE_FLUSH_TS);
+  our ring does not, and gives submissions back to back. xnu 1185 (mk_gpusubmitwfi.py): CP_WAIT_FOR_IDLE
+  before each submission's IBs (lv_gpu_sub_wfi=1) and SET_RENDER_MODE 0 after them (lv_gpu_sub_rmode=1).
+  Test plan: several boots at lv_gpu_hi=647 (where the hang came in 3 of ~12 boots) with home / App
+  Library swipes.
