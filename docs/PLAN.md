@@ -33,6 +33,10 @@ on other regulator requests of ours), and PM660L S4, named with S3 as VDD_CX in 
 with "ma 8000") and gives CX at most 848 mV; the chip's GFX fuses ask 870 mV at 588 and 925 at 647. At
 848 mV the GPU holds 620 MHz (full bench, no gain over 300 <-> 588) and stops at 635 and 647. Clock
 gating (less current) still hangs even with KGSL's sequence (1178, removed). Default stays 300 <-> 588.
+**Then solved (2026-11-29 evening):** clock gating by block (xnu 1178, gpu_hwcg_mask) showed the hang
+needs TP gated together with SP / UCHE; gating every group but TP (0x7fd) runs clean and lets the GPU
+hold 635 / 647 MHz on the same 848 mV. xnu 1179: governor 300 <-> 647 MHz with that gating by default
+(kernel run-46178104383, 6 boots without a hang). S4 GPU top clock done.
 
 For S4, found on the way (stock DT, cpr4-ctrl@05061000 "gfx"): GPU corners 160 / 266 / 370 / 465 / 588 /
 647 / 750 MHz with CX levels 0x40 0x40 0x80 0xc0 0x100 0x140 0x180, ceilings 585..1070 mV, and a

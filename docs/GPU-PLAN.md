@@ -723,3 +723,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   - cu1, governor 300 <-> 647 (lv_gpu_hi=647) + 0x7fd: two benches clean, 32 steps up / 31 down; Settings
     58.8 / 56.7 fps, home 25.4 / 26.3, 71 C. xnu 1179 (mk_gpu647.py): mask 0x7fd and lv_gpu_hi 647 by
     default (588 stays the default when gpu_hwcg=0). Boot-arg gpu_hwcg=0 must no longer be passed in tests.
+- 2026-11-29 21:00, **known-good: kernel run-46178104383 (to 1179: GPU 300 <-> 647 MHz with clock gating on
+  for all groups but TP, by default) + userland 46157593238**. cv1 with no GPU boot-arg: governor 33 ups /
+  33 downs, rec 0/0; home 25.5 / 37.6 fps, Settings 59.6 / 57.1 (6.8 / 11.1 % late), 67 C and 791 mA in the
+  busy first bench (gating off at 300 <-> 588: 68-69 C, 805 mA). With mask 0x7fd: 6 boots, 12 benches
+  (cr1 cr2 cs1 ct1 cu1 cv1), no hang. Open: TP gating (froze together with SP + UCHE; alone it cost frames).
