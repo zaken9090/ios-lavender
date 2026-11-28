@@ -696,3 +696,30 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     (lv_gpu_hi=620 can be set by hand). Left: clock gating (finding the block that hangs) would cut the
     GPU's current; a higher CX only through the RPM (unknown request) - no AP writes to RPM-owned PMIC
     peripherals.
+- 2026-11-29, **gating hang hunt** (xnu 1178: boot-arg gpu_hwcg_mask, one bit per block group; kernel
+  run-46174092350):
+  - cl1, mask 0x407 (SP TP UCHE + top level), governor 300 <-> 588: the whole phone froze during start-up
+    (backboardd frame 19, gpu 300 MHz, 67 C): log silent, USB writes fail (errno 121), keys needed. So a
+    block in SP / TP / UCHE / top hangs; half B (0x7f8) not yet run.
+  - cm1, mask 0x400 (top level only): two benches clean (slow + fast), rec 0/0; Settings 59.2 / 56.8 fps,
+    home 24.2 / 26.1. The top level is not it. cn1: SP + top (0x401).
+  - cn1, mask 0x401 (SP + top): two benches clean, rec 0/0; Settings 58.8 / 57.2 fps. SP is not it. co1: TP.
+  - co1, mask 0x402 (TP + top): no hang, rec 0/0; but Settings 55.2 / 52.8 fps with 9.1 / 18.7 % late
+    frames (TP gating may cost frames). cp1: UCHE.
+  - cp1, mask 0x404 (UCHE + top): two benches clean; Settings 60.0 / 56.8 fps. So SP, TP and UCHE each hold
+    alone, but together (cl1) the phone froze: one boot each, so either chance or the sum (many blocks
+    waking at once). cq1: half B (0x7f8).
+  - cq1, mask 0x7f8 (half B: RB CCU RAC TSE_RAS GPC VFD HLSQ + top): two benches clean; Settings 58.9 /
+    56.0 fps. The hang needs SP / TP / UCHE together. cr1: all but TP (0x7fd; TP alone also cost frames).
+  - cr1, mask 0x7fd (all but TP): two benches clean; Settings 60.0 / 57.5 fps, 5.8 / 9.0 % late, home 25.1 /
+    37.0. Candidate: gate everything but TP. cr2: the same again.
+  - cr2, mask 0x7fd again: two benches clean; Settings 59.1 / 57.1 fps. All but TP: 2 boots, 4 benches, no
+    hang. cs1: 635 MHz fixed with 0x7fd.
+  - **cs1, 635 MHz fixed + mask 0x7fd: two benches clean** (without gating, cj1, the GPU stopped at once);
+    home 26.2 / 38.3 fps, Settings 59.3 / 56.4. Gating does lift the edge. ct1: 647 MHz with 0x7fd.
+  - **ct1, 647 MHz fixed + mask 0x7fd: two benches clean, max 74 C**; home 25.8 / 38.4 fps, Settings 59.0 /
+    56.1. So 647 MHz was stopped by the current of an ungated GPU, not by the voltage alone. cu1: governor
+    300 <-> 647 (lv_gpu_hi=647) with 0x7fd.
+  - cu1, governor 300 <-> 647 (lv_gpu_hi=647) + 0x7fd: two benches clean, 32 steps up / 31 down; Settings
+    58.8 / 56.7 fps, home 25.4 / 26.3, 71 C. xnu 1179 (mk_gpu647.py): mask 0x7fd and lv_gpu_hi 647 by
+    default (588 stays the default when gpu_hwcg=0). Boot-arg gpu_hwcg=0 must no longer be passed in tests.

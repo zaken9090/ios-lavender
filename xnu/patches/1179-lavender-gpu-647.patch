@@ -1,0 +1,41 @@
+lavender: GPU 300 <-> 647 MHz by default with clock gating on for all block groups but TP
+
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 4fcde98..1ff11d2 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -404,7 +404,7 @@ lv_branch(volatile uint32_t *b, uint32_t off, const char *name)
+  */
+ extern "C" volatile uint32_t lv_gpu_now_mhz;    /* the gfx3d clock now (LavenderMetrics.cpp) */
+ volatile uint32_t lv_gpu_now_mhz = 300;
+-static uint32_t lv_gpu_hi_mhz = 588;            /* lv_gpu_hi: the governor's top clock */
++static uint32_t lv_gpu_hi_mhz = 647;            /* lv_gpu_hi: the governor's top clock (mk_gpu647.py) */
+ static bool lv_gpu_pll_ok;                      /* GPU PLL0 runs at 2 x lv_gpu_hi_mhz */
+ 
+ /* GPU PLL `which` to 2 x mhz and on; false: no lock, left off */
+@@ -536,8 +536,15 @@ lavender_gpu_probe(uint32_t level)
+ 		lvl = 0x180;                    /* lv_gpu_dvfs (mk_gpudvfs.py): the rail for the top clock from the start */
+ 	}
+ 	PE_parse_boot_argn("lv_gpu_hi", &lv_gpu_hi_mhz, sizeof(lv_gpu_hi_mhz));
++	{
++		uint32_t gated = 1;             /* mk_gpu647.py: 647 MHz holds only with clock gating (ct1; ungated: bu1, cj1) */
++		PE_parse_boot_argn("gpu_hwcg", &gated, sizeof(gated));
++		if (gated == 0 && !PE_parse_boot_argn("lv_gpu_hi", &lv_gpu_hi_mhz, sizeof(lv_gpu_hi_mhz))) {
++			lv_gpu_hi_mhz = 588;
++		}
++	}
+ 	if (lv_gpu_hi_mhz <= 300 || lv_gpu_hi_mhz > 647) {
+-		lv_gpu_hi_mhz = 588;            /* (this chip's bin, fuse 0x7841a0: 0x87, ends at 647 MHz; 647 does not hold: bu1) */
++		lv_gpu_hi_mhz = 647;            /* this chip's bin (fuse 0x7841a0: 0x87) ends at 647 MHz */
+ 	}
+ 	PE_parse_boot_argn("lv_gfx_lvl", &lvl, sizeof(lvl));
+ 	if (lvl) {
+@@ -1086,7 +1093,7 @@ a5_hw_init(void)
+ 	uint32_t hwcg = 1;
+ 	PE_parse_boot_argn("gpu_hwcg", &hwcg, sizeof(hwcg));
+ 	if (hwcg != 0) {
+-		uint32_t mask = 0x7ff;          /* gpu_hwcg_mask (mk_gpuhwcgmask.py): the blocks that gate */
++		uint32_t mask = 0x7fd;          /* gpu_hwcg_mask (mk_gpuhwcgmask.py): all but TP (mk_gpu647.py) */
+ 		PE_parse_boot_argn("gpu_hwcg_mask", &mask, sizeof(mask));
+ 		for (unsigned i = 0; i < sizeof(a512_hwcg) / sizeof(a512_hwcg[0]); i++) {
+ 			g_w(a512_hwcg[i][0], (mask >> a512_hwcg_group(a512_hwcg[i][0])) & 1 ? a512_hwcg[i][1] : 0);
