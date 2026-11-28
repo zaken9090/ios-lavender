@@ -728,3 +728,12 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   33 downs, rec 0/0; home 25.5 / 37.6 fps, Settings 59.6 / 57.1 (6.8 / 11.1 % late), 67 C and 791 mA in the
   busy first bench (gating off at 300 <-> 588: 68-69 C, 805 mA). With mask 0x7fd: 6 boots, 12 benches
   (cr1 cr2 cs1 ct1 cu1 cv1), no hang. Open: TP gating (froze together with SP + UCHE; alone it cost frames).
+- 2026-11-29, **TP gating** (kernel run-46178104383, 1179 defaults otherwise):
+  - cw1, mask 0x7fb (all but UCHE, TP gated), governor 300 <-> 647: two benches clean; Settings 58.7 / 57.6
+    fps (no loss this time). So the freezing pair is TP + UCHE. Lead: we select and read UCHE / TP / SP / RB
+    performance counters every second (LVG line, 1164); KGSL and Linux turn gating off before reading some
+    GPU registers. xnu 1180: lv_gpu_ctr=0 leaves them unselected and unread. Next: full mask 0x7ff with
+    lv_gpu_ctr=0.
+  - cx1, kernel run-46180130362 (1180), full mask 0x7ff + lv_gpu_ctr=0, governor 300 <-> 647: two benches
+    clean; Settings 59.3 / 56.0 fps. cx2 repeats it. xnu 1181 (mk_gpuctrungate.py): the counters are read
+    with TP and UCHE clocked (their clock controls 0 for the read, under the GPU lock), to keep LVG.

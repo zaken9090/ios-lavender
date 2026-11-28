@@ -1,0 +1,41 @@
+lavender: LVG counters read with TP and UCHE clocked (gating off for the read), so every GPU block can gate
+
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index d1ba2a1..0d59dc1 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -1325,10 +1325,34 @@ redwood_gpu_counters(uint64_t *out, uint32_t count)
+ 	if (!ready || !on) {
+ 		return false;
+ 	}
++	/* mk_gpuctrungate.py: TP and UCHE clocked while their counters are read */
++	static const uint16_t cg[10] = { 0x4a, 0x4b, 0x4e, 0x4f, 0x52, 0x53, 0x5a, 0x5b, 0x5c, 0x5d };
++	static int ungate = -1;
++	uint32_t was[10];
++	if (ungate < 0) {
++		uint32_t v = 1;
++		PE_parse_boot_argn("lv_gpu_ctr_ungate", &v, sizeof(v));
++		ungate = v != 0;
++	}
++	IOLockLock(hw_lock);
++	if (ungate) {
++		for (int i = 0; i < 10; i++) {
++			was[i] = gpu_rd(cg[i]);
++			gpu_wr(cg[i], 0);
++		}
++		(void)gpu_rd(cg[9]);
++		IODelay(1);
++	}
+ 	for (uint32_t i = 0; i < count && i < 14; i++) {
+ 		uint32_t lo = gpu_rd(reg[i]);
+ 		out[i] = ((uint64_t)gpu_rd(reg[i] + 1u) << 32) | lo;
+ 	}
++	if (ungate) {
++		for (int i = 0; i < 10; i++) {
++			gpu_wr(cg[i], was[i]);
++		}
++	}
++	IOLockUnlock(hw_lock);
+ 	return true;
+ }
+ 
