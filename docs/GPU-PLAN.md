@@ -820,3 +820,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     gradient poster, not the lock screen wallpaper (its bottom half now black). The bench ran into a silent
     GPU stop (gpu 100 %, sub 0, rec 0/0: the known unnoticed stop), no frames. ra3: same, plus the lock
     screen again after minutes.
+  - ra3 (2.44 GB): clean, rec 0/0; Settings 58.6 fps, 3.6 % ticks without a frame. Lock screen after a few
+    minutes: the full red-to-blue gradient (as e90) - so the "red-black" one right after boot is the same
+    gradient poster with its blue half not drawn yet. The lock screen shows a gradient poster, never the
+    wallpaper (open). Default now: tools/mkadt.py and all shim/out/*.adt with dram-base 0xe2000000, dram-size
+    0x9c000000 (old ones kept as *-1.97g.adt). Next for RAM: how much of the 1 GB GPU pool is used.

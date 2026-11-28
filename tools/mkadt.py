@@ -18,7 +18,9 @@ import adt
 
 # RAM handed to the kernel: the upper bank, above every reserved region (all are below 0xa0400000).
 # ABL reports 0x100000000 + ~0x7e4c0000; rounded down to a 32 MB block.
-PHYS_BASE, MEM_SIZE = 0x100000000, 0x7E000000
+# 2026-11-29 (runs ra2, ra3): from the end of the modem pool (TopazModem 0xe1000000 + 16 MB; the GPU pool
+# is 0xa1000000 + 1 GB) on through the upper bank: 2.44 GB, was 1.97 GB from 0x100000000.
+PHYS_BASE, MEM_SIZE = 0xE2000000, 0x17E000000 - 0xE2000000
 SOC_BASE = 0x01000000           # /arm-io children are relative to this; must not be 0
 GICD, GICD_SIZE = 0x17A00000, 0x10000
 GICR, GICR_SIZE = 0x17B00000, 0x100000
