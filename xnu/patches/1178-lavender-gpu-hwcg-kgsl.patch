@@ -1,0 +1,28 @@
+lavender: GPU clock gating set up as KGSL does for A512 (SP input clock halted while the table is written)
+
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 2a082b7..ec5edaa 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1057,17 +1057,20 @@ a5_hw_init(void)
+ 	uint32_t hwcg = 1;
+ 	PE_parse_boot_argn("gpu_hwcg", &hwcg, sizeof(hwcg));
+ 	if (hwcg != 0) {
++		/* lavender (mk_gpuhwcg2.py): KGSL a5xx_regulator_enable() for A512 */
++		g_w(A5_RBBM_CLOCK_CNTL, 0x00000055);    /* halt the SP input clock at HM level */
+ 		for (unsigned i = 0; i < sizeof(a512_hwcg) / sizeof(a512_hwcg[0]); i++) {
+ 			g_w(a512_hwcg[i][0], a512_hwcg[i][1]);
+ 		}
+ 		g_w(A5_RBBM_CLOCK_CNTL, 0xAAA8AA00);
+ 		g_w(A5_RBBM_ISDB_CNT, 0x182);
++		g_rmw(A5_RBBM_CLOCK_CNTL, 0xFF, 0);     /* the SP input clock on again */
+ 	} else {
+ 		for (unsigned i = 0; i < sizeof(a512_hwcg) / sizeof(a512_hwcg[0]); i++) {
+ 			g_w(a512_hwcg[i][0], 0);        /* as KGSL a5xx_hwcg_set(false) */
+ 		}
+ 		g_w(A5_RBBM_CLOCK_CNTL, 0);             /* gpu_hwcg=0: all clocks on (mk_gpuhwcg.py) */
+-		g_w(A5_RBBM_ISDB_CNT, 0);
++		g_w(A5_RBBM_ISDB_CNT, 0x180);           /* as KGSL a5xx_hwcg_set(false) (mk_gpuhwcg2.py) */
+ 	}
+ 	g_w(A5_RBBM_AHB_CNTL2, 0x3F);
+ 	g_w(A5_TPL1_MODE_CNTL, 1u << 7);                /* hbb 1 */

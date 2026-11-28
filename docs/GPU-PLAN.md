@@ -657,3 +657,32 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   boot-arg: home 25.1 / 25.2 fps, Settings 59.7 / 58.8 fps with 6.0 / 3.7 % late frames, rec 0/0, no crash;
   68-69 C and 805 mA in the busy first bench, 63 C / 614 mA in the second. Open for S4: 647 MHz (CX held
   at 852 mV; is PM660L S4, the rail's second phase in the stock DT, meant to be on?).
+- 2026-11-29, **647 MHz: voltage, phases, stock recipe** (runs cf1, cg1; reads only, no PMIC writes):
+  - CX (PM660L S3) and its slave phase S4 (0x31d00) are owned by the RPM (SPMI channels 146 / 149, owner
+    EE 4; the Gold pair PM660 S2 / S3 is ours, EE 0). S4 is set up as S3's slave (0x4B 0x82, 0x53 1, PS and
+    FREQ registers as the Gold pair's slave) but switched off (0x46 0, status 0); both phases in PWM (0x45 7).
+  - The RPM does not add S4: rwcx "ma 3000" and "ma 8000" acked, S4 stayed off (also under GPU load).
+  - CX scales: 784 mV idle (0x310), 848-852 mV top. vlvl 0x180 (turbo), 0x1a0 (turbo without CPR) and 0x200
+    all give 848 mV: that is the RPM's ceiling for this chip. RPM rail stats (0x290178): cx at corner 6 of 7.
+  - GFX CPR fuses (row 65 at 0x784208 = 0x0700084210850000): every open-loop fuse is 0x10 (= -0), so the
+    reference voltages hold: 870 mV at 588 MHz, 925 mV at 647. But stock never uses them: the GFX LDO is off
+    (fuse row 73 LDO-enable bits 0, cpr-corner-allow-ldo-mode 0) and the GPU runs on CX through the BHS;
+    stock only votes CX nom_l1 (0x140) for 647 - at most the 848 mV we already have. So stock runs 647 MHz
+    on this chip at the same voltage and with the same single phase.
+  - GPU PLLs: CONFIG_CTL already 0x4001055b (stock), USER_CTL_U 4. Stock gfxfreq-corner: 647 -> corner 6.
+  - What differs from stock at 647: GPU clock gating (we run gpu_hwcg=0 since 1140: all block clocks on ->
+    more current and heat, 70 C when 647 stopped). Next: 647 with gpu_hwcg=1 (ch1).
+  - ch1 (647 MHz fixed, gpu_hwcg=1, kernel run-46165677545): booted, PLL0 locked, UI up; ~17 s into the bench
+    (gpu 99-100 %, rec 0/0, 71-75 C) the whole phone stopped: log silent, USB enumerated but every write
+    failed (errno 121), lv:fastboot impossible - the user's keys needed. Worse than 647 with gpu_hwcg=0 (bu1:
+    GPU stop, system alive). Gating does not make 647 hold; the two causes cannot be told apart from one run.
+  - ci1 (620 MHz fixed, gpu_hwcg=0): full bench clean, rec 0/0, no crash, max 74 C; home 24.7 fps, Settings
+    59.3 fps (6.8 % late). cj1: 635 MHz next.
+  - cj1 (635 MHz fixed, gpu_hwcg=0): the GPU stopped at fence 47 while the phone was still starting (55 C,
+    cold), recovery failed, bench "no frames". So the edge lies between 620 (holds) and 635, and heat is
+    not what sets it.
+  - Our A512 init matches KGSL's a5xx_start (MEQ/MERCIU, ROQ, UCHE, PC/RB ECO, dp2clockgating quirk) and the
+    gating table is the same value for value. One difference: KGSL's a5xx_regulator_enable() for A512 halts
+    the SP input clock (RBBM_CLOCK_CNTL 0x55) while the gating table is written; we wrote it with the clock
+    running (and ISDB_CNT 0 instead of 0x180 with gating off). xnu 1178 (mk_gpuhwcg2.py) takes KGSL's
+    sequence. Plan: gating on at the default 300 <-> 588 MHz for hangs first, then 635 / 647 with gating.
