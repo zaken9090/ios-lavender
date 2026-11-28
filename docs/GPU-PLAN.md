@@ -757,3 +757,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     _mesa_use_program, fd_submit_append_bo, state validation), kernel 18 %, libtopaz-gl 8 %, malloc ~5 %.
     backboardd 108-143 % of a core, Preferences 38-49 %, biomed / wifid / chronod 12-17 % each.
     xnu 1180: sweetprof_full=1 prints every sampled piece of the 4 busiest images (tools/mesasym.py).
+  - pg3 (kernel 1181 = 1179 + profiler threads): the GPU hung at start-up with the gating signature
+    (RBBM_STATUS 800001c1, IB1 rem 231) and again after each of 20 recoveries: 14 fps. Temperature (44 C)
+    and battery as in the 12 clean boots with mask 0x7fd (cr1 .. pg2: no hang). xnu 1182 (mk_gpusafe.py):
+    on the first recovery with gating on, gating off and top clock 588 MHz for the rest of the boot.
