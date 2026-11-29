@@ -863,3 +863,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     phone hung (keys). 1186 removed (LEFTOVERS). State: kernel run-46199173344 (to 1184) stays known-good;
     the hangs' cause (UCHE invalidate never finishing) is open; at 588 MHz they are rare and the soft
     recovery cures most.
+  - us1-us4 (kernel 1184, 647 MHz, gpu_hwcg_mask=0x7f9: UCHE not gated either): us1, us2 clean; us3 a bad
+    boot - 7 hangs (rem 231), all caught (watchdog "no progress" works) and recovered, then right after
+    "display off" the whole phone froze (no GPU line; keys). UCHE gating is not the cause. Next idea: the
+    voltage - the fuses ask 870 mV at 588 and 925 at 647, we have 848: hangs rare at 588, frequent at
+    647; a top clock with margin (465 MHz: 790 mV) should show none if that is it.
