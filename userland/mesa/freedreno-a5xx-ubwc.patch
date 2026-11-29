@@ -577,7 +577,7 @@ index f7fa597..f60a1e1 100644
     if (pfb->zsbuf && pfb->zsbuf->u.tex.first_layer < pfb->zsbuf->u.tex.last_layer)
        sysmem = true;
 diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
-index 4a1dc73..736517b 100644
+index 4a1dc73..8d8990b 100644
 --- a/src/gallium/drivers/freedreno/freedreno_resource.c
 +++ b/src/gallium/drivers/freedreno/freedreno_resource.c
 @@ -189,9 +189,13 @@ realloc_bo(struct fd_resource *rsc, uint32_t size)
@@ -634,7 +634,25 @@ index 4a1dc73..736517b 100644
        if (box && l == level)
           continue;
  
-@@ -996,6 +1020,17 @@ fd_resource_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
+@@ -982,6 +1006,17 @@ improve_transfer_map_usage(struct fd_context *ctx, struct fd_resource *rsc,
+    return usage;
+ }
+ 
++/* lavender (freedreno-a5xx-ubwc.patch): in a helper marked in_dt (asserts the capability), as clang's
++ * thread-safety analysis wants for ctx->in_shadow / in_blit and fd_resource_uncompress
++ * (fd_resource_transfer_map itself carries no annotation).
++ */
++static void
++a5xx_ubwc_uncompress_for_map(struct fd_context *ctx, struct fd_resource *rsc) in_dt
++{
++   if (!ctx->in_shadow && !ctx->in_blit)
++      fd_resource_uncompress(ctx, rsc, true);
++}
++
+ static void *
+ fd_resource_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
+                          unsigned level, unsigned usage,
+@@ -996,6 +1031,16 @@ fd_resource_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
     DBG("prsc=%p, level=%u, usage=%x, box=%dx%d+%d,%d", prsc, level, usage,
         box->width, box->height, box->x, box->y);
  
@@ -645,14 +663,13 @@ index 4a1dc73..736517b 100644
 +    * fallback of a blit maps its resources; the tiled staging path below then
 +    * still reads it with a GPU blit).
 +    */
-+   if (unlikely(rsc->layout.ubwc) && is_a5xx(ctx->screen) && !ctx->in_shadow &&
-+       !ctx->in_blit && !(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
-+      fd_resource_uncompress(ctx, rsc, true);
++   if (unlikely(rsc->layout.ubwc) && is_a5xx(ctx->screen) && !(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
++      a5xx_ubwc_uncompress_for_map(ctx, rsc);
 +
     if ((usage & PIPE_MAP_DIRECTLY) && rsc->layout.tile_mode) {
        DBG("CANNOT MAP DIRECTLY!\n");
        return NULL;
-@@ -1086,6 +1121,18 @@ fd_resource_get_handle(struct pipe_screen *pscreen, struct pipe_context *pctx,
+@@ -1086,6 +1131,18 @@ fd_resource_get_handle(struct pipe_screen *pscreen, struct pipe_context *pctx,
  {
     struct fd_resource *rsc = fd_resource(prsc);
  
@@ -671,7 +688,7 @@ index 4a1dc73..736517b 100644
     rsc->b.is_shared = true;
  
     if (prsc->target == PIPE_BUFFER)
-@@ -1303,6 +1350,11 @@ get_best_layout(struct fd_screen *screen,
+@@ -1303,6 +1360,11 @@ get_best_layout(struct fd_screen *screen,
     }
  
     bool ubwc_ok = is_a6xx(screen);
@@ -683,7 +700,7 @@ index 4a1dc73..736517b 100644
     if (FD_DBG(NOUBWC))
        ubwc_ok = false;
  
-@@ -1329,6 +1381,10 @@ get_best_layout(struct fd_screen *screen,
+@@ -1329,6 +1391,10 @@ get_best_layout(struct fd_screen *screen,
     if (ubwc_ok)
        return UBWC;
  
