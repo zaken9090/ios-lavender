@@ -319,3 +319,16 @@ start path, scheduler gate on known-good A73s).
   userland 46309069722, slow home: 16K four Gold **44.5-44.8 fps** (mx0, mx1, mx2) against 4K four Gold 33.9 (g4k)
   and 4K eight cores 32.7-34.1 (md1, q2a, q2b). On 4K neither the CPU (top core ~73 %) nor the GPU (~66 %) is
   full: the frame waits on something else (TLB walks / mappings). Settings 60 either way; tour on 16K clean (t16m).
+
+## 12. Phase B on the phone (2026-11-30, xnu 1207-1208, kernel run-46321898963, TOPAZ_MIXED)
+
+ADT `tools/adtcpus.py IN OUT --mix-b` (cpu3 = MPIDR 0x103 as E cluster), boot-args `cpus=4 lv_mix=2
+lv_mix_4k_cpus=0x8 lv_mix_verify=10`.
+- mb1 (`lv_mix_tlbi=1`): `LVMIX cpu3 starts on the 4 KiB mirror: tcr 0x22a5112511`, `cpu=3 came alive`,
+  `LVMIX cpu3 ... gran 4K`; through boot + bench: verify `bad 0 missing 0` (46k ptes), `LVMIX at` on cpu3 `bad 0`
+  (24-35 VAs a pass), `repairs 0 net 0 kfail 0`, moves 9-12. Slow home 44.6 fps (as 16K four Gold). cpu3 load ~0 %
+  with the default kernel-thread preference (lv_mix_kpref=1: DF/UT/BG kernel threads only).
+- mb2 (`lv_mix_tlbi=0 lv_mix_kpref=2`): all checks clean again (50k ptes, at bad 0, net 0); cpu3 6-9 % busy, but
+  slow home 28.8 fps: kernel threads that the UI path waits on were sent to cpu3. kpref=2 is not a setting to use.
+- Phase B is proven for correctness (mirror, hooks, 4K TLB stride, cold 4K start, gate, AT self-check). Next:
+  phase C (the Silver cores themselves as the 4K E cluster, kernel threads only), then D (user shadows).
