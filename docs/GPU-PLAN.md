@@ -878,3 +878,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   both visible in the decoded hang IB1) and 0x04 / 0x344 in the blitter: field 2 - and leaves the UCHE's
   at the kernel's 1. TP / RB and UCHE then disagree on the DDR bank swizzle. xnu 1187 (mk_gpuhbb.py):
   all three at 2 (lv_gpu_hbb, default 2; 1 = as before). Test: series at 647 MHz.
+  - bb1-bb4 (kernel 1187 run-46207006042, lv_gpu_hi=647 glpace=1, userland 46196312541): 4 boots, 0 hangs,
+    rec 0/0, ticks without a new frame 2.2 / 1.7 / 5.3 / 3.6 %. Before 1187 about every second boot at 647
+    hung (hs, us, pg3, da1, ea3). The mismatch is very likely the cause of the CP-at-WFI hangs (and maybe
+    the coloured noise in blur at 647). Next: kernel 1188 (pool stats, has 1187) at defaults, then a long
+    heated run at 647 looking at the dock / App Library blur before making 647 the top again.

@@ -107,6 +107,16 @@ Battery level (done: xnu 1168, PM660 fuel gauge; temperature fix in 1168 after b
 flicker), webbookmarksd crash loop, Bluetooth A2DP (Skywalk nexus), stale keyboard band; purple switcher cards (done 2026-11-28: ASTC hidden from CA,
 patch_noastc.py).
 
+Calls and SMS (user, 2026-11-29): the modem registers; CommCenter allows SOS only because the device is
+not activated. Next big item after graphics: a local activation state (as factory units), test with a
+SIM. No Apple server is faked.
+
+Installing apps (user, 2026-11-29: "ordinary apps must be installable"; FaceTime / iMessage not needed):
+App Store needs activation + FairPlay (device keys) - not reachable. Route: unencrypted IPAs (open-source
+and developers' own builds) through installd with our code-signing stand-in; installer from the PC over
+USB first, then on the phone (Safari download -> open .ipa). Apps that draw with Metal or need App Attest
+will not run until there is Metal. No decrypted App Store IPAs from third-party sites.
+
 # Final stage (user, 2026-11-29)
 
 At the end the repository holds only the finished solution and everything about it. Still to do then:

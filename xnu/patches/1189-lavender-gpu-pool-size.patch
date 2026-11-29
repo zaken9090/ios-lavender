@@ -1,0 +1,83 @@
+lavender: GPU pool and modem pool follow the ADT's dram-base (lv_gpu_pool_mb caps)
+
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 567d094..0ad01d9 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -174,10 +174,40 @@ kbuf_pa(struct kbuf *b, uint64_t off)
+  * the GPU's, mapped write-combined (Normal non-cacheable: no cache upkeep).
+  */
+ #define GPU_POOL_BASE       0xA1000000ull       /* lavender: free low RAM after pstore (0xa0400000) */
+-#define GPU_POOL_SIZE       0x40000000ull       /* 1 GB */
++#define GPU_POOL_MAX        0x40000000ull       /* 1 GB at most */
+ #define GPU_POOL_UNIT       0x10000ull          /* 64 KB */
+ #define GPU_POOL_CHUNK      0x4000000ull        /* 64 MB: mapped on first use (1 GB at once is more IO space than there is) */
+-#define GPU_POOL_CHUNKS     (GPU_POOL_SIZE / GPU_POOL_CHUNK)
++#define GPU_POOL_CHUNKS     (GPU_POOL_MAX / GPU_POOL_CHUNK)
++#define GPU_POOL_SIZE       gpu_pool_size()
++
++/*
++ * lavender (mk_gpupoolsize.py): the pool reaches up to the modem pool, the 16 MB right under the
++ * kernel's RAM (the ADT's dram-base): the ADT alone sets the layout. lv_gpu_pool_mb=N caps it.
++ */
++extern "C" unsigned long gPhysBase;             /* osfmk/arm64/arm_vm_init.c */
++static uint64_t
++gpu_pool_size(void)
++{
++	static uint64_t size;
++	if (size == 0) {
++		uint64_t top = gPhysBase <= 0xE2000000ul ? (uint64_t)gPhysBase - 0x01000000ull : 0xE1000000ull;
++		uint64_t s = top > GPU_POOL_BASE ? top - GPU_POOL_BASE : 0;
++		uint32_t mb = 0;
++		if (PE_parse_boot_argn("lv_gpu_pool_mb", &mb, sizeof(mb)) && mb != 0 && ((uint64_t)mb << 20) < s) {
++			s = (uint64_t)mb << 20;
++		}
++		if (s > GPU_POOL_MAX) {
++			s = GPU_POOL_MAX;
++		}
++		s &= ~(GPU_POOL_CHUNK - 1);
++		if (s == 0) {
++			s = GPU_POOL_CHUNK;
++		}
++		size = s;
++		IOLog("LVGPU pool %llu MB at %#llx (RAM from %#lx)\n", s >> 20, GPU_POOL_BASE, gPhysBase);
++	}
++	return size;
++}
+ static uint8_t *gpu_chunk_va[GPU_POOL_CHUNKS];
+ static IOMemoryDescriptor *gpu_chunk_md[GPU_POOL_CHUNKS];  /* lavender: a chunk's descriptor, kept for good */
+ static bool gpu_pool_ready;
+@@ -190,7 +220,7 @@ void
+ topaz_gpu_pool_stat(uint32_t *used_mb, uint32_t *peak_mb, uint32_t *chunks)
+ {
+ 	uint32_t n = 0;
+-	for (unsigned c = 0; c < GPU_POOL_CHUNKS; c++) {
++	for (unsigned c = 0; c < GPU_POOL_SIZE / GPU_POOL_CHUNK; c++) {
+ 		n += gpu_chunk_va[c] != NULL;
+ 	}
+ 	*used_mb = (uint32_t)(pool_used >> 20);
+@@ -299,7 +329,7 @@ topaz_gpu_pool_alloc(uint64_t size, void **va)
+ 	}
+ 	if (!gpu_pool_ready) {
+ 		/* one range per chunk, a unit short so that neighbours never merge: no buffer crosses a chunk */
+-		for (uint64_t c = 0; c < GPU_POOL_CHUNKS; c++) {
++		for (uint64_t c = 0; c < GPU_POOL_SIZE / GPU_POOL_CHUNK; c++) {
+ 			range_free(pool_free, &pool_free_count, 2048, GPU_POOL_BASE + c * GPU_POOL_CHUNK, GPU_POOL_CHUNK - GPU_POOL_UNIT);
+ 		}
+ 		gpu_pool_ready = true;
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index d01c3c3..9ef8b17 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -47,8 +47,10 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ #define MDT_RELOCATABLE     (1u << 27)
+ 
+ /* middle DDR bank, RAM the kernel does not manage; below 0xF0000000 for TZ/the modem */
+-#define MODEM_POOL_BASE     0xE1000000ull       /* lavender: right after the GPU pool (0xA1000000 + 1 GB) */
+ #define MODEM_POOL_SIZE     0x01000000ull       /* 16 MB: metadata, SCM args, rmtfs, CE rings, WMI memory */
++/* lavender (mk_gpupoolsize.py): right under the kernel's RAM, above the GPU pool; old ADT (RAM higher): 0xe1000000 */
++extern "C" unsigned long gPhysBase;
++#define MODEM_POOL_BASE     (gPhysBase <= 0xE2000000ul ? (uint64_t)gPhysBase - MODEM_POOL_SIZE : 0xE1000000ull)
+ 
+ #define SMEM_PA             0x86000000ull       /* lavender (SDM660) */
+ #define SMEM_SIZE           0x00200000u
