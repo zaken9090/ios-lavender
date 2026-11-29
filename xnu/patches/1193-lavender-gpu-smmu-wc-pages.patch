@@ -1,0 +1,95 @@
+lavender: GPU buffers behind the SMMU: pages write-combined themselves (pmap), default back before they go
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index 0d7052a..96bfa58 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -222,6 +222,38 @@ gpuHung(const char * why)
+  * watched; still not done lv_gpu_wd_ms later (default 2000, 0 off): reported and reset as gpuWait() does.
+  */
+ extern "C" void redwood_gpu_watchdog(void);
++
++/*
++ * lavender (mk_gpusmmuwc2.py): behind the SMMU, the buffers' pages themselves are write-combined
++ * (osfmk/arm/memory_types.h: VM_WIMG_WCOMB 0x6, VM_WIMG_DEFAULT 0x2). Every mapping of a page uses
++ * its attribute; pmap cleans the page out of the cache when it changes.
++ */
++extern "C" void pmap_set_cache_attributes(ppnum_t pn, unsigned int cacheattr);
++extern "C" unsigned int pmap_cache_attributes(ppnum_t pn);
++#define LV_WIMG_DEFAULT 0x2
++#define LV_WIMG_WCOMB   0x6
++
++static void
++lv_pages_wimg(IOMemoryDescriptor * m, uint64_t size, unsigned int wimg)
++{
++	static uint32_t said;
++
++	for (uint64_t off = 0; off < size; off += PAGE_SIZE) {
++		IOByteCount len = 0;
++		addr64_t pa = m->getPhysicalSegment(off, &len, kIOMemoryMapperNone);
++
++		if (pa == 0) {
++			continue;
++		}
++		unsigned int was = pmap_cache_attributes((ppnum_t) atop_64(pa));
++		pmap_set_cache_attributes((ppnum_t) atop_64(pa), wimg);
++		if (said < 3 && off == 0) {
++			said++;
++			IOLog("RedwoodGPU: buffer pages at %#llx: cache attribute %#x -> %#x (now %#x), %llu KB\n", pa, was, wimg,
++			    pmap_cache_attributes((ppnum_t) atop_64(pa)), size >> 10);
++		}
++	}
++}
+ void
+ redwood_gpu_watchdog(void)
+ {
+@@ -580,6 +612,9 @@ RedwoodGPUUserClient::freeBuffer(struct gpu_buffer * b)
+ 			}
+ 		}
+ 		if (b->memory != NULL) {
++			if (!busy && !redwood_gpu_identity() && !gGPUCached && b->surface == NULL) {
++				lv_pages_wimg(b->memory, b->size, LV_WIMG_DEFAULT);     /* (mk_gpusmmuwc2.py) */
++			}
+ 			b->memory->release();
+ 		}
+ 		if (b->surface != NULL) {
+@@ -613,6 +648,9 @@ RedwoodGPUUserClient::reap(void)
+ 			}
+ 		}
+ 		if (left->memory != NULL) {
++			if (!redwood_gpu_identity() && !gGPUCached && left->surface == NULL) {
++				lv_pages_wimg(left->memory, left->size, LV_WIMG_DEFAULT);       /* (mk_gpusmmuwc2.py) */
++			}
+ 			left->memory->release();
+ 		}
+ 		if (left->surface != NULL) {
+@@ -746,6 +784,9 @@ RedwoodGPUUserClient::dropKept(struct gpu_kept * k)
+ 		redwood_gpu_unmap(k->address, k->size);
+ 		redwood_gpu_address_free(k->address, k->size);
+ 	}
++	if (!redwood_gpu_identity() && !gGPUCached) {
++		lv_pages_wimg(k->memory, k->size, LV_WIMG_DEFAULT);     /* (mk_gpusmmuwc2.py) */
++	}
+ 	k->memory->release();
+ 	k->memory = NULL;
+ 	fKeptBytes -= k->size;
+@@ -899,6 +940,9 @@ RedwoodGPUUserClient::gemNew(struct msm_gem_new * request)
+ 		return kIOReturnNoMemory;
+ 	}
+ 	redwood_gpu_to_memory(memory->getBytesNoCopy(), size);     /* its zeroes into memory, out of the cache */
++	if (!gGPUCached) {
++		lv_pages_wimg(memory, size, LV_WIMG_WCOMB);     /* (mk_gpusmmuwc2.py) */
++	}
+ 
+ 	IOLockLock(gGPULock);
+ 	b = newBuffer(memory, 0, size, request->flags, &request->handle);
+@@ -1283,9 +1327,6 @@ RedwoodGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits * options, I
+ 		/* topaz: pool memory is not the kernel's: mapped write-combined, not as a device */
+ 		*options = (redwood_gpu_identity() && OSDynamicCast(IOBufferMemoryDescriptor, b->memory) == NULL) ?
+ 		    kIOMapWriteCombineCache : 0;
+-		if (!redwood_gpu_identity() && !gGPUCached && b->surface == NULL) {
+-			*options = kIOMapWriteCombineCache;     /* lavender (mk_gpusmmuwc.py): the program writes past the cache */
+-		}
+ 		ret = kIOReturnSuccess;
+ 	}
+ 	IOLockUnlock(gGPULock);
