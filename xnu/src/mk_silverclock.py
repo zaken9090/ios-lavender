@@ -9,8 +9,8 @@ mem-acc level 3 (registers not known for Silver): not done here.
 
 With TOPAZ_4K only (on a 16K kernel the Silver cluster is powered off: its clock registers must not be
 touched). Same sequence as the Gold clock (gold_set_how): the cluster's RCG (0x17911000, as Gold's at
-0x17811000) to GPLL0, PLL off, L, on, wait for lock, back to the PLL. lv_silver_l=0 leaves it alone;
-default 91 (1747.2 MHz); the RCG is only touched when it reads as running from the PLL (source 3).
+0x17811000; its PLL is source 5 there, Gold's 3) to XO, PLL off, L, on, wait for lock, back to the PLL. lv_silver_l=0 leaves it alone;
+default 91 (1747.2 MHz); the RCG is only touched when it reads as running from a PLL (source 3 or 5).
 
 usage: python mk_silverclock.py XNU_TREE
 """
@@ -42,12 +42,13 @@ silver_set(uint32_t l)
 		IOLog("LV SILVER: L %u not set (no mapping or out of 58..96)\\n", l);
 		return;
 	}
-	uint32_t cfg = rcg[0x54 / 4], was = pll_silver[1] & 0xffff;
-	if (((cfg >> 8) & 7) != 3) {
+	uint32_t cfg = rcg[0x54 / 4], was = pll_silver[1] & 0xffff, src = (cfg >> 8) & 7;
+	/* Gold's RCG takes its PLL as source 3, Silver's as 5 (run k8d: cfg 0x501 at 1382 MHz) */
+	if (src != 3 && src != 5) {
 		IOLog("LV SILVER: rcg cfg %#x is not on the PLL: left alone (L %u)\\n", cfg, was);
 		return;
 	}
-	rcg[0x54 / 4] = (cfg & ~0x71fu) | (4u << 8) | 1u;       /* GPLL0 while the PLL relocks */
+	rcg[0x54 / 4] = (cfg & ~0x71fu) | 1u;                    /* XO (source 0) while the PLL relocks */
 	__asm__ volatile ("dsb sy" ::: "memory");
 	rcg[0x50 / 4] = 3;
 	__asm__ volatile ("dsb sy" ::: "memory");
@@ -69,7 +70,7 @@ silver_set(uint32_t l)
 	}
 	bool locked = (pll_silver[0x2c / 4] & (1u << 16)) != 0;
 	if (locked) {
-		rcg[0x54 / 4] = (rcg[0x54 / 4] & ~0x71fu) | (3u << 8) | 1u;
+		rcg[0x54 / 4] = (rcg[0x54 / 4] & ~0x71fu) | (src << 8) | 1u;
 		__asm__ volatile ("dsb sy" ::: "memory");
 		rcg[0x50 / 4] = 3;
 		__asm__ volatile ("dsb sy" ::: "memory");
@@ -77,7 +78,7 @@ silver_set(uint32_t l)
 		}
 	}
 	IOLog("LV SILVER: L %u -> %u (%u MHz): %s, rcg cfg %#x\\n", was, l, l * 192 / 10,
-	    locked ? "set" : "PLL DID NOT LOCK, Silver on GPLL0 (600 MHz)", rcg[0x54 / 4]);
+	    locked ? "set" : "PLL DID NOT LOCK, Silver left on XO (19.2 MHz)", rcg[0x54 / 4]);
 }
 #endif
 

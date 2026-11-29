@@ -1,7 +1,7 @@
-lavender: AMP - utility / background thread-group buckets prefer the Silver (E) cluster (lv_amp_ute)
+lavender: AMP - utility / background thread-group buckets may prefer the Silver (E) cluster (lv_amp_ute=1; default off)
 
 diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
-index 3657d83..18adc65 100644
+index 3657d83..8064313 100644
 --- a/osfmk/kern/sched_clutch.c
 +++ b/osfmk/kern/sched_clutch.c
 @@ -45,6 +45,7 @@
@@ -22,7 +22,7 @@ index 3657d83..18adc65 100644
 +	/* lavender (mk_ampute.py): utility / background prefer the E cluster, as CLPC recommends on Apple's chips */
 +	static int lv_ute = -1;
 +	if (lv_ute < 0) {
-+		uint32_t v = 1;
++		uint32_t v = 0;         /* default off: run k8d (Silver still at 1382 MHz) settings 43.6 / 49.0 fps vs 52.5 */
 +		(void)PE_parse_boot_argn("lv_amp_ute", &v, sizeof(v));
 +		lv_ute = v != 0;
 +	}

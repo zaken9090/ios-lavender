@@ -1,10 +1,10 @@
 lavender: TOPAZ_4K - the Silver cluster at 1747.2 MHz (lv_silver_l, inside the 872 mV its rail has)
 
 diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
-index d71111a..79afe70 100644
+index d71111a..c7b3b22 100644
 --- a/iokit/Kernel/arm/LavenderMetrics.cpp
 +++ b/iokit/Kernel/arm/LavenderMetrics.cpp
-@@ -148,6 +148,59 @@ gold_source(uint32_t src)
+@@ -148,6 +148,60 @@ gold_source(uint32_t src)
  	}
  }
  
@@ -22,12 +22,13 @@ index d71111a..79afe70 100644
 +		IOLog("LV SILVER: L %u not set (no mapping or out of 58..96)\n", l);
 +		return;
 +	}
-+	uint32_t cfg = rcg[0x54 / 4], was = pll_silver[1] & 0xffff;
-+	if (((cfg >> 8) & 7) != 3) {
++	uint32_t cfg = rcg[0x54 / 4], was = pll_silver[1] & 0xffff, src = (cfg >> 8) & 7;
++	/* Gold's RCG takes its PLL as source 3, Silver's as 5 (run k8d: cfg 0x501 at 1382 MHz) */
++	if (src != 3 && src != 5) {
 +		IOLog("LV SILVER: rcg cfg %#x is not on the PLL: left alone (L %u)\n", cfg, was);
 +		return;
 +	}
-+	rcg[0x54 / 4] = (cfg & ~0x71fu) | (4u << 8) | 1u;       /* GPLL0 while the PLL relocks */
++	rcg[0x54 / 4] = (cfg & ~0x71fu) | 1u;                    /* XO (source 0) while the PLL relocks */
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	rcg[0x50 / 4] = 3;
 +	__asm__ volatile ("dsb sy" ::: "memory");
@@ -49,7 +50,7 @@ index d71111a..79afe70 100644
 +	}
 +	bool locked = (pll_silver[0x2c / 4] & (1u << 16)) != 0;
 +	if (locked) {
-+		rcg[0x54 / 4] = (rcg[0x54 / 4] & ~0x71fu) | (3u << 8) | 1u;
++		rcg[0x54 / 4] = (rcg[0x54 / 4] & ~0x71fu) | (src << 8) | 1u;
 +		__asm__ volatile ("dsb sy" ::: "memory");
 +		rcg[0x50 / 4] = 3;
 +		__asm__ volatile ("dsb sy" ::: "memory");
@@ -57,14 +58,14 @@ index d71111a..79afe70 100644
 +		}
 +	}
 +	IOLog("LV SILVER: L %u -> %u (%u MHz): %s, rcg cfg %#x\n", was, l, l * 192 / 10,
-+	    locked ? "set" : "PLL DID NOT LOCK, Silver on GPLL0 (600 MHz)", rcg[0x54 / 4]);
++	    locked ? "set" : "PLL DID NOT LOCK, Silver left on XO (19.2 MHz)", rcg[0x54 / 4]);
 +}
 +#endif
 +
  /* 0 = set; -1 = bad L or not mapped; -2 = the PLL did not lock (the cores stay on GPLL0, 600 MHz) */
  static uint32_t gold_want;               /* the L asked for (xnu/src/mk_thermalguard.py): the guard returns to it */
  
-@@ -865,6 +918,15 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
+@@ -865,6 +919,15 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
  	if (info != 0 && !quiet) {
  		cpu_report();
  	}

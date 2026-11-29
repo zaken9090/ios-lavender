@@ -7,8 +7,8 @@ ones are busy - whichever thread that is, backboardd's render thread included (r
 vs 3.4 ms on four Gold cores alone).
 
 Now a new thread group's UT and BG buckets prefer the E cluster; FIXPRI, FG, IN, DF stay on P (and the Edge
-scheduler still spills either way when a cluster is busy). boot-arg lv_amp_ute=0: everything on P as
-before. Thread groups made before the E cluster exists keep P.
+scheduler still spills either way when a cluster is busy). boot-arg lv_amp_ute=1 turns it on; default 0 (everything on P as
+before) until it shows a gain. Thread groups made before the E cluster exists keep P.
 
 usage: python mk_ampute.py XNU_TREE
 """
@@ -36,7 +36,7 @@ patch(sc, '''	os_atomic_store(&clutch_bucket_group->scbg_preferred_cluster, pset
 	/* lavender (mk_ampute.py): utility / background prefer the E cluster, as CLPC recommends on Apple's chips */
 	static int lv_ute = -1;
 	if (lv_ute < 0) {
-		uint32_t v = 1;
+		uint32_t v = 0;         /* default off: run k8d (Silver still at 1382 MHz) settings 43.6 / 49.0 fps vs 52.5 */
 		(void)PE_parse_boot_argn("lv_amp_ute", &v, sizeof(v));
 		lv_ute = v != 0;
 	}
