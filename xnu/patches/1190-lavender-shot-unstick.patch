@@ -1,0 +1,35 @@
+lavender: a screenshot cut off half-way no longer holds every frame for 3 s
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 734206a..7af4937 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -326,6 +326,9 @@ ud_unconfigure(void)
+ 	dwc_wr(DALEPENA, 0x3);
+ 	ud.configured = false;
+ 	ud.tx_busy = false;
++	ud.shot_pending = false;                    /* lavender (mk_shotunstick.py): a screenshot in flight is gone */
++	ud.shot_left = 0;
++	sweet_shot_busy = 0;
+ }
+ 
+ static void
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 559f14f..ea1411e 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1134,6 +1134,14 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+ 		for (int t = 0; sweet_shot_busy && t < 1500; t++) {
+ 			IOSleep(2);
+ 		}
++		if (sweet_shot_busy) {
++			/* lavender (mk_shotunstick.py): the screenshot never finished (USB gone): stop holding frames */
++			sweet_shot_busy = 0;
++			static uint32_t told;
++			if (told++ < 4) {
++				IOLog("SWEET FB: screenshot did not finish in 3 s, frames no longer held\n");
++			}
++		}
+ 		uint64_t waited = mach_absolute_time(), wns = 0;  /* (present waits for the GPU too) */
+ 		present(rec);
+ 		/* lavender: sleep until the panel's frame is nearly over, then look (xnu/src/mk_latchsleep.py) */

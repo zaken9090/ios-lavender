@@ -107,6 +107,12 @@ Battery level (done: xnu 1168, PM660 fuel gauge; temperature fix in 1168 after b
 flicker), webbookmarksd crash loop, Bluetooth A2DP (Skywalk nexus), stale keyboard band; purple switcher cards (done 2026-11-28: ASTC hidden from CA,
 patch_noastc.py).
 
+GPU memory through the SMMU (user, 2026-11-29: "SMMU is the ideal variant"): stock reservations and the
+modem pool (xnu 1189: 0x96000000) at the start, iOS and the GPU share the rest (~3.45 GB) by load. The GPU
+maps scattered pages through its SMMU (gpu_identity=0, as KGSL and Apple's DART do) instead of the fixed
+identity-mapped pool. gpu_identity=0 hung at "allocating ring" before. Interim: pool ~640 MB with 1189.
+The contiguous "midmem" variant is skipped (wired kernel pages fragment the low RAM).
+
 Calls and SMS (user, 2026-11-29): the modem registers; CommCenter allows SOS only because the device is
 not activated. Next big item after graphics: a local activation state (as factory units), test with a
 SIM. No Apple server is faked.
