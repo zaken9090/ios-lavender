@@ -96,3 +96,24 @@ the late frames begin late after a short frame - the delay is before drawing. Fo
 - Read: about half the late frames of the 16K kernel (frames started late fall most); each frame takes
   longer (4 KiB pages: TLB reach; Silver at 1382 MHz). Next: Silver clock and rail (1843 MHz), keep the
   display / GPU / touch threads on P, then compare again (late %, settings fps).
+
+### S2, second round (2026-11-29 afternoon): Silver clock and QoS placement
+
+- xnu 1202: Silver at 1747.2 MHz (L 91). This chip's stock Silver voltages (open-loop fuses rows 65/67/71 by the
+  sdm660 cprh-kbss layout + the DT fuse adjustment; the same reading reproduces the known Gold values):
+  633.6 MHz 610 mV, 902.4 668, 1113.6 695, 1401.6 777, 1747.2 ~873 (interpolated), 1843.2 900 mV. 1747 MHz fits
+  the 872 mV PM660 S1 already has; 1843 would need 900 mV + Silver array mux + mem-acc level 3 (not done).
+  The Silver RCG (0x17911000) takes its PLL as source 5 (Gold's: 3); XO during the relock.
+- xnu 1203: utility / background thread-group buckets prefer the E cluster (as CLPC recommends), lv_amp_ute,
+  default 1 (with Silver at 1382 MHz, run k8d, it cost Settings fps; with 1747 MHz it pays).
+
+| run | config | home fps | settings fps | late | started late |
+|---|---|---|---|---|---|
+| d98 / hz1 | 16K, 4 Gold | ~25 | ~57-59 | 3.1 / 2.6 % | 192 / 182 |
+| k8e / k8eb | 4K, 8 cores, Silver 1747 | 24.1 / 25.9 | 53.2 / 48.3 | 1.5 / 1.8 % | 90 / 48 |
+| k8f / k8fb | + UT/BG on E | 22.3 / 35.5 | 53.1 / 52.6 | 0.9 / 1.2 % | 25 / 19 |
+
+- Tour (3 rounds, apps + switcher + App Library): k8t1 (4K, 8 cores, ute 1) 40979 frames, 1.26 % late, render
+  avg 3.08 ms, 0 hangs, pool 81 MB; dm1 (16K, 4 Gold) 44272 frames, 1.22 % late, 2.75 ms. So: in the Settings
+  drag bench late frames fall to a third; in the tour they are the same; the 4K kernel draws ~7-10 % fewer frames
+  (4 KiB pages: TLB reach). 16K stays the default for now.
