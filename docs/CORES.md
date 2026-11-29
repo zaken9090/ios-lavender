@@ -117,3 +117,19 @@ the late frames begin late after a short frame - the delay is before drawing. Fo
   avg 3.08 ms, 0 hangs, pool 81 MB; dm1 (16K, 4 Gold) 44272 frames, 1.22 % late, 2.75 ms. So: in the Settings
   drag bench late frames fall to a third; in the tour they are the same; the 4K kernel draws ~7-10 % fewer frames
   (4 KiB pages: TLB reach). 16K stays the default for now.
+
+### S2, third round (2026-11-29 evening): series of three boots each
+
+| series | kernel / config | home fps | settings fps | late | started late / 1000 | frames |
+|---|---|---|---|---|---|---|
+| A | 16K, 4 Gold | 25.3 | 58.0 | 1.95 % | 13.6 | 43561 |
+| B | 4K, 8 cores, UT/BG on E, base Edge spill/steal | 22.3 | 51.7 | 1.05 % | 4.0 | 37686 |
+| C | + 1205 (FIXPRI/FG/IN never go to E) | 24.9 | 54.2 | 1.50 % | 8.9 | 41448 |
+| D | + DF kept on P too (lv_amp_uip=2) | 24.1 | 54.7 | 1.49 % | 8.3 | 38807 |
+| E | uip 1, UT/BG not pushed to E (lv_amp_ute=0) | 24.4 | 55.2 | 1.53 % | 10.0 | 44906 |
+
+- t4k / t16 (one boot each, same four Gold cores, xnu 1204 LVT line): the 4 KiB granule alone costs ~1-4 %
+  (settings 58.7 vs 59.1, home 25.0 vs 26.1); L1 TLB refills 1.6 vs 1.2 per thousand cycles.
+- Most of B's loss was interactive threads stolen / spilled onto Silver (1205 fixes it). What is left against
+  A (~3 % home, ~5 % settings) is the granule plus the Silver cores' own memory traffic (E, with less work
+  pushed to Silver, is the best of the 8-core rows). Audio, Bluetooth, modem, Wi-Fi come up as on 16K.
