@@ -1,0 +1,16 @@
+lavender: pmap_sync_page_attributes_phys - 64-bit address (the 32-bit shift sent pages above 4 GiB to an illegal PA: panic)
+
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index c240258..374b95f 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -6881,7 +6881,8 @@ void
+ pmap_sync_page_attributes_phys(
+ 	ppnum_t pp)
+ {
+-	flush_dcache((vm_offset_t) (pp << PAGE_SHIFT), PAGE_SIZE, TRUE);
++	/* lavender (mk_syncphys.py): ptoa - ppnum_t is 32 bits, the shift overflowed for pages from 4 GiB up */
++	flush_dcache((vm_offset_t) ptoa(pp), PAGE_SIZE, TRUE);
+ }
+ 
+ #if CONFIG_COREDUMP
