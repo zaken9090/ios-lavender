@@ -1,4 +1,4 @@
-lavender: TOPAZ_4K early console on lavender's splash 0x9d400000 (topaz's 0x5c000000 has no RAM here: reset)
+lavender: TOPAZ_4K early console at lavender's splash 0x9d400000 (topaz's 0x5c000000 has no RAM here: reset)
 
 diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
 index 83435a7..dd6db42 100644
@@ -59,7 +59,7 @@ index 228be53..01eaa46 100644
  Ltopaz_fb_block:
  	str		x11, [x13], #(1 << TTE_SHIFT)
 diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
-index 9429767..6ab6558 100644
+index 7987263..80d2861 100644
 --- a/osfmk/arm64/sweet_early.c
 +++ b/osfmk/arm64/sweet_early.c
 @@ -12,7 +12,7 @@
@@ -69,5 +69,5 @@ index 9429767..6ab6558 100644
 -static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x5c000000;  /* topaz splash */
 +static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9d400000;  /* lavender (mk_4kconsole.py) */
  #else
- static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9c000000;
- #endif
+ /* lavender: the splash ABL leaves is at 0x9d400000, 1080x2340, stride 4320 */
+ static volatile uint32_t *early_fb = (volatile uint32_t *)(uintptr_t)0x9d400000;

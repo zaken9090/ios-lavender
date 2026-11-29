@@ -25,13 +25,14 @@ BAND = '''#if defined(SWEET) && defined(TOPAZ_4K)
 	/* lavender (mk_4kmarks.py): {what} */
 	MOV64	x9, (0x9d400000 + 2308 * 4320 + {x0} * 4)
 	MOV64	x10, {color}
+	mov		x14, #4320
 	mov		x11, #32
 1:	mov		x12, #100
 	mov		x13, x9
 2:	str		w10, [x13], #4
 	subs	x12, x12, #1
 	b.ne	2b
-	add		x9, x9, #4320
+	add		x9, x9, x14
 	subs	x11, x11, #1
 	b.ne	1b
 	dsb		sy
