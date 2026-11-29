@@ -73,3 +73,9 @@ before it was on disk.
 - 3DMark on stock: Sling Shot 2017 (graphics 1927: GT1 13.69 fps, GT2 6.03 fps; physics 2413), Wild Life 375
   (2.25 fps). GFXBench 5.1 needs its server (unreachable): not run.
 - Camera (section 6) captured with rear and front preview running.
+- iOS restored the same evening: `fastboot flash userdata images/ios16-root.simg` (330 s), then one install boot
+  (run rs1): iOS up, home 23.8 / settings 54.1 fps; system language back to English (fresh root). The Messages
+  "!" badge is there on the fresh root too: it is made at run time, not stale state.
+- Second session (planned for the camera stage, with our own Android kernel via `fastboot boot`): KGSL
+  `kgsl_regwrite` trace at GPU start (bank bit / UBWC registers), KGSL snapshot, per-pin GPIO (not the TLMM-wide
+  debugfs that reset the phone), raw registers with /dev/mem, CCI sensor init logging.
