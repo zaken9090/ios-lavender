@@ -43,3 +43,17 @@ lavender source, MiCode) with logging, booted with `fastboot boot`.
 ## 7. Whole-system picture
 - /sys/kernel/debug/clk/clk_summary, regulator_summary, gpio + pinctrl, live device tree (/proc/device-tree),
   /proc/iomem, /proc/interrupts, full dmesg, all PMIC peripherals (spmi debugfs).
+
+## 8. UBWC as the blob does it (user 2026-11-29: "this is well done in Android - study it"; plan kept)
+Mesa's a5xx driver has no UBWC (25.0.7 and main: `ubwc_ok = is_a6xx`, flag buffers written 0); the A512 has
+UBWC 1.0 and the vendor stack uses it (`vendor.gralloc.enable_fb_ubwc=1`, highest bank bit 14). To write it:
+- Command-stream capture of the blob with Mesa's kgsl wrapper (`libwrap`, LD_PRELOAD, writes .rd files) on a
+  small native GLES test (build in WSL with the NDK, prepared before the session): render to an offscreen RGBA8
+  texture (clear + blend + a few quads), sample it in a second pass (blur-like), swap; and the same through
+  SurfaceFlinger (fb UBWC). Decode on the PC with Mesa's cffdump: RB_MRT_BUF_INFO / FLAG_BUFFER, RB_RENDER_CNTL
+  FLAG_MRTS, RB_BLIT_FLAG_DST, RESOLVE_CNTL_3, TEX_CONST_3 FLAG / TILE_ALL, flag-buffer offsets and pitches,
+  tile mode, sysmem vs GMEM, CCU flushes around the passes.
+- Registers under the blob: TPL1_MODE_CNTL, RB_MODE_CNTL, UCHE_DBG_ECO_CNTL_2 (bank bit), RB_DBG_ECO_CNTL.
+- Also: whether the blob renders such passes in GMEM or sysmem (our path is sysmem).
+First, on iOS (before the session): measure what share of a home-screen frame's bytes goes to CoreAnimation's
+offscreen render targets (the part UBWC can cover without touching the display path).
