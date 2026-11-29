@@ -1,0 +1,15 @@
+lavender: GPU top clock 647 MHz by default (clean since 1187: bb1-bb4, hz1)
+
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 613a345..34afed3 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -404,7 +404,7 @@ lv_branch(volatile uint32_t *b, uint32_t off, const char *name)
+  */
+ extern "C" volatile uint32_t lv_gpu_now_mhz;    /* the gfx3d clock now (LavenderMetrics.cpp) */
+ volatile uint32_t lv_gpu_now_mhz = 300;
+-static uint32_t lv_gpu_hi_mhz = 588;            /* lv_gpu_hi: the governor's top clock (mk_gpu588.py: 647 by hand) */
++static uint32_t lv_gpu_hi_mhz = 647;            /* lv_gpu_hi: the governor's top clock (mk_gpu647default.py, after 1187) */
+ static bool lv_gpu_pll_ok;                      /* GPU PLL0 runs at 2 x lv_gpu_hi_mhz */
+ 
+ /* GPU PLL `which` to 2 x mhz and on; false: no lock, left off */
