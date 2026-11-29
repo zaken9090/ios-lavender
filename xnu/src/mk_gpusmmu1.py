@@ -106,7 +106,12 @@ smmu_translate(void)
 	lavender_smmu_write(SMMU_CB0 + 0x020, (uint32_t)l1.pa);
 	lavender_smmu_write(SMMU_CB0 + 0x024, (uint32_t)(l1.pa >> 32));
 	lavender_smmu_write(SMMU_CB0 + 0x030, 32 | (1u << 23));       /* TCR: T0SZ 32, 4 KB, NC walks, EPD1 */
-	lavender_smmu_write(SMMU_CB0 + 0x010, 1);       /* TCR2: PASize 36 bits */
+	/*
+	 * TCR2: PASize 36 bits, SEP 7 = upstream (no sign extension at a fixed bit), as Linux's arm-smmu.
+	 * With SEP 0 (run sx1) bit 31 was the sign bit: every GPU address from 0x80000000 up went to the
+	 * disabled TTBR1 half - translation fault at the PFP microcode, 0xf0009000.
+	 */
+	lavender_smmu_write(SMMU_CB0 + 0x010, 1 | (7u << 15));
 	lavender_smmu_write(SMMU_CB0 + 0x038, 0x44);    /* MAIR0: attr0 Normal non-cacheable */
 	lavender_smmu_write(SMMU_CB0 + 0x03C, 0);
 	tlb_flush();
@@ -125,4 +130,15 @@ patch(adr, '''	IOLog("TopazGPU: powered: RBBM_STATUS %08x\\n", gpu_rd(0x4f5));
 		return false;
 	}
 	return cp_start();''')
+patch(adr, '''		IOLog("TopazGPU: CP buffers failed\\n");
+		return false;
+	}
+''', '''		IOLog("TopazGPU: CP buffers failed\\n");
+		return false;
+	}
+	if (tables_dirty) {                             /* lavender (mk_gpusmmu1.py): the CP's own buffers just mapped */
+		tables_dirty = false;
+		tlb_flush();
+	}
+''')
 print('ok')
