@@ -897,3 +897,16 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     (screens), GPU buffers came from iOS's own RAM (mostly above 4 GiB - the GPU reaches it through the
     SMMU). Slower: home 16.7 fps (24 identity): the base makes buffers cached in this mode
     (gpu_cached=1) and pushes ~4 MB out of the cache per submission (1.3 ms). sx3: gpu_cached=0.
+  - 1192/sx3-sx4: a write-combined IOBMD (sx3) stopped the phone; ordinary pages + a write-combined user
+    mapping (sx4) did not stop it but the GPU hung on stale commands: IOMemoryDescriptor's cache-mode change
+    (mach_make_memory_entry MAP_MEM_ONLY) refuses an IOBMD's entry and the error is overwritten, so the
+    mapping stayed cached. 1193/sx5: pages made write-combined with pmap_set_cache_attributes() - phone
+    stopped again. 1194 (lv_wctest=1, step by step with sleeps), wc1: the stop is inside that call.
+  - **1195: XNU bug** - pmap_sync_page_attributes_phys() does flush_dcache((vm_offset_t)(pp << PAGE_SHIFT))
+    with a 32-bit ppnum_t: a page from 4 GiB up became an address below the RAM, phystokv_range() panicked
+    (panic log disabled: a silent stop). Apple's SoCs never get there (IO-coherent: flush_dcache is a
+    barrier). Now ptoa(pp). The same stop ended sx3 and sx5, and any page-attribute change above 4 GiB.
+  - **sx6 (kernel 1195 run-46234139884, gpu_identity=0)**: buffers from iOS's RAM, write-combined pages,
+    no pushes per submission ("0 KB out of the cache"), no hang, no SMMU fault, pictures right.
+    home 25.5 / 25.6 fps, settings 60.0 / 56.3 (identity pm1: 23.9 / 25.1, 59.4 / 55.9). The SMMU costs
+    nothing. Next: drop lv_wctest, SMMU as default, display surfaces in a small pool, dram-base down.
