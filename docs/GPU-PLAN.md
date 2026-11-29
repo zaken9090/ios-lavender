@@ -868,3 +868,9 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     "display off" the whole phone froze (no GPU line; keys). UCHE gating is not the cause. Next idea: the
     voltage - the fuses ask 870 mV at 588 and 925 at 647, we have 848: hangs rare at 588, frequent at
     647; a top clock with margin (465 MHz: 790 mV) should show none if that is it.
+  - ls1-ls2 (kernel 1184, lv_gpu_hi=465: voltage margin per the fuses): ls1 clean; ls2 froze the whole
+    phone as the App Library opened (no GPU report: the log just stops; keys). So the voltage is not it
+    (the user: "Android runs all of it fine"). The freezes of the whole phone (ch1, cl1, us3, ls2, all in
+    home / App Library) and the CP-at-WFI hangs are likely one problem in our driver / set-up, not the
+    clock: next, compare with KGSL point by point (interface hang masks, fault detect, SMMU identity and
+    memory attributes, power collapse of SP/TP, bus votes).
