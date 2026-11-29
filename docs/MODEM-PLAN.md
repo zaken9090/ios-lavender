@@ -181,3 +181,9 @@ Each step is checked from the USB log; a SIM card and a call need the user.
   state and /AppleInternal/Lockdown/.hactivateoff in mobileactivationd (not needed: the device is Activated).
   xnu 1199 (lv_bsp=1, default 0 until tested): the kernel plays BSP like it plays the boot stages - grants the
   client, answers 0xb004 / 0xe014 (lv_bsp_status, lv_bsp_bb, default 1), "not supported" for the rest (logged).
+  - bsp1 (lv_bsp=1, status 1): CommCenter opens 7 BSP clients, asks ~20 BSP messages (RF calibration, accessory,
+    PPM, field test, logging, firmware info 0xb001, pk hash 0xb008 ...: "not supported" is fine). Status 1 was
+    wrong: in CommCenter's enums ActivationStatus::State 0 kActivated 1 kProvisioned 2 kNotProvisioned, and
+    ManifestResult 0 kAccepted 1 kRejected - so 1 meant "ticket rejected". Right value: 0 (lv_bsp_status=0).
+  - bsp2 (lv_bsp_status=0): answered; but with no SIM in the phone the activation model resets
+    ("kSimStateNoSim, resetting state"), so the SOS / activation result needs a SIM in tray slot 1.
