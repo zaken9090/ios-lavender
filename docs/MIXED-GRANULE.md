@@ -310,3 +310,12 @@ start path, scheduler gate on known-good A73s).
   before lockdown).
 - Patches 1200-1205 were read for their gating only; their exact `TOPAZ_4K` blocks need re-gating case by case.
 - Overhead and memory numbers are estimates; phase A gives the first real numbers.
+
+## 11. Phase A on the phone (2026-11-30, xnu 1206, kernel run-46316090149, 16K, 4 Gold)
+
+- `lv_mix=1`: `LVMIX build: tables 32, slices 512, KB 3168, us 6158`; verifier every 10 s through boot, bench and
+  tour: `bad 0 missing 0` (up to 50k ptes, 58 tables, 4.8 MB). No cost: slow home 44.6 / 44.8 with it, 44.5 without.
+- **Why it matters more now:** with UBWC + glmemo the home screen is CPU-bound, and the granule shows. Same
+  userland 46309069722, slow home: 16K four Gold **44.5-44.8 fps** (mx0, mx1, mx2) against 4K four Gold 33.9 (g4k)
+  and 4K eight cores 32.7-34.1 (md1, q2a, q2b). On 4K neither the CPU (top core ~73 %) nor the GPU (~66 %) is
+  full: the frame waits on something else (TLB walks / mappings). Settings 60 either way; tour on 16K clean (t16m).
