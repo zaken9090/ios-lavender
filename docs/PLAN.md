@@ -115,7 +115,9 @@ The contiguous "midmem" variant is skipped (wired kernel pages fragment the low 
 
 Calls and SMS (user, 2026-11-29): the modem registers; CommCenter allows SOS only because the device is
 not activated. Next big item after graphics: a local activation state (as factory units), test with a
-SIM. No Apple server is faked.
+SIM. No Apple server is faked. Seen 2026-11-29 (user): the home screen's status bar often shows no
+network item while Settings' always does (also in identity runs, e.g. pm1) - check SpringBoard's own
+status bar data (SOS-only / no SIM state) with the calls work.
 
 Installing apps (user, 2026-11-29: "ordinary apps must be installable"; FaceTime / iMessage not needed):
 App Store needs activation + FairPlay (device keys) - not reachable. Route: unencrypted IPAs (open-source
