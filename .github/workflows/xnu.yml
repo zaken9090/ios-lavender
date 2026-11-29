@@ -23,8 +23,8 @@ on:
         description: "true = ignore the cached KDK and prerequisite tools"
         default: "false"
       topaz_4k:
-        description: "1 = 4 KiB translation granule (all eight cores: the Silver A53s have no 16K granule)"
-        default: "0"
+        description: "1 = 4 KiB translation granule (all eight cores: the Silver A53s have no 16K granule; default since 2026-11-29); 0 = 16 KiB, Gold only"
+        default: "1"
 
 concurrency:
   # one run per runner type, so the same commit can be built on both and the first result used
@@ -118,16 +118,16 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ inputs.topaz_4k == '1' && '-4k' || '' }}-${{ env.BASE_SHA }}-${{ hashFiles('xnu/patches/**', '.github/workflows/xnu.yml') }}
+          key: ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ (inputs.topaz_4k || '1') == '1' && '-4k' || '' }}-${{ env.BASE_SHA }}-${{ hashFiles('xnu/patches/**', '.github/workflows/xnu.yml') }}
           restore-keys: |
-            ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ inputs.topaz_4k == '1' && '-4k' || '' }}-${{ env.BASE_SHA }}-
-            ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ inputs.topaz_4k == '1' && '-4k' || '' }}-
+            ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ (inputs.topaz_4k || '1') == '1' && '-4k' || '' }}-${{ env.BASE_SHA }}-
+            ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ (inputs.topaz_4k || '1') == '1' && '-4k' || '' }}-
 
       - name: Build
         working-directory: dxb
         env:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
-          TOPAZ_4K: ${{ inputs.topaz_4k == '1' && '1' || '' }}
+          TOPAZ_4K: ${{ (inputs.topaz_4k || '1') == '1' && '1' || '' }}
         run: |
           ccache -z
           bash build.sh

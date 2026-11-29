@@ -8,6 +8,10 @@ S1. Audit: what iOS does with its efficiency cores (which threads, by which rule
     what CLPC adds) - docs/CORES.md.
 S2. Our Silver cores the way iOS uses E cores: part of the load moves off the Gold cores. Known: Silver
     has no 16K granule (HARDWARE.md), so this means a 4K-granule kernel.
+    DONE 2026-11-29 (docs/CORES.md 4): eight cores on a 4 KiB kernel are the default (CI topaz_4k=1, ADTs with
+    Silver 'E' nodes, cpus=8; xnu 1200 console, 1202 Silver 1747 MHz, 1203 UT/BG prefer E, 1205 interactive
+    work never on E). vs 16K on four Gold: late frames 1.5 % vs 1.95 %, home ~-3 %, Settings ~-5 % fps.
+    16K needs the *-4gold.adt files and cpus=4. User: after the home-screen list (UBWC first), look for more fps.
 S3. Core voltage and dynamic clocks for Gold + Silver (nothing has to sit at the top clock).
 S4. Back to GPU + DDR: voltage first (the rail does not follow our vote: PM660L S3 852-856 mV at 300 and
     600 MHz), then the highest GPU clock that is stable, then dynamic scaling. Until then GPU DVFS is off

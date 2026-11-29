@@ -35,6 +35,10 @@ FB_SIZE = (FB_STRIDE * FB_H + 0x3FFF) & ~0x3FFF
 EMMC, EMMC_CQ = 0x0C0C4000, 0x0C0C5000          # sdhc_1: hc_mem, cmdq_mem
 GOLD_MPIDR = (0x100, 0x101, 0x102, 0x103)       # the only cores with a 16K granule
 GOLD_HZ = 2208000000
+# The Silver (A53) cluster: E cores of the 4 KiB-granule kernel (TOPAZ_4K, PLAN S2, default since 2026-11-29).
+# A 16 KiB kernel must get --gold-only (and cpus=4): it cannot run on them.
+SILVER_MPIDR = (0x000, 0x001, 0x002, 0x003)
+SILVER_HZ = 1747200000                          # xnu 1202 sets them to 1747.2 MHz
 ECID = 0x4C4156454E000001                        # synthetic ("LAVEN" + 1), not the phone's
 
 
@@ -50,7 +54,7 @@ def cstr(*strings):
     return b"".join(s.encode() + b"\0" for s in strings)
 
 
-def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_path=None):
+def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_path=None, gold_only=False):
     counter = iter(range(1, 1000))
 
     def node(name, props=(), children=()):
@@ -77,26 +81,31 @@ def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_p
         node("asmb", [("lp-sip0", u64(0x6F)), ("lp-sip1", u32(1))]),    # relaxed SIP, unsealed root
     ])
 
+    # cluster-type: 'P' Gold, 'E' Silver (an AMP kernel places each core by it); the Silver nodes keep the
+    # Gold nodes' compatible: SweetCPU matches 'qcom,kryo470'. Gold stays cpu0, the core the shim boots on.
+    cores = [(m, 0, ord("P"), GOLD_HZ) for m in GOLD_MPIDR]
+    if not gold_only:
+        cores += [(m, 1, ord("E"), SILVER_HZ) for m in SILVER_MPIDR]
     cpus = node("cpus", [("#address-cells", u32(1)), ("#size-cells", u32(0))], [
         node(f"cpu{i}", [
             ("device_type", cstr("cpu")),
             ("compatible", cstr("qcom,kryo260", "qcom,kryo470", "ARM,v8")),
             ("reg", u32(mpidr)),
             ("cpu-id", u32(i)),
-            ("cluster-id", u32(0)),
-            ("cluster-type", u32(0)),
-            ("die-cluster-id", u32(0)),
-            ("cluster-core-id", u32(i)),
-            ("l2-cache-id", u32(0)),
+            ("cluster-id", u32(cl)),
+            ("cluster-type", u32(ctype)),
+            ("die-cluster-id", u32(cl)),
+            ("cluster-core-id", u32(i % 4)),
+            ("l2-cache-id", u32(cl)),
             ("l3-cache-id", u32(0)),
             ("state", cstr("running" if i == 0 else "stopped")),
             ("timebase-frequency", u32(TIMEBASE)),
-            ("clock-frequency", u32(GOLD_HZ)),
+            ("clock-frequency", u32(hz)),
             ("bus-frequency", u32(100000000)),
             ("memory-frequency", u32(1804800000)),
             ("peripheral-frequency", u32(TIMEBASE)),
             ("fixed-frequency", u32(TIMEBASE)),
-        ]) for i, mpidr in enumerate(GOLD_MPIDR)])
+        ]) for i, (mpidr, cl, ctype, hz) in enumerate(cores)])
 
     arm_io = node("arm-io", [
         ("device_type", cstr("sweet-io")),
@@ -200,8 +209,9 @@ if __name__ == "__main__":
     ap.add_argument("--baseband", help="real iPhone X device tree to copy /baseband from")
     ap.add_argument("--wlan", help="real iPhone X device tree to copy arm-io/.../wlan from")
     ap.add_argument("--bt", help="real iPhone X device tree to copy arm-io/uart1/bluetooth from")
+    ap.add_argument("--gold-only", action="store_true", help="only the four Gold cores (for a 16 KiB-granule kernel)")
     a = ap.parse_args()
-    blob = adt.serialize(build(a.product, baseband_path=a.baseband, wlan_path=a.wlan, bt_path=a.bt))
+    blob = adt.serialize(build(a.product, baseband_path=a.baseband, wlan_path=a.wlan, bt_path=a.bt, gold_only=a.gold_only))
     open(a.out, "wb").write(blob)
     if a.dump:
         adt.dump(adt.parse(blob)[0])
