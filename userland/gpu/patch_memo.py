@@ -52,8 +52,9 @@ whatever follows is the next frame. Offscreen draws are counted at their place a
 
 Stage 2, boot-arg glmemo=2 (measures as 1, and skips): only CANVAS draws/clears of the matched prefix are
 left out; every offscreen draw and every state call runs as it would. The line gets
-  ; skip K frames, E entries (M Mpx), captures C, mismatches X, early replays Y (R replayed), unreplayable U,
-    fallbacks F, invalidations I
+  ; skip K frames, E entries (M Mpx), captures C, cow W (Mpx copied), mismatches X, early replays Y (draw,
+    upload, iosurface, param, program, delete, pool-full), R records replayed, unreplayable U, fallbacks F,
+    invalidations I
   - capture: after a frame whose L >= 4 (vs the one before), base-free, with entries 1..P "replayable"
     (a program of CoreAnimation's, not a vibrant group's, client arrays, uniforms known, viewport known),
     P = that L: in the next frame, when entry P's chain equals the last frame's, right after entry P is
@@ -68,11 +69,16 @@ left out; every offscreen draw and every state call runs as it would. The line g
     touched put back (slots, enables, program, uniforms of that program, bindings and parameters per unit,
     active unit, attrib pointers/enables, framebuffer when it is not the canvas), then entry k is drawn
     as usual; R counts the records drawn;
-  - early replays: before anything changes what a pending record reads - a draw/clear into, upload to,
-    copy into, mipmap/parameter change, IOSurface refill or attach (surface_to_texture, texImageIOSurface,
-    attachImage), group_flatten() or delete of a texture a record samples (pend stamp), a relink/delete of
-    a program a record uses, a uniform location it did not have - the records are drawn as on a mismatch,
-    skipping ends for the frame, then that call proceeds. U (a record whose textures' content id, level
+  - copy-on-write: a texture a pending record samples (pend stamp) about to be drawn/cleared into, uploaded
+    to, copied into, mipmapped, made flat (group_flatten()) or deleted is first copied by the GPU
+    (canvas_blit()) into a side texture (a pool of 4, 32 MB at most, kept across frames; same size and
+    glTexImage2D format); those records then sample the copy (by name and content id) when drawn; skipping
+    goes on. Not for the canvas, a texture not made by glTexImage2D here, or a mipmapped one;
+  - early replays: when no copy can be made (above, or the pool full), or before an IOSurface refill or
+    attach (surface_to_texture, texImageIOSurface, attachImage), a base/max level or anisotropy change, a
+    relink/delete of a program a record uses, a uniform location it did not have - the records are drawn as
+    on a mismatch, skipping ends for the frame, then that call proceeds (counted by cause; filter and wrap
+    changes need nothing: the replay sets them). U (a record whose textures' content id, level
     parameters, program link or uniform set changed anyway) is an assertion and should stay 0; if not, it
     is drawn anyway and skipping pauses for 60 display frames. A shown IOSurface's seed is not part of
     that check: its memory is read when drawn, whenever that is;
@@ -128,7 +134,8 @@ static void memo_surface(struct eagl *e, GLuint texture, bool shared, GLsizei wi
 static void memo_program(struct eagl *e, GLuint program);
 static void memo_uniform(struct eagl *e, GLint location, const void *values, size_t bytes, unsigned kind);
 static void memo_attrib_norm(struct eagl *e, GLuint index, GLboolean normalized);
-static void memo_tex_writing(struct eagl *e, GLuint texture);
+enum { MEMO_W_NONE, MEMO_W_DRAW, MEMO_W_UPLOAD, MEMO_W_IOSURFACE, MEMO_W_PARAM, MEMO_W_PROGRAM, MEMO_W_DELETE, MEMO_W_POOL, MEMO_W_CAUSES };
+static void memo_tex_writing(struct eagl *e, GLuint texture, int cause);
 ''')
 sub('''	unsigned plain_said;
 };
@@ -155,6 +162,8 @@ MEMO = r'''
 #define MEMO_CAP_SCISSOR        (1u << 1)
 #define MEMO_CAPS       13              /* the enables followed by bit (memo_cap()) */
 #define MEMO_ARENA      (2u << 20)      /* glmemo=2: vertex, index and uniform copies of a frame's records */
+#define MEMO_SIDES      4               /* copy-on-write: side textures for what pending records sample ... */
+#define MEMO_SIDE_BYTES (32u << 20)     /* ... and their memory at most */
 #define MEMO_PAUSE      60              /* display frames without skipping after a record that could not be replayed */
 
 struct memo_tex {
@@ -164,6 +173,7 @@ struct memo_tex {
 	uint32_t pend;                  /* (glmemo=2) the frame in which a record left out samples it */
 	uint16_t par[8];                /* its parameters: mag, min, wrap s, wrap t, base, max level, anisotropy, last other */
 	uint16_t w, h;                  /* level 0's size */
+	GLenum ifmt, fmt, type;         /* ... and how glTexImage2D made it (ifmt 0: not known - no copy-on-write) */
 	uint8_t widx;                   /* ... and its place in writes[] then */
 	uint8_t shared;                 /* an IOSurface's own memory, shown: its seed is part of what it holds */
 	uint8_t used;                   /* 0 free, 1 in use, 2 deleted */
@@ -254,7 +264,20 @@ struct memo {
 	size_t arena_used;
 	uint64_t sk_area;
 	unsigned sk_frames, sk_entries, sk_captures, sk_mismatch, sk_replayed, sk_unreplayable, sk_fallback, sk_invalid;
-	unsigned sk_early;
+	unsigned sk_early, sk_cause[MEMO_W_CAUSES], sk_cow;
+	uint64_t sk_cow_px;
+	struct {
+		GLuint tex;
+		GLsizei w, h;
+		GLenum ifmt, fmt, type;
+		bool busy;
+	} side[MEMO_SIDES];
+	struct {
+		GLuint name;            /* a texture written while records sampled it ... */
+		uint64_t ctid;          /* ... what it held then ... */
+		GLuint side;            /* ... which this holds now */
+	} cow[MEMO_SIDES];
+	unsigned ncow;
 };
 
 static inline uint64_t
@@ -911,12 +934,35 @@ memo_par_value(unsigned i, uint16_t v)
 	return v != 0 ? (GLint)v : defaults[i];
 }
 
+/* (copy-on-write) the side texture that holds what 
+ame held when it was ctid, or 0 */
+static GLuint
+memo_cow_find(struct memo *m, GLuint name, uint64_t ctid)
+{
+	for (unsigned i = 0; i < m->ncow; i++) {
+		if (m->cow[i].name == name && m->cow[i].ctid == ctid) {
+			return m->cow[i].side;
+		}
+	}
+	return 0;
+}
+
+/* the records are gone (drawn, or the cache drawn instead): their side textures back to the pool */
+static void
+memo_release_sides(struct memo *m)
+{
+	for (unsigned i = 0; i < MEMO_SIDES; i++) {
+		m->side[i].busy = false;
+	}
+	m->ncow = 0;
+}
+
 /* draw one record into the framebuffer bound, then put back all it touched; false: it is not what it was */
 static bool
 memo_replay_one(struct eagl *e, struct memo *m, const struct memo_rec *r)
 {
 	uint64_t slots = 0;
-	uint32_t caps = (r->caps ^ m->caps) & ((1u << MEMO_CAPS) - 1), units = 0, locs = 0;
+	uint32_t caps = (r->caps ^ m->caps) & ((1u << MEMO_CAPS) - 1), units = 0, locs = 0, sides = 0;
 	unsigned others = 0;
 	bool good = true;
 	GLuint p = r->program;
@@ -965,7 +1011,19 @@ memo_replay_one(struct eagl *e, struct memo *m, const struct memo_rec *r)
 		for (unsigned u = 0; u < 8; u++) {
 			struct memo_tex *t = r->bound[u] != 0 ? memo_tex(m, r->bound[u]) : NULL;
 			bool rebind = r->bound[u] != e->bound[u], repar = false;
+			GLuint side = t != NULL && m->ncow != 0 ? memo_cow_find(m, t->name, r->content[u]) : 0;
 
+			if (side != 0) {
+				/* (written since: what it held then is in a side texture) */
+				glActiveTexture(GL_TEXTURE0 + u);
+				(glBindTexture)(GL_TEXTURE_2D, side);
+				for (unsigned i = 0; i < 4; i++) {
+					glTexParameteri(GL_TEXTURE_2D, 0x2800 + i, memo_par_value(i, r->par[u][i]));
+				}
+				units |= 1u << u;
+				sides |= 1u << u;
+				continue;
+			}
 			if (r->bound[u] != 0 && t == NULL) {
 				good = false;
 			} else if (t != NULL) {
@@ -1026,6 +1084,10 @@ memo_replay_one(struct eagl *e, struct memo *m, const struct memo_rec *r)
 				continue;
 			}
 			glActiveTexture(GL_TEXTURE0 + u);
+			if (sides >> u & 1) {
+				glBindTexture(GL_TEXTURE_2D, e->bound[u]);
+				continue;
+			}
 			if (r->bound[u] != 0 && (t = memo_tex(m, r->bound[u])) != NULL) {
 				for (unsigned i = 0; i < 4; i++) {
 					if (t->par[i] != r->par[u][i]) {
@@ -1109,43 +1171,143 @@ memo_replay(struct eagl *e, struct memo *m)
 	}
 	m->nrecs = 0;
 	m->arena_used = 0;
+	memo_release_sides(m);
 }
 
 /*
- * (glmemo=2) something is about to change what a record left out reads (a texture written, filled, deleted,
- * its parameters; its program linked again; a uniform location it did not have): the records are drawn
- * first, as on a mismatch, and the rest of this frame's prefix is drawn as usual ("early replays").
+ * (glmemo=2) something is about to change what a record left out reads and cannot be copied first (a
+ * texture's levels or IOSurface, its program linked again, a uniform location it did not have, no room
+ * for a copy): the records are drawn first, as on a mismatch, and the rest of this frame's prefix is
+ * drawn as usual ("early replays", by cause).
  */
 static void
-memo_early(struct eagl *e, struct memo *m)
+memo_early(struct eagl *e, struct memo *m, int cause)
 {
 	GLint bound = 0, unit = 0;
 
 	glGetIntegerv(0x84e0, &unit);                   /* GL_ACTIVE_TEXTURE: (eagl may be between binds of its own) */
 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
 	m->sk_early++;
+	m->sk_cause[cause]++;
 	memo_replay(e, m);
 	m->skipping = false;
 	glActiveTexture((GLenum)unit);
 	(glBindTexture)(GL_TEXTURE_2D, (GLuint)bound);  /* (the library's name: no canvas_map) */
 }
 
+/* a side texture of this size and kind, free; 0: none, and no room for one */
+static GLuint
+memo_side(struct eagl *e, struct memo *m, GLsizei w, GLsizei h, GLenum ifmt, GLenum fmt, GLenum type)
+{
+	size_t bytes = (size_t)w * (size_t)h * bytes_a_pixel(fmt, type), used = 0;
+	int pick = -1;
+
+	(void)e;
+	for (int i = 0; i < MEMO_SIDES; i++) {
+		if (m->side[i].tex != 0 && !m->side[i].busy && m->side[i].w == w && m->side[i].h == h &&
+		    m->side[i].ifmt == ifmt && m->side[i].fmt == fmt && m->side[i].type == type) {
+			m->side[i].busy = true;
+			return m->side[i].tex;
+		}
+	}
+	for (int i = 0; i < MEMO_SIDES; i++) {
+		if (m->side[i].tex != 0) {
+			used += (size_t)m->side[i].w * (size_t)m->side[i].h * bytes_a_pixel(m->side[i].fmt, m->side[i].type);
+		}
+	}
+	/* a free slot, else a free side texture of another size given up */
+	for (int i = 0; i < MEMO_SIDES && pick < 0; i++) {
+		if (m->side[i].tex == 0) {
+			pick = i;
+		}
+	}
+	for (int i = 0; i < MEMO_SIDES && pick < 0; i++) {
+		if (!m->side[i].busy) {
+			pick = i;
+		}
+	}
+	if (pick >= 0 && m->side[pick].tex != 0) {
+		used -= (size_t)m->side[pick].w * (size_t)m->side[pick].h * bytes_a_pixel(m->side[pick].fmt, m->side[pick].type);
+	}
+	if (pick < 0 || used + bytes > MEMO_SIDE_BYTES) {
+		return 0;
+	}
+	{
+		GLint bound = 0;
+
+		if (m->side[pick].tex != 0) {
+			glDeleteTextures(1, &m->side[pick].tex);
+		}
+		glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+		glGenTextures(1, &m->side[pick].tex);
+		(glBindTexture)(GL_TEXTURE_2D, m->side[pick].tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, (GLint)ifmt, w, h, 0, fmt, type, NULL);
+		(glBindTexture)(GL_TEXTURE_2D, (GLuint)bound);
+	}
+	m->side[pick].w = w;
+	m->side[pick].h = h;
+	m->side[pick].ifmt = ifmt;
+	m->side[pick].fmt = fmt;
+	m->side[pick].type = type;
+	m->side[pick].busy = true;
+	return m->side[pick].tex;
+}
+
+/*
+ * (copy-on-write) `t`, which records left out sample, is about to be written: what it holds now into a
+ * side texture, which they sample when drawn. 0: done; else the cause of an early replay instead.
+ */
+static int
+memo_cow(struct eagl *e, struct memo *m, struct memo_tex *t, int cause)
+{
+	GLuint side;
+
+	if (t->name == m->skip_dst || (canvas_tex != 0 && t->name == canvas_tex) || t->ifmt == 0 || t->w == 0 || t->h == 0 ||
+	    (t->par[1] != 0x2600 && t->par[1] != 0x2601) || t->par[4] != 0 || t->par[5] != 0) {
+		return cause;           /* (the canvas; or not one made here with glTexImage2D; or mipmapped) */
+	}
+	if (m->ncow == MEMO_SIDES || (side = memo_side(e, m, t->w, t->h, t->ifmt, t->fmt, t->type)) == 0) {
+		return MEMO_W_POOL;
+	}
+	clear_now(e);                   /* (a clear put off is part of what it holds) */
+	if (m->cmask != 15) {
+		glColorMask(1, 1, 1, 1);
+	}
+	canvas_blit(e, t->name, side, t->w, t->h);
+	if (m->cmask != 15) {
+		glColorMask(m->cmask & 1, m->cmask >> 1 & 1, m->cmask >> 2 & 1, m->cmask >> 3 & 1);
+	}
+	m->cow[m->ncow].name = t->name;
+	m->cow[m->ncow].ctid = memo_ctid(m, t);
+	m->cow[m->ncow].side = side;
+	m->ncow++;
+	m->sk_cow++;
+	m->sk_cow_px += (uint64_t)t->w * t->h;
+	t->pend = 0;                    /* (records from here on sample what it holds next) */
+	return 0;
+}
+
 static void
-memo_writing(struct eagl *e, struct memo *m, struct memo_tex *t)
+memo_writing(struct eagl *e, struct memo *m, struct memo_tex *t, int cause)
 {
 	if (t != NULL && m->skipping && m->nrecs != 0 && t->pend == m->frame + 1) {
-		memo_early(e, m);
+		if (cause == MEMO_W_DRAW || cause == MEMO_W_UPLOAD || cause == MEMO_W_DELETE) {
+			cause = memo_cow(e, m, t, cause);
+		}
+		if (cause != 0 || t->pend == m->frame + 1) {
+			memo_early(e, m, cause);
+		}
 	}
 }
 
 /* eagl's own writes into a texture (an IOSurface refill or attach, a group made flat): by its library name */
 static void
-memo_tex_writing(struct eagl *e, GLuint texture)
+memo_tex_writing(struct eagl *e, GLuint texture, int cause)
 {
 	struct memo *m = e != NULL ? e->memo : NULL;
 
 	if (m != NULL && m->skipping && m->nrecs != 0) {
-		memo_writing(e, m, memo_tex(m, texture));
+		memo_writing(e, m, memo_tex(m, texture), cause);
 	}
 }
 
@@ -1153,10 +1315,9 @@ static void
 memo_program_writing(struct eagl *e, struct memo *m, GLuint program)
 {
 	if (program < MEMO_PROGRAMS && m->skipping && m->nrecs != 0 && m->ppend[program] == m->frame + 1) {
-		memo_early(e, m);
+		memo_early(e, m, MEMO_W_PROGRAM);
 	}
 }
-
 static void
 memo_invalidate(struct memo *m)
 {
@@ -1247,6 +1408,7 @@ memo_decide(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum 
 			}
 			m->nrecs = 0;
 			m->arena_used = 0;
+			memo_release_sides(m);
 			m->skipping = false;
 			m->sk_frames++;
 			m->sk_entries += m->cache_p;
@@ -1279,6 +1441,7 @@ memo_next(struct memo *m, unsigned l)
 
 	m->nrecs = 0;
 	m->arena_used = 0;
+	memo_release_sides(m);
 	m->cap_p = 0;
 	m->skipping = false;
 	if (m->disabled) {
@@ -1402,7 +1565,7 @@ memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, 
 		h = memo_unique(m);
 	}
 	t = target != 0 ? memo_tex(m, target) : NULL;
-	memo_writing(e, m, t);
+	memo_writing(e, m, t, MEMO_W_DRAW);
 	if (t != NULL) {
 		t->ctid = memo_mix(memo_ctid(m, t), h);
 	}
@@ -1454,7 +1617,7 @@ memo_clear(struct eagl *e, GLbitfield mask)
 	area = x1 > x0 && y1 > y0 ? (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0) : 0;
 	whole = (mask & GL_COLOR_BUFFER_BIT) && m->cmask == 15 && tw > 0 && th > 0 && area == (uint64_t)tw * (uint64_t)th;
 	t = memo_tex(m, target);
-	memo_writing(e, m, t);
+	memo_writing(e, m, t, MEMO_W_DRAW);
 	if (t != NULL) {
 		t->ctid = whole ? memo_mix(0xc1ea4edu, h) : memo_mix(memo_ctid(m, t), h);
 	}
@@ -1543,13 +1706,15 @@ memo_present(struct eagl *e)
 	if (now - m->said >= 1000000) {
 		if (m->said != 0 && m->frames != 0) {
 			double f = (double)m->frames;
-			char skip[300] = "";
+			char skip[512] = "";
 
 			if (memo_on == 2) {
-				snprintf(skip, sizeof(skip), "; skip %u frames, %u entries (%.2f Mpx), captures %u, mismatches %u, early replays %u "
-				    "(%u replayed), unreplayable %u, fallbacks %u, invalidations %u%s", m->sk_frames, m->sk_entries,
-				    (double)m->sk_area / 1e6, m->sk_captures, m->sk_mismatch, m->sk_early, m->sk_replayed, m->sk_unreplayable,
-				    m->sk_fallback, m->sk_invalid,
+				snprintf(skip, sizeof(skip), "; skip %u frames, %u entries (%.2f Mpx), captures %u, cow %u (%.2f Mpx), mismatches %u, "
+				    "early replays %u (draw %u upload %u iosurface %u param %u program %u delete %u pool-full %u), %u records replayed, "
+				    "unreplayable %u, fallbacks %u, invalidations %u%s", m->sk_frames, m->sk_entries, (double)m->sk_area / 1e6,
+				    m->sk_captures, m->sk_cow, (double)m->sk_cow_px / 1e6, m->sk_mismatch, m->sk_early, m->sk_cause[MEMO_W_DRAW],
+				    m->sk_cause[MEMO_W_UPLOAD], m->sk_cause[MEMO_W_IOSURFACE], m->sk_cause[MEMO_W_PARAM], m->sk_cause[MEMO_W_PROGRAM],
+				    m->sk_cause[MEMO_W_DELETE], m->sk_cause[MEMO_W_POOL], m->sk_replayed, m->sk_unreplayable, m->sk_fallback, m->sk_invalid,
 				    m->disabled ? " (off)" : m->pause != 0 ? " (paused)" : "");
 			}
 			say("redwood-gl: memo: %u display frames, canvas %.1f entries/frame (%.2f Mpx), common prefix %.1f entries "
@@ -1565,7 +1730,9 @@ memo_present(struct eagl *e)
 		m->area_sum = m->prefix_area_sum = 0;
 		m->lmin = ~0u;
 		m->sk_frames = m->sk_entries = m->sk_captures = m->sk_mismatch = m->sk_replayed = 0;
-		m->sk_unreplayable = m->sk_fallback = m->sk_invalid = m->sk_early = 0;
+		m->sk_unreplayable = m->sk_fallback = m->sk_invalid = m->sk_early = m->sk_cow = 0;
+		m->sk_cow_px = 0;
+		memset(m->sk_cause, 0, sizeof(m->sk_cause));
 		m->sk_area = 0;
 	}
 }
@@ -1815,7 +1982,9 @@ memo_texparam(struct eagl *e, GLenum target, GLenum pname, uint32_t bits)
 	if (m == NULL || (t = memo_bound(m, e, target, 0x988)) == NULL) {
 		return;
 	}
-	memo_writing(e, m, t);
+	if (i >= 4 && t->par[i] != (uint16_t)(i == 7 ? memo_mix(pname, bits) : bits)) {
+		memo_writing(e, m, t, MEMO_W_PARAM);      /* (filters and wraps: set by the replay itself) */
+	}
 	t->par[i] = (uint16_t)(i == 7 ? memo_mix(pname, bits) : bits);
 }
 
@@ -1826,7 +1995,7 @@ memo_mipmap(struct eagl *e, GLenum target)
 	struct memo_tex *t;
 
 	if (m != NULL && (t = memo_bound(m, e, target, 0x1550)) != NULL) {
-		memo_writing(e, m, t);
+		memo_writing(e, m, t, MEMO_W_UPLOAD);
 		t->ctid = memo_mix(memo_ctid(m, t), 0x313a9u);
 	}
 }
@@ -1842,12 +2011,15 @@ memo_teximage(struct eagl *e, GLenum target, GLint level, GLint internal, GLsize
 	if (m == NULL || (t = memo_bound(m, e, target, 0x970)) == NULL) {
 		return;
 	}
-	memo_writing(e, m, t);
+	memo_writing(e, m, t, MEMO_W_UPLOAD);
 	h = memo_mix(memo_mix(0xf2e5u, ((uint64_t)(uint32_t)width << 32) | (uint32_t)height),
 	    ((uint64_t)(uint32_t)internal << 32) ^ ((uint64_t)format << 16) ^ type);
 	if (level == 0) {
 		t->w = (uint16_t)(width > 0 && width < 65536 ? width : 0);
 		t->h = (uint16_t)(height > 0 && height < 65536 ? height : 0);
+		t->ifmt = internal_format((GLenum)internal, format);
+		t->fmt = format;
+		t->type = type;
 		/* new storage: no pixels = zeros (patch_zero.py), a function of the size alone */
 		t->ctid = pixels == NULL && !(m->buffers & 4) ? h : memo_mix(h, memo_pixels(m, width, height, format, type, pixels));
 	} else {
@@ -1867,7 +2039,7 @@ memo_texsub(struct eagl *e, GLenum target, GLint level, GLint x, GLint y, GLsize
 	if (m == NULL || (t = memo_bound(m, e, target, 0x9a0)) == NULL) {
 		return;
 	}
-	memo_writing(e, m, t);
+	memo_writing(e, m, t, MEMO_W_UPLOAD);
 	h = memo_mix(memo_mix(memo_mix(0x5abu, (uint64_t)level), ((uint64_t)(uint32_t)x << 32) | (uint32_t)y),
 	    ((uint64_t)format << 32) | type);
 	t->ctid = memo_mix(memo_ctid(m, t), memo_mix(h, memo_pixels(m, width, height, format, type, pixels)));
@@ -1884,13 +2056,14 @@ memo_compressed(struct eagl *e, GLenum target, GLint level, GLenum internal, GLs
 	if (m == NULL || (t = memo_bound(m, e, target, 0xbe8)) == NULL) {
 		return;
 	}
-	memo_writing(e, m, t);
+	memo_writing(e, m, t, MEMO_W_UPLOAD);
 	h = memo_mix(memo_mix(0xc0e5u, internal), ((uint64_t)(uint32_t)width << 32) | (uint32_t)height);
 	h = data != NULL && !(m->buffers & 4) && size > 0 && size <= (16 << 20) ? memo_bytes(h, data, (size_t)size) :
 	    memo_mix(h, memo_unique(m));
 	if (level == 0) {
 		t->w = (uint16_t)(width > 0 && width < 65536 ? width : 0);
 		t->h = (uint16_t)(height > 0 && height < 65536 ? height : 0);
+		t->ifmt = 0;
 		t->ctid = h;
 	} else {
 		t->ctid = memo_mix(memo_ctid(m, t), memo_mix(h, (uint64_t)level));
@@ -1909,7 +2082,7 @@ memo_copy(struct eagl *e, GLenum target, GLint level, bool whole, GLint x0, GLin
 	if (m == NULL || (t = memo_bound(m, e, target, whole ? 0 : 0x1c8)) == NULL) {
 		return;
 	}
-	memo_writing(e, m, t);
+	memo_writing(e, m, t, MEMO_W_UPLOAD);
 	from = e->framebuffer != 0 && e->colour != 0 ? memo_tex(m, e->colour) : NULL;
 	memo_sampled(m, from);
 	h = memo_mix(memo_mix(whole ? 0xc0b1u : 0xc0b2u, (uint64_t)level), ((uint64_t)(uint32_t)x0 << 32) | (uint32_t)y0);
@@ -1918,6 +2091,7 @@ memo_copy(struct eagl *e, GLenum target, GLint level, bool whole, GLint x0, GLin
 	if (whole && level == 0) {
 		t->w = (uint16_t)(width > 0 && width < 65536 ? width : 0);
 		t->h = (uint16_t)(height > 0 && height < 65536 ? height : 0);
+		t->ifmt = 0;
 		t->ctid = h;
 	} else {
 		t->ctid = memo_mix(memo_ctid(m, t), h);
@@ -1932,7 +2106,7 @@ memo_tex_changed(struct eagl *e, GLuint texture)
 	struct memo_tex *t;
 
 	if (m != NULL && (t = memo_tex(m, texture)) != NULL) {
-		memo_writing(e, m, t);
+		memo_writing(e, m, t, MEMO_W_IOSURFACE);
 		t->ctid = memo_unique(m);
 	}
 }
@@ -1944,7 +2118,7 @@ memo_tex_delete(struct eagl *e, GLuint texture)
 	struct memo_tex *t;
 
 	if (m != NULL && texture != 0 && (t = memo_tex(m, texture)) != NULL) {
-		memo_writing(e, m, t);
+		memo_writing(e, m, t, MEMO_W_DELETE);
 		memset(t, 0, sizeof(*t));
 		t->used = 2;
 	}
@@ -1962,7 +2136,7 @@ memo_surface(struct eagl *e, GLuint texture, bool shared, GLsizei width, GLsizei
 	struct memo_tex *t;
 
 	if (m != NULL && (t = memo_tex(m, texture)) != NULL) {
-		memo_writing(e, m, t);
+		memo_writing(e, m, t, MEMO_W_IOSURFACE);
 		t->ctid = memo_unique(m);
 		t->shared = shared;
 		t->w = (uint16_t)(width > 0 && width < 65536 ? width : 0);
@@ -2103,25 +2277,25 @@ sub('''	if (image->shared) {
 		return;
 	}
 	if (memo_on) {
-		memo_tex_writing(e, image->texture);    /* lavender: patch_memo.py */
+		memo_tex_writing(e, image->texture, MEMO_W_IOSURFACE);  /* lavender: patch_memo.py */
 	}
 	uint32_t seed_before = IOSurfaceGetSeed(surface);''')
 sub('''	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
 	if (target != GL_TEXTURE_2D || texture == 0 || (image = image_new(e, (GLuint)texture, surface)) == NULL) {''', '''	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
 	if (memo_on) {
-		memo_tex_writing(e, (GLuint)texture);   /* lavender: patch_memo.py */
+		memo_tex_writing(e, (GLuint)texture, MEMO_W_IOSURFACE);        /* lavender: patch_memo.py */
 	}
 	if (target != GL_TEXTURE_2D || texture == 0 || (image = image_new(e, (GLuint)texture, surface)) == NULL) {''')
 sub('''	pixels = IOSurfaceGetPixelFormat(surface);
 ''', '''	if (memo_on) {
-		memo_tex_writing(e, (GLuint)texture);   /* lavender: patch_memo.py */
+		memo_tex_writing(e, (GLuint)texture, MEMO_W_IOSURFACE);        /* lavender: patch_memo.py */
 	}
 	pixels = IOSurfaceGetPixelFormat(surface);
 ''')
 sub('''	g->state = GROUP_NONE;
 	group_flattened++;
 ''', '''	if (memo_on) {
-		memo_tex_writing(e, texture);           /* lavender: patch_memo.py */
+		memo_tex_writing(e, texture, MEMO_W_DRAW);      /* lavender: patch_memo.py (copied first if records sample it) */
 	}
 	g->state = GROUP_NONE;
 	group_flattened++;
