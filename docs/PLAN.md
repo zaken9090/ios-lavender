@@ -12,6 +12,10 @@ S2. Our Silver cores the way iOS uses E cores: part of the load moves off the Go
     Silver 'E' nodes, cpus=8; xnu 1200 console, 1202 Silver 1747 MHz, 1203 UT/BG prefer E, 1205 interactive
     work never on E). vs 16K on four Gold: late frames 1.5 % vs 1.95 %, home ~-3 %, Settings ~-5 % fps.
     16K needs the *-4gold.adt files and cpus=4. User: after the home-screen list (UBWC first), look for more fps.
+    2026-11-30: DEFAULT BACK TO 16K ON FOUR GOLD (user: "the best result now"). With UBWC + glmemo the home screen
+    is CPU-bound and the 4K granule costs ~25 %: slow home 44.5-45.2 fps vs 32.7-34.1 (MIXED-GRANULE.md 11). CI
+    topaz_4k default 0, mkadt.py Gold only unless --all8, shim/out/*.adt = the Gold-only ones (8-core copies
+    *-8c.adt), cpus=4. Eight cores come back with the mixed mode (MIXED-GRANULE.md, phase A done: xnu 1206).
     Home-screen list point 1, UBWC: DONE 2026-11-29 (docs/UBWC-A5XX.md 10): home ~30.5, Settings 60 fps, default on.
     Point 2 native resolution: not pursued (GPU-PLAN). Point 3 DONE (glmemo=2, home ~33.3 fps).
     Points 4-5 checked: no lever left there (GPU-PLAN). Next: MIXED-GRANULE.md; backboardd CPU is the limit.

@@ -133,3 +133,11 @@ the late frames begin late after a short frame - the delay is before drawing. Fo
 - Most of B's loss was interactive threads stolen / spilled onto Silver (1205 fixes it). What is left against
   A (~3 % home, ~5 % settings) is the granule plus the Silver cores' own memory traffic (E, with less work
   pushed to Silver, is the best of the 8-core rows). Audio, Bluetooth, modem, Wi-Fi come up as on 16K.
+
+## 5. Default back to 16K on four Gold (2026-11-30)
+
+After UBWC (userland freedreno-a5xx-ubwc.patch) and glmemo (patch_memo.py) the home screen is CPU-bound; the 4 KiB
+granule then costs ~25 % (slow home 16K 4 Gold 44.5-45.2 fps; 4K 4 Gold 33.9; 4K 8 cores 32.7-34.1; Settings 60 in
+all). The 16K kernel is the default again (CI topaz_4k=0, Gold-only ADTs, cpus=4); the 4K eight-core build stays
+available (`gh workflow run xnu -f topaz_4k=1`, `tools/mkadt.py --all8`, shim/out/*-8c.adt, cpus=8). The Silver
+cores return with the mixed-granule mode (docs/MIXED-GRANULE.md).
