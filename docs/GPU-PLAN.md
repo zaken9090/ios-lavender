@@ -934,3 +934,10 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
 - 2026-11-29 night, **UBWC on (Mesa a5xx, default)**: userland/mesa/freedreno-a5xx-ubwc.patch, details and the
   table in docs/UBWC-A5XX.md 10. Three boots: home 24.4 -> 30.5 fps, fast home 35.3 -> 41.7, Settings 55 -> 60,
   late frames 1.6-2.2 % -> 0.2-0.4 %. Tiled BGRA targets are written in RGBA order (RB ignores COLOR_SWAP there).
+- 2026-11-29 night, **native resolution (home-screen list point 2): no cheap way.** The user space is the iPhone X's
+  (D22AP): UIKit has layout / status-bar data only for real iPhone screens (first project 0061: 360x780 points
+  gave the red rdar://45025538 bar), and iOS has no 1080x2340 canvas for this class. Apple's own 1080x2340
+  phones (12 / 13 mini) do what we do: draw 1125x2436 and let the display hardware scale it down. Ours is
+  QSEED3 in the MDP (1021): no GPU work, +~50 MB/s of display fetch. Drawing 1080x2340 directly would need
+  CoreAnimation's render server to draw the whole tree at 2.88x (reverse engineering QuartzCore), for at most
+  ~8 % fewer pixels. Not pursued; the GPU-side levers (points 3-5) come first.
