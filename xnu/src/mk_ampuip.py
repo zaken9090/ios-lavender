@@ -9,7 +9,7 @@ it at a fraction of the speed. On Apple's chips CLPC keeps such threads on P.
 
 Now threads in the FIXPRI, FG and IN buckets (fixed priority, user-interactive, user-initiated) are never
 migrated to, chosen for, or stolen by an E cluster; DF, UT and BG still are (UT/BG prefer E: 1203).
-lv_amp_uip=0: the base behaviour.
+lv_amp_uip=0: the base behaviour; lv_amp_uip=2: default-QoS (DF) work stays on P too.
 
 usage: python mk_ampuip.py XNU_TREE   (after mk_ampute.py)
 """
@@ -40,10 +40,11 @@ lv_uip_bucket_blocked(sched_bucket_t bucket, processor_set_t dst)
 	if (on < 0) {
 		uint32_t v = 1;
 		(void)PE_parse_boot_argn("lv_amp_uip", &v, sizeof(v));
-		on = v != 0;
+		on = (int)v;            /* 1: FIXPRI FG IN; 2: and DF */
 	}
 	return on && dst != NULL && dst->pset_type == CLUSTER_TYPE_E &&
-	       (bucket == TH_BUCKET_FIXPRI || bucket == TH_BUCKET_SHARE_FG || bucket == TH_BUCKET_SHARE_IN);
+	       (bucket == TH_BUCKET_FIXPRI || bucket == TH_BUCKET_SHARE_FG || bucket == TH_BUCKET_SHARE_IN ||
+	       (on >= 2 && bucket == TH_BUCKET_SHARE_DF));
 }
 
 /* an E core would take the source cluster's highest queued thread: not when it is interactive */

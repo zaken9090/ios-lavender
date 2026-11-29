@@ -1,10 +1,10 @@
-lavender: AMP - fixed-priority / user-interactive / user-initiated threads stay on the Gold (P) cluster (lv_amp_uip)
+lavender: AMP - fixed-priority / user-interactive / user-initiated (lv_amp_uip=2: and default-QoS) threads stay on the Gold (P) cluster
 
 diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
-index 246ef83..847e563 100644
+index 246ef83..e928c97 100644
 --- a/osfmk/kern/sched_clutch.c
 +++ b/osfmk/kern/sched_clutch.c
-@@ -3981,6 +3981,37 @@ sched_edge_steal_possible(processor_set_t idle_pset, processor_set_t candidate_p
+@@ -3981,6 +3981,38 @@ sched_edge_steal_possible(processor_set_t idle_pset, processor_set_t candidate_p
  	}
  }
  
@@ -20,10 +20,11 @@ index 246ef83..847e563 100644
 +	if (on < 0) {
 +		uint32_t v = 1;
 +		(void)PE_parse_boot_argn("lv_amp_uip", &v, sizeof(v));
-+		on = v != 0;
++		on = (int)v;            /* 1: FIXPRI FG IN; 2: and DF */
 +	}
 +	return on && dst != NULL && dst->pset_type == CLUSTER_TYPE_E &&
-+	       (bucket == TH_BUCKET_FIXPRI || bucket == TH_BUCKET_SHARE_FG || bucket == TH_BUCKET_SHARE_IN);
++	       (bucket == TH_BUCKET_FIXPRI || bucket == TH_BUCKET_SHARE_FG || bucket == TH_BUCKET_SHARE_IN ||
++	       (on >= 2 && bucket == TH_BUCKET_SHARE_DF));
 +}
 +
 +/* an E core would take the source cluster's highest queued thread: not when it is interactive */
@@ -42,7 +43,7 @@ index 246ef83..847e563 100644
  static thread_t
  sched_edge_steal_thread(processor_set_t pset, uint64_t candidate_pset_bitmap)
  {
-@@ -4004,7 +4035,11 @@ sched_edge_steal_thread(processor_set_t pset, uint64_t candidate_pset_bitmap)
+@@ -4004,7 +4036,11 @@ sched_edge_steal_thread(processor_set_t pset, uint64_t candidate_pset_bitmap)
  			continue;
  		}
  		pset_lock(steal_from_pset);
@@ -55,7 +56,7 @@ index 246ef83..847e563 100644
  			uint64_t current_timestamp = mach_absolute_time();
  			sched_clutch_root_bucket_t root_bucket = sched_clutch_root_highest_root_bucket(&steal_from_pset->pset_clutch_root, current_timestamp, SCHED_CLUTCH_HIGHEST_ROOT_BUCKET_UNBOUND_ONLY);
  			thread = sched_clutch_thread_unbound_lookup(&steal_from_pset->pset_clutch_root, root_bucket);
-@@ -4205,6 +4240,11 @@ sched_edge_migration_check(uint32_t cluster_id, processor_set_t preferred_pset,
+@@ -4205,6 +4241,11 @@ sched_edge_migration_check(uint32_t cluster_id, processor_set_t preferred_pset,
  	if (edge[cluster_id].sce_migration_allowed == false) {
  		return false;
  	}
@@ -67,7 +68,7 @@ index 246ef83..847e563 100644
  	uint32_t dst_load = shared_rsrc_thread ? (uint32_t)sched_pset_cluster_shared_rsrc_load(dst_pset, shared_rsrc_type) : sched_edge_cluster_load_metric(dst_pset, thread->th_sched_bucket);
  	if (dst_load == 0) {
  		/* The candidate cluster is idle; select it immediately for execution */
-@@ -4914,7 +4954,13 @@ sched_edge_thread_eligible_for_pset(thread_t thread, processor_set_t pset)
+@@ -4914,7 +4955,13 @@ sched_edge_thread_eligible_for_pset(thread_t thread, processor_set_t pset)
  	uint32_t preferred_cluster_id = sched_edge_thread_preferred_cluster(thread);
  	if (preferred_cluster_id == pset->pset_cluster_id) {
  		return true;
