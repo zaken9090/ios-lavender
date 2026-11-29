@@ -952,3 +952,12 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   ~3 copies / ~1 Mpx a frame); shared IOSurfaces' seeds are in the signatures. Runs mc1-mc3 / md1: home
   30.5 -> 33.3 fps (3 boots), fast home ~43-44; GPU busy ~83 -> ~67 %, 0 unreplayable, tour clean (mct).
   backboardd's CPU (top core ~80 %) is the limit now.
+- 2026-11-29 midnight, **points 4-5 and the CPU now**. Point 4 (GPU bus / VBIF): the Android capture has no raw
+  registers (/dev/mem absent); its clocks show nothing we lack (bimc 1822 MHz under load vs our DDR 1804.8, the
+  GPU's BIMC branches on), the GPU bus vote ab 4.5 / ib 7.2 GB/s goes through msm-bus (DDR rate + BIMC QoS, our
+  port is in bypass), VBIF already as Linux: nothing left to set. Point 5: LRZ needs depth, CoreAnimation draws
+  none; GMEM was slower (blur reads split the batches) and with UBWC no better (ub5). Profile pfm1 (sweetprof,
+  home swipes, glmemo on): QuartzCore 22 %, libOSMesa 21 %, libtopaz-gl 16 % (surface_changed / lv_sum_run 13 %,
+  memo 1 %), kernel 21 % (8 % at ml_set_interrupts_enabled = time with interrupts off, caller unknown).
+  glsumstat (ss1): ~200 ms of sums a second on the home screen for 0-4 changes (all writes that left the seed
+  alone). Checking quiet surfaces every 4th frame instead of 2nd (glquiet, removed): +1 fps at most.

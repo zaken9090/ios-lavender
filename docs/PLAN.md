@@ -14,7 +14,7 @@ S2. Our Silver cores the way iOS uses E cores: part of the load moves off the Go
     16K needs the *-4gold.adt files and cpus=4. User: after the home-screen list (UBWC first), look for more fps.
     Home-screen list point 1, UBWC: DONE 2026-11-29 (docs/UBWC-A5XX.md 10): home ~30.5, Settings 60 fps, default on.
     Point 2 native resolution: not pursued (GPU-PLAN). Point 3 DONE (glmemo=2, home ~33.3 fps).
-    Next: GPU bus/VBIF, GMEM+LRZ, and backboardd CPU (now the limit); then MIXED-GRANULE.md.
+    Points 4-5 checked: no lever left there (GPU-PLAN). Next: MIXED-GRANULE.md; backboardd CPU is the limit.
 S3. Core voltage and dynamic clocks for Gold + Silver (nothing has to sit at the top clock).
 S4. Back to GPU + DDR: voltage first (the rail does not follow our vote: PM660L S3 852-856 mV at 300 and
     600 MHz), then the highest GPU clock that is stable, then dynamic scaling. Until then GPU DVFS is off
