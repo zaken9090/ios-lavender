@@ -918,3 +918,9 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     run-46237662231): home 25.4, settings 57.0 fps, tour 3 rounds, no hang, no SMMU fault, cards right.
     gpu_identity=1 needs the *-2.81g.adt layout. Open: kernel-memory surfaces to the GPU (bit 1) once
     their pages are write-combined or invalidated after GPU writes (+~1 fps); 16 KB SMMU granule.
+- 2026-11-29 morning, **647 MHz default again** (1198). hz1 (kernel 1197, lv_gpu_hi=647, 5-round tour on a
+  warm phone): 0 hangs, GPU at 647 up to 100 % of the time, blur clean, home 25.8 / settings 58.8 fps
+  (25.4 / 57.0 at 588: frames wait on memory, mem wait 494 cyc). d98 (kernel 1198 run-46239973058,
+  defaults): 0 hangs, 647 MHz 84 % in the bench; settings 44.5 fps that run while ReportCrash /
+  aggregated / axassetsd took a core each (CPU-bound, not the GPU). Decided: kernel-memory surfaces
+  to the GPU (lv_smmu_surf bit 1) not pursued for now - sxt3 vs sxt4 differ by ~1 fps.
