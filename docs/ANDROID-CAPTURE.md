@@ -57,3 +57,19 @@ UBWC 1.0 and the vendor stack uses it (`vendor.gralloc.enable_fb_ubwc=1`, highes
 - Also: whether the blob renders such passes in GMEM or sysmem (our path is sysmem).
 First, on iOS (before the session): measure what share of a home-screen frame's bytes goes to CoreAnimation's
 offscreen render targets (the part UBWC can cover without touching the display path).
+
+## Session 1 results (2026-11-29, MIUI V12.5.1.0.QFGEUXM, Android 10, Magisk via `fastboot boot`)
+Raw data stays local (RedmiNote7\dump\android-session: cap/, report*.tar.gz, bench-sampler*.csv). Not taken:
+section 0 (partition dumps, refused by the session's safety check) and logcat; /dev/mem is absent on MIUI
+(no raw register reads; debugfs/sysfs only); section 9 (SMMU / TLMM-wide gpio) reset the phone - everything
+before it was on disk.
+- Android runs 4 KiB pages on all eight cores (`getconf PAGESIZE` 4096).
+- **UBWC (section 8): the blob uses it on A512.** ubwctest under libwrap -> .rd captures decoded with cffdump
+  (gpu_id 512): RB_RENDER_CNTL FLAG_MRTS/FLAG_MRTS2, RB_MRT_FLAG_BUFFER[0] ADDR / PITCH 64 / ARRAY_PITCH 266240
+  for a 256x256 RGBA8 target (full, quarter, depth and small variants captured). Decoding the layout next.
+- GPU under load (ubwctest full size; 3DMark Sling Shot / Wild Life): KGSL levels used 160 / 266 / 370 / 465 /
+  647 MHz (no 588); CPR gfx voltage 585 / 645-725 / 725 / 790 / **870-925 mV at 647 MHz** (925 = open loop; ours
+  runs 647 at CX 848 mV). Silver mostly 1843.2 MHz under load, Gold up to 2208 MHz.
+- 3DMark on stock: Sling Shot 2017 (graphics 1927: GT1 13.69 fps, GT2 6.03 fps; physics 2413), Wild Life 375
+  (2.25 fps). GFXBench 5.1 needs its server (unreachable): not run.
+- Camera (section 6) captured with rear and front preview running.
