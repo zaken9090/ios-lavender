@@ -187,3 +187,15 @@ Each step is checked from the USB log; a SIM card and a call need the user.
     ManifestResult 0 kAccepted 1 kRejected - so 1 meant "ticket rejected". Right value: 0 (lv_bsp_status=0).
   - bsp2 (lv_bsp_status=0): answered; but with no SIM in the phone the activation model resets
     ("kSimStateNoSim, resetting state"), so the SOS / activation result needs a SIM in tray slot 1.
+- 2026-11-29, **the hard limit** (static analysis, runs bsp5/bsp6 with a SIM in slot 1: SIM ready, LTE, "Baseband
+  service ready:true"): CommCenter's baseband-online gate wants the BASEBAND ACTIVATION TICKET ("Ticket present:
+  false" -> "No baseband activation ticket found" -> postponement kError -> registration reported kEmergencyOnly),
+  independent of BSP 0xb004 answers. The device state "Activated" comes from mobileactivationd's hactivation
+  (boot-arg disable-hactivation-ma=1 turned it into "Not Activated" + the Setup Assistant: never use it).
+  FactoryActivated does not skip the ticket (factory units carry a signed wildcard ticket). The ticket is signed
+  by Apple's BAA CAs; mobileactivationd verifies it. Not made up here. The only non-signing way left is a local
+  patch of CommCenter's gate (decision with the user). The "Cellular Issue Detected" alert in Settings with a
+  SIM comes from the data side (canActivate kDataNotSupported: ActivationStatus failed).
+- Also seen (im2, SpringBoard log): every app's notification repository fails to read at boot ("Error reading
+  notification repository. Deleting file." - MobileSMS, Health, siri, wifid, ...): open item (data protection /
+  keybag stand-in). Messages "!" badge: not found in imagent's log yet.
