@@ -170,3 +170,14 @@ Each step is checked from the USB log; a SIM card and a call need the user.
 - 2026-11-26, **Wi-Fi in iOS (step 8 started)**: launchd starts wifid only with a device-tree node "wlan" (`_LimitLoadToDeviceTree: wlan, marconi-wifi`). `tools/mkadt.py --wlan` copies arm-io/.../wlan of the real iPhone X (its wlan.*/bcom.* tunables; not its MAC, GPIO functions, interrupts, syscfg pointers) -> `shim/out/lavender-full.adt` (with --product --baseband). Run e93 (kernel CI 45829653880, `modem=1 lv_serror=1 abp=1 modem_mode=0 wifi=1`): wifid runs, Settings > Wi-Fi is on and lists the networks around. Joining a network needs the user (password).
 - The "Cellular Issue Detected" alert/row in Settings comes when the modem bridge is off (abp=1 missing): CommCenter sees the empty AppleBaseband stub. Modem and Wi-Fi go together: full set above.
 - 2026-11-26, **Wi-Fi works end to end** (run e93, same set): the user joined a WPA2 network from Settings; kernel log: auth 0, assoc 0, 4-way handshake, keys installed, link up; iOS got an address and Safari loaded fast.com: 3.7 Mbit/s down, 3.6 up, 37 ms latency (2.4 GHz). Open: throughput low (software WPA, polled copy engines, HTT path untuned), the status-bar Wi-Fi icon looks dim (RSSI/bars answer), apple80211 requests still refused: PHY_MODE, RATE, MCS, NOISE, POWERSAVE, INT_MIT, RSSI_BOUNDS, 96/97/346/383/390.
+- 2026-11-29, **SOS gate understood** (static analysis of CommCenter + libBasebandCommandDriversQMI, iOS 20H392):
+  the device itself is activated ("Initial activation state is: Activated"); the downgrade to emergency-only is
+  "baseband activation status: false", which CommCenter asks the BASEBAND for after "Reached steady state,
+  querying activation status from BB": Apple's QMI service BSP (Baseband Service Protocol, type 0xe2), empty
+  requests with a 25 s timeout - 0xb004 GetManifestStatus (u16 statuses in TLVs 0x01/0x10/0x11/0x13,
+  1 = activated), 0xe014 GetBasebandStatus (u16 in TLV 0x01), 0xb005 GetManifest (manifest bytes). There is no
+  QMI message that pushes a ticket; an Apple baseband keeps its activation itself. The baseband ticket that
+  mobileactivationd would fetch is Apple-signed (BAA roots) - not made up here. Also seen: a FactoryActivated
+  state and /AppleInternal/Lockdown/.hactivateoff in mobileactivationd (not needed: the device is Activated).
+  xnu 1199 (lv_bsp=1, default 0 until tested): the kernel plays BSP like it plays the boot stages - grants the
+  client, answers 0xb004 / 0xe014 (lv_bsp_status, lv_bsp_bb, default 1), "not supported" for the rest (logged).
