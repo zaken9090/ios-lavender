@@ -2,7 +2,7 @@
 # Build the Android capture kit (run in WSL):
 #   bash build.sh [ndk|mesa|all]      (default: all)
 # Work dir: /root/lv-work/capture (NDK, upstream sources, Mesa build).
-# Outputs:  ./bin/libwrap.so  ./bin/ubwctest   (arm64-v8a, API 29)
+# Outputs:  ./bin/libwrap.so  ./bin/ubwctest  ./bin/peek (static)   (arm64-v8a, API 29)
 #           /root/lv-work/capture/mesa-build/src/freedreno/decode/{cffdump,crashdec,rddecompiler,...}
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -45,6 +45,10 @@ if [ "$what" = ndk ] || [ "$what" = all ]; then
   $CC -O2 -g -Wall -Wextra -Wno-unused-parameter -fPIE -pie \
       -o "$HERE/bin/ubwctest" "$HERE/gles-test/ubwctest.c" -lEGL -lGLESv3 -llog -ldl -lm
   $STRIP --strip-debug "$HERE/bin/ubwctest"
+
+  # read-only /dev/mem register reader for system-capture.sh (static: no libs needed)
+  $CC -static -O2 -Wall -Wextra -o "$HERE/bin/peek" "$HERE/peek/peek.c"
+  $STRIP "$HERE/bin/peek"
   ls -la "$HERE/bin"
 fi
 

@@ -14,6 +14,8 @@ It records the blob's command stream (`.rd`) and decodes it on the PC with Mesa
 | `libwrap/` | patched libwrap sources (as built) + `patch-libwrap.py` (the patch, documented in the file header) |
 | `gles-test/ubwctest.c` | test source |
 | `selftest/` | PC-only end-to-end test: libwrap (FAKE KGSL, host glibc) + simulated blob → `.rd` → cffdump |
+| `system-capture.sh` | runs on the phone as root: the whole one-time system capture (docs/ANDROID-CAPTURE.md 0-8), see the last section |
+| `bin/peek`, `peek/peek.c` | static arm64 read-only `/dev/mem` register reader used by `system-capture.sh` |
 
 ## Where libwrap comes from
 
@@ -127,3 +129,96 @@ Notes for reading the output:
   - cffdump, crashdec and rddecompiler run.
   - `selftest.sh`: the patched libwrap logic produces an `.rd` that Mesa 25.0.7 cffdump decodes as gpu 512. The decode includes a5xx register names, the TEX_CONST FLAG bit, cutoff/gate behaviour, the import-NULL path, and pass-through of non-kgsl ioctls.
 - **Not verified (no phone):** that the vendor blob's calls reach libwrap through the Android 10 linker namespaces, and the surfaceflinger restart sequence on MIUI.
+
+## System capture: `system-capture.sh` (docs/ANDROID-CAPTURE.md sections 0-8)
+
+This is a single read-only run that collects everything the Android session is for, so MIUI only has to be installed once. Build `bin/peek` first with `bash build.sh ndk`.
+
+```sh
+adb push bin/peek bin/libwrap.so bin/ubwctest capture.sh system-capture.sh /data/local/tmp/capkit/
+adb shell -t su -c sh /data/local/tmp/capkit/system-capture.sh       # -t: the camera step asks for Enter
+adb pull /data/local/tmp/sys/report.tar.gz                           # everything except the partition images
+adb pull /data/local/tmp/sys/part-img part-img                       # partition images: DEVICE SECRETS
+adb pull /data/local/tmp/cap.tar.gz                                  # section 8 = capture.sh
+```
+The run prints these pull commands at the end.
+- **Subset of sections:** `adb shell -t su -c "SECTIONS='1 3' sh ..."`. A re-run replaces only those section folders.
+- **Phone reset during section 9:** boot Android again, run `su -c sh .../system-capture.sh --pack`, then pull.
+- **No tty:** the camera prompt can also be answered from the PC with `adb shell touch /data/local/tmp/sys/CAM_READY`.
+
+**`part-img/` holds IMEI, serials, MACs, calibration and keys** (modemst1/2, fsg, fsc, persist, ...).
+- Keep it in `/data/local/tmp/sys` and on the PC only. Never commit or share it.
+- Never flash modemst/fsg/fsc/persist from it.
+- It is not part of `report.tar.gz`. `part-img/README-SECRETS.txt` says the same.
+
+The safety rules are listed in the script header:
+- `dd` writes only to files under `part-img/`, and `safe_dd` enforces this.
+- userdata is never dumped. The other partitions are dumped smallest first, each one only if it fits in the free space minus `PART_RESERVE_MB`. Anything skipped is listed in `0-partitions/skipped.txt`.
+- The only sysfs/debugfs writes are:
+  - read windows: spmi `address`/`count`, mdss `*_off`, cpr3 `corner/index`, fg `sram`;
+  - KGSL `force_*_on`, set only for the seconds of GPU register reads (an unpowered GPU hangs the SoC). These are restored afterwards, also after Ctrl-C.
+- Raw registers are read only through `peek`: `/dev/mem` opened `O_RDONLY`, `PROT_READ`, single `ldr w`. If `/dev/mem` is missing or refused, the register reads are skipped (`meta/devmem-test.txt`).
+- GPU, SMMU and camera blocks are read only while `clk_summary` shows their clocks on. Display blocks are read only while the screen is awake.
+- Each section runs as its own process, with a time limit and its own folder. Errors go to `report/run.log`.
+
+| `report/` | content |
+|---|---|
+| `meta/` | dmesg at start (before the SPMI probe), getprop, cmdline, kernel config, `/dev/mem` test |
+| `0-partitions/` | partition plan, done/skipped lists, SHA256SUMS, dd log (the images and GPT copies are in `part-img/`) |
+| `1-gpu/` | KGSL sysfs/devfreq idle and under the `ubwctest` load, GPU DT (pwrlevels, bus votes), msm-bus votes, clk/regulator summaries. `gpu-sampler.csv`: once a second gpuclk, busy, bus, temp, PMIC rails. `gpu-regs-load-*.txt`: GCC GPU branches, gfx mem-acc, GPUCC PLLs/RCG/GDSCs, BHS/LDO, drm/msm `a5xx_registers[]`, UCHE_DBG_ECO_CNTL_2, HLSQ/SP/TPL1 mode, VBIF |
+| `2-display/` | fb0 sysfs, SurfaceFlinger/display dumpsys, mdss/DSI/PLL/panel DT (timings, on-commands), mdss debugfs. Registers: MDP `qcom,regs-dump-mdp` ranges, VBIF, DSI0 ctrl/phy |
+| `3-cpu/` | cpufreq, cpuidle, module params, OSM/cpr3 debugfs, `cpr3-corners.txt`, thermal zones/trips/cooling, thermal-engine and perf configs, sched/cpuset/stune. `cpu-regs.txt`: fuses, APM, mem-acc, PLLs, SAW, TSENS, OSM, CPRh. `cpu-rails.csv`: PM660 S1-S3, CX/MX vs. clock, idle/load/cool |
+| `4-power/` | power_supply, battery/charger DT, RPM/LPM/suspend stats, wakeup sources, fg SRAM, PM660 charger/FG registers, `idle-current.csv` (screen on, then off; USB connected) |
+| `5-audio-sensors/` | mixer_paths/platform_info copies, /proc/asound, tinymix (if present), asoc debugfs, sensorservice, sensor configs, vibrator/IR sysfs + DT |
+| `6-camera/` | camera file list (paths only), camera DT (power sequence, GPIOs, MCLK), clk/regulator/pinmux idle/rear/front, CSIPHY/CSID/VFE/ISPIF registers (only blocks clocked on) |
+| `7-system/` | clk_summary/clk_dump, regulator_summary, pinctrl, `devicetree.tar`, `fdt.dtb`, /proc (iomem, interrupts, ...), modules, getprop, HALs, every SPMI peripheral (`pmic-index.txt`, `pmic-all.txt`), dmesg, logcat |
+| `8-ubwc/` | `capture.sh` output and log (its tarball: `/data/local/tmp/cap.tar.gz`) |
+| `9-late/` | the riskier reads, done last: GPU SMMU (SMR/S2CR/CBAR 0-2, CB0) and the TLMM-wide `gpio` / `pinconf-pins` |
+
+In the CSV rail columns each value is the two set-point bytes (0x40, 0x41) as read, low byte first. Example: `5003` = 0x0350 = 848 mV.
+
+The user is needed only in section 6. It opens the camera app and waits for Enter (or `CAM_READY`) twice: once for the rear preview, once for the front camera. Section 4 turns the screen off for `IDLE_OFF_S` seconds.
+
+Knobs, set in the environment before `sh`:
+
+| Knob | Default | Effect |
+|---|---|---|
+| `SECTIONS` | all | which sections run |
+| `PART_RESERVE_MB` | 1024 | free space kept when dumping partitions |
+| `PART_SKIP` | none | partition names to leave out |
+| `GPU_LOAD_S` | 40 | length of the GPU load |
+| `PEEK_ANY`, `PEEK_GPU`, `PEEK_SMMU`, `GPIO_DEBUGFS` | 1 | set to 0 to skip that read group |
+| `CPU_LOAD_S` | 15 | length of the CPU load |
+| `IDLE_ON_S` | 15 | idle-current sampling with the screen on |
+| `IDLE_OFF_S` | 30 | idle-current sampling with the screen off |
+| `SPMI_SCAN` | 1 | scan every SPMI peripheral |
+| `AUDIO_REGS` | 0 | set to 1 to prompt for playback, then read the codec registers |
+| `CAMERA`, `CAM_LAUNCH`, `CAM_FRONT` | 1 | camera part, opening the camera app, front-camera step |
+| `CAM_WAIT` | 300 | seconds to wait at the camera prompt |
+| `CAP_SF` | 0 | set to 1 to run `capture.sh --sf` |
+| `LOGCAT` | 1 | include logcat |
+
+**Expected run:**
+- About 20-30 minutes. Section 0 takes about 5-10 of them (dd and sha256 over about 6-8 GB of eMMC), and the camera step takes 2-5 minutes of the user's time.
+- `part-img/` is about 6-8 GB (every partition except userdata).
+- `report.tar.gz` is about 5-30 MB.
+
+**Verified on the PC (WSL), with no phone:**
+- `peek`: the static arm64 build. A host build was checked against a file: list syntax, range caps, and "FAULT" followed by the next range after a SIGBUS.
+- The script: passes `mksh -n`, `dash -n` and shellcheck.
+- Section 0: run against loop devices. The images were byte-identical, userdata and non-block entries were skipped, and the free-space reserve was honoured.
+- Sections 1-7 and 9: run as an unprivileged user against fake debugfs, KGSL and DT trees (`SYSCAP_DBG`, `SYSCAP_KGSL`, `SYSCAP_DT`, `PEEK_DEV`). This covered:
+  - the force-flag restore and the clock gate;
+  - the mdss windows;
+  - the cpr3 corners;
+  - the SPMI scan;
+  - the camera flag;
+  - TERM cleanup.
+
+**Not verified (needs the phone):**
+- Whether `/dev/mem` exists on MIUI's kernel (`CONFIG_DEVMEM`). If it does not, only the debugfs and sysfs views remain.
+- The exact debugfs names: `spmi/spmi-0/{address,count,data}` and its data format, `mdp/*_off|*_reg`, `fg/sram`, `cpr3-regulator/.../corner/index`, `osm/`, `msm_gfx_ldo`, `msm-bus-dbg`. Each one is looked up, and anything missing is logged.
+- The KGSL `force_*` names, the `clk_summary` clock names (`gfx3d`, `gcc_gpu_cfg_ahb_clk`, `camss_*`) and the camera DT node names.
+- Whether the hypervisor serves EL0 `/dev/mem` reads of the GPU SMMU global space. These reads run last; `PEEK_SMMU=0` turns them off.
+- Whether `cat debug/gpio` / `pinconf-pins` is safe on this TLMM (protected pads fault on some msm-4.4 devices). These reads also run last; `GPIO_DEBUGFS=0` turns them off.
+- Whether `read -t` receives Enter through `adb shell -t su -c`. The `CAM_READY` flag file always works.

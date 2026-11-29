@@ -6,7 +6,7 @@ Never write modemst1/2, fsg, fsc, persist; dumps stay local (serials, calibratio
 
 How: `fastboot erase userdata`, boot the MIUI already on the phone (no flash_all: it rewrites modem/persist and
 risks anti-rollback), set-up wizard (user; old phone, passwords known), Magisk-patched boot of the same build
-(`fastboot boot`, nothing flashed), adb root shell. A capture script (`tools/android-capture.sh`, to write)
+(`fastboot boot`, nothing flashed), adb root shell. A capture script (`tools/android-capture/system-capture.sh`; GPU/UBWC part `capture.sh`)
 puts everything into one folder for `adb pull`. For the CCI / camera sequences a kernel of our own (Xiaomi
 lavender source, MiCode) with logging, booted with `fastboot boot`.
 
