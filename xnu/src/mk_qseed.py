@@ -7,7 +7,6 @@ whole and VIG0's QSEED3 scaler (VIG0 + 0xa00, as mdss_mdp_qseed3_setup in Xiaomi
 kernel: bilinear, no LUT) makes the panel's size of it: the same picture as the copy path, and
 touches keep their mapping. Frames shown any other way (copy path, console, boot buffer) turn
 the scaler off again (scanFrom()). Boot-arg sweetfb_qseed=0: no scaler (cut window as 1020).
-Idea from the user's first lavender project (its patch 1028, there for 750x1624 upscaling).
 
 usage: python mk_qseed.py XNU_TREE
 """

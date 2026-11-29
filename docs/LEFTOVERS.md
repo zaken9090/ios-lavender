@@ -180,7 +180,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 - Lock screen flickers after Power (user video 19-59-57: red poster <-> pale picture ~4 times a second):
   AegirPoster (the Photos poster extension) aborts on an uncaught exception thrown in a FrontBoardServices
   serial-queue block, again and again (pw1: 6 crashes), each relaunch swapping poster/placeholder. The
-  first project answered PLPrivacy "allowed" in topaz-inject (assetsd/AegirPoster, ad84f5d) because tccd
+  earlier work answered PLPrivacy "allowed" in topaz-inject (assetsd/AegirPoster, ad84f5d) because tccd
   did not see the private TCC entitlement (our AMFI stand-in) - a workaround; the cause to fix is the
   entitlement. Exception text: sweetscan=AegirPoster (not caught yet: it starts after mediaanalysisd).
 - webbookmarksd crash loop (6 in 7 min, run lg1): uncaught exception in an XPC async reply handler
@@ -251,9 +251,9 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 | 1130 | audio | clean tone buffers from CPU cache (dc civac) | SD0 still low in that run; data seen in a later run (t6) - cache not proven the cause | kept (needed for DMA anyway) |
 | boot-arg glgmem=1 | GPU | GMEM tiling instead of sysmem for fps (run fgmem, 1139) | screen flickered on the side swipe (user) | rejected: picture quality |
 | 1124-1129 (amp part) | audio | mainline MAX98927 init/enable (0x3A, 0xFF) | chip is a MAX98937: wrong map, GLOBAL_EN never held | replaced by the MAX98937 table in 1133 |
-| 1147 | GPU/CPU | `lv_kmsg_sig=0`: no SHA-256 kmsg signatures (first project 1035) | backboardd 17.8-18.7 ms CPU a frame either way (cpuframe ks0b/ks0c vs ks1b/ks1c) | default on; remove in the next cleanup |
+| 1147 | GPU/CPU | `lv_kmsg_sig=0`: no SHA-256 kmsg signatures | backboardd 17.8-18.7 ms CPU a frame either way (cpuframe ks0b/ks0c vs ks1b/ks1c) | default on; remove in the next cleanup |
 | userland -O2 | GPU/CPU | eagl.c built -O2 instead of -O1 | GPU hangs, wrong textures, UI stalls (st1, gs0, ka, nz1, pf3, pf6) | reverted to -O1 |
-| patch_solid.py, patch_imageof.py | GPU/CPU | glsolid (first project) and an image_of index | no change in backboardd ms a frame | removed (userland 45999741177) |
+| patch_solid.py, patch_imageof.py | GPU/CPU | glsolid and an image_of index | no change in backboardd ms a frame | removed (userland 45999741177) |
 | 1157 | display | sweetfb_gpucopy=1: GPU frames copied by the CPU into our flip buffer (test of "iOS draws into the scanned buffer") | the copy from write-combined GPU memory is far too slow: frames stalled, black screen (gc1) | test inconclusive; remove in the next cleanup |
 | glenv=FD_MESA_DEBUG=sysmem,ttile | GPU | tiled textures in Mesa to cut texture reads (run x1, 2026-11-28) | picture broken (user), texture misses 34 % against 23-25 % | rejected: picture quality |
 | glpreserve=2 (patch_damage.py) | GPU | copy only the box the other display surface lacks | first version: no gain, orange/pink bands on the home screen (user video 23-56-56) | opt-in only; to remove or redo |
@@ -281,7 +281,7 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 - backboardd / SpringBoard CPU does not scale with the core clock: profile the App Library scroll.
 - (late night, corrects the two items above) GPU 600 MHz works with `lv_gpu_mhz=600`; the hangs were
   `gpu_mhz=600`. fps follow neither the CPU nor the GPU clock: find the common limit (memory, waits).
-- Gold voltage, how stock does it (first-project/ref clk-cpu-osm.c, cprh-kbss-regulator.c, sdm660 dtsi):
+- Gold voltage, how stock does it:
   the rail is PM660 S2 (FT) + S3 (HF), S1 is Silver; their SPMI channels (53, 66, 27) belong to the
   application CPU, so we can write them; CPRh/OSM hardware does it in stock and is not reachable from
   EL1. Above 872 mV the array power mux must go from MX to APC first: mode register 0x179d0010 = 2,

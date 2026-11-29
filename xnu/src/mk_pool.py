@@ -9,7 +9,6 @@ matched what we saw: the lock screen drawn by the GPU, frames late, no unlock, t
 Now each 64 MB chunk keeps the descriptor it was mapped into the kernel with, for good, and a
 buffer gets an IOSubMemoryDescriptor of it: its pager is the chunk's, which never goes away.
 Memory outside the pool (or a chunk not mapped yet) still gets a descriptor of its own.
-Idea from the user's first lavender project (its patch 1021); code written for this tree.
 
 usage: python mk_pool.py XNU_TREE
 """

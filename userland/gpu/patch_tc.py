@@ -8,8 +8,7 @@ commands on another core.
 
 With it glFlush only queues. What the display is about to take must be with the kernel, so a
 frame's end calls OSMesaFlushSync() (same patch: the queue run to its end, no wait for the GPU)
-when the library has it. The Mesa patches are from the user's first lavender project (copied with
-permission); this eagl side is written for this base.
+when the library has it. The Mesa patches are ; this eagl side is written for this base.
 
 usage: python patch_tc.py EAGL_C   (after patch_sysmem.py; run by .github/workflows/userland.yml)
 """

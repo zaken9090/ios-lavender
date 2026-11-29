@@ -1,12 +1,12 @@
 """lavender: glzero - a texture made with no pixels gets zeros, as on iOS (eagl.c, glzero=0: off).
 
-From the user's first lavender project (eagl glzero, 125fe46). CoreAnimation's blurs draw a picture
+CoreAnimation's blurs draw a picture
 smaller into a corner of a scratch texture and then sample a little past what they drew; on iOS a new
 empty texture is all zeros. Mesa hands out memory that held other pictures (its buffer cache, the GPU
 pool), and the blur behind the notification shade, Spotlight, Control Center showed blocks of old
 pictures: the user saw the screen flicker while pulling the shade down (2026-11-27).
 
-The first project cleared the new texture through a framebuffer of its own (glClear); here that gave GPU
+An earlier work cleared the new texture through a framebuffer of its own (glClear); here that gave GPU
 hangs (run z1, 2026-11-27). So the texture is made with a buffer of zeros instead of NULL: an ordinary
 upload, Mesa's most used path. Up to 4096 x 4096 and 64 MB; the buffer grows as needed and is kept.
 

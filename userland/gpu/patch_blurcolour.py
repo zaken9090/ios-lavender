@@ -1,16 +1,7 @@
-"""lavender: blur and colour-matrix shaders as the first lavender project fixed them (eagl.c).
+"""lavender: blur and colour-matrix shaders as an earlier work fixed them (eagl.c).
 
 Seen 2026-11-27 (runs f600, h1139): white dock and a white/yellow search pill on the home screen,
-coloured slivers in Settings - the blur materials. From the first project (commits ea74d71, e157d39,
-877dd11), no boot-arg (they only make the picture right):
-- colour-matrix functions (vibrant / group over: "vcm"; masking: "cm4") keep colour within opacity,
-  premultiplied, as Apple's sgl_vcm/sgl_cm4: the bias lit transparent pixels and over-bright ones
-  blended in as mint/cyan/white blocks behind blurs; nothing is drawn where nothing was;
-- ds8 (the eight-times downsample at the start of every backdrop blur) without the vertex colour, as
-  Apple's downsample_8_frag: CA leaves the colour array off for ds8 and it read whatever the array
-  held last, (0,0,0,1) made opaque blocks in the blur cache (dark/flickering pill and dock);
-- ds8 samples read level 0 (textureLod): the implicit LOD of a minifying sample may read stale
-  mipmaps (dark/half pills, bitten plates).
+coloured slivers in Settings - the blur materials. 
 
 usage: python patch_blurcolour.py EAGL_C   (run by .github/workflows/userland.yml)
 """

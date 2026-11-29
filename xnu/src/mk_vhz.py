@@ -4,7 +4,7 @@ CoreAnimation starts frames on vsync ticks. A Settings frame takes ~11 ms to dra
 show: more than one 16.7 ms tick, so it waits for a later one (~24 fps measured, 2026-11-25). With
 ticks every 8.3 ms (sweetfb_vhz=120) a frame that just missed waits 8 ms, not 17. The panel still
 refreshes at 60 Hz and shows whatever was presented last. The mode list and the vsync timer use
-the same rate. Idea from the user's first lavender project (its patch 1033).
+the same rate. Idea .
 
 usage: python mk_vhz.py XNU_TREE
 """

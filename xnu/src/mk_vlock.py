@@ -7,7 +7,6 @@ tick (Settings ~24 fps with ~12 ms of drawing and ~11 ms of showing a frame, 202
 SDM660's INTF_1 (DSI0) is at 0xc96b800 with the layout of topaz's DPU (block +0x800, FRAME_COUNT
 0xac, LINE_COUNT 0xb0), so the base's sweetfb_lock=1 (vsyncNext(): ticks a little after the
 panel's frame starts) works once the block is mapped. Only with the MDP in use (patch 1020).
-The idea comes from the user's first lavender project (its patch 1001).
 
 usage: python mk_vlock.py XNU_TREE
 """

@@ -7,8 +7,7 @@ frames nearly every second; all four Gold cores at 100 %).
 S1. Audit: what iOS does with its efficiency cores (which threads, by which rule; XNU's AMP scheduler,
     what CLPC adds) - docs/CORES.md.
 S2. Our Silver cores the way iOS uses E cores: part of the load moves off the Gold cores. Known: Silver
-    has no 16K granule (HARDWARE.md), so this means a 4K-granule kernel (the first project had one:
-    its patches 0993, 0994, 1003; 8 cores without AMP were 9 % slower there).
+    has no 16K granule (HARDWARE.md), so this means a 4K-granule kernel.
 S3. Core voltage and dynamic clocks for Gold + Silver (nothing has to sit at the top clock).
 S4. Back to GPU + DDR: voltage first (the rail does not follow our vote: PM660L S3 852-856 mV at 300 and
     600 MHz), then the highest GPU clock that is stable, then dynamic scaling. Until then GPU DVFS is off
@@ -107,3 +106,11 @@ PM660 S2 + S3 to 872 mV, array power mux to APC (0x179d0010 = 2, status 0x179d00
 Battery level (done: xnu 1168, PM660 fuel gauge; temperature fix in 1168 after bench ab1), AegirPoster crash loop (lock-screen
 flicker), webbookmarksd crash loop, Bluetooth A2DP (Skywalk nexus), stale keyboard band; purple switcher cards (done 2026-11-28: ASTC hidden from CA,
 patch_noastc.py).
+
+# Final stage (user, 2026-11-29)
+
+At the end the repository holds only the finished solution and everything about it. Still to do then:
+regenerate the whole xnu patch chain from xnu/src so that no patch carries notes about earlier work
+(xnu/patches 1003, 1016, 1020, 1021, 1028, 1029, 1030, 1120 and mk_thermal1.py's emitted TSENS comment
+still do), rewrite the docs as the description of the finished port, and - only with the user's yes, it
+rewrites published history (force push) - drop the earlier history from GitHub.

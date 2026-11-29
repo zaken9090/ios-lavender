@@ -188,8 +188,8 @@ def main():
         if not home:
             print("bench: NOT UNLOCKED (see the screenshot)", file=sys.stderr)
 
-        # Default: slow drags of 2 s, a finger held on the screen the whole way, as the first lavender
-        # project's bench.sh did: the app follows every step and draws each frame itself, as with the
+        # Default: slow drags of 2 s, a finger held on the screen the whole way, as a finger
+        # does: the app follows every step and draws each frame itself, as with the
         # user's finger. --fast: the old flicks (400/500 ms), whose rest iOS animates on its own.
         drag, wait = (400, 2.0) if a.fast else (2000, 2.6)
         m = rd.mark()

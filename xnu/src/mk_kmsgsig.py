@@ -1,7 +1,7 @@
 """lavender: boot-arg lv_kmsg_sig=0 - Mach messages are not SHA-256 signed and checked (patch 1147).
 
 Without PAC (Cortex-A73) xnu signs every kernel message with a SHA-256 over header, trailer and
-descriptors and checks it again on receive; the user's first lavender project measured ~4% of
+descriptors and checks it again on receive; an earlier work measured ~4% of
 backboardd in it (its 1035 stubbed it at build time). Here it is a run-time switch, default ON (signed,
 as stock); lv_kmsg_sig=0 skips both the signing and the check. Integrity hardening only: messages are
 delivered the same either way.

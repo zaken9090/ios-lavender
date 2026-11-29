@@ -1,4 +1,4 @@
-"""lavender: RPM clock scaling on, so a DDR vote takes effect (patch 1141; first project 1025).
+"""lavender: RPM clock scaling on, so a DDR vote takes effect (patch 1141.
 
 The RPM ignores the apps side's clock votes until clock scaling is turned on (Linux clk-smd-rpm.c
 clk_smd_rpm_enable_scaling: clk0 id 2, key "Enab" = 1, sleep then active set); before it, BIMC
@@ -7,7 +7,7 @@ nobody votes for may drop, so first the buses Android's msm_bus keeps up get vot
 (snoc 200, cnoc 100, cnoc_periph 50, mmssnoc_axi 320 - the display -, aggre2 150 MHz).
 
 Boot-args: lv_rpm_scale=1 turns it on (default 0: as before); lv_ddr_khz=N votes DDR (clk2 id 0) in
-both sets after that (first project bench: 1804800, measured 1804.8 MHz); the memcpy speed is
+both sets after that; the memcpy speed is
 measured before and after (as lv_ddr_bench=1).
 
 usage: python mk_rpmscale.py XNU_TREE   (after mk_gpuhwcg.py)

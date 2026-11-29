@@ -43,16 +43,16 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
    home 7.3. The stall was memory: released IOSurface views kept as zombies (256 per client) held
    their whole pixel buffers, 1.2 GB wired of 1.95 GB (CollectionsPoster 914 MB, PosterBoard 300+),
    so the UI paged code in from disk, throttled. 1019 keeps only the state page: wired 1700 -> 219 MB.
-   Open: scrolling shows stale rows (CA draws only damage; first project's glpreserve), home 7 fps.
+   Open: scrolling shows stale rows (CA draws only damage; earlier work's glpreserve), home 7 fps.
    Display (2026-11-25): 1020 MDP shows GPU pool frames directly (frame ~11 ms after the tick, was
    ~900 ms: CPU copy into the splash, seen as a slow top-to-bottom wipe); 1021 QSEED3 scales
    1125x2436 to 1080x2340. **Scaling is NOT final (user, 2026-11-25): try other variants later** -
-   e.g. 750x1624 @2x upscaled (first project 1028), 828x1792 (1031), native panel size, other
+   e.g. 750x1624 @2x upscaled, 828x1792 (1031), native panel size, other
    QSEED3 filters/preload; pick by sharpness and fps.
    Earlier note - **Partial 2026-11-25**: GL draws the lock screen (FD512), but no unlock, frames 0.5-1.5 s late,
-   then a hang. Plan (from a review of the user's first project, ios-lavender patches 1018-1036 and
+   then a hang. Plan (from a review of the earlier work, ios-lavender patches 1018-1036 and
    userland commits; each port asked for first):
-   a. **Pool descriptors as sub-ranges of the chunk's** (first project 1021, ~30 lines, TopazAdreno.cpp).
+   a. **Pool descriptors as sub-ranges of the chunk's**.
       Our tree still makes a descriptor of its own per buffer; its last unmap destroys the device
       pager and backboardd's render thread waits in vm_object_destroy for good - their "lock-screen
       freeze" a minute or two after boot. Test: gpu=1 glfetch=0, unlock + bench.
@@ -60,7 +60,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
    c. Userland defaults: FD_MESA_DEBUG=sysmem (home 36->45 fps there), glorder=2, glsolid, glzero,
       cheaper surface_changed (was 15% of backboardd).
    d. Surface arena (1018/1019): the GPU reads app/SpringBoard surfaces in place, no 11 MB copy.
-   e. Threaded Mesa context + its three freedreno fixes (c60e82a, dc161c9, 93d9897, 1c88839).
+   e. Threaded Mesa context + its three freedreno fixes.
    f. Picture correctness: framebuffer-fetch emulation, blur fixes (glsync, glpreserve, ds8).
    g. Later: 750x1624 scaled scanout (1028/1029), vsync rate (1033), ipc speed (1035).
 9. Later: SMMU translation, interrupts, GPU clock 600+ MHz (GX voltage vote), render straight into display surfaces.
@@ -91,7 +91,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
 - gpu_hwcg=0 (all GPU block clocks on): 6 boots in a row without a hang (before: about one a boot). Next: find
   the block whose gating hangs (bisect the a512_hwcg table) so gating can stay on elsewhere.
 - Home fps varies a lot between runs (8.8-28.6) with the same setup: the bench's home phase is not stable.
-- Userland (first project ea74d71/e157d39/877dd11): dock and search pill correct again (were white/yellow).
+- Userland: dock and search pill correct again (were white/yellow).
 - Settings shot during scrolling shows doubled text; lv:shot mixes frames in motion, static shots are clean.
 
 ## Kernel CPU, App Library (2026-11-27, kernels 1142-1145)
@@ -110,7 +110,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   (m1: 14.5-16), lower DDR (d1b: 13.3) and GMEM (g1: 9.0, Settings 33) do not move it. The limit is
   upstream of the GPU (CA commits); SpringBoard stacks need a symbolicated shared cache (not set up).
 - glgmem=1 measured again: slower (home 9, Settings 33-34) - rejected on speed as well.
-- Lower DDR (1017600): Settings 58 -> 38-44, so Settings is memory-bound; keep 1804800.
+- Lower DDR: Settings 58 -> 38-44, so Settings is memory-bound; keep 1804800.
 - 1146 (`modem_idle_ms`, default 8): the modem watch loop sleeps 8 ms after 500 ms without glink traffic
   (from 30 s on); modem thread 80 -> 25 ms per 6 s. Modem, Wi-Fi, LTE bars came up as before.
 - Static home with the cellular "searching" bars animating: backboardd draws 60 fps (51% of a core).
@@ -120,12 +120,10 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   libOSMesa 39%, QuartzCore 33%, libtopaz-gl 9% (surface_changed 3.3%, image_of walk ~2%), Espresso?
   9% (attribution doubtful), dnssd+corecrypto 5%. Next: Mesa offsets with the mesa-symbols artifact;
   QuartzCore needs the dyld shared cache symbols.
-- First project's backboardd findings, checked against this base: async flush (OSMesaFlushSync at frame
+- An earlier work's backboardd findings, checked against this base: async flush (OSMesaFlushSync at frame
   end), SubImage refill, glorder=2-style ordering, sampled surface_changed, MADVISE, LTO: already here.
   Ported now: glsolid (patch_solid.py, one-colour full-viewport quads skipped or cleared, +27% home fps
-  there), image_of index, eagl -O2. Not taken: lower render size (picture quality). Raw first-project
-  profiles: C:\Users\Vasyl\Desktop\Claude\Projects\Android-iOS\dump\ (glprof*.txt, prof-*.txt).
-- Kernel part of backboardd samples (1149): mostly at ml_set_interrupts_enabled (the IPI lands when
+  there), image_of index, eagl -O2. Not taken: lower render size (picture quality).- Kernel part of backboardd samples (1149): mostly at ml_set_interrupts_enabled (the IPI lands when
   interrupts come back on: time with interrupts off, caller unknown); next: kernel lr in the report.
 - Shared-cache symbols: WSL has /root/ipsw/systemos.dmg (apfs-fuse -> /mnt/systemos), the dyld cache
   copied to /root/dsc, `ipsw` in /usr/local/bin; `ipsw dyld symaddr ... --image X` dumps, tools/dscsym.py
@@ -152,12 +150,12 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
 - Known-good now: kernel run-45979058523 (to 1149), userland 45999741177 (nano malloc in the backboardd
   wrapper; glsolid and image_of removed: no gain), boot-args as before. Bench cl/clb/clc: home 27.3-27.8,
   Settings 51-57, 0 GPU hangs; screenshots clean. sweetprof's "hangs" were all on -O2 userland.
-- Bench (tools/bench.py) now drags slowly like a finger by default (2 s drags, first project's bench.sh);
+- Bench (tools/bench.py) now drags slowly like a finger by default (2 s drags, earlier work's bench.sh);
   --fast = the old flicks. lv:swipe steps every 8 ms (xnu 1151, lv_swipe_ms). Slow-drag numbers (g0b-d,
   kernel 1151, userland 46003048295 with glzero=0): home 13.4-13.9, Settings 51.6-53.2, 0 hangs.
 - xnu 1150 (sweettouch_down_ms=1, sweettouch_down_max=30): with a finger down, touch reads each report
   when its edge comes (was every 8 ms on its own clock: uneven steps, judder with a slow real finger).
-- glzero (patch_zero.py, first project 125fe46): 2 GPU hangs then a stall in the first boot (z1); with
+- glzero (patch_zero.py, : 2 GPU hangs then a stall in the first boot (z1); with
   glzero=0 stable. Off until reworked (the shade still flickers).
 - Touch was the finger judder (2026-11-27): one report read took ~53 ms (delay() in the bit-banged I2C
   blocked for tens of us per wait) -> ~17 reports/s. 1153 spins the waits (4.2 ms a read), 1154 reads
@@ -237,7 +235,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     the series (it included a vote DOWN to level 64) the GPU stopped and the scanned buffer was garbage
     (user photos, screenshot ui_garb). Never vote a rail down from the host; which request did it is not
     known (no log was kept). TWRP 3.7.0 for lavender does not start on this phone (black screen), so the
-    Android side is read from the stock kernel sources (first-project/ref).
+    Android side is read from the stock kernel sources.
   - Gold: 1747 MHz (L 91) is now the default, in the shim and the kernel (`lv_gold_l=115` gives 2208
     back). Bench at 1747: home 15.2, Settings 50.3, 0 hangs (n2a).
 - xnu 1163 (kernel run-46064163663, runs p1a/p1b): one lock for the PMIC bus - the metrics' fuel-gauge

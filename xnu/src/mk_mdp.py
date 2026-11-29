@@ -11,7 +11,6 @@ latched at the next vsync) as on topaz's DPU, so the base's direct path works as
 that is one GPU pool surface (backboardd's display surfaces with gpu=1) is shown by scanFrom().
 The MDP takes 32-bit addresses (the pool is at 0xA1000000). Other frames keep the copy path.
 Only if VIG0 still scans the splash when we start; boot-arg sweetfb_mdp=0: no MDP access.
-Idea from the user's first lavender project (its patch 0995); code written for this tree.
 
 usage: python mk_mdp.py XNU_TREE
 """

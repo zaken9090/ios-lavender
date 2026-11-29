@@ -12,7 +12,6 @@ are set aside (boot-arg sweetsurf_arena=MB; none by default: measured, hardly us
 units, with the 64 guard rows, as IOSubMemoryDescriptors of the chunk. A part freed while
 something still holds its descriptor (a mapping, a GPU buffer) waits until only the arena does.
 Arena memory is cached: RedwoodGPU already pushes such surfaces out of the CPU cache.
-The idea comes from the user's first lavender project (its patches 1018/1019); code written here.
 
 usage: python mk_arena.py XNU_TREE
 """

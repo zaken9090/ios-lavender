@@ -4,7 +4,7 @@ The user noticed the phone is warmer than before; nothing watched the temperatur
 (thermalmonitord runs without sensors, PLAN-DRIVERS item 16). Stock DT: tsens@10ad000
 (qcom,sdm660-tsens, TSENS v2 as msm8998), 14 sensors. TSENS v2 TM: sensor n status at
 0x10AE000 (TM, the second page of the DT block 0x10AD000+0x2000; the first page, SROT, is
-0x10AD000 and may not be readable from EL1 - the first project read 0x10AE000) + 0xA0 + 4*n, bits 11:0 the last temperature in tenths of a degree (signed),
+0x10AD000 and may not be readable from EL1 - an earlier work read 0x10AE000) + 0xA0 + 4*n, bits 11:0 the last temperature in tenths of a degree (signed),
 bit 21 valid.
 
 Now a kernel thread (started with the modem-up hook, before Bluetooth/audio) reads the 14

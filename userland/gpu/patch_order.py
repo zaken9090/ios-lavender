@@ -10,7 +10,7 @@ seed, sysmem, glwait); with glcopy=1 (no shared surfaces) it was right.
 
 Now the surfaces drawn into since the last flush are remembered, and a draw that samples one of
 them, or the very texture it draws into, flushes first. Forgotten at a frame's end. The idea comes
-from the user's first lavender project (its eagl glorder); this code is written for this base.
+; this code is written for this base.
 
 usage: python patch_order.py EAGL_C   (after patch_preserve.py; run by .github/workflows/userland.yml)
 """

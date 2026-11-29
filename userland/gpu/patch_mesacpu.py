@@ -1,11 +1,10 @@
-"""lavender: cheaper CPU side of Mesa, from the first lavender project (no picture change).
+"""lavender: cheaper CPU side of Mesa.
 
 - redwood_drm.c: DRM_MSM_GEM_MADVISE (0x08: handle, madv, retained) answered in user space with
   retained = 1, which is all RedwoodGPU answers (it never purges); freedreno's buffer cache calls it
-  thousands of times a second and each IOKit trip cost ~18% of backboardd's drawing thread
-  (first project 99b5fab).
+  thousands of times a second and each IOKit trip cost ~18% of backboardd's drawing thread.
 - mk-mesa-mac.sh: LTO and -mcpu=cortex-a73 (SDM660 gold cores; the drawing thread spends ~37% in
-  Mesa, spread over the driver; first project d537867).
+  Mesa, spread over the driver.
 
 usage: python patch_mesacpu.py WORK_DIR   (run by .github/workflows/userland.yml, before the Mesa build)
 """

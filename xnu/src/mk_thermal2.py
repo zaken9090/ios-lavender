@@ -1,6 +1,6 @@
 """lavender: CPU load next to the temperatures, GPU sensor named (patch 1121).
 
-The user asked for what the first project showed on every boot: fps (SWEET FPS lines already),
+The user asked for what an earlier work showed on every boot: fps (SWEET FPS lines already),
 the hottest CPU/GPU points and the load. Stock DT: TSENS sensor 8 has the alias "gpu"; the
 others are CPU clusters and other blocks.
 

@@ -35,7 +35,7 @@ lavender project's patches 0993 / 0994 / 1003 / 1026 and its commit cbc75fa, our
   runtime constant set to 16K above 1 GB of RAM (osfmk/arm/arm_init.c:396-411, PAGE_RATIO 4), and
   64-bit tasks get 16K from the commpage / `vm_map_set_page_shift` (mach_loader.c:511).
 - It exists already: the base builds with `TOPAZ_4K=1` (0140: 4 KiB pages, 0141: Gold = P, Silver = E,
-  0142: early console). The first project ran it: 0993 / 0994 / 1003 (4K kernel booted on Gold, ADT
+  0142: early console). An earlier work ran it: 0993 / 0994 / 1003 (4K kernel booted on Gold, ADT
   `--all8`, shim `lv_gold=`) and 1026 (AMP made safe: no NULL ecore_set, kernel threads on P, boot-args
   lv_amp_spill / lv_amp_steal / lv_amp_spillsteal).
 - Its result (commit cbc75fa, 2026-11-21): eight cores with sched_amp were **stable but ~9 % slower in
@@ -68,7 +68,7 @@ boot and bursts (ReportCrash, daemons), not the steady dips. A faster Gold clock
 Per-frame lines (touch_lat=1, au2): a GL frame of backboardd takes 1.4 ms (median; p99 12.7 ms); 86 % of
 the late frames begin late after a short frame - the delay is before drawing. Found there:
 - every IOSurface an app makes asks for contiguous memory first and the request fails after two scans of
-  all pages and a zone_gc (xnu 1172 backs off, as the first project's patch 1000 did);
+  all pages and a zone_gc (xnu 1172 backs off);
 - the panel refreshes at ~61.5 Hz (SWEET INTF1: 308-314 frames per 300 ticks) while CoreAnimation gets a
   free-running ~59.3 Hz tick: about two repeated frames a second by construction. sweetfb_lock=1 (tick
   from the panel) gave 48-56 fps in Settings (at1 / at2): the budget becomes 16.26 ms. To do: the panel

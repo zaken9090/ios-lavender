@@ -1,6 +1,6 @@
 """lavender: lv:swipe moves in 8 ms steps, as the touch chip reports a finger (patch 1151).
 
-Injected swipes stepped every 16 ms; the first lavender project's (and the NT36672A with a finger down)
+Injected swipes stepped every 16 ms; an earlier work's (and the NT36672A with a finger down)
 every 8 ms. The bench now drags slowly like a finger (tools/bench.py), so the steps should come at a
 finger's rate too. boot-arg lv_swipe_ms (default 8, 4..33).
 

@@ -7,7 +7,7 @@ frame before last showed between the new ones ("Siri & Search" over "Passcode", 
 
 Now the first drawing of a frame into a display-sized target that is not the one drawn into last
 copies that one into it first (a GPU blit, whole surface, scissor off). The idea comes from the
-user's first lavender project (its eagl glpreserve); this code is written for this base.
+earlier work; this code is written for this base.
 
 usage: python patch_preserve.py EAGL_C   (run by .github/workflows/userland.yml)
 """

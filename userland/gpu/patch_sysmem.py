@@ -1,7 +1,7 @@
 """lavender: Mesa renders straight into memory by default (FD_MESA_DEBUG=sysmem), boot-arg glgmem=1: tiles.
 
 Measured 2026-11-25 on lavender (gpu=1, MDP direct frames): home 6.8 -> 8.7 fps, Settings 22.8 -> 24.2
-with glenv=FD_MESA_DEBUG=sysmem (the first lavender project saw the same direction). CoreAnimation's
+with glenv=FD_MESA_DEBUG=sysmem. CoreAnimation's
 frames are a few big quads over big surfaces: binning and tile load/store cost more than they save.
 glenv=FD_MESA_DEBUG=... still overrides.
 

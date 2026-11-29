@@ -137,7 +137,7 @@ The microphone data-source fourccs it accepts are `imic`, `smic`, `fmic`, `lmic`
 (also `tmic`, `umic`, `imi3`, `imi4` in its tables) [R]. D22 tunings name the bottom, front, back and beam
 mics. A likely mapping is imic = bottom, fmic = front, smic = back [I].
 
-Minimal set [I; the first project never ran it, the coordinator confirmed]:
+Minimal set [I; an earlier work never ran it, the coordinator confirmed]:
 1. **`Speaker`**: one output stream, 2 ch s16 48 kHz, terminal `'spkr'`, transport `'bltn'`. Add one output
    volume control (`vlme`, scope `outp`, element 0). iOS keeps the D22 speaker in software volume and sets
    the control to 0 dB. An IV-sense input stream on `Speaker` is what D22 has. Add a silent 2-ch input only
@@ -203,6 +203,6 @@ No overload message was seen in the IOA2 path [R: the dispatch has only the type
 | github.com/lenzhang/UniXNU-xiaomipad8pro `package/PianoAudio/*`, `docs/drivers/audio.md` | Same ABI with real control dicts, on SM8750 with a DSP | Controls/volume |
 | github.com/nagatoquin33/UniXNU-diting `drivers/DitingPower/DitingIOAudio2.h` (BSD-2-Clause-Patent) | Output-only minimal set of registry keys, volume/mute with a range map, DoIO no-op. It places the HAL position at +0x18/+0x20, which our read confirms: +0x18 input, +0x20 output. | Smallest example |
 | github.com/OctoDevStudios/ios-popsicle `wsl/PandoraAudio.cpp` | Notes taken from the same iPhone X 20H392 binaries: 13 methods, memory type = `type>>28`, the HAL waits 5 s for a zero timestamp | Cross-check |
-| HackiOS RedwoodAudio.driver (first project's `userland/audio`) | An AudioServerPlugIn in user space, not IOAudio2. It contains VirtualAudio notes (Hawking, Codec data sources). It never played sound on our side. | VirtualAudio notes only |
+| HackiOS RedwoodAudio.driver | An AudioServerPlugIn in user space, not IOAudio2. It contains VirtualAudio notes (Hawking, Codec data sources). It never played sound on our side. | VirtualAudio notes only |
 | darlinghq, alephsecurity xnu-qemu-arm64, qemu-t8030 | Nothing on IOAudio2 | - |
 | BlackHole, BackgroundMusic, libASPL, AppleALC/VoodooHDA | AudioServerPlugIn or old IOAudioFamily code; not searched in depth | not relevant |

@@ -7,7 +7,7 @@ rest in the page cache the request nearly always fails - after vm_page_find_cont
 28 failures in a 40 s bench (au2), ~390 in 8 idle minutes (ar2), each on the thread of the application
 that makes the surface, in the middle of a scroll. The user saw it as fps dips everywhere (2026-11-28);
 86 % of the late frames in Settings start late after a short frame (touch_lat lines, run au2).
-The first lavender project had the same and cured it (its patch 1000): after a failure, ordinary pages
+An earlier work had the same and cured it: after a failure, ordinary pages
 for a while.
 
   sweetsurf_contig=0        never ask for contiguous memory (beyond the pool, the arena and the reserve)
