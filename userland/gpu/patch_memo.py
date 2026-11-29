@@ -1,4 +1,4 @@
-"""lavender: is the start of every display frame the same draws as the frame before? (eagl.c, glmemo=1, stage 1)
+"""lavender: is the start of every display frame the same draws as the frame before? (eagl.c, glmemo=1; glmemo=2 skips it)
 
 A GL trace of home-screen page swipes: every display frame begins with the same ~13 draws into the canvas
 (the wallpaper: a 256x1 gradient over the screen, five big shape textures, one offscreen group composited
@@ -50,6 +50,31 @@ Frame boundary: frame_end() (glFlush/glFinish/glFinishObjectAPPLE) that copies o
 target, i.e. not the glskip-deferred mid-frame flush (who_defer): the display frame is compared there, and
 whatever follows is the next frame. Offscreen draws are counted at their place among the canvas entries.
 
+Stage 2, boot-arg glmemo=2 (measures as 1, and skips): only CANVAS draws/clears of the matched prefix are
+left out; every offscreen draw and every state call runs as it would. The line gets
+  ; skip K frames, E entries (M Mpx), captures C, mismatches X (R replayed), unreplayable U, fallbacks F,
+    invalidations I
+  - capture: after a frame whose L >= 4 (vs the one before), base-free, with entries 1..P "replayable"
+    (a program of CoreAnimation's, not a vibrant group's, client arrays, uniforms known, viewport known),
+    P = that L: in the next frame, when entry P's chain equals the last frame's, right after entry P is
+    drawn (at the next hook or the frame's end) the canvas is copied by the GPU (canvas_blit()) into a
+    cache texture of its size; its chain[1..P] is kept;
+  - skip (the frames after): entries 1..P-1 whose chain equals the cache's are not drawn but recorded
+    (state, program + its uniform values, textures per unit + content ids + parameters, copies of the
+    vertex bytes and of the indices rebased to 0); at entry P the cache is blitted over the canvas
+    (colour mask opened for it) and the records dropped; K, E, M count those frames;
+  - a mismatch at entry k (or the frame ends inside the prefix, or a record does not fit: "fallback"):
+    records 1..k-1 are drawn in order through the library, each with its state set and everything it
+    touched put back (slots, enables, program, uniforms of that program, bindings and parameters per unit,
+    active unit, attrib pointers/enables, framebuffer when it is not the canvas), then entry k is drawn
+    as usual; R counts the records drawn. A record whose textures' content id or parameters (other than
+    filters/wraps, which are set and put back), program link, or set of uniforms changed since: drawn
+    anyway, counted U, and skipping pauses for 60 display frames;
+  - the cache is dropped (I) after two frames in a row that do not match its P entries, a canvas size change, an internal
+    overflow, or its texture deleted; captured again as above. A failed capture blit (a GL error) turns
+    skipping off for good (a line says so).
+Memory with glmemo=2: + uniform values, 256 records, a 2 MB arena for vertex/index copies.
+
 mkeagl.py emits EAGL_HOOK_<name>(context, args) / EAGL_HOOK_OTHER(context, offset) in the generated entries;
 the macros are defined here, right before eagl_gen.h's table is included.
 
@@ -71,7 +96,7 @@ def sub(old, new):
 # ---- the switch, what the early code calls -----------------------------------------------------------
 sub('''static unsigned dup_calls[5], dup_same[5];  /* lavender: program, unit, bind, matrix, attrib (patch_dups.py) */
 ''', '''static unsigned dup_calls[5], dup_same[5];  /* lavender: program, unit, bind, matrix, attrib (patch_dups.py) */
-static int memo_on;                     /* lavender: boot-arg glmemo=1 - is a frame's start the last one's (patch_memo.py) */
+static int memo_on;                     /* lavender: boot-arg glmemo=1 - is a frame's start the last one's; 2: skip it (patch_memo.py) */
 struct memo;
 enum {                                  /* (patch_memo.py) the state followed, a hash of the last call each */
 	MEMO_BLENDFUNC, MEMO_BLENDEQ, MEMO_BLENDCOLOR, MEMO_COLORMASK, MEMO_VIEWPORT, MEMO_SCISSOR, MEMO_DEPTHFUNC,
@@ -80,8 +105,8 @@ enum {                                  /* (patch_memo.py) the state followed, a
 	MEMO_POLYOFFSET, MEMO_SAMPLECOVERAGE, MEMO_VATTR, MEMO_CLEARCOLOR = MEMO_VATTR + 8, MEMO_CLEARSTENCIL,
 	MEMO_CLEARDEPTH, MEMO_SLOTS
 };
-static void memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices);
-static void memo_clear(struct eagl *e, GLbitfield mask);
+static bool memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices);
+static bool memo_clear(struct eagl *e, GLbitfield mask);
 static void memo_present(struct eagl *e);
 static void memo_teximage(struct eagl *e, GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height,
     GLenum format, GLenum type, const void *pixels);
@@ -121,6 +146,9 @@ MEMO = r'''
 #define MEMO_SAMPLES    512             /* ... and samplings of them */
 #define MEMO_CAP_BLEND          (1u << 0)
 #define MEMO_CAP_SCISSOR        (1u << 1)
+#define MEMO_CAPS       13              /* the enables followed by bit (memo_cap()) */
+#define MEMO_ARENA      (2u << 20)      /* glmemo=2: vertex, index and uniform copies of a frame's records */
+#define MEMO_PAUSE      60              /* display frames without skipping after a record that could not be replayed */
 
 struct memo_tex {
 	uint64_t ctid;                  /* what it holds (0: not known yet) */
@@ -135,6 +163,40 @@ struct memo_tex {
 
 struct memo_entry {
 	uint64_t chain, area;
+	bool ok;                        /* (glmemo=2) it could be recorded and drawn again */
+};
+
+/* (glmemo=2) a uniform's value; in a record's copy `loc` says where it goes */
+struct memo_uval {
+	uint16_t kind, bytes, cap, loc;
+	uint8_t data[];
+};
+
+/* (glmemo=2) a canvas draw or clear left out, to be drawn later if the frame stops matching the cache */
+struct memo_rec {
+	bool clear;
+	GLbitfield mask;
+	GLuint program;
+	uint64_t pgen;
+	uint32_t uset, uni_off, uni_len;
+	uint32_t caps;
+	GLenum cap_other[8];
+	uint8_t cap_other_on[8];
+	uint32_t raw[MEMO_SLOTS][4];
+	GLuint bound[8];
+	uint64_t content[8];
+	uint16_t par[8][8];
+	unsigned attr_on;
+	struct {
+		GLint size;
+		GLenum type;
+		GLboolean norm;
+		GLsizei stride;
+		uint32_t off;
+	} attr[8];
+	GLenum mode, type;              /* type 0: glDrawArrays from 0 */
+	GLsizei count;
+	uint32_t idx_off;
 };
 
 struct memo {
@@ -147,12 +209,15 @@ struct memo {
 	GLenum cap_other[8];
 	uint8_t cap_other_on[8];
 	uint64_t slot[MEMO_SLOTS];
+	uint32_t raw[MEMO_SLOTS][4];    /* ... and its arguments (as 32 bits; GL's defaults to start with) */
+	uint64_t raw_known;             /* (viewport and scissor have no default known here) */
 	GLint scissor[4], unpack[4];    /* unpack: row length, skip rows, skip pixels, alignment */
 	unsigned cmask, buffers, attr_on;
 	uint8_t attr_norm[8];
 	struct memo_entry entry[2][MEMO_CHAIN];         /* this frame's chain and the last one's */
 	unsigned recorded[2], cur;
 	unsigned entries;               /* this frame's canvas entries (past MEMO_CHAIN too) */
+	unsigned ok_run;                /* ... of which so many in a row from the first are replayable */
 	uint64_t chain, area;
 	bool have_prev, base_free;
 	uint32_t frame;
@@ -165,7 +230,21 @@ struct memo {
 	/* a second's worth */
 	uint64_t said, area_sum, prefix_area_sum;
 	unsigned frames, entries_sum, prefix_sum, long_prefix, lmin, lmax, base_free_n, stale, stale_frames;
-	unsigned unknown, untracked, last_other, overflow;
+	unsigned unknown, untracked, last_other, overflow, overflow_total, overflow_seen;
+	/* glmemo=2 */
+	struct memo_uval *(*uval)[MEMO_LOCATIONS];      /* [MEMO_PROGRAMS]: each uniform's value */
+	uint32_t uset[MEMO_PROGRAMS];   /* ... the locations set since the link */
+	uint64_t cache_chain[MEMO_CHAIN];
+	GLuint cache_tex, cap_src, skip_dst;
+	GLsizei cache_w, cache_h, cache_tex_w, cache_tex_h;
+	unsigned cache_p, cap_p, short_run, pause;
+	bool disabled, cache_valid, cap_pending, skipping;
+	struct memo_rec *recs;
+	unsigned nrecs;
+	uint8_t *arena;
+	size_t arena_used;
+	uint64_t sk_area;
+	unsigned sk_frames, sk_entries, sk_captures, sk_mismatch, sk_replayed, sk_unreplayable, sk_fallback, sk_invalid;
 };
 
 static inline uint64_t
@@ -229,13 +308,66 @@ memo_get(struct eagl *e)
 			say("redwood-gl: memo: no memory for %zu bytes: nothing measured@NL@", sizeof(struct memo));
 			return NULL;
 		}
-		e->memo->caps = 1u << 5;                /* (dither: on from the start) */
-		e->memo->cmask = 15;
-		e->memo->unpack[3] = 4;
-		e->memo->lmin = ~0u;
-		say("redwood-gl: memo: following context %p (%zu bytes)@NL@", (void *)e, sizeof(struct memo));
+		struct memo *m = e->memo;
+		static const struct {
+			unsigned slot;
+			uint32_t v[4];
+		} defaults[] = {
+			{ MEMO_BLENDFUNC, { 1, 0, 1, 0 } }, { MEMO_BLENDEQ, { 0x8006, 0x8006, 0, 0 } }, { MEMO_COLORMASK, { 15, 0, 0, 0 } },
+			{ MEMO_DEPTHFUNC, { 0x201, 0, 0, 0 } }, { MEMO_DEPTHMASK, { 1, 0, 0, 0 } }, { MEMO_DEPTHRANGE, { 0, 0x3f800000, 0, 0 } },
+			{ MEMO_STENCILFUNC, { 0x207, 0, ~0u, 0 } }, { MEMO_STENCILFUNC_BACK, { 0x207, 0, ~0u, 0 } },
+			{ MEMO_STENCILOP, { 0x1e00, 0x1e00, 0x1e00, 0 } }, { MEMO_STENCILOP_BACK, { 0x1e00, 0x1e00, 0x1e00, 0 } },
+			{ MEMO_STENCILMASK, { ~0u, 0, 0, 0 } }, { MEMO_STENCILMASK_BACK, { ~0u, 0, 0, 0 } }, { MEMO_CULLFACE, { 0x405, 0, 0, 0 } },
+			{ MEMO_FRONTFACE, { 0x901, 0, 0, 0 } }, { MEMO_ALPHAFUNC, { 0x207, 0, 0, 0 } }, { MEMO_LINEWIDTH, { 0x3f800000, 0, 0, 0 } },
+			{ MEMO_SAMPLECOVERAGE, { 0x3f800000, 0, 0, 0 } }, { MEMO_CLEARDEPTH, { 0x3f800000, 0, 0, 0 } },
+		};
+
+		m->caps = 1u << 5;                      /* (dither: on from the start) */
+		m->cmask = 15;
+		m->unpack[3] = 4;
+		m->lmin = ~0u;
+		for (unsigned i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
+			memcpy(m->raw[defaults[i].slot], defaults[i].v, sizeof(defaults[i].v));
+		}
+		for (unsigned i = 0; i < 8; i++) {
+			m->raw[MEMO_VATTR + i][3] = 0x3f800000;         /* (0, 0, 0, 1) */
+		}
+		m->raw_known = ~0ull & ~(1ull << MEMO_VIEWPORT) & ~(1ull << MEMO_SCISSOR);
+		if (memo_on == 2) {
+			m->uval = calloc(MEMO_PROGRAMS, sizeof(*m->uval));
+			m->recs = calloc(MEMO_CHAIN, sizeof(*m->recs));
+			m->arena = malloc(MEMO_ARENA);
+			if (m->uval == NULL || m->recs == NULL || m->arena == NULL) {
+				m->disabled = true;
+				say("redwood-gl: memo: no memory for the records: nothing skipped@NL@");
+			}
+		}
+		say("redwood-gl: memo: following context %p (%zu bytes)%s@NL@", (void *)e, sizeof(struct memo),
+		    memo_on == 2 ? ", the cached prefix of display frames skipped" : "");
 	}
 	return e->memo;
+}
+
+static void
+memo_free(struct eagl *e)
+{
+	struct memo *m = e->memo;
+
+	if (m == NULL) {
+		return;
+	}
+	if (m->uval != NULL) {
+		for (unsigned p = 0; p < MEMO_PROGRAMS; p++) {
+			for (unsigned l = 0; l < MEMO_LOCATIONS; l++) {
+				free(m->uval[p][l]);
+			}
+		}
+		free(m->uval);
+	}
+	free(m->recs);
+	free(m->arena);
+	free(m);
+	e->memo = NULL;                 /* (the cache texture goes with the context) */
 }
 
 static uint64_t
@@ -300,19 +432,13 @@ memo_bound(struct memo *m, struct eagl *e, GLenum target, unsigned offset)
 	return memo_tex(m, e->bound[e->unit]);
 }
 
+/* what a texture holds: its content id, and for a shown surface that is its memory, the surface's seed */
 static uint64_t
-memo_tex_sig(struct memo *m, struct eagl *e, GLuint name, bool *unknown)
+memo_tex_content(struct memo *m, struct eagl *e, GLuint name, struct memo_tex *t)
 {
-	struct memo_tex *t = memo_tex(m, name);
-	uint64_t h, par[2];
+	uint64_t h = memo_ctid(m, t);
 
-	if (t == NULL) {
-		*unknown = true;
-		return 0;
-	}
-	memcpy(par, t->par, sizeof(par));
-	h = memo_mix(memo_mix(memo_ctid(m, t), par[0]), par[1]);
-	if (t->shared) {
+	if (t != NULL && t->shared) {
 		struct image *image = image_of(e, name);
 
 		if (image != NULL && image->surface != NULL) {
@@ -320,6 +446,20 @@ memo_tex_sig(struct memo *m, struct eagl *e, GLuint name, bool *unknown)
 		}
 	}
 	return h;
+}
+
+static uint64_t
+memo_tex_sig(struct memo *m, struct eagl *e, GLuint name, bool *unknown)
+{
+	struct memo_tex *t = memo_tex(m, name);
+	uint64_t par[2];
+
+	if (t == NULL) {
+		*unknown = true;
+		return 0;
+	}
+	memcpy(par, t->par, sizeof(par));
+	return memo_mix(memo_mix(memo_tex_content(m, e, name, t), par[0]), par[1]);
 }
 
 /* an offscreen texture drawn into, at its place among this frame's canvas entries (stale refs) */
@@ -331,6 +471,7 @@ memo_wrote(struct memo *m, struct memo_tex *t)
 	}
 	if (m->nwrites == MEMO_WRITES) {
 		m->overflow++;
+		m->overflow_total++;
 		return;
 	}
 	t->wframe = m->frame + 1;
@@ -346,6 +487,7 @@ memo_sampled(struct memo *m, struct memo_tex *t)
 	}
 	if (m->nsamples == MEMO_SAMPLES) {
 		m->overflow++;
+		m->overflow_total++;
 		return;
 	}
 	m->samples[m->nsamples].w = t->widx;
@@ -500,21 +642,622 @@ memo_area(struct memo *m, struct eagl *e, GLenum mode, GLint first, GLsizei coun
 
 /* the k-th draw or clear into the display this frame */
 static void
-memo_entry(struct memo *m, uint64_t sig, uint64_t area, bool covers)
+memo_entry(struct memo *m, uint64_t sig, uint64_t area, bool covers, bool ok)
 {
 	if (m->entries == 0) {
 		m->base_free = covers;
+	}
+	if (ok && m->ok_run == m->entries) {
+		m->ok_run++;
 	}
 	m->chain = memo_mix(m->chain, sig);
 	if (m->entries < MEMO_CHAIN) {
 		m->entry[m->cur][m->entries].chain = m->chain;
 		m->entry[m->cur][m->entries].area = area;
+		m->entry[m->cur][m->entries].ok = ok;
 	}
 	m->entries++;
 	m->area += area;
 }
 
+/* ---- (patch_memo.py) glmemo=2: the cached prefix ---------------------------------------------------- */
+
+static void group_read(struct eagl *e, GLuint texture);
+
+/* a canvas draw that can be recorded and drawn again by the library alone (no program of eagl's own in it) */
+static bool
+memo_replayable(struct memo *m, struct eagl *e, GLenum type, const void *indices)
+{
+	GLuint p = e->program, b0 = e->bound[0];
+
+	if (m->uval == NULL || p == 0 || p >= MEMO_PROGRAMS || m->ubad[p] || (m->buffers & 3) ||
+	    !(m->raw_known >> MEMO_VIEWPORT & 1) || ((m->caps & MEMO_CAP_SCISSOR) && !(m->raw_known >> MEMO_SCISSOR & 1))) {
+		return false;
+	}
+	if (indices != NULL && type != 0x1401 && type != 0x1403 && type != 0x1405) {
+		return false;
+	}
+	/* (a group with a vibrant layer in it, laid over the canvas: group_draw_begin() draws it with programs of its own) */
+	if (group_vibrant_on && b0 != 0 && b0 != e->colour && e->groups != NULL && b0 < GROUP_TEXTURES &&
+	    e->groups[b0].state == GROUP_VIBRANT) {
+		return false;
+	}
+	for (unsigned a = 0; a < 8; a++) {
+		if ((m->attr_on >> a & 1) && e->arrays[a].pointer == NULL) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* what the draw path does for a draw with a program besides drawing it (group_draw_begin(), plain_draw_begin()) */
 static void
+memo_skipped(struct eagl *e)
+{
+	if (group_vibrant_on && e->colour != 0 && e->framebuffer != 0 && e->groups != NULL) {
+		for (unsigned unit = 0; unit < 4; unit++) {
+			group_read(e, e->bound[unit]);
+		}
+	}
+	clear_now(e);
+}
+
+static void *
+memo_alloc(struct memo *m, size_t n, uint32_t *off)
+{
+	size_t at = (m->arena_used + 7) & ~(size_t)7;
+
+	if (m->arena == NULL || n > MEMO_ARENA || at + n > MEMO_ARENA) {
+		return NULL;
+	}
+	m->arena_used = at + n;
+	*off = (uint32_t)at;
+	return m->arena + at;
+}
+
+/* a canvas entry left out: what it needs to be drawn later. false: no room */
+static bool
+memo_record(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum mode, GLsizei count, GLenum type,
+    const void *indices, unsigned lo, unsigned hi)
+{
+	struct memo_rec *r;
+	uint8_t *at;
+
+	if (m->recs == NULL || m->nrecs == MEMO_CHAIN) {
+		return false;
+	}
+	r = &m->recs[m->nrecs];
+	memset(r, 0, sizeof(*r));
+	r->clear = clear;
+	r->mask = mask;
+	r->caps = m->caps;
+	memcpy(r->cap_other, m->cap_other, sizeof(r->cap_other));
+	memcpy(r->cap_other_on, m->cap_other_on, sizeof(r->cap_other_on));
+	memcpy(r->raw, m->raw, sizeof(r->raw));
+	if (!clear) {
+		GLuint p = e->program;
+		size_t need = 0;
+
+		r->program = p;
+		r->pgen = m->pgen[p];
+		r->uset = m->uset[p];
+		for (unsigned l = 0; l < MEMO_LOCATIONS; l++) {
+			if (r->uset >> l & 1) {
+				need += sizeof(struct memo_uval) + ((m->uval[p][l]->bytes + 7u) & ~7u);
+			}
+		}
+		if (need != 0) {
+			if ((at = memo_alloc(m, need, &r->uni_off)) == NULL) {
+				return false;
+			}
+			r->uni_len = (uint32_t)need;
+			for (unsigned l = 0; l < MEMO_LOCATIONS; l++) {
+				const struct memo_uval *u = m->uval[p][l];
+				struct memo_uval head;
+
+				if (!(r->uset >> l & 1)) {
+					continue;
+				}
+				head.kind = u->kind;
+				head.bytes = u->bytes;
+				head.cap = 0;
+				head.loc = (uint16_t)l;
+				memcpy(at, &head, sizeof(head));
+				memcpy(at + sizeof(head), u->data, u->bytes);
+				at += sizeof(head) + ((u->bytes + 7u) & ~7u);
+			}
+		}
+		for (unsigned u = 0; u < 8; u++) {
+			struct memo_tex *t;
+
+			r->bound[u] = e->bound[u];
+			if (e->bound[u] != 0 && (t = memo_tex(m, e->bound[u])) != NULL) {
+				r->content[u] = memo_tex_content(m, e, e->bound[u], t);
+				memcpy(r->par[u], t->par, sizeof(r->par[u]));
+			}
+		}
+		r->attr_on = m->attr_on;
+		for (unsigned a = 0; a < 8; a++) {
+			size_t elem, step, n;
+			uint32_t off;
+
+			if (!(m->attr_on >> a & 1)) {
+				continue;
+			}
+			elem = memo_attrib_size(e->arrays[a].size, e->arrays[a].type);
+			step = e->arrays[a].stride > 0 ? (size_t)e->arrays[a].stride : elem;
+			n = (size_t)(hi - lo) * step + elem;
+			if ((at = memo_alloc(m, n, &off)) == NULL) {
+				return false;
+			}
+			memcpy(at, (const uint8_t *)e->arrays[a].pointer + (size_t)lo * step, n);
+			r->attr[a].size = e->arrays[a].size;
+			r->attr[a].type = e->arrays[a].type;
+			r->attr[a].norm = m->attr_norm[a];
+			r->attr[a].stride = e->arrays[a].stride;
+			r->attr[a].off = off;
+		}
+		r->mode = mode;
+		r->count = count;
+		r->type = indices != NULL ? type : 0;
+		if (indices != NULL) {
+			size_t isz = type == 0x1401 ? 1 : type == 0x1403 ? 2 : 4;
+
+			if ((at = memo_alloc(m, (size_t)count * isz, &r->idx_off)) == NULL) {
+				return false;
+			}
+			for (GLsizei i = 0; i < count; i++) {
+				uint32_t v = memo_index(indices, type, 0, i) - lo;      /* (the vertices copied from lo on) */
+				uint16_t v16 = (uint16_t)v;
+
+				if (isz == 1) {
+					at[i] = (uint8_t)v;
+				} else if (isz == 2) {
+					memcpy(at + 2 * (size_t)i, &v16, 2);
+				} else {
+					memcpy(at + 4 * (size_t)i, &v, 4);
+				}
+			}
+		}
+	}
+	m->nrecs++;
+	return true;
+}
+
+/* a uniform of the program in use, by the kind memo_uniform() was told */
+static void
+memo_uset(GLint loc, unsigned kind, unsigned bytes, const void *data)
+{
+	const GLfloat *f = data;
+	const GLint *i = data;
+	GLboolean t = (kind & 256) != 0;
+
+	switch (kind & 255) {
+	case 1: case 9: glUniform1fv(loc, (GLsizei)(bytes / 4), f); break;
+	case 2: case 10: glUniform2fv(loc, (GLsizei)(bytes / 8), f); break;
+	case 3: case 11: glUniform3fv(loc, (GLsizei)(bytes / 12), f); break;
+	case 4: case 12: glUniform4fv(loc, (GLsizei)(bytes / 16), f); break;
+	case 5: case 13: glUniform1iv(loc, (GLsizei)(bytes / 4), i); break;
+	case 6: case 14: glUniform2iv(loc, (GLsizei)(bytes / 8), i); break;
+	case 7: case 15: glUniform3iv(loc, (GLsizei)(bytes / 12), i); break;
+	case 8: case 16: glUniform4iv(loc, (GLsizei)(bytes / 16), i); break;
+	case 17: glUniformMatrix2fv(loc, (GLsizei)(bytes / 16), t, f); break;
+	case 18: glUniformMatrix3fv(loc, (GLsizei)(bytes / 36), t, f); break;
+	case 19: glUniformMatrix4fv(loc, (GLsizei)(bytes / 64), t, f); break;
+	default: break;
+	}
+}
+
+/* one piece of the state followed, as the library is to have it */
+static void
+memo_apply_slot(unsigned s, const uint32_t *v)
+{
+	GLfloat f[4];
+	GLenum face = s == MEMO_STENCILFUNC || s == MEMO_STENCILOP || s == MEMO_STENCILMASK ? 0x404 : 0x405;
+
+	memcpy(f, v, sizeof(f));
+	switch (s) {
+	case MEMO_BLENDFUNC: glBlendFuncSeparate(v[0], v[1], v[2], v[3]); break;
+	case MEMO_BLENDEQ: glBlendEquationSeparate(v[0], v[1]); break;
+	case MEMO_BLENDCOLOR: glBlendColor(f[0], f[1], f[2], f[3]); break;
+	case MEMO_COLORMASK: glColorMask(v[0] & 1, v[0] >> 1 & 1, v[0] >> 2 & 1, v[0] >> 3 & 1); break;
+	case MEMO_VIEWPORT: glViewport((GLint)v[0], (GLint)v[1], (GLsizei)v[2], (GLsizei)v[3]); break;
+	case MEMO_SCISSOR: glScissor((GLint)v[0], (GLint)v[1], (GLsizei)v[2], (GLsizei)v[3]); break;
+	case MEMO_DEPTHFUNC: glDepthFunc(v[0]); break;
+	case MEMO_DEPTHMASK: glDepthMask((GLboolean)v[0]); break;
+	case MEMO_DEPTHRANGE: glDepthRangef(f[0], f[1]); break;
+	case MEMO_STENCILFUNC: case MEMO_STENCILFUNC_BACK: glStencilFuncSeparate(face, v[0], (GLint)v[1], v[2]); break;
+	case MEMO_STENCILOP: case MEMO_STENCILOP_BACK: glStencilOpSeparate(face, v[0], v[1], v[2]); break;
+	case MEMO_STENCILMASK: case MEMO_STENCILMASK_BACK: glStencilMaskSeparate(face, v[0]); break;
+	case MEMO_CULLFACE: glCullFace(v[0]); break;
+	case MEMO_FRONTFACE: glFrontFace(v[0]); break;
+	case MEMO_LINEWIDTH: glLineWidth(f[0]); break;
+	case MEMO_POLYOFFSET: glPolygonOffset(f[0], f[1]); break;
+	case MEMO_SAMPLECOVERAGE: glSampleCoverage(f[0], (GLboolean)v[1]); break;
+	case MEMO_CLEARCOLOR: glClearColor(f[0], f[1], f[2], f[3]); break;
+	case MEMO_CLEARSTENCIL: glClearStencil((GLint)v[0]); break;
+	case MEMO_CLEARDEPTH: glClearDepthf(f[0]); break;
+	case MEMO_ALPHAFUNC: break;     /* (not OpenGL ES 3's) */
+	default:
+		if (s >= MEMO_VATTR && s < MEMO_VATTR + 8) {
+			glVertexAttrib4fv(s - MEMO_VATTR, f);
+		}
+		break;
+	}
+}
+
+static const GLenum memo_cap_enum[MEMO_CAPS] = {
+	0x0be2, 0x0c11, 0x0b90, 0x0b71, 0x0b44, 0x0bd0, 0x0bc0, 0x8037, 0x809e, 0x80a0, 0x0bf2, 0x8c89, 0x8d69
+};
+
+/* a texture parameter as it is set: 0 is GL's default (mag, min, wrap s, wrap t) */
+static GLint
+memo_par_value(unsigned i, uint16_t v)
+{
+	static const GLint defaults[4] = { 0x2601, 0x2702, 0x2901, 0x2901 };
+
+	return v != 0 ? (GLint)v : defaults[i];
+}
+
+/* draw one record into the framebuffer bound, then put back all it touched; false: it is not what it was */
+static bool
+memo_replay_one(struct eagl *e, struct memo *m, const struct memo_rec *r)
+{
+	uint64_t slots = 0;
+	uint32_t caps = (r->caps ^ m->caps) & ((1u << MEMO_CAPS) - 1), units = 0, locs = 0;
+	unsigned others = 0;
+	bool good = true;
+	GLuint p = r->program;
+
+	for (unsigned s = 0; s < MEMO_SLOTS; s++) {
+		if (memcmp(r->raw[s], m->raw[s], sizeof(r->raw[s])) != 0) {
+			memo_apply_slot(s, r->raw[s]);
+			slots |= 1ull << s;
+		}
+	}
+	for (unsigned b = 0; b < MEMO_CAPS; b++) {
+		if (caps >> b & 1) {
+			(r->caps >> b & 1 ? glEnable : glDisable)(memo_cap_enum[b]);
+		}
+	}
+	for (unsigned i = 0; i < 8 && m->cap_other[i] != 0; i++) {
+		uint8_t was = r->cap_other[i] == m->cap_other[i] ? r->cap_other_on[i] : 0;   /* (added since: was off) */
+
+		if (was != m->cap_other_on[i]) {
+			(was ? glEnable : glDisable)(m->cap_other[i]);
+			others |= 1u << i;
+		}
+	}
+	if (r->clear) {
+		glClear(r->mask);
+	} else {
+		if (r->pgen != m->pgen[p] || (m->uset[p] & ~r->uset) != 0) {
+			good = false;           /* (linked again, or a uniform set since that it did not have) */
+		}
+		if (p != e->program) {
+			glUseProgram(p);
+		}
+		for (const uint8_t *at = m->arena + r->uni_off, *end = at + r->uni_len; at < end;) {
+			const struct memo_uval *cur;
+			struct memo_uval head;
+
+			memcpy(&head, at, sizeof(head));
+			cur = head.loc < MEMO_LOCATIONS ? m->uval[p][head.loc] : NULL;
+			if (head.loc < MEMO_LOCATIONS && (cur == NULL || !(m->uset[p] >> head.loc & 1) || cur->kind != head.kind ||
+			    cur->bytes != head.bytes || memcmp(cur->data, at + sizeof(head), head.bytes) != 0)) {
+				memo_uset((GLint)head.loc, head.kind, head.bytes, at + sizeof(head));
+				locs |= 1u << head.loc;
+			}
+			at += sizeof(head) + ((head.bytes + 7u) & ~7u);
+		}
+		for (unsigned u = 0; u < 8; u++) {
+			struct memo_tex *t = r->bound[u] != 0 ? memo_tex(m, r->bound[u]) : NULL;
+			bool rebind = r->bound[u] != e->bound[u], repar = false;
+
+			if (r->bound[u] != 0 && t == NULL) {
+				good = false;
+			} else if (t != NULL) {
+				if (memo_tex_content(m, e, r->bound[u], t) != r->content[u] ||
+				    memcmp(t->par + 4, r->par[u] + 4, 4 * sizeof(uint16_t)) != 0) {
+					good = false;   /* (drawn into, filled, or its levels changed since) */
+				}
+				repar = memcmp(t->par, r->par[u], 4 * sizeof(uint16_t)) != 0;
+			}
+			if (!rebind && !repar) {
+				continue;
+			}
+			glActiveTexture(GL_TEXTURE0 + u);
+			if (rebind) {
+				glBindTexture(GL_TEXTURE_2D, r->bound[u]);
+			}
+			for (unsigned i = 0; i < 4 && repar; i++) {
+				if (t->par[i] != r->par[u][i]) {
+					glTexParameteri(GL_TEXTURE_2D, 0x2800 + i, memo_par_value(i, r->par[u][i]));
+				}
+			}
+			units |= 1u << u;
+		}
+		for (unsigned a = 0; a < 8; a++) {
+			bool on = r->attr_on >> a & 1, now = m->attr_on >> a & 1;
+
+			if (on) {
+				glVertexAttribPointer(a, r->attr[a].size, r->attr[a].type, r->attr[a].norm, r->attr[a].stride,
+				    m->arena + r->attr[a].off);
+				if (!now) {
+					glEnableVertexAttribArray(a);
+				}
+			} else if (now) {
+				glDisableVertexAttribArray(a);
+			}
+		}
+		if (r->type == 0) {
+			glDrawArrays(r->mode, 0, r->count);
+		} else {
+			glDrawElements(r->mode, r->count, r->type, m->arena + r->idx_off);
+		}
+		for (unsigned a = 0; a < 8; a++) {
+			bool on = r->attr_on >> a & 1, now = m->attr_on >> a & 1;
+
+			if (on && e->arrays[a].size > 0) {
+				glVertexAttribPointer(a, e->arrays[a].size, e->arrays[a].type, m->attr_norm[a], e->arrays[a].stride,
+				    e->arrays[a].pointer);
+			}
+			if (on && !now) {
+				glDisableVertexAttribArray(a);
+			} else if (!on && now) {
+				glEnableVertexAttribArray(a);
+			}
+		}
+		for (unsigned u = 0; u < 8; u++) {
+			struct memo_tex *t;
+
+			if (!(units >> u & 1)) {
+				continue;
+			}
+			glActiveTexture(GL_TEXTURE0 + u);
+			if (r->bound[u] != 0 && (t = memo_tex(m, r->bound[u])) != NULL) {
+				for (unsigned i = 0; i < 4; i++) {
+					if (t->par[i] != r->par[u][i]) {
+						glTexParameteri(GL_TEXTURE_2D, 0x2800 + i, memo_par_value(i, t->par[i]));
+					}
+				}
+			}
+			if (r->bound[u] != e->bound[u]) {
+				glBindTexture(GL_TEXTURE_2D, e->bound[u]);
+			}
+		}
+		if (units != 0) {
+			glActiveTexture(GL_TEXTURE0 + e->unit);
+		}
+		for (unsigned l = 0; l < MEMO_LOCATIONS; l++) {
+			const struct memo_uval *cur = m->uval[p][l];
+
+			if ((locs >> l & 1) && cur != NULL && (m->uset[p] >> l & 1)) {
+				memo_uset((GLint)l, cur->kind, cur->bytes, cur->data);
+			}
+		}
+		if (p != e->program) {
+			glUseProgram(e->program);
+		}
+	}
+	for (unsigned i = 0; i < 8; i++) {
+		if (others >> i & 1) {
+			(m->cap_other_on[i] ? glEnable : glDisable)(m->cap_other[i]);
+		}
+	}
+	for (unsigned b = 0; b < MEMO_CAPS; b++) {
+		if (caps >> b & 1) {
+			(m->caps >> b & 1 ? glEnable : glDisable)(memo_cap_enum[b]);
+		}
+	}
+	for (unsigned s = 0; s < MEMO_SLOTS; s++) {
+		if (slots >> s & 1) {
+			memo_apply_slot(s, m->raw[s]);
+		}
+	}
+	return good;
+}
+
+/* the records of this frame, in order, into the display's texture (skip_dst) */
+static void
+memo_replay(struct eagl *e, struct memo *m)
+{
+	GLint read = 0, draw = 0;
+	GLsizei tw, th;
+	bool display, rebind;
+	unsigned bad = 0;
+
+	if (m->nrecs == 0) {
+		m->arena_used = 0;
+		return;
+	}
+	clear_now(e);
+	memo_target(m, e, &display, &tw, &th);
+	rebind = !display || canvas_map(e->colour) != m->skip_dst;
+	if (rebind) {
+		/* (the frame ended elsewhere: the display's texture through a framebuffer of ours) */
+		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+		if (e->writer == 0) {
+			glGenFramebuffers(1, &e->writer);
+		}
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, e->writer);
+		(glFramebufferTexture2D)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m->skip_dst, 0);
+	}
+	for (unsigned i = 0; i < m->nrecs; i++) {
+		bad += !memo_replay_one(e, m, &m->recs[i]);
+	}
+	if (rebind) {
+		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+	}
+	m->sk_replayed += m->nrecs;
+	if (bad != 0) {
+		m->sk_unreplayable += bad;
+		m->pause = MEMO_PAUSE;
+	}
+	m->nrecs = 0;
+	m->arena_used = 0;
+}
+
+static void
+memo_invalidate(struct memo *m)
+{
+	if (m->cache_valid) {
+		m->sk_invalid++;
+	}
+	m->cache_valid = false;
+	m->short_run = 0;
+}
+
+/* the canvas as entry P left it, into the cache (after that entry was drawn) */
+static void
+memo_capture_flush(struct eagl *e, struct memo *m)
+{
+	m->cap_pending = false;
+	clear_now(e);                   /* (entry P may be a clear, put off) */
+	if (m->cache_tex != 0 && (m->cache_w != m->cache_tex_w || m->cache_h != m->cache_tex_h)) {
+		glDeleteTextures(1, &m->cache_tex);
+		m->cache_tex = 0;
+	}
+	if (m->cache_tex == 0) {
+		GLint bound = 0;
+
+		glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+		glGenTextures(1, &m->cache_tex);
+		(glBindTexture)(GL_TEXTURE_2D, m->cache_tex);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA, m->cache_w, m->cache_h, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+		(glBindTexture)(GL_TEXTURE_2D, (GLuint)bound);
+		m->cache_tex_w = m->cache_w;
+		m->cache_tex_h = m->cache_h;
+	}
+	while (glGetError() != 0) {
+	}
+	canvas_blit(e, m->cap_src, m->cache_tex, m->cache_w, m->cache_h);
+	if (glGetError() != 0) {
+		m->disabled = true;
+		m->cache_valid = false;
+		say("redwood-gl: memo: the canvas cannot be copied into a texture of its size: nothing skipped from now on@NL@");
+		return;
+	}
+	m->cache_valid = true;
+	m->short_run = 0;
+	m->sk_captures++;
+}
+
+/* (glmemo=2) the canvas entry just counted (memo_entry()): left out (true), or drawn as usual */
+static bool
+memo_decide(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum mode, GLsizei count, GLenum type,
+    const void *indices, unsigned lo, unsigned hi, GLsizei tw, GLsizei th, bool ok)
+{
+	unsigned j = m->entries - 1;
+
+	if (m->disabled) {
+		return false;
+	}
+	if (m->cap_p != 0 && j == m->cap_p - 1) {
+		/* the frame to capture: entries 1..P as in the last frame (and so as the frame before it) */
+		if (j < MEMO_CHAIN && j < m->recorded[m->cur ^ 1] && m->ok_run == m->entries && m->base_free &&
+		    m->entry[m->cur ^ 1][j].chain == m->chain) {
+			for (unsigned i = 0; i <= j; i++) {
+				m->cache_chain[i] = m->entry[m->cur][i].chain;
+			}
+			m->cache_p = j + 1;
+			m->cache_w = tw;
+			m->cache_h = th;
+			m->cap_src = canvas_map(e->colour);
+			m->cap_pending = true;
+		}
+		m->cap_p = 0;
+	}
+	if (!m->skipping) {
+		return false;
+	}
+	if (j == 0) {
+		m->skip_dst = canvas_map(e->colour);
+	}
+	if (m->cache_valid && j < m->cache_p && m->chain == m->cache_chain[j] && ok && tw == m->cache_w && th == m->cache_h &&
+	    canvas_map(e->colour) == m->skip_dst) {
+		if (j == m->cache_p - 1) {
+			/* the whole prefix: the cache over the canvas */
+			clear_now(e);
+			if (m->cmask != 15) {
+				glColorMask(1, 1, 1, 1);
+			}
+			canvas_blit(e, m->cache_tex, m->skip_dst, m->cache_w, m->cache_h);
+			if (m->cmask != 15) {
+				glColorMask(m->cmask & 1, m->cmask >> 1 & 1, m->cmask >> 2 & 1, m->cmask >> 3 & 1);
+			}
+			m->nrecs = 0;
+			m->arena_used = 0;
+			m->skipping = false;
+			m->sk_frames++;
+			m->sk_entries += m->cache_p;
+			for (unsigned i = 0; i < m->cache_p; i++) {
+				m->sk_area += m->entry[m->cur][i].area;
+			}
+			return true;
+		}
+		if (memo_record(e, m, clear, mask, mode, count, type, indices, lo, hi)) {
+			return true;
+		}
+		m->sk_fallback++;               /* (no room: what is recorded is drawn, and this one) */
+	} else {
+		m->sk_mismatch++;
+		if (tw != m->cache_w || th != m->cache_h) {
+			memo_invalidate(m);
+		}
+	}
+	memo_replay(e, m);
+	m->skipping = false;
+	return false;
+}
+
+/* (glmemo=2, at a display frame's end) what the next frame does: capture, skip, or neither */
+static void
+memo_next(struct memo *m, unsigned l)
+{
+	const struct memo_entry *done = m->entry[m->cur ^ 1];      /* (the frame just ended; memo_present() swapped) */
+	unsigned n = m->recorded[m->cur ^ 1], p;
+
+	m->nrecs = 0;
+	m->arena_used = 0;
+	m->cap_p = 0;
+	m->skipping = false;
+	if (m->disabled) {
+		return;
+	}
+	if (m->overflow_total != m->overflow_seen) {
+		m->overflow_seen = m->overflow_total;
+		memo_invalidate(m);
+	}
+	if (m->cache_valid) {
+		/* (the frame against the cache, not against the frame before: one odd frame is not two) */
+		for (p = 0; p < m->cache_p && p < n && done[p].chain == m->cache_chain[p]; p++) {
+		}
+		if (p < m->cache_p) {
+			if (++m->short_run >= 2) {
+				memo_invalidate(m);
+			}
+		} else {
+			m->short_run = 0;
+		}
+	}
+	if (m->pause != 0) {
+		m->pause--;
+	}
+	if (!m->cache_valid && m->pause == 0 && l >= 4 && m->base_free) {
+		for (p = 0; p < l && p < n && done[p].ok; p++) {
+		}
+		if (p >= 4) {
+			m->cap_p = p;
+		}
+	}
+	m->skipping = m->cache_valid && m->pause == 0;
+}
+
+/* a draw (true: glmemo=2 leaves it out) */
+static bool
 memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices)
 {
 	struct memo *m = memo_get(e);
@@ -526,7 +1269,10 @@ memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, 
 	uint64_t h, area;
 
 	if (m == NULL || count <= 0) {
-		return;
+		return false;
+	}
+	if (m->cap_pending) {
+		memo_capture_flush(e, m);
 	}
 	h = memo_state(m, e, false, &unknown);
 	for (unsigned u = 0; u < 8; u++) {
@@ -603,14 +1349,21 @@ memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, 
 		t->ctid = memo_mix(memo_ctid(m, t), h);
 	}
 	if (display) {
+		bool ok = memo_on == 2 && !unknown && memo_replayable(m, e, type, indices);
+
 		area = memo_area(m, e, mode, first, count, type, indices, tw, th);
-		memo_entry(m, h, area, !(m->caps & MEMO_CAP_BLEND) && m->cmask == 15 && area >= (uint64_t)tw * (uint64_t)th);
+		memo_entry(m, h, area, !(m->caps & MEMO_CAP_BLEND) && m->cmask == 15 && area >= (uint64_t)tw * (uint64_t)th, ok);
+		if (memo_on == 2) {
+			return memo_decide(e, m, false, 0, mode, count, type, indices, lo, hi, tw, th, ok);
+		}
 	} else if (target != 0) {
 		memo_wrote(m, t);
 	}
+	return false;
 }
 
-static void
+/* a clear (true: glmemo=2 leaves it out) */
+static bool
 memo_clear(struct eagl *e, GLbitfield mask)
 {
 	struct memo *m = memo_get(e);
@@ -621,8 +1374,14 @@ memo_clear(struct eagl *e, GLbitfield mask)
 	uint64_t h, area;
 	int x0 = 0, y0 = 0, x1, y1;
 
-	if (m == NULL || (target = memo_target(m, e, &display, &tw, &th)) == 0) {
-		return;
+	if (m == NULL) {
+		return false;
+	}
+	if (m->cap_pending) {
+		memo_capture_flush(e, m);
+	}
+	if ((target = memo_target(m, e, &display, &tw, &th)) == 0) {
+		return false;
 	}
 	h = memo_mix(memo_mix(memo_state(m, e, true, &unknown), mask), ((uint64_t)(uint32_t)tw << 32) | (uint32_t)th);
 	h = memo_mix(h, display ? 0xd15b1a7u : 0x0ff5c4eeu);
@@ -641,10 +1400,16 @@ memo_clear(struct eagl *e, GLbitfield mask)
 		t->ctid = whole ? memo_mix(0xc1ea4edu, h) : memo_mix(memo_ctid(m, t), h);
 	}
 	if (display) {
-		memo_entry(m, h, area, whole);
+		bool ok = memo_on == 2 && (!(m->caps & MEMO_CAP_SCISSOR) || (m->raw_known >> MEMO_SCISSOR & 1));
+
+		memo_entry(m, h, area, whole, ok);
+		if (memo_on == 2) {
+			return memo_decide(e, m, true, mask, 0, 0, 0, NULL, 0, 0, tw, th, ok);
+		}
 	} else {
 		memo_wrote(m, t);
 	}
+	return false;
 }
 
 /* frame_end(): a display frame goes out (not put off) - compared with the one before; what follows is the next */
@@ -653,6 +1418,7 @@ memo_present(struct eagl *e)
 {
 	struct memo *m = e->memo;
 	bool shown = false;
+	unsigned l = 0;                 /* this frame's entries in common with the last */
 	uint64_t now;
 
 	if (m == NULL) {
@@ -669,8 +1435,17 @@ memo_present(struct eagl *e)
 	if (!shown) {
 		return;
 	}
+	if (m->cap_pending) {
+		memo_capture_flush(e, m);
+	}
+	if (m->skipping) {
+		/* (glmemo=2) the frame ended inside the cached prefix: what was left out is drawn now */
+		m->sk_mismatch++;
+		memo_replay(e, m);
+		m->skipping = false;
+	}
 	{
-		unsigned n = m->entries < MEMO_CHAIN ? m->entries : MEMO_CHAIN, before = m->recorded[m->cur ^ 1], l = 0, stale = 0;
+		unsigned n = m->entries < MEMO_CHAIN ? m->entries : MEMO_CHAIN, before = m->recorded[m->cur ^ 1], stale = 0;
 		const struct memo_entry *mine = m->entry[m->cur], *last = m->entry[m->cur ^ 1];
 		uint64_t prefix_area = 0;
 
@@ -698,7 +1473,10 @@ memo_present(struct eagl *e)
 		m->cur ^= 1;
 		m->have_prev = true;
 	}
-	m->entries = m->nwrites = m->nsamples = 0;
+	if (memo_on == 2) {
+		memo_next(m, l);
+	}
+	m->entries = m->nwrites = m->nsamples = m->ok_run = 0;
 	m->chain = m->area = 0;
 	m->base_free = false;
 	m->frame++;
@@ -706,19 +1484,29 @@ memo_present(struct eagl *e)
 	if (now - m->said >= 1000000) {
 		if (m->said != 0 && m->frames != 0) {
 			double f = (double)m->frames;
+			char skip[300] = "";
 
+			if (memo_on == 2) {
+				snprintf(skip, sizeof(skip), "; skip %u frames, %u entries (%.2f Mpx), captures %u, mismatches %u (%u replayed), "
+				    "unreplayable %u, fallbacks %u, invalidations %u%s", m->sk_frames, m->sk_entries, (double)m->sk_area / 1e6,
+				    m->sk_captures, m->sk_mismatch, m->sk_replayed, m->sk_unreplayable, m->sk_fallback, m->sk_invalid,
+				    m->disabled ? " (off)" : m->pause != 0 ? " (paused)" : "");
+			}
 			say("redwood-gl: memo: %u display frames, canvas %.1f entries/frame (%.2f Mpx), common prefix %.1f entries "
 			    "(%.2f Mpx), L>=8 in %u, L min %u max %u, base-free %u; stale-ref %u draws in %u frames; unknown %u draws, "
-			    "untracked %u calls (last %s), overflow %u@NL@", m->frames, (double)m->entries_sum / f,
+			    "untracked %u calls (last %s), overflow %u%s@NL@", m->frames, (double)m->entries_sum / f,
 			    (double)m->area_sum / f / 1e6, (double)m->prefix_sum / f, (double)m->prefix_area_sum / f / 1e6,
 			    m->long_prefix, m->lmin, m->lmax, m->base_free_n, m->stale, m->stale_frames, m->unknown, m->untracked,
-			    m->untracked != 0 ? eagl_slot_name(m->last_other) : "-", m->overflow);
+			    m->untracked != 0 ? eagl_slot_name(m->last_other) : "-", m->overflow, skip);
 		}
 		m->said = now;
 		m->frames = m->entries_sum = m->prefix_sum = m->long_prefix = m->lmax = m->base_free_n = 0;
 		m->stale = m->stale_frames = m->unknown = m->untracked = m->overflow = 0;
 		m->area_sum = m->prefix_area_sum = 0;
 		m->lmin = ~0u;
+		m->sk_frames = m->sk_entries = m->sk_captures = m->sk_mismatch = m->sk_replayed = 0;
+		m->sk_unreplayable = m->sk_fallback = m->sk_invalid = 0;
+		m->sk_area = 0;
 	}
 }
 
@@ -780,6 +1568,11 @@ memo_set(struct eagl *e, unsigned slot, uint64_t a, uint64_t b, uint64_t c, uint
 
 	if (m != NULL && slot < MEMO_SLOTS) {
 		m->slot[slot] = memo_mix(memo_mix(memo_mix(memo_mix(slot + 1, a), b), c), d);
+		m->raw[slot][0] = (uint32_t)a;
+		m->raw[slot][1] = (uint32_t)b;
+		m->raw[slot][2] = (uint32_t)c;
+		m->raw[slot][3] = (uint32_t)d;
+		m->raw_known |= 1ull << slot;
 	}
 }
 
@@ -868,6 +1661,7 @@ memo_vattr(struct eagl *e, GLuint index, const GLfloat *v, unsigned n)
 	}
 	memcpy(x, v, n * sizeof(GLfloat));
 	m->slot[MEMO_VATTR + index] = memo_bytes(MEMO_VATTR + index + 1, x, sizeof(x));
+	memcpy(m->raw[MEMO_VATTR + index], x, sizeof(x));
 }
 
 static void
@@ -887,6 +1681,27 @@ memo_uniform(struct eagl *e, GLint location, const void *values, size_t bytes, u
 	v = memo_bytes(memo_mix(kind, (uint64_t)location), values, bytes);
 	m->uhash[p] ^= m->uent[p][location] ^ v;
 	m->uent[p][location] = v;
+	if (m->uval != NULL) {
+		/* (glmemo=2) the value itself, for records and for putting it back after one */
+		struct memo_uval *u = m->uval[p][location];
+
+		if (u == NULL || u->cap < bytes) {
+			struct memo_uval *grown = realloc(u, sizeof(*u) + bytes);
+
+			if (grown == NULL) {
+				m->ubad[p] = 1;
+				return;
+			}
+			u = grown;
+			u->cap = (uint16_t)bytes;
+			m->uval[p][location] = u;
+		}
+		u->kind = (uint16_t)kind;
+		u->bytes = (uint16_t)bytes;
+		u->loc = (uint16_t)location;
+		memcpy(u->data, values, bytes);
+		m->uset[p] |= 1u << location;
+	}
 }
 
 /* glLinkProgram (its uniforms start over) and glDeleteProgram (the name may come back) */
@@ -899,6 +1714,7 @@ memo_program(struct eagl *e, GLuint program)
 		memset(m->uent[program], 0, sizeof(m->uent[program]));
 		m->uhash[program] = 0;
 		m->ubad[program] = 0;
+		m->uset[program] = 0;
 		m->pgen[program] = memo_unique(m);
 	}
 }
@@ -1060,6 +1876,10 @@ memo_tex_delete(struct eagl *e, GLuint texture)
 		memset(t, 0, sizeof(*t));
 		t->used = 2;
 	}
+	if (m != NULL && texture != 0 && texture == m->cache_tex) {
+		m->cache_tex = 0;               /* (glmemo=2: the cache's name, deleted by someone else) */
+		memo_invalidate(m);
+	}
 }
 
 /* -texImageIOSurface / -attachImage: the texture is an IOSurface's now */
@@ -1103,9 +1923,14 @@ sub('''	EAGL_ENTER(e, 0x58);
 ''', '''	EAGL_ENTER(e, 0x58);
 	drawing(e);
 	e->clears++;
-	if (memo_on) {
-		memo_clear(e, mask);            /* lavender: patch_memo.py */
-	}
+	bool memo_skip = memo_on && memo_clear(e, mask);       /* lavender: patch_memo.py (glmemo=2: a cached clear) */
+''')
+sub('''	if (e->colour != 0) {
+		/* what is about to be cleared may be what the next draw reads: see reads_what_it_writes() */
+''', '''	if (memo_skip) {
+		/* (patch_memo.py: in the cached prefix of a display frame - not made) */
+	} else if (e->colour != 0) {
+		/* what is about to be cleared may be what the next draw reads: see reads_what_it_writes() */
 ''')
 sub('''	e->matrix = value;
 	glUniformMatrix4fv(location, count, transpose, value);
@@ -1129,9 +1954,14 @@ sub('''	EAGL_ENTER(e, 0x210);
 ''', '''	EAGL_ENTER(e, 0x210);
 	drawing(e);
 	count_spans(e, mode, count);
-	if (memo_on) {
-		memo_draw(e, mode, first, count, 0, NULL);      /* lavender: patch_memo.py */
-	}
+	bool memo_skip = memo_on && memo_draw(e, mode, first, count, 0, NULL);  /* lavender: patch_memo.py */
+''')
+sub('''	if (group_draw_begin(e, enabled)) {
+		glDrawArrays(mode, first, count);
+''', '''	if (memo_skip) {
+		memo_skipped(e);        /* (patch_memo.py: in the cached prefix - what the draw path does besides drawing) */
+	} else if (group_draw_begin(e, enabled)) {
+		glDrawArrays(mode, first, count);
 ''')
 sub('''	EAGL_ENTER(e, 0x220);
 	drawing(e);
@@ -1139,9 +1969,14 @@ sub('''	EAGL_ENTER(e, 0x220);
 ''', '''	EAGL_ENTER(e, 0x220);
 	drawing(e);
 	count_spans(e, mode, count);
-	if (memo_on) {
-		memo_draw(e, mode, 0, count, type, indices);    /* lavender: patch_memo.py */
-	}
+	bool memo_skip = memo_on && memo_draw(e, mode, 0, count, type, indices);        /* lavender: patch_memo.py */
+''')
+sub('''	if (group_draw_begin(e, enabled)) {
+		glDrawElements(mode, count, type, indices);
+''', '''	if (memo_skip) {
+		memo_skipped(e);        /* (patch_memo.py: in the cached prefix - what the draw path does besides drawing) */
+	} else if (group_draw_begin(e, enabled)) {
+		glDrawElements(mode, count, type, indices);
 ''')
 sub('''		group_forget(e, textures[i]);
 		if (textures[i] == e->colour) {
@@ -1218,7 +2053,7 @@ sub('''	if (attached++ < 24) {
 sub('''		redwood_gl_destroy(e->gl);
 		free(e);
 ''', '''		redwood_gl_destroy(e->gl);
-		free(e->memo);                  /* lavender: patch_memo.py */
+		memo_free(e);                   /* lavender: patch_memo.py */
 		free(e);
 ''')
 
@@ -1319,6 +2154,9 @@ sub('''#undef glBindTexture                    /* lavender: patch_canvas.py */
 #define EAGL_HOOK_glDeleteShader(...)           ((void)0)
 #define EAGL_HOOK_glReadPixels(...)             ((void)0)
 #define EAGL_HOOK_glDeleteBuffers(...)          ((void)0)
+#define EAGL_HOOK_glLabelObject(...)            ((void)0)       /* (glLabelObjectEXT: a name for a debugger) */
+#define EAGL_HOOK_glObjectLabel(...)            ((void)0)
+#define EAGL_HOOK_glObjectPtrLabel(...)         ((void)0)
 
 #undef glBindTexture                    /* lavender: patch_canvas.py */
 ''')
@@ -1326,9 +2164,10 @@ sub('''#undef glBindTexture                    /* lavender: patch_canvas.py */
 # ---- the boot-arg ------------------------------------------------------------------------------------
 sub('''		pace_lines = strstr(arguments, "glpace=1") != NULL;     /* lavender: patch_pace.py */
 ''', '''		pace_lines = strstr(arguments, "glpace=1") != NULL;     /* lavender: patch_pace.py */
-		memo_on = strstr(arguments, "glmemo=1") != NULL;        /* lavender: patch_memo.py */
+		memo_on = strstr(arguments, "glmemo=2") != NULL ? 2 : strstr(arguments, "glmemo=1") != NULL;    /* lavender: patch_memo.py */
 		if (memo_on) {
-			say("redwood-gl: glmemo=1: draw signatures and the display frames' common start, a line a second (nothing changes)''' + NL + '''");
+			say("redwood-gl: glmemo=%d: draw signatures and the display frames' common start, a line a second (%s)''' + NL + '''",
+			    memo_on, memo_on == 2 ? "the cached start of display frames is not drawn" : "nothing changes");
 		}
 ''')
 open(path, 'w', newline='\n').write(s)
