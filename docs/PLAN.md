@@ -110,7 +110,8 @@ patch_noastc.py).
 GPU memory through the SMMU (user, 2026-11-29: "SMMU is the ideal variant"): stock reservations and the
 modem pool (xnu 1189: 0x96000000) at the start, iOS and the GPU share the rest (~3.45 GB) by load. The GPU
 maps scattered pages through its SMMU (gpu_identity=0, as KGSL and Apple's DART do) instead of the fixed
-identity-mapped pool. gpu_identity=0 hung at "allocating ring" before. Interim: pool ~640 MB with 1189.
+identity-mapped pool. DONE 2026-11-29 (xnu 1191-1197, run dm1): SMMU by default, 3392 MB for iOS,
+pool 128 MB for the window server's screens.
 The contiguous "midmem" variant is skipped (wired kernel pages fragment the low RAM).
 
 Calls and SMS (user, 2026-11-29): the modem registers; CommCenter allows SOS only because the device is

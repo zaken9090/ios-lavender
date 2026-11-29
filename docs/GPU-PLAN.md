@@ -910,3 +910,11 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     no pushes per submission ("0 KB out of the cache"), no hang, no SMMU fault, pictures right.
     home 25.5 / 25.6 fps, settings 60.0 / 56.3 (identity pm1: 23.9 / 25.1, 59.4 / 55.9). The SMMU costs
     nothing. Next: drop lv_wctest, SMMU as default, display surfaces in a small pool, dram-base down.
+  - Tour sxt1: app-switcher cards black (user saw it too). 1196 lv_smmu_surf bits (1 kernel-memory
+    surfaces, 2 surfaces around a program's memory, given to the GPU as they are): sxt2 (0) and sxt4 (2)
+    right, sxt3 (1) black - GPU-written kernel-memory surfaces read back through the CPU's cache.
+  - **1197: SMMU by default** (gpu_identity 0, lv_smmu_surf 2); ADT RAM from 0xaa000000: **3392 MB for
+    iOS** (2880 before), pool 128 MB (peak in use 81 MB: only backboardd's screens). dm1 (kernel
+    run-46237662231): home 25.4, settings 57.0 fps, tour 3 rounds, no hang, no SMMU fault, cards right.
+    gpu_identity=1 needs the *-2.81g.adt layout. Open: kernel-memory surfaces to the GPU (bit 1) once
+    their pages are write-combined or invalidated after GPU writes (+~1 fps); 16 KB SMMU granule.
