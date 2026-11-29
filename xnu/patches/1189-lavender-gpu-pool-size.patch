@@ -1,7 +1,7 @@
-lavender: GPU pool and modem pool follow the ADT's dram-base (lv_gpu_pool_mb caps)
+lavender: GPU pool up to the ADT's dram-base (lv_gpu_pool_mb caps); modem pool to low RAM 0x96000000 (lv_modem_pool)
 
 diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
-index 567d094..0ad01d9 100644
+index 567d094..098e68e 100644
 --- a/iokit/Kernel/arm/TopazAdreno.cpp
 +++ b/iokit/Kernel/arm/TopazAdreno.cpp
 @@ -174,10 +174,40 @@ kbuf_pa(struct kbuf *b, uint64_t off)
@@ -17,8 +17,8 @@ index 567d094..0ad01d9 100644
 +#define GPU_POOL_SIZE       gpu_pool_size()
 +
 +/*
-+ * lavender (mk_gpupoolsize.py): the pool reaches up to the modem pool, the 16 MB right under the
-+ * kernel's RAM (the ADT's dram-base): the ADT alone sets the layout. lv_gpu_pool_mb=N caps it.
++ * lavender (mk_gpupoolsize.py): the pool reaches up to the kernel's RAM (the ADT's dram-base): the ADT
++ * alone sets the layout (the modem pool is in low RAM now). lv_gpu_pool_mb=N caps it.
 + */
 +extern "C" unsigned long gPhysBase;             /* osfmk/arm64/arm_vm_init.c */
 +static uint64_t
@@ -26,7 +26,7 @@ index 567d094..0ad01d9 100644
 +{
 +	static uint64_t size;
 +	if (size == 0) {
-+		uint64_t top = gPhysBase <= 0xE2000000ul ? (uint64_t)gPhysBase - 0x01000000ull : 0xE1000000ull;
++		uint64_t top = gPhysBase <= 0xE1000000ul ? (uint64_t)gPhysBase : 0xE1000000ull;
 +		uint64_t s = top > GPU_POOL_BASE ? top - GPU_POOL_BASE : 0;
 +		uint32_t mb = 0;
 +		if (PE_parse_boot_argn("lv_gpu_pool_mb", &mb, sizeof(mb)) && mb != 0 && ((uint64_t)mb << 20) < s) {
@@ -66,18 +66,30 @@ index 567d094..0ad01d9 100644
  		}
  		gpu_pool_ready = true;
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index d01c3c3..9ef8b17 100644
+index d01c3c3..a2242b5 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
-@@ -47,8 +47,10 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+@@ -47,8 +47,22 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
  #define MDT_RELOCATABLE     (1u << 27)
  
  /* middle DDR bank, RAM the kernel does not manage; below 0xF0000000 for TZ/the modem */
 -#define MODEM_POOL_BASE     0xE1000000ull       /* lavender: right after the GPU pool (0xA1000000 + 1 GB) */
  #define MODEM_POOL_SIZE     0x01000000ull       /* 16 MB: metadata, SCM args, rmtfs, CE rings, WMI memory */
-+/* lavender (mk_gpupoolsize.py): right under the kernel's RAM, above the GPU pool; old ADT (RAM higher): 0xe1000000 */
-+extern "C" unsigned long gPhysBase;
-+#define MODEM_POOL_BASE     (gPhysBase <= 0xE2000000ul ? (uint64_t)gPhysBase - MODEM_POOL_SIZE : 0xE1000000ull)
++/*
++ * lavender (mk_gpupoolsize.py): stock low RAM nobody uses, between cdsp_fw (zap zone 0x95000000, LVCP
++ * 0x95400000) and the ABL splash (0x9d400000); outside iOS's RAM. lv_modem_pool=ADDR (0xe1000000: as before).
++ */
++static uint64_t
++modem_pool_base(void)
++{
++	static uint64_t base;
++	if (base == 0) {
++		base = 0x96000000ull;
++		PE_parse_boot_argn("lv_modem_pool", &base, sizeof(base));
++	}
++	return base;
++}
++#define MODEM_POOL_BASE     modem_pool_base()
  
  #define SMEM_PA             0x86000000ull       /* lavender (SDM660) */
  #define SMEM_SIZE           0x00200000u

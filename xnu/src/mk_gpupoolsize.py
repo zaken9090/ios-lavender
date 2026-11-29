@@ -5,11 +5,12 @@ right after it (TopazModem 0xe1000000), and the ADT's dram-base (tools/mkadt.py)
 an overlap hung the phone (run ra1). The pool's peak in use (xnu 1188) was 326 MB in the bench, so it can
 shrink and iOS can have the rest.
 
-Now only the ADT says it: the modem pool is the 16 MB right under the kernel's RAM (gPhysBase), the GPU
-pool all from 0xa1000000 up to it (at most 1 GB, whole 64 MB chunks). Boot-arg lv_gpu_pool_mb=N caps it
-lower (tests). An ADT with RAM above 0xe2000000 (the old 0x100000000 one) keeps the old layout
-(1 GB + modem pool at 0xe1000000: the modem pool must stay below 0xf0000000). Logged once:
-"LVGPU pool N MB at 0xa1000000 (RAM from X)".
+Now only the ADT says it: the GPU pool is all from 0xa1000000 up to the kernel's RAM (gPhysBase; at most
+1 GB, whole 64 MB chunks; an ADT with RAM above 0xe1000000 gets the old 1 GB). Boot-arg lv_gpu_pool_mb=N
+caps it lower (tests). The modem pool (16 MB) moves out of the way into the stock low RAM nobody uses:
+0x96000000, in the hole between cdsp_fw (ends 0x95000000; zap zone 0x95000000 + 2 MB, LVCP 0x95400000)
+and the ABL splash (0x9d400000) - outside iOS's RAM as TrustZone wants it (low, unmapped); boot-arg
+lv_modem_pool=ADDR (0xe1000000 = as before). Logged once: "LVGPU pool N MB at 0xa1000000 (RAM from X)".
 
 usage: python mk_gpupoolsize.py XNU_TREE   (after mk_gpupoolstat.py)
 """
@@ -37,8 +38,8 @@ patch(adr, '''#define GPU_POOL_SIZE       0x40000000ull       /* 1 GB */
 #define GPU_POOL_SIZE       gpu_pool_size()
 
 /*
- * lavender (mk_gpupoolsize.py): the pool reaches up to the modem pool, the 16 MB right under the
- * kernel's RAM (the ADT's dram-base): the ADT alone sets the layout. lv_gpu_pool_mb=N caps it.
+ * lavender (mk_gpupoolsize.py): the pool reaches up to the kernel's RAM (the ADT's dram-base): the ADT
+ * alone sets the layout (the modem pool is in low RAM now). lv_gpu_pool_mb=N caps it.
  */
 extern "C" unsigned long gPhysBase;             /* osfmk/arm64/arm_vm_init.c */
 static uint64_t
@@ -46,7 +47,7 @@ gpu_pool_size(void)
 {
 	static uint64_t size;
 	if (size == 0) {
-		uint64_t top = gPhysBase <= 0xE2000000ul ? (uint64_t)gPhysBase - 0x01000000ull : 0xE1000000ull;
+		uint64_t top = gPhysBase <= 0xE1000000ul ? (uint64_t)gPhysBase : 0xE1000000ull;
 		uint64_t s = top > GPU_POOL_BASE ? top - GPU_POOL_BASE : 0;
 		uint32_t mb = 0;
 		if (PE_parse_boot_argn("lv_gpu_pool_mb", &mb, sizeof(mb)) && mb != 0 && ((uint64_t)mb << 20) < s) {
@@ -76,8 +77,20 @@ mdm = f'{tree}/iokit/Kernel/arm/TopazModem.cpp'
 patch(mdm, '''#define MODEM_POOL_BASE     0xE1000000ull       /* lavender: right after the GPU pool (0xA1000000 + 1 GB) */
 #define MODEM_POOL_SIZE     0x01000000ull       /* 16 MB: metadata, SCM args, rmtfs, CE rings, WMI memory */
 ''', '''#define MODEM_POOL_SIZE     0x01000000ull       /* 16 MB: metadata, SCM args, rmtfs, CE rings, WMI memory */
-/* lavender (mk_gpupoolsize.py): right under the kernel's RAM, above the GPU pool; old ADT (RAM higher): 0xe1000000 */
-extern "C" unsigned long gPhysBase;
-#define MODEM_POOL_BASE     (gPhysBase <= 0xE2000000ul ? (uint64_t)gPhysBase - MODEM_POOL_SIZE : 0xE1000000ull)
+/*
+ * lavender (mk_gpupoolsize.py): stock low RAM nobody uses, between cdsp_fw (zap zone 0x95000000, LVCP
+ * 0x95400000) and the ABL splash (0x9d400000); outside iOS's RAM. lv_modem_pool=ADDR (0xe1000000: as before).
+ */
+static uint64_t
+modem_pool_base(void)
+{
+	static uint64_t base;
+	if (base == 0) {
+		base = 0x96000000ull;
+		PE_parse_boot_argn("lv_modem_pool", &base, sizeof(base));
+	}
+	return base;
+}
+#define MODEM_POOL_BASE     modem_pool_base()
 ''')
 print('ok')
