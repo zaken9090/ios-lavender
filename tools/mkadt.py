@@ -21,8 +21,10 @@ import adt
 # 2026-11-29 (runs ra2, ra3): from the end of the modem pool on through the upper bank: 2.44 GB, was
 # 1.97 GB from 0x100000000. Since xnu 1189 (run pm1) the GPU pool reaches from 0xa1000000 up to this base
 # (640 MB here; its peak in use was ~360 MB) and the modem pool sits in stock low RAM (0x96000000):
-# 2.81 GB. Kernels before 1189 must not boot with it (their fixed 1 GB pool would overlap).
-PHYS_BASE, MEM_SIZE = 0xCA000000, 0x17E000000 - 0xCA000000
+# 2.81 GB. Since xnu 1197 the GPU maps iOS's own pages through its SMMU by default and the pool holds only
+# the window server's screens (peak ~81 MB): pool 128 MB (64 MB chunks; the base is a 32 MB block), 3.31 GB
+# for iOS. Kernels before 1197, or gpu_identity=1, need the 0xca000000 layout (*-2.81g.adt).
+PHYS_BASE, MEM_SIZE = 0xAA000000, 0x17E000000 - 0xAA000000
 SOC_BASE = 0x01000000           # /arm-io children are relative to this; must not be 0
 GICD, GICD_SIZE = 0x17A00000, 0x10000
 GICR, GICR_SIZE = 0x17B00000, 0x100000

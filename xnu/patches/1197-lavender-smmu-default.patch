@@ -1,0 +1,33 @@
+lavender: GPU behind the SMMU by default (gpu_identity 0, lv_smmu_surf 2)
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index af13d40..323a6e2 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -1028,7 +1028,7 @@ RedwoodGPUUserClient::surfaceBuffer(struct redwood_surface * request)
+ 	size = round_page_64(s->allocSize);
+ 	static uint32_t smmu_surf = 99;
+ 	if (smmu_surf == 99) {
+-		smmu_surf = 3;
++		smmu_surf = 2;          /* (mk_smmudefault.py: kernel-memory surfaces made black switcher cards, sxt3) */
+ 		(void)PE_parse_boot_argn("lv_smmu_surf", &smmu_surf, sizeof(smmu_surf));     /* lavender (mk_smmusurf.py) */
+ 	}
+ 	/* bit 0: kernel-memory surfaces, bit 1: surfaces around a program's memory (wrapped) */
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 9b64012..683cbe8 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -380,8 +380,11 @@ pool_give_back(uint64_t pa, uint64_t size)
+ 		pool_used = pool_used >= size ? pool_used - size : 0;      /* lavender: mk_gpupoolstat.py */
+ 	}
+ }
+-/* boot-arg gpu_identity (default 1): the SMMU passes addresses through (TopazGpuW G1), GPU VA = PA */
+-static uint32_t gpu_identity = 1;
++/*
++ * boot-arg gpu_identity: 1 = the SMMU passes addresses through (TopazGpuW G1), GPU VA = PA, buffers from the
++ * pool. lavender (mk_smmudefault.py): default 0 - the SMMU translates, buffers from iOS's RAM.
++ */
++static uint32_t gpu_identity = 0;
+ 
+ static bool
+ kbuf_alloc_low(struct kbuf *b, uint64_t size)
