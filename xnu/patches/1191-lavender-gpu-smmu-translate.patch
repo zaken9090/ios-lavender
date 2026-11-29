@@ -1,0 +1,106 @@
+lavender: gpu_identity=0 turns GPU SMMU translation on (L1 table, CB0 TTBR0/TCR/MAIR, SCTLR 0x67)
+
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 098e68e..ebb212d 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -75,6 +75,7 @@ extern "C" bool lavender_gpu_bringup(void);
+ extern "C" void lavender_a5xx_hw_init(void);
+ extern "C" void lv_metrics_start(void);
+ extern "C" uint32_t lavender_smmu_gr_read(uint32_t off);
++extern "C" void lavender_smmu_write(uint32_t off, uint32_t v);         /* TopazRpm.cpp (mk_gpusmmu1.py) */
+ extern "C" const uint8_t *lavender_fw(const char *name, uint32_t *size);
+ extern "C" void lavender_userland_install(void);
+ #define SMMU_CB0        0x8000
+@@ -790,9 +791,11 @@ static void
+ tlb_flush(void)
+ {
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+-	wr(smmu, SMMU_CB0 + 0x618, 0);                  /* CB_TLBIALL */
+-	wr(smmu, SMMU_CB0 + 0x7F0, 0);                  /* CB_TLBSYNC */
+-	poll(smmu, SMMU_CB0 + 0x7F4, 1, 0, 1000);
++	lavender_smmu_write(SMMU_CB0 + 0x618, 0);       /* CB_TLBIALL (single str: mk_gpusmmu1.py) */
++	lavender_smmu_write(SMMU_CB0 + 0x7F0, 0);       /* CB_TLBSYNC */
++	for (int i = 0; i < 1000 && (lavender_smmu_gr_read(SMMU_CB0 + 0x7F4) & 1); i++) {
++		IODelay(1);
++	}
+ }
+ 
+ static bool
+@@ -811,8 +814,45 @@ mmu_map(uint64_t va, uint64_t pa, bool ro)
+ static void
+ smmu_fault(const char *tag)
+ {
++	uint32_t fsr = lavender_smmu_gr_read(SMMU_CB0 + 0x58);
+ 	IOLog("TopazGPU: [%s] SMMU gfsr %08x CB0 FSR %08x FAR %08x%08x FSYNR0 %08x\n", tag, lavender_smmu_gr_read(0x48),
+-	    rd(smmu, SMMU_CB0 + 0x58), rd(smmu, SMMU_CB0 + 0x64), rd(smmu, SMMU_CB0 + 0x60), rd(smmu, SMMU_CB0 + 0x68));
++	    fsr, lavender_smmu_gr_read(SMMU_CB0 + 0x64), lavender_smmu_gr_read(SMMU_CB0 + 0x60),
++	    lavender_smmu_gr_read(SMMU_CB0 + 0x68));
++	if (fsr != 0) {
++		lavender_smmu_write(SMMU_CB0 + 0x58, fsr);  /* (write back to clear: the next fault is reported again) */
++	}
++}
++
++/*
++ * lavender (mk_gpusmmu1.py): gpu_identity=0 - CB0 translates through our tables. The bring-up left CB0
++ * as AArch64 S1 (CBA2R0 / CBAR0) in pass-through with SID 0 matched; only the tables and SCTLR.M change.
++ */
++static bool
++smmu_translate(void)
++{
++	if (l1.va == NULL && !table_alloc(&l1)) {
++		IOLog("LVSMMU xlat: no level-1 table\n");
++		return false;
++	}
++	IOLog("LVSMMU xlat: L1 at %#llx, CB0 SCTLR off\n", l1.pa);
++	lavender_smmu_write(SMMU_CB0 + 0x000, 0);       /* SCTLR off while programming */
++	lavender_smmu_write(SMMU_CB0 + 0x058, 0xFFFFFFFF);     /* FSR clear */
++	IOLog("LVSMMU xlat: TTBR0 TCR TCR2 MAIR\n");
++	lavender_smmu_write(SMMU_CB0 + 0x020, (uint32_t)l1.pa);
++	lavender_smmu_write(SMMU_CB0 + 0x024, (uint32_t)(l1.pa >> 32));
++	lavender_smmu_write(SMMU_CB0 + 0x030, 32 | (1u << 23));       /* TCR: T0SZ 32, 4 KB, NC walks, EPD1 */
++	lavender_smmu_write(SMMU_CB0 + 0x010, 1);       /* TCR2: PASize 36 bits */
++	lavender_smmu_write(SMMU_CB0 + 0x038, 0x44);    /* MAIR0: attr0 Normal non-cacheable */
++	lavender_smmu_write(SMMU_CB0 + 0x03C, 0);
++	tlb_flush();
++	IOLog("LVSMMU xlat: SCTLR 0x67 (translate)\n");
++	lavender_smmu_write(SMMU_CB0 + 0x000, 0x67);    /* M TRE AFE CFRE CFIE */
++	smmu_on = true;
++	IOLog("LVSMMU xlat: on: SCTLR %08x TTBR0 %08x%08x TCR %08x TCR2 %08x FSR %08x\n",
++	    lavender_smmu_gr_read(SMMU_CB0 + 0x000), lavender_smmu_gr_read(SMMU_CB0 + 0x024),
++	    lavender_smmu_gr_read(SMMU_CB0 + 0x020), lavender_smmu_gr_read(SMMU_CB0 + 0x030),
++	    lavender_smmu_gr_read(SMMU_CB0 + 0x010), lavender_smmu_gr_read(SMMU_CB0 + 0x058));
++	return true;
+ }
+ 
+ __unused static bool
+@@ -1113,6 +1153,9 @@ hw_start(void)
+ 		return false;
+ 	}
+ 	IOLog("TopazGPU: powered: RBBM_STATUS %08x\n", gpu_rd(0x4f5));
++	if (!gpu_identity && !smmu_translate()) {       /* lavender (mk_gpusmmu1.py) */
++		return false;
++	}
+ 	return cp_start();
+ }
+ 
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index e3d3895..613a345 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1270,6 +1270,15 @@ lavender_smmu_gr_read(uint32_t off)
+ 	return lv_smmu ? sr(off) : 0;
+ }
+ 
++/* lavender (mk_gpusmmu1.py): a single str to the GPU SMMU (context bank or global), as the hypervisor wants */
++extern "C" void
++lavender_smmu_write(uint32_t off, uint32_t v)
++{
++	if (lv_smmu) {
++		sw(off, v);
++	}
++}
++
+ /* a file of the payload's firmware archive (mkpayload.py --fw), or NULL */
+ extern "C" const uint8_t *
+ lavender_fw(const char *name, uint32_t *size)
