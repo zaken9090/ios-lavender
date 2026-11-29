@@ -1,0 +1,737 @@
+lavender: UBWC (bandwidth compression) for the freedreno a5xx Gallium driver (Adreno 512),
+as the vendor blob does it: docs/UBWC-A5XX.md (formulas section 1, registers 2-7, checklist 8).
+Against pristine Mesa 25.0.7; independent of the other userland/mesa patches (no shared hunks),
+so mk-mesa-mac.sh's alphabetical order (this one first) and any other order give the same tree.
+
+OFF by default. Environment of the GL process (e.g. glenv=), each read once at screen creation:
+  FD_A5XX_UBWC=1       compress new render targets: 2D/RECT, 1 level, 1 layer, 1 sample,
+                       16..2048 wide and >= 16 high, RGBA8 / RGBX8 (UNORM or sRGB), bind
+                       RENDER_TARGET, usage DEFAULT, none of SHARED / SCANOUT / LINEAR /
+                       DISPLAY_TARGET / SHADER_IMAGE / SHADER_BUFFER / front-rendering /
+                       CONST_BW / CPU-map flags; imported resources (IOSurfaces) never.
+                       Unset: tile_mode stays NULL (or FD_MESA_DEBUG=ttile's), layout.ubwc is
+                       never set on a5xx, and every new branch is behind one of the two: the
+                       layouts and the command stream are the ones without this patch.
+  FD_A5XX_UBWC_SWAP=1  with the above: also BGRA8 / BGRX8 / ABGR8 / ARGB8. Unproven: the 2D
+                       engine ignores COLOR_SWAP when tiled; if RB does too, red and blue swap.
+  FD_A5XX_UBWC_GMEM=1  with the above: batches drawing into UBWC may use GMEM, resolved with
+                       flags as the blob (RB_BLIT_FLAG_DST, RB_RESOLVE_CNTL_3 = 0xf). Default:
+                       such batches are drawn in sysmem (BYPASS), as FD_MESA_DEBUG=sysmem does
+                       anyway; a restore of UBWC into GMEM always goes sysmem (never observed).
+  FD_A5XX_TPL1_UBWC=1  OR 0x10 into Mesa's TPL1_MODE_CNTL writes (3D 0x544 -> 0x554, 2D blitter
+                       0x344 -> 0x354): bit 4, the blob sets it, purpose unproven (doc 7).
+                       Independent of FD_A5XX_UBWC. Left off by default.
+The bank-bit fields are not touched: RB_MODE_CNTL 0x44 / TPL1_MODE_CNTL 0x544 stay consistent
+with the kernel, which programs field 2.
+
+What it does (each hunk says what and why):
+  - layout (fd5_layout.c): per layer the flag buffer first (pitch align(ceil(w/16), 64) bytes,
+    rows align(ceil(h/4), 16), size align to 4K), then the usual TILE5_3 colour (pitch
+    align(w, 64) * 4, height align(h, 16)); TILE_ALL; ubwc_layer_size = layer_size.
+  - flags filled with 0xff by the CPU at every (re)allocation, as the blob; UBWC BOs are
+    created mappable for it (freedreno_resource.c realloc_bo).
+  - sysmem and GMEM targets: RB_MRT_FLAG_BUFFER[i] (ADDR, PITCH, ARRAY_PITCH; >>6 by the
+    macros), RB_RENDER_CNTL FLAG_MRTS / FLAG_MRTS2 (fd5_gmem.c, fd5_emit.h).
+  - textures: BASE = flag address, TEX_CONST_3 TILE_ALL | FLAG | ARRAY_PITCH(layer) |
+    MIN_LAYERSZ (as the blob), from the resource at emit time (fd5_emit.c).
+  - clears of a UBWC colour buffer: a draw (blitter clear), not the RB fast clear (fd5_draw.c).
+  - 2D engine refuses UBWC: the 3D blitter does those blits (fd5_blitter.c).
+  - UBWC is taken off (linear, via the existing fd_resource_uncompress blit; no copy when the
+    contents are undefined) on CPU map, export (get_handle), image binding, and a sampler view
+    of another format class (fd5_texture.c, freedreno_state.c, freedreno_resource.c).
+  - depth/stencil stays uncompressed (the blob compresses D24S8; not done here).
+
+Verified (off the phone): applies cleanly first and last with freedreno-darwin, freedreno-lvstat,
+freedreno-texbarrier, osmesa-es-profile, osmesa-glthread; Mesa 25.0.7 with all of them builds on
+Linux (freedreno + softpipe, osmesa; buildtype debug, asserts on); fdl5_layout() gives exactly
+the blob's sizes for 256x256, 1080x2340 and 270x585 (doc section 1 table).
+Not verified: anything on the GPU. To test first: FD_A5XX_UBWC=1 in sysmem, a TP readback of a
+BYPASS-rendered UBWC texture, odd sizes (270x585), the LVSTAT bytes per frame, then
+FD_A5XX_TPL1_UBWC=1 and FD_A5XX_UBWC_GMEM=1 separately.
+
+diff --git a/src/freedreno/fdl/fd5_layout.c b/src/freedreno/fdl/fd5_layout.c
+index 975a436..f0e0b8e 100644
+--- a/src/freedreno/fdl/fd5_layout.c
++++ b/src/freedreno/fdl/fd5_layout.c
+@@ -42,6 +42,28 @@ fdl5_layout(struct fdl_layout *layout, enum pipe_format format,
+    else
+       fdl_set_pitchalign(layout, fdl_cpp_shift(layout) + 6);
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): UBWC, as the vendor blob lays it out
++    * (docs/UBWC-A5XX.md 1 and checklist 2). One block per layer: the flag buffer
++    * first (1 byte per 16x4-pixel block, 64-byte pitch, rows in 16s, 4K-aligned),
++    * the TILE5_3 colour right after it - the colour is this function's usual tiled
++    * layout, only moved up by the flag size. The texture unit finds the colour at
++    * flag address + flag size by itself, so this size must be the hardware's
++    * exactly. Only for what fd5_ubwc_ok() lets through: cpp 4, one level, one
++    * layer, one sample, width 16..2048 (the formula is not proven above 2048).
++    */
++   if (layout->ubwc) {
++      assert(layout->tile_mode && mip_levels == 1 && !is_3d && layout->cpp == 4);
++      uint32_t flag_pitch = align(DIV_ROUND_UP(width0, 16), 64);
++      uint32_t flag_rows = align(DIV_ROUND_UP(height0, 4), 16);
++      uint32_t flag_size = align(flag_pitch * flag_rows, 4096);
++
++      layout->tile_all = true;   /* TEX_CONST_3.TILE_ALL as the blob; no linear levels */
++      layout->ubwc_width0 = DIV_ROUND_UP(width0, 16); /* fdl_ubwc_pitch() = flag_pitch */
++      layout->ubwc_slices[0].offset = 0;
++      layout->ubwc_slices[0].size0 = flag_size;
++      layout->size = flag_size;  /* the colour slice below starts after the flags */
++   }
++
+    for (uint32_t level = 0; level < mip_levels; level++) {
+       uint32_t depth = u_minify(depth0, level);
+       struct fdl_slice *slice = &layout->slices[level];
+@@ -89,4 +111,8 @@ fdl5_layout(struct fdl_layout *layout, enum pipe_format format,
+       layout->layer_size = align64(layout->size, 4096);
+       layout->size = layout->layer_size * array_size;
+    }
++
++   /* lavender: every flag/colour ARRAY_PITCH the blob writes is this layer size */
++   if (layout->ubwc)
++      layout->ubwc_layer_size = layout->layer_size;
+ }
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c b/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
+index 6a3b092..1b3995c 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
+@@ -75,6 +75,15 @@ can_do_blit(const struct pipe_blit_info *info)
+    if (!ok_format(info->src.format))
+       return false;
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): no UBWC in the 2D engine here (the
++    * blob reads UBWC with RB_2D_SRC_FLAGS + TPL1_A2D_*, a UBWC destination was
++    * never seen: docs/UBWC-A5XX.md 6, checklist 10). The 3D blitter does it:
++    * it samples with FLAG and draws with the flag buffer.
++    */
++   if (fd_resource(info->dst.resource)->layout.ubwc ||
++       fd_resource(info->src.resource)->layout.ubwc)
++      return false;
++
+    /* hw ignores {SRC,DST}_INFO.COLOR_SWAP if {SRC,DST}_INFO.TILE_MODE
+     * is set (not linear).  We can kind of get around that when tiling/
+     * untiling by setting both src and dst COLOR_SWAP=WZYX, but that
+@@ -133,7 +142,7 @@ can_do_blit(const struct pipe_blit_info *info)
+ }
+ 
+ static void
+-emit_setup(struct fd_ringbuffer *ring)
++emit_setup(struct fd_ringbuffer *ring, bool tpl1_ubwc)
+ {
+    OUT_PKT4(ring, REG_A5XX_RB_RENDER_CNTL, 1);
+    OUT_RING(ring, 0x00000008);
+@@ -156,8 +165,9 @@ emit_setup(struct fd_ringbuffer *ring)
+    OUT_PKT4(ring, REG_A5XX_SP_MODE_CNTL, 1);
+    OUT_RING(ring, 0x0000000c); /* SP_MODE_CNTL */
+ 
++   /* lavender: FD_A5XX_TPL1_UBWC=1, bit 4 as the blob's 2D 0x2d4 (UBWC-A5XX.md 7) */
+    OUT_PKT4(ring, REG_A5XX_TPL1_MODE_CNTL, 1);
+-   OUT_RING(ring, 0x00000344); /* TPL1_MODE_CNTL */
++   OUT_RING(ring, 0x00000344 | COND(tpl1_ubwc, 0x10)); /* TPL1_MODE_CNTL */
+ 
+    OUT_PKT4(ring, REG_A5XX_HLSQ_MODE_CNTL, 1);
+    OUT_RING(ring, 0x00000002); /* HLSQ_MODE_CNTL */
+@@ -428,7 +438,7 @@ fd5_blitter_blit(struct fd_context *ctx,
+ 
+    fd_batch_update_queries(batch);
+ 
+-   emit_setup(batch->draw);
++   emit_setup(batch->draw, ctx->screen->a5xx_tpl1_ubwc);
+ 
+    if ((info->src.resource->target == PIPE_BUFFER) &&
+        (info->dst.resource->target == PIPE_BUFFER)) {
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_draw.c b/src/gallium/drivers/freedreno/a5xx/fd5_draw.c
+index 9a5fdd0..e70e614 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_draw.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_draw.c
+@@ -228,6 +228,18 @@ fd5_clear(struct fd_context *ctx, enum fd_buffer_mask buffers,
+        is_z32(pfb->zsbuf->format))
+       return false;
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): a UBWC colour buffer is cleared with a
++    * draw (the generic blitter clear, as for z32 above). This fast clear runs in
++    * BYPASS too (FD_MESA_DEBUG=sysmem), and a BYPASS clear of UBWC was never seen
++    * (docs/UBWC-A5XX.md 9); draws into UBWC in BYPASS were (3).
++    */
++   for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
++      if (pfb->cbufs[i] && (buffers & (PIPE_CLEAR_COLOR0 << i)) &&
++          fd_resource_ubwc_enabled(fd_resource(pfb->cbufs[i]->texture),
++                                   pfb->cbufs[i]->u.tex.level))
++         return false;
++   }
++
+    fd5_emit_render_cntl(ctx, true, false);
+ 
+    if (buffers & FD_BUFFER_COLOR) {
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_emit.c b/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
+index 8137297..05098f6 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
+@@ -363,20 +363,48 @@ emit_textures(struct fd_context *ctx, struct fd_ringbuffer *ring,
+             tex->textures[i] ? fd5_pipe_sampler_view(tex->textures[i])
+                              : &dummy_view;
+          enum a5xx_tile_mode tile_mode = TILE5_LINEAR;
++         uint32_t texconst3 = view->texconst3;
++         uint32_t offset = view->offset;
+ 
+          if (view->base.texture)
+             tile_mode = fd_resource(view->base.texture)->layout.tile_mode;
+ 
++         /* lavender (freedreno-a5xx-ubwc.patch): a UBWC texture as the blob
++          * describes it (docs/UBWC-A5XX.md 4, checklist 9): BASE = the flag
++          * buffer (the TP finds the colour at BASE + flag size), TILE_ALL | FLAG,
++          * ARRAY_PITCH = layer size, MIN_LAYERSZ = its low bits as the blob,
++          * PITCH = colour pitch, dwords 6-11 zero. Taken from the resource at emit
++          * time, not from the view: UBWC can be taken off a resource after its
++          * views were made (fd_resource_uncompress), and then the view's offset
++          * (made with the colour after the flags) is redone here too.
++          */
++         if (unlikely(ctx->screen->a5xx_ubwc_ok) && view->base.texture &&
++             view->base.target != PIPE_BUFFER &&
++             view->base.format != PIPE_FORMAT_X32_S8X24_UINT) {
++            struct fd_resource *rsc = fd_resource(view->base.texture);
++            unsigned lvl = fd_sampler_first_level(&view->base);
++            unsigned layer = view->base.u.tex.first_layer;
++
++            if (fd_resource_ubwc_enabled(rsc, lvl)) {
++               texconst3 = A5XX_TEX_CONST_3_ARRAY_PITCH(rsc->layout.layer_size) |
++                           A5XX_TEX_CONST_3_MIN_LAYERSZ(rsc->layout.layer_size) |
++                           A5XX_TEX_CONST_3_TILE_ALL | A5XX_TEX_CONST_3_FLAG;
++               offset = fd_resource_ubwc_offset(rsc, lvl, layer);
++            } else {
++               offset = fd_resource_offset(rsc, lvl, layer);
++            }
++         }
++
+          OUT_RING(ring,
+                   view->texconst0 | A5XX_TEX_CONST_0_TILE_MODE(tile_mode));
+          OUT_RING(ring, view->texconst1);
+          OUT_RING(ring, view->texconst2);
+-         OUT_RING(ring, view->texconst3);
++         OUT_RING(ring, texconst3);
+          if (view->base.texture) {
+             struct fd_resource *rsc = fd_resource(view->base.texture);
+             if (view->base.format == PIPE_FORMAT_X32_S8X24_UINT)
+                rsc = rsc->stencil;
+-            OUT_RELOC(ring, rsc->bo, view->offset,
++            OUT_RELOC(ring, rsc->bo, offset,
+                       (uint64_t)view->texconst5 << 32, 0);
+          } else {
+             OUT_RING(ring, 0x00000000);
+@@ -978,8 +1006,14 @@ fd5_emit_restore(struct fd_batch *batch, struct fd_ringbuffer *ring)
+       OUT_RING(ring, 0x40000800); /* SP_DBG_ECO_CNTL */
+    }
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): FD_A5XX_TPL1_UBWC=1 adds bit 4, the
++    * one non-bank-bit difference to the blob's 0x4d4 (docs/UBWC-A5XX.md 7,
++    * checklist 12; purpose unproven). The bank-bit field is left as is: our
++    * kernel programs field 2 to match Mesa's RB_MODE_CNTL 0x44 / TPL1 0x544.
++    */
+    OUT_PKT4(ring, REG_A5XX_TPL1_MODE_CNTL, 1);
+-   OUT_RING(ring, 0x00000544); /* TPL1_MODE_CNTL */
++   OUT_RING(ring, 0x00000544 | /* TPL1_MODE_CNTL */
++                     COND(ctx->screen->a5xx_tpl1_ubwc, 0x10));
+ 
+    OUT_PKT4(ring, REG_A5XX_HLSQ_TIMEOUT_THRESHOLD_0, 2);
+    OUT_RING(ring, 0x00000080); /* HLSQ_TIMEOUT_THRESHOLD_0 */
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_emit.h b/src/gallium/drivers/freedreno/a5xx/fd5_emit.h
+index 2c40d46..122804a 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_emit.h
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_emit.h
+@@ -17,6 +17,7 @@
+ #include "fd5_screen.h"
+ #include "freedreno_batch.h"
+ #include "freedreno_context.h"
++#include "freedreno_resource.h" /* lavender: fd5_emit_render_cntl's UBWC flags */
+ #include "ir3_gallium.h"
+ 
+ struct fd_ringbuffer;
+@@ -155,12 +156,30 @@ fd5_emit_render_cntl(struct fd_context *ctx, bool blit, bool binning) assert_dt
+     * query is active.
+     */
+    bool samples_passed = (ctx->occlusion_queries_active > 0);
++
++   /* lavender (freedreno-a5xx-ubwc.patch): FLAG_MRTS / FLAG_MRTS2 = the cbufs
++    * with a UBWC flag buffer, as the blob sets them in binning, clears, GMEM and
++    * BYPASS draws (docs/UBWC-A5XX.md 2, checklist 5); 0 with UBWC off.
++    */
++   uint32_t flag_mrts = 0;
++   if (unlikely(ctx->screen->a5xx_ubwc_ok)) {
++      const struct pipe_framebuffer_state *pfb = &ctx->batch->framebuffer;
++      for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
++         if (pfb->cbufs[i] &&
++             fd_resource_ubwc_enabled(fd_resource(pfb->cbufs[i]->texture),
++                                      pfb->cbufs[i]->u.tex.level))
++            flag_mrts |= BIT(i);
++      }
++   }
++
+    OUT_PKT4(ring, REG_A5XX_RB_RENDER_CNTL, 1);
+    OUT_RING(ring, 0x00000000 | /* RB_RENDER_CNTL */
+                      COND(binning, A5XX_RB_RENDER_CNTL_BINNING_PASS) |
+                      COND(binning, A5XX_RB_RENDER_CNTL_DISABLE_COLOR_PIPE) |
+                      COND(samples_passed, A5XX_RB_RENDER_CNTL_SAMPLES_PASSED) |
+-                     COND(!blit, 0x8));
++                     COND(!blit, 0x8) |
++                     A5XX_RB_RENDER_CNTL_FLAG_MRTS(flag_mrts) |
++                     A5XX_RB_RENDER_CNTL_FLAG_MRTS2(flag_mrts));
+ 
+    OUT_PKT4(ring, REG_A5XX_GRAS_SC_CNTL, 1);
+    OUT_RING(ring, 0x00000008 | /* GRAS_SC_CNTL */
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+index a7ba587..7275de5 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+@@ -40,6 +40,7 @@ emit_mrt(struct fd_ringbuffer *ring, unsigned nr_bufs,
+       uint32_t size = 0;
+       uint32_t base = 0;
+       uint32_t offset = 0;
++      bool ubwc = false;
+ 
+       if (gmem) {
+          tile_mode = TILE5_2;
+@@ -63,6 +64,7 @@ emit_mrt(struct fd_ringbuffer *ring, unsigned nr_bufs,
+ 
+          offset = fd_resource_offset(rsc, psurf->u.tex.level,
+                                      psurf->u.tex.first_layer);
++         ubwc = fd_resource_ubwc_enabled(rsc, psurf->u.tex.level);
+ 
+          if (gmem) {
+             stride = gmem->bin_w * gmem->cbuf_cpp[i];
+@@ -105,10 +107,27 @@ emit_mrt(struct fd_ringbuffer *ring, unsigned nr_bufs,
+        * addr/pitch/etc:
+        */
+       OUT_PKT4(ring, REG_A5XX_RB_MRT_FLAG_BUFFER(i), 4);
+-      OUT_RING(ring, 0x00000000); /* RB_MRT_FLAG_BUFFER[i].ADDR_LO */
+-      OUT_RING(ring, 0x00000000); /* RB_MRT_FLAG_BUFFER[i].ADDR_HI */
+-      OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_PITCH(0));
+-      OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_ARRAY_PITCH(0));
++      if (ubwc) {
++         /* lavender (freedreno-a5xx-ubwc.patch): the flag buffer in sysmem, in
++          * BYPASS (with TILE5_3 and BASE = colour above) and, as the blob does, in
++          * GMEM passes too (RB_RENDER_CNTL.FLAG_MRTS is in the draw IB for both).
++          * PITCH / ARRAY_PITCH in bytes (>>6 by the macros): flag pitch and the
++          * layer size (docs/UBWC-A5XX.md 2, checklist 4).
++          */
++         OUT_RELOC(ring, rsc->bo,
++                   fd_resource_ubwc_offset(rsc, bufs[i]->u.tex.level,
++                                           bufs[i]->u.tex.first_layer),
++                   0, 0); /* RB_MRT_FLAG_BUFFER[i].ADDR_LO/HI */
++         OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_PITCH(
++                           fdl_ubwc_pitch(&rsc->layout, bufs[i]->u.tex.level)));
++         OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_ARRAY_PITCH(
++                           rsc->layout.ubwc_layer_size));
++      } else {
++         OUT_RING(ring, 0x00000000); /* RB_MRT_FLAG_BUFFER[i].ADDR_LO */
++         OUT_RING(ring, 0x00000000); /* RB_MRT_FLAG_BUFFER[i].ADDR_HI */
++         OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_PITCH(0));
++         OUT_RING(ring, A5XX_RB_MRT_FLAG_BUFFER_ARRAY_PITCH(0));
++      }
+    }
+ }
+ 
+@@ -627,16 +646,34 @@ emit_gmem2mem_surf(struct fd_batch *batch, uint32_t base,
+ 
+    assert(psurf->u.tex.first_layer == psurf->u.tex.last_layer);
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): resolve into a UBWC colour buffer
++    * (GMEM only with FD_A5XX_UBWC_GMEM=1) as the blob: RB_BLIT_FLAG_DST = flag
++    * buffer, flag pitch, layer size; RB_RESOLVE_CNTL_3 = 0xf (TILED | 0xe);
++    * RB_BLIT_DST = colour (docs/UBWC-A5XX.md 2, checklist 7). Depth is never UBWC.
++    */
++   bool ubwc = fd_resource_ubwc_enabled(rsc, psurf->u.tex.level);
++
+    OUT_PKT4(ring, REG_A5XX_RB_BLIT_FLAG_DST_LO, 4);
+-   OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_LO */
+-   OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_HI */
+-   OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_PITCH */
+-   OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_ARRAY_PITCH */
++   if (ubwc) {
++      OUT_RELOC(ring, rsc->bo,
++                fd_resource_ubwc_offset(rsc, psurf->u.tex.level,
++                                        psurf->u.tex.first_layer),
++                0, 0); /* RB_BLIT_FLAG_DST_LO/HI */
++      OUT_RING(ring, A5XX_RB_BLIT_FLAG_DST_PITCH(
++                        fdl_ubwc_pitch(&rsc->layout, psurf->u.tex.level)));
++      OUT_RING(ring, A5XX_RB_BLIT_FLAG_DST_ARRAY_PITCH(rsc->layout.ubwc_layer_size));
++   } else {
++      OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_LO */
++      OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_HI */
++      OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_PITCH */
++      OUT_RING(ring, 0x00000000); /* RB_BLIT_FLAG_DST_ARRAY_PITCH */
++   }
+ 
+    tiled = fd_resource_tile_mode(psurf->texture, psurf->u.tex.level);
+ 
+    OUT_PKT4(ring, REG_A5XX_RB_RESOLVE_CNTL_3, 5);
+-   OUT_RING(ring, 0x00000004 | /* XXX RB_RESOLVE_CNTL_3 */
++   OUT_RING(ring, ubwc ? 0x0000000f : /* lavender: blob's value for UBWC */
++                  0x00000004 | /* XXX RB_RESOLVE_CNTL_3 */
+                      COND(tiled, A5XX_RB_RESOLVE_CNTL_3_TILED));
+    OUT_RELOC(ring, rsc->bo, offset, 0, 0); /* RB_BLIT_DST_LO/HI */
+    OUT_RING(ring, A5XX_RB_BLIT_DST_PITCH(pitch));
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
+index 02ebf9f..3bf4b3b 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
+@@ -6,6 +6,9 @@
+  *    Rob Clark <robclark@freedesktop.org>
+  */
+ 
++#include "util/u_debug.h"
++
++#include "fd5_format.h"
+ #include "fd5_resource.h"
+ 
+ static void
+@@ -32,3 +35,91 @@ fd5_setup_slices(struct fd_resource *rsc)
+ 
+    return rsc->layout.size;
+ }
++
++/*
++ * lavender (freedreno-a5xx-ubwc.patch): which resources get UBWC (docs/UBWC-A5XX.md,
++ * checklist 1). As a6xx's ubwc_ok in get_best_layout(), and only what the blob was seen
++ * compressing: GPU-only 2D render targets, one level / layer / sample, 4-byte
++ * RGBA8-class colour. Depth stays uncompressed (the blob compresses D24S8 too, not done).
++ */
++static bool fd5_ubwc_swap; /* FD_A5XX_UBWC_SWAP=1: also BGRA8 & co. (see below) */
++
++/* the format class the captures show: RB5_R8G8B8A8_UNORM / TFMT5_8_8_8_8_UNORM
++ * (UNORM and sRGB, any component order) - also what a view of a UBWC resource
++ * must stay in (fd5_texture.c uncompresses otherwise)
++ */
++bool
++fd5_ubwc_format_ok(enum pipe_format format)
++{
++   return !util_format_is_depth_or_stencil(format) &&
++          fd5_pipe2color(format) == RB5_R8G8B8A8_UNORM &&
++          fd5_pipe2tex(format) == TFMT5_8_8_8_8_UNORM;
++}
++
++static bool
++fd5_ubwc_ok(const struct pipe_resource *tmpl)
++{
++   if (tmpl->target != PIPE_TEXTURE_2D && tmpl->target != PIPE_TEXTURE_RECT)
++      return false;
++   if (tmpl->last_level != 0 || tmpl->array_size != 1 || tmpl->depth0 != 1 ||
++       tmpl->nr_samples > 1)
++      return false;
++   /* FDL_MIN_UBWC_WIDTH; and the flag size formula is only proven up to 2048
++    * wide (UBWC-A5XX.md 1, "Ambiguity", and 9)
++    */
++   if (tmpl->width0 < FDL_MIN_UBWC_WIDTH || tmpl->width0 > 2048 ||
++       tmpl->height0 < 16)
++      return false;
++   /* render targets only: the bytes saved are the GPU's writes (and the reads
++    * of what it wrote); a texture that is only sampled was filled by the CPU,
++    * whose first map would take UBWC off again (fd_resource_uncompress)
++    */
++   if (!(tmpl->bind & PIPE_BIND_RENDER_TARGET))
++      return false;
++   if (tmpl->bind & (PIPE_BIND_SHARED | PIPE_BIND_SCANOUT | PIPE_BIND_LINEAR |
++                     PIPE_BIND_DISPLAY_TARGET | PIPE_BIND_CURSOR |
++                     PIPE_BIND_DEPTH_STENCIL | PIPE_BIND_SHADER_IMAGE |
++                     PIPE_BIND_SHADER_BUFFER | PIPE_BIND_COMPUTE_RESOURCE |
++                     PIPE_BIND_USE_FRONT_RENDERING | PIPE_BIND_CONST_BW |
++                     PIPE_BIND_PROTECTED | PIPE_BIND_PRIME_BLIT_DST))
++      return false;
++   /* nothing the CPU is meant to map */
++   if (tmpl->usage != PIPE_USAGE_DEFAULT ||
++       (tmpl->flags & (PIPE_RESOURCE_FLAG_MAP_PERSISTENT |
++                       PIPE_RESOURCE_FLAG_MAP_COHERENT)))
++      return false;
++   if (!fd5_ubwc_format_ok(tmpl->format))
++      return false;
++   /* The blob test is RGBA8 (COLOR_SWAP WZYX). With TILE_MODE set the 2D engine
++    * ignores COLOR_SWAP (fd5_blitter.c); if RB does too, a BGRA target would be
++    * written in RGBA order while the texture swizzle expects BGRA: unproven, so
++    * other component orders only on request.
++    */
++   if (fd5_pipe2swap(tmpl->format) != WZYX && !fd5_ubwc_swap)
++      return false;
++   return true;
++}
++
++/* with UBWC on but FD_MESA_DEBUG=ttile off: tile only what gets compressed,
++ * everything else stays linear as without this patch
++ */
++static unsigned
++fd5_ubwc_tile_mode(const struct pipe_resource *tmpl)
++{
++   return fd5_ubwc_ok(tmpl) ? TILE5_3 : TILE5_LINEAR;
++}
++
++void
++fd5_ubwc_screen_init(struct fd_screen *screen)
++{
++   screen->a5xx_tpl1_ubwc = debug_get_bool_option("FD_A5XX_TPL1_UBWC", false);
++
++   if (!debug_get_bool_option("FD_A5XX_UBWC", false))
++      return;
++
++   fd5_ubwc_swap = debug_get_bool_option("FD_A5XX_UBWC_SWAP", false);
++   screen->a5xx_ubwc_gmem = debug_get_bool_option("FD_A5XX_UBWC_GMEM", false);
++   screen->a5xx_ubwc_ok = fd5_ubwc_ok;
++   if (!screen->tile_mode)
++      screen->tile_mode = fd5_ubwc_tile_mode;
++}
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_resource.h b/src/gallium/drivers/freedreno/a5xx/fd5_resource.h
+index ec7cd2a..a2b1fb3 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_resource.h
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_resource.h
+@@ -13,4 +13,8 @@
+ 
+ uint32_t fd5_setup_slices(struct fd_resource *rsc);
+ 
++/* lavender (freedreno-a5xx-ubwc.patch) */
++bool fd5_ubwc_format_ok(enum pipe_format format);
++void fd5_ubwc_screen_init(struct fd_screen *screen);
++
+ #endif /* FD5_RESOURCE_H_ */
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_screen.c b/src/gallium/drivers/freedreno/a5xx/fd5_screen.c
+index f557e4b..2bdce73 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_screen.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_screen.c
+@@ -127,6 +127,9 @@ fd5_screen_init(struct pipe_screen *pscreen)
+    if (FD_DBG(TTILE))
+       screen->tile_mode = fd5_tile_mode;
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): FD_A5XX_UBWC & co., read once here */
++   fd5_ubwc_screen_init(screen);
++
+    fd5_emit_init_screen(pscreen);
+    ir3_screen_init(pscreen);
+ 
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_texture.c b/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
+index e0b6955..dd85d3a 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
+@@ -13,6 +13,7 @@
+ #include "util/u_string.h"
+ 
+ #include "fd5_format.h"
++#include "fd5_resource.h"
+ #include "fd5_texture.h"
+ 
+ static enum a5xx_tex_clamp
+@@ -209,6 +210,33 @@ fd5_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
+    return &so->base;
+ }
+ 
++/* lavender (freedreno-a5xx-ubwc.patch), only with FD_A5XX_UBWC=1: a view that
++ * reads a UBWC resource as another format class (UINT, R32, ...) - whether the
++ * compression survives that is unknown - takes UBWC off the resource first, as
++ * a6xx's fd6_validate_format() does. In the driver thread, before the views are
++ * used; the descriptor follows the resource at emit time (fd5_emit.c). Not when
++ * a blit restores the views it saved (the uncompress is a blit itself).
++ */
++static void
++fd5_set_sampler_views(struct pipe_context *pctx, enum pipe_shader_type shader,
++                      unsigned start, unsigned nr,
++                      unsigned unbind_num_trailing_slots, bool take_ownership,
++                      struct pipe_sampler_view **views) in_dt
++{
++   struct fd_context *ctx = fd_context(pctx);
++
++   for (unsigned i = 0; views && i < nr && !ctx->in_blit; i++) {
++      struct pipe_sampler_view *view = views[i];
++
++      if (view && view->texture && fd_resource(view->texture)->layout.ubwc &&
++          !fd5_ubwc_format_ok(view->format))
++         fd_resource_uncompress(ctx, fd_resource(view->texture), true);
++   }
++
++   fd_set_sampler_views(pctx, shader, start, nr, unbind_num_trailing_slots,
++                        take_ownership, views);
++}
++
+ void
+ fd5_texture_init(struct pipe_context *pctx)
+ {
+@@ -216,4 +244,6 @@ fd5_texture_init(struct pipe_context *pctx)
+    pctx->bind_sampler_states = fd_sampler_states_bind;
+    pctx->create_sampler_view = fd5_sampler_view_create;
+    pctx->set_sampler_views = fd_set_sampler_views;
++   if (fd_context(pctx)->screen->a5xx_ubwc_ok)
++      pctx->set_sampler_views = fd5_set_sampler_views;
+ }
+diff --git a/src/gallium/drivers/freedreno/freedreno_gmem.c b/src/gallium/drivers/freedreno/freedreno_gmem.c
+index f7fa597..f60a1e1 100644
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c
+@@ -742,6 +742,15 @@ fd_gmem_render_tiles(struct fd_batch *batch)
+          continue;
+       if (psurf->u.tex.first_layer < psurf->u.tex.last_layer)
+          sysmem = true;
++      /* lavender (freedreno-a5xx-ubwc.patch): a5xx UBWC targets are drawn in
++       * sysmem (BYPASS), as the blob's sysmem passes (docs/UBWC-A5XX.md 3).
++       * With FD_A5XX_UBWC_GMEM=1 GMEM is allowed (flagged resolve, 2), but never
++       * a restore of UBWC into GMEM: the blob was not seen doing one (2, 8.8).
++       */
++      if (ctx->screen->a5xx_ubwc_ok && fd_resource(psurf->texture)->layout.ubwc &&
++          (!ctx->screen->a5xx_ubwc_gmem ||
++           (batch->restore & (PIPE_CLEAR_COLOR0 << i))))
++         sysmem = true;
+    }
+    if (pfb->zsbuf && pfb->zsbuf->u.tex.first_layer < pfb->zsbuf->u.tex.last_layer)
+       sysmem = true;
+diff --git a/src/gallium/drivers/freedreno/freedreno_resource.c b/src/gallium/drivers/freedreno/freedreno_resource.c
+index 4a1dc73..736517b 100644
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -189,9 +189,13 @@ realloc_bo(struct fd_resource *rsc, uint32_t size)
+ {
+    struct pipe_resource *prsc = &rsc->b.b;
+    struct fd_screen *screen = fd_screen(rsc->b.b.screen);
++   /* lavender (freedreno-a5xx-ubwc.patch): a5xx UBWC buffers stay mappable, for
++    * the CPU fill of their flags below
++    */
++   const bool a5xx_ubwc = rsc->layout.ubwc && is_a5xx(screen);
+    uint32_t flags =
+       (prsc->target == PIPE_BUFFER) ? FD_BO_HINT_BUFFER : FD_BO_HINT_IMAGE |
+-      COND(rsc->layout.tile_mode, FD_BO_NOMAP) |
++      COND(rsc->layout.tile_mode && !a5xx_ubwc, FD_BO_NOMAP) |
+       COND((prsc->usage & PIPE_USAGE_STAGING) &&
+            (prsc->flags & PIPE_RESOURCE_FLAG_MAP_COHERENT),
+            FD_BO_CACHED_COHERENT) |
+@@ -218,7 +222,21 @@ realloc_bo(struct fd_resource *rsc, uint32_t size)
+     * the kernel, which are zeroed).  sleep(1) in this spot didn't work
+     * around the issue, but any memset value seems to.
+     */
+-   if (rsc->layout.ubwc) {
++   if (a5xx_ubwc && bo) {
++      /* lavender: a5xx has no clear_ubwc. The vendor blob fills every new flag
++       * buffer with 0xff from the CPU and never clears flags on the GPU
++       * (docs/UBWC-A5XX.md 5, checklist 3); do the same, for each layer.
++       */
++      uint8_t *map = fd_bo_map(bo);
++      if (map) {
++         for (unsigned l = 0; l < prsc->array_size; l++)
++            memset(map + fd_resource_ubwc_offset(rsc, 0, l), 0xff,
++                   rsc->layout.ubwc_slices[0].size0);
++      } else {
++         mesa_loge("freedreno: a5xx UBWC flags of %ux%u not initialised (no map)",
++                   prsc->width0, prsc->height0);
++      }
++   } else if (rsc->layout.ubwc) {
+       rsc->needs_ubwc_clear = true;
+    }
+ 
+@@ -479,8 +497,14 @@ fd_try_shadow_resource(struct fd_context *ctx, struct fd_resource *rsc,
+    bool saved_active_queries = ctx->active_queries;
+    pctx->set_active_query_state(pctx, false);
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): taking UBWC off an a5xx resource whose
++    * contents are undefined (never drawn, or invalidated): nothing to copy
++    */
++   const bool a5xx_ubwc_undefined =
++      shadow->layout.ubwc && !shadow->valid && is_a5xx(screen);
++
+    /* blit the other levels in their entirety: */
+-   for (unsigned l = 0; l <= prsc->last_level; l++) {
++   for (unsigned l = 0; l <= prsc->last_level && !a5xx_ubwc_undefined; l++) {
+       if (box && l == level)
+          continue;
+ 
+@@ -996,6 +1020,17 @@ fd_resource_transfer_map(struct pipe_context *pctx, struct pipe_resource *prsc,
+    DBG("prsc=%p, level=%u, usage=%x, box=%dx%d+%d,%d", prsc, level, usage,
+        box->width, box->height, box->x, box->y);
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): the CPU never sees an a5xx UBWC
++    * resource: it goes linear for good first (a blit through the texture unit,
++    * or no copy at all when its contents are undefined), as fd_resource_uncompress
++    * does for a6xx. Not inside a shadow or blit (the uncompress is one: a CPU
++    * fallback of a blit maps its resources; the tiled staging path below then
++    * still reads it with a GPU blit).
++    */
++   if (unlikely(rsc->layout.ubwc) && is_a5xx(ctx->screen) && !ctx->in_shadow &&
++       !ctx->in_blit && !(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
++      fd_resource_uncompress(ctx, rsc, true);
++
+    if ((usage & PIPE_MAP_DIRECTLY) && rsc->layout.tile_mode) {
+       DBG("CANNOT MAP DIRECTLY!\n");
+       return NULL;
+@@ -1086,6 +1121,18 @@ fd_resource_get_handle(struct pipe_screen *pscreen, struct pipe_context *pctx,
+ {
+    struct fd_resource *rsc = fd_resource(prsc);
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): nothing outside reads a5xx UBWC (no
++    * modifier for it, display not tested): export it linear
++    */
++   if (unlikely(rsc->layout.ubwc) && is_a5xx(fd_screen(pscreen))) {
++      struct pipe_context *upctx = threaded_context_unwrap_sync(pctx);
++      struct fd_context *uctx = upctx ? fd_context(upctx)
++                                      : fd_screen_aux_context_get(pscreen);
++      fd_resource_uncompress(uctx, rsc, true);
++      if (!upctx)
++         fd_screen_aux_context_put(pscreen);
++   }
++
+    rsc->b.is_shared = true;
+ 
+    if (prsc->target == PIPE_BUFFER)
+@@ -1303,6 +1350,11 @@ get_best_layout(struct fd_screen *screen,
+    }
+ 
+    bool ubwc_ok = is_a6xx(screen);
++   /* lavender (freedreno-a5xx-ubwc.patch): a5xx with FD_A5XX_UBWC=1, for what
++    * fd5_ubwc_ok() accepts; the a6xx conditions below apply as well
++    */
++   if (screen->a5xx_ubwc_ok)
++      ubwc_ok = screen->a5xx_ubwc_ok(tmpl);
+    if (FD_DBG(NOUBWC))
+       ubwc_ok = false;
+ 
+@@ -1329,6 +1381,10 @@ get_best_layout(struct fd_screen *screen,
+    if (ubwc_ok)
+       return UBWC;
+ 
++   /* lavender: without FD_MESA_DEBUG=ttile, a5xx tiles only what it compresses */
++   if (screen->a5xx_ubwc_ok && !FD_DBG(TTILE))
++      return LINEAR;
++
+    if (can_implicit ||
+        drm_find_modifier(DRM_FORMAT_MOD_QCOM_TILED3, modifiers, count))
+       return TILED;
+diff --git a/src/gallium/drivers/freedreno/freedreno_screen.h b/src/gallium/drivers/freedreno/freedreno_screen.h
+index bdd446b..c29dacf 100644
+--- a/src/gallium/drivers/freedreno/freedreno_screen.h
++++ b/src/gallium/drivers/freedreno/freedreno_screen.h
+@@ -132,6 +132,18 @@ struct fd_screen {
+    bool (*is_format_supported)(struct pipe_screen *pscreen,
+                                enum pipe_format fmt, uint64_t modifier);
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch), a5xx only, set once by fd5_screen_init
++    * from the environment (docs/UBWC-A5XX.md):
++    *  a5xx_ubwc_ok    FD_A5XX_UBWC=1: may a new resource be UBWC (NULL: UBWC off,
++    *                  every a5xx code path as without this patch);
++    *  a5xx_ubwc_gmem  FD_A5XX_UBWC_GMEM=1: batches drawing into UBWC targets may
++    *                  use GMEM (resolve with flags); default: such batches go sysmem;
++    *  a5xx_tpl1_ubwc  FD_A5XX_TPL1_UBWC=1: TPL1_MODE_CNTL bit 4 as the blob writes it.
++    */
++   bool (*a5xx_ubwc_ok)(const struct pipe_resource *tmpl);
++   bool a5xx_ubwc_gmem;
++   bool a5xx_tpl1_ubwc;
++
+    /* indirect-branch emit: */
+    void (*emit_ib)(struct fd_ringbuffer *ring, struct fd_ringbuffer *target);
+ 
+diff --git a/src/gallium/drivers/freedreno/freedreno_state.c b/src/gallium/drivers/freedreno/freedreno_state.c
+index 12a0d38..77970fe 100644
+--- a/src/gallium/drivers/freedreno/freedreno_state.c
++++ b/src/gallium/drivers/freedreno/freedreno_state.c
+@@ -215,6 +215,13 @@ fd_set_shader_images(struct pipe_context *pctx, enum pipe_shader_type shader,
+          unsigned n = i + start;
+          struct pipe_image_view *buf = &so->si[n];
+ 
++         /* lavender (freedreno-a5xx-ubwc.patch): image access to a5xx UBWC was
++          * never seen (docs/UBWC-A5XX.md 9): take UBWC off first
++          */
++         if (images[i].resource && fd_resource(images[i].resource)->layout.ubwc &&
++             is_a5xx(ctx->screen))
++            fd_resource_uncompress(ctx, fd_resource(images[i].resource), true);
++
+          if ((buf->resource == images[i].resource) &&
+              (buf->format == images[i].format) &&
+              (buf->access == images[i].access) &&
