@@ -1,0 +1,25 @@
+lavender: UCHE / TP / RB highest-bank-bit field 2, as Mesa's a5xx command streams write TP and RB (lv_gpu_hbb)
+
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 3d642c4..e3d3895 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1124,9 +1124,15 @@ a5_hw_init(void)
+ 		g_w(A5_RBBM_ISDB_CNT, 0);
+ 	}
+ 	g_w(A5_RBBM_AHB_CNTL2, 0x3F);
+-	g_w(A5_TPL1_MODE_CNTL, 1u << 7);                /* hbb 1 */
+-	g_w(A5_RB_MODE_CNTL, 1u << 1);
+-	g_w(A5_UCHE_DBG_ECO_CNTL_2, 1);
++	{
++		/* lavender (mk_gpuhbb.py): the field Mesa's command streams put in TP / RB (2), unless lv_gpu_hbb */
++		uint32_t hbb = 2;
++		PE_parse_boot_argn("lv_gpu_hbb", &hbb, sizeof(hbb));
++		hbb &= 3;
++		g_w(A5_TPL1_MODE_CNTL, hbb << 7);
++		g_w(A5_RB_MODE_CNTL, hbb << 1);
++		g_w(A5_UCHE_DBG_ECO_CNTL_2, hbb);
++	}
+ 	g_rmw(A5_VPC_DBG_ECO_CNTL, 0, 1u << 10);
+ 	g_w(A5_CP_PROTECT_CNTL, 0x7);
+ 	static const uint32_t prot[][2] = {

@@ -874,3 +874,9 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     home / App Library) and the CP-at-WFI hangs are likely one problem in our driver / set-up, not the
     clock: next, compare with KGSL point by point (interface hang masks, fault detect, SMMU identity and
     memory attributes, power collapse of SP/TP, bus votes).
+- 2026-11-29 18:30, **lead: highest bank bit mismatch**. KGSL and our a5_hw_init use the DT's
+  qcom,highest-bank-bit 14 (field 1) for TPL1_MODE_CNTL, RB_MODE_CNTL and UCHE_DBG_ECO_CNTL_2. Mesa 25.0.7
+  a5xx hard-codes RB_MODE_CNTL 0x44 and TPL1_MODE_CNTL 0x544 in fd5_emit_restore (every command buffer;
+  both visible in the decoded hang IB1) and 0x04 / 0x344 in the blitter: field 2 - and leaves the UCHE's
+  at the kernel's 1. TP / RB and UCHE then disagree on the DDR bank swizzle. xnu 1187 (mk_gpuhbb.py):
+  all three at 2 (lv_gpu_hbb, default 2; 1 = as before). Test: series at 647 MHz.
