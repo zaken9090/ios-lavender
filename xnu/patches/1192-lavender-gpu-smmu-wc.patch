@@ -1,0 +1,56 @@
+lavender: GPU buffers behind the SMMU: ordinary pages, program's mapping write-combined, no cache pushes per submission
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index d6af6c3..0d7052a 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -386,7 +386,7 @@ RedwoodGPUStart(void)
+ 
+ 	/* topaz: buffers are ordinary cached memory by default (gpu_cached=0 asks for write-combined,
+ 	 * which IOBMD makes contiguous, from the lower DDR bank the kernel cannot map back) */
+-	cached = redwood_gpu_identity() ? 0 : 1;        /* pool memory is write-combined already */
++	cached = 0;     /* lavender (mk_gpusmmuwc.py): behind the SMMU too - ordinary pages, the program's view write-combined */
+ 	(void)PE_parse_boot_argn("gpu_cached", &cached, sizeof(cached));
+ 	gGPUCached = cached != 0;
+ 	gGPULock = IOLockAlloc();
+@@ -835,6 +835,9 @@ RedwoodGPUUserClient::gemNew(struct msm_gem_new * request)
+ 			IOLockUnlock(gGPULock);
+ 			if (gGPUKeep == 2) {
+ 				bzero(b->kernel, (size_t) b->size);
++				if (!redwood_gpu_identity()) {
++					redwood_gpu_to_memory(b->kernel, b->size);      /* (cached kernel view: mk_gpusmmuwc.py) */
++				}
+ 			}
+ 			return kIOReturnSuccess;
+ 		}
+@@ -887,16 +890,15 @@ RedwoodGPUUserClient::gemNew(struct msm_gem_new * request)
+ 		}
+ 		return kIOReturnSuccess;
+ 	}
+-	memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared |
+-	    (gGPUCached ? 0 : kIOMapWriteCombineCache), (vm_size_t) size, PAGE_SIZE);
++	/* lavender (mk_gpusmmuwc.py): ordinary pages always (a write-combined IOBMD stopped the phone, run sx3) */
++	memory = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut | kIOMemoryKernelUserShared,
++	    (vm_size_t) size, PAGE_SIZE);
+ 	if (memory == NULL) {
+ 		IOLog("RedwoodGPU: no memory for a buffer of %llu bytes (%u buffers, %llu MB with this client)\n", size, fBufferCount,
+ 		    fBufferBytes >> 20);
+ 		return kIOReturnNoMemory;
+ 	}
+-	if (gGPUCached) {
+-		redwood_gpu_to_memory(memory->getBytesNoCopy(), size);
+-	}
++	redwood_gpu_to_memory(memory->getBytesNoCopy(), size);     /* its zeroes into memory, out of the cache */
+ 
+ 	IOLockLock(gGPULock);
+ 	b = newBuffer(memory, 0, size, request->flags, &request->handle);
+@@ -1281,6 +1283,9 @@ RedwoodGPUUserClient::clientMemoryForType(UInt32 type, IOOptionBits * options, I
+ 		/* topaz: pool memory is not the kernel's: mapped write-combined, not as a device */
+ 		*options = (redwood_gpu_identity() && OSDynamicCast(IOBufferMemoryDescriptor, b->memory) == NULL) ?
+ 		    kIOMapWriteCombineCache : 0;
++		if (!redwood_gpu_identity() && !gGPUCached && b->surface == NULL) {
++			*options = kIOMapWriteCombineCache;     /* lavender (mk_gpusmmuwc.py): the program writes past the cache */
++		}
+ 		ret = kIOReturnSuccess;
+ 	}
+ 	IOLockUnlock(gGPULock);

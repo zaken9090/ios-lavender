@@ -883,3 +883,17 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     hung (hs, us, pg3, da1, ea3). The mismatch is very likely the cause of the CP-at-WFI hangs (and maybe
     the coloured noise in blur at 647). Next: kernel 1188 (pool stats, has 1187) at defaults, then a long
     heated run at 647 looking at the dock / App Library blur before making 647 the top again.
+- 2026-11-29 night, **RAM layout and the SMMU** (user: "SMMU is the ideal variant").
+  - 1188: the pool's peak in use was 326 MB (bench), 359 MB with 1189's layout. 1189: GPU pool from
+    0xa1000000 up to the ADT's dram-base, modem pool to stock low RAM 0x96000000; ADTs now RAM from
+    0xca000000 (2880 MB for iOS, pool 640 MB). pm1: modem, Wi-Fi, BT, audio as before.
+  - 1190: tr1 - the USB link stopped in the middle of a screenshot, sweet_shot_busy stayed set and every
+    frame waited 3 s (the user saw panels jump and vanish). Now cleared after one wait and on disconnect.
+  - 1191 (gpu_identity=0): the lavender bring-up never turned translation on (smmu_setup unused, L1 NULL:
+    the old "allocating ring" hang). Now L1 from the pool, CB0 TTBR0/TCR/TCR2/MAIR, SCTLR 0x67, all SMMU
+    accesses through the single-ldr/str helpers. sx1: translation fault at 0xf0009000 - TCR2.SEP was 0
+    (bit 31 the sign bit: addresses from 2 GB up went to TTBR1); SEP 7 as Linux. **sx2: iOS runs fully
+    with the GPU behind the SMMU**: no SMMU fault, no hang, pictures right; the pool held only 80 MB
+    (screens), GPU buffers came from iOS's own RAM (mostly above 4 GiB - the GPU reaches it through the
+    SMMU). Slower: home 16.7 fps (24 identity): the base makes buffers cached in this mode
+    (gpu_cached=1) and pushes ~4 MB out of the cache per submission (1.3 ms). sx3: gpu_cached=0.
