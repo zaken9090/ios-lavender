@@ -941,3 +941,14 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   QSEED3 in the MDP (1021): no GPU work, +~50 MB/s of display fetch. Drawing 1080x2340 directly would need
   CoreAnimation's render server to draw the whole tree at 2.88x (reverse engineering QuartzCore), for at most
   ~8 % fewer pixels. Not pursued; the GPU-side levers (points 3-5) come first.
+- 2026-11-29 late night, **point 3: the static prefix of a display frame is drawn once** (userland/gpu/patch_memo.py,
+  boot-arg glmemo, default 2; mkeagl.py emits a hook per GL entry). GL trace tr1: every home frame repaints the
+  wallpaper poster (256x1 gradient + five shape textures + a 1082x1226 group) before anything else. Stage 1
+  (glmemo=1, measuring: shadow-state draw signatures, texture content ids, a chained signature of the canvas
+  draws): home ~65 canvas draws / ~29 Mpx a frame, of them the first 18.5 / ~20.5 Mpx identical to the previous
+  frame; Settings 4.7 of ~119. Stage 2 (glmemo=2): those canvas draws are recorded instead of drawn and a cached
+  copy of the canvas after them is drawn in their place; offscreen work and state calls run as normal; on a
+  mismatch the records are replayed; a texture a record samples is copied before it is rewritten (copy on write,
+  ~3 copies / ~1 Mpx a frame); shared IOSurfaces' seeds are in the signatures. Runs mc1-mc3 / md1: home
+  30.5 -> 33.3 fps (3 boots), fast home ~43-44; GPU busy ~83 -> ~67 %, 0 unreplayable, tour clean (mct).
+  backboardd's CPU (top core ~80 %) is the limit now.
