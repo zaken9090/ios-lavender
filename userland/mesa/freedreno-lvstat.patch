@@ -1,0 +1,69 @@
+diff --git a/src/gallium/drivers/freedreno/freedreno_gmem.c b/src/gallium/drivers/freedreno/freedreno_gmem.c
+index f7fa597..ae51dd3 100644
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c
+@@ -16,6 +16,9 @@
+ #include "util/u_memory.h"
+ #include "util/u_string.h"
+ #include "util/u_trace_gallium.h"
++#include "util/os_time.h"
++#include <stdio.h>
++#include <stdlib.h>
+ #include "u_tracepoints.h"
+ 
+ #include "freedreno_context.h"
+@@ -693,6 +696,46 @@ flush_ring(struct fd_batch *batch)
+    }
+ }
+ 
++/*
++ * lavender (freedreno-lvstat.patch, env FD_LV_STAT=1): where a frame's pixels go. Every batch with draws is
++ * counted as "shared" (its first colour buffer is an imported / shared resource: IOSurfaces, the display
++ * surfaces - these must stay linear) or "own" (the GL context's own textures and renderbuffers: CoreAnimation's
++ * offscreen targets, what UBWC could compress). Per kind: batches, draws, and the bytes of the area the draws
++ * covered (max scissor x the colour buffer's bytes per pixel - written once, not counting blending's read).
++ * A line on stderr every 2 s.
++ */
++static void
++lv_stat(struct fd_batch *batch)
++{
++   static int on = -1;
++   static uint64_t n[2], draws[2], bytes[2], last_ns;
++   struct pipe_framebuffer_state *pfb = &batch->framebuffer;
++
++   if (on < 0)
++      on = getenv("FD_LV_STAT") != NULL;
++   if (!on || batch->nondraw || !batch->num_draws || pfb->nr_cbufs == 0 || !pfb->cbufs[0])
++      return;
++   struct pipe_surface *ps = pfb->cbufs[0];
++   int k = fd_resource(ps->texture)->b.is_shared ? 1 : 0;
++   const struct pipe_scissor_state *sc = &batch->max_scissor;
++   uint64_t w = sc->maxx > sc->minx ? sc->maxx - sc->minx : 0, h = sc->maxy > sc->miny ? sc->maxy - sc->miny : 0;
++   n[k]++;
++   draws[k] += batch->num_draws;
++   bytes[k] += w * h * util_format_get_blocksize(ps->format);
++   uint64_t now = os_time_get_nano();
++   if (last_ns == 0)
++      last_ns = now;
++   if (now - last_ns >= 2000000000ull) {
++      fprintf(stderr, "fd-lv: 2 s: own %llu batches %llu draws %llu MB | shared %llu batches %llu draws %llu MB | own share %llu %%
++",
++              (unsigned long long)n[0], (unsigned long long)draws[0], (unsigned long long)(bytes[0] >> 20),
++              (unsigned long long)n[1], (unsigned long long)draws[1], (unsigned long long)(bytes[1] >> 20),
++              (unsigned long long)(bytes[0] + bytes[1] ? bytes[0] * 100 / (bytes[0] + bytes[1]) : 0));
++      n[0] = n[1] = draws[0] = draws[1] = bytes[0] = bytes[1] = 0;
++      last_ns = now;
++   }
++}
++
+ void
+ fd_gmem_render_tiles(struct fd_batch *batch)
+ {
+@@ -701,6 +744,7 @@ fd_gmem_render_tiles(struct fd_batch *batch)
+    bool sysmem = false;
+ 
+    ctx->submit_count++;
++   lv_stat(batch);
+ 
+    /* Sometimes we need to flush a batch just to get a fence, with no
+     * clears or draws.. in this case promote to nondraw:
