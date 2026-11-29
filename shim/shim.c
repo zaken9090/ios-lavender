@@ -20,6 +20,7 @@ typedef unsigned long u64;
 #define ROWS        (FB_H / (16 * SCALE))
 
 #define PSCI_CPU_ON         0xc4000003UL
+#define PSCI_CPU_OFF        0x84000002UL
 #define PSCI_SYSTEM_RESET   0x84000009UL
 #define GOLD0_MPIDR         0x100UL
 
@@ -590,9 +591,16 @@ void shim_main(const u8 *fdt, u64 load_addr)
     u64 rc = smc_call(PSCI_CPU_ON, GOLD0_MPIDR, (u64)secondary_entry, 0);
     for (int n = 0; n < 300 && !gold_alive; n++)
         delay_ms(10);
-    if (gold_alive)
+    if (gold_alive) {
+        /*
+         * Gold carries on alone: this Silver core (ABL's boot CPU, MPIDR 0) powers itself off, so a
+         * 4 KiB-granule kernel can start it again with PSCI CPU_ON (run k8b: CPU_ON 0x0 -> -4 ALREADY_ON
+         * while it sat here in WFI). CPU_OFF does not return on success; on a refusal, WFI as before.
+         */
+        smc_call(PSCI_CPU_OFF, 0, 0, 0);
         for (;;)
             __asm__ volatile("wfi");
+    }
     fg = RED;
     kprintf("Gold did not start, CPU_ON rc %x\n", rc);
     countdown_and_reset();

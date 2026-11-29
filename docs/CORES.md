@@ -73,3 +73,26 @@ the late frames begin late after a short frame - the delay is before drawing. Fo
   free-running ~59.3 Hz tick: about two repeated frames a second by construction. sweetfb_lock=1 (tick
   from the panel) gave 48-56 fps in Settings (at1 / at2): the budget becomes 16.26 ms. To do: the panel
   at 60.0 Hz (DSI timing) and then the tick from the panel.
+
+## 4. S2 first run: eight cores on a 4 KiB kernel (2026-11-29)
+
+- CI: `gh workflow run xnu -f topaz_4k=1` builds the whole series with TOPAZ_4K (base 0140-0142: 4 KiB
+  granule, compact kernel VA, `__ARM_AMP__`, Gold = P, Silver = E, Edge scheduler).
+- Needed on lavender: xnu 1200 (the base's 4K paths drew the early console at topaz's 0x5c000000, where
+  lavender has no RAM: reset into MIUI before any output; lavender's splash 0x9d400000 shares its 1 GB slot
+  with the RAM, so the blocks go into the V=P L2 table already there); xnu 1201 (diagnostic bands, to be
+  removed); tools/adtcpus.py (cluster-type 'P' for Gold, Silver cpu nodes 'E' with the Gold node's
+  compatible: SweetCPU matches 'qcom,kryo470'); the shim powers ABL's boot core (Silver MPIDR 0) off with
+  PSCI CPU_OFF once Gold runs (CPU_ON 0x0 was -4 ALREADY_ON while it sat in WFI).
+- Run k8c (kernel run-46252563875, ADT lavender-full-bt-4k8.adt, cpus=8): 8/8 CPUs alive, iOS fully up,
+  load spills to the Silver cores (430-460 % in all). Bench (late.py, backboardd frames):
+
+| kernel | home fps | settings fps | late frames | "start" late | render avg |
+|---|---|---|---|---|---|
+| 16K, 4 Gold (d98 / hz1) | ~25.4 | ~57-59 | 3.1 % / 2.6 % | 192 / 182 | 3.1 / 2.6 ms |
+| 4K, 4 Gold (k4f) | 25.2 / 25.9 | 49.5 / 51.3 | 1.6 % | 103 | 3.4 ms |
+| 4K, 8 cores (k8c) | 22.7 / 24.0 | 52.5 / 52.5 | 1.6 % | 75 | 4.0 ms |
+
+- Read: about half the late frames of the 16K kernel (frames started late fall most); each frame takes
+  longer (4 KiB pages: TLB reach; Silver at 1382 MHz). Next: Silver clock and rail (1843 MHz), keep the
+  display / GPU / touch threads on P, then compare again (late %, settings fps).

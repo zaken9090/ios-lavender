@@ -70,7 +70,8 @@ if a.silver:
         put(n, "l2-cache-id", u32(1))
         put(n, "state", b"stopped\0")
         put(n, "clock-frequency", u32(SILVER_HZ))
-        put(n, "compatible", b"qcom,kryo260\0ARM,v8\0")
+        # "compatible" stays the Gold node's: SweetCPU matches IONameMatch 'qcom,kryo470' (run k8a: without
+        # it the Silver nubs never registered and the CPU start-up waited for them)
         cpus.children.append(n)
 blob = adt.serialize(root)
 open(a.out, "wb").write(blob)
