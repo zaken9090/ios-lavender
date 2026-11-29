@@ -375,7 +375,7 @@ index a7ba587..7275de5 100644
     OUT_RELOC(ring, rsc->bo, offset, 0, 0); /* RB_BLIT_DST_LO/HI */
     OUT_RING(ring, A5XX_RB_BLIT_DST_PITCH(pitch));
 diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
-index 02ebf9f..3bf4b3b 100644
+index 02ebf9f..bf84863 100644
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 @@ -6,6 +6,9 @@
@@ -388,7 +388,7 @@ index 02ebf9f..3bf4b3b 100644
  #include "fd5_resource.h"
  
  static void
-@@ -32,3 +35,91 @@ fd5_setup_slices(struct fd_resource *rsc)
+@@ -32,3 +35,94 @@ fd5_setup_slices(struct fd_resource *rsc)
  
     return rsc->layout.size;
  }
@@ -399,7 +399,7 @@ index 02ebf9f..3bf4b3b 100644
 + * compressing: GPU-only 2D render targets, one level / layer / sample, 4-byte
 + * RGBA8-class colour. Depth stays uncompressed (the blob compresses D24S8 too, not done).
 + */
-+static bool fd5_ubwc_swap; /* FD_A5XX_UBWC_SWAP=1: also BGRA8 & co. (see below) */
++static bool fd5_ubwc_swap; /* FD_A5XX_UBWC_SWAP (default 1): also BGRA8 & co. (see below) */
 +
 +/* the format class the captures show: RB5_R8G8B8A8_UNORM / TFMT5_8_8_8_8_UNORM
 + * (UNORM and sRGB, any component order) - also what a view of a UBWC resource
@@ -447,10 +447,10 @@ index 02ebf9f..3bf4b3b 100644
 +      return false;
 +   if (!fd5_ubwc_format_ok(tmpl->format))
 +      return false;
-+   /* The blob test is RGBA8 (COLOR_SWAP WZYX). With TILE_MODE set the 2D engine
-+    * ignores COLOR_SWAP (fd5_blitter.c); if RB does too, a BGRA target would be
-+    * written in RGBA order while the texture swizzle expects BGRA: unproven, so
-+    * other component orders only on request.
++   /* The blob test is RGBA8 (COLOR_SWAP WZYX). With TILE_MODE set RB and the 2D
++    * engine ignore COLOR_SWAP (run ub2: red and blue swapped): a tiled BGRA target
++    * holds R,G,B,A and is sampled as its RGBA twin (fd5_texture.c texconst0_tiled).
++    * FD_A5XX_UBWC_SWAP=0: RGBA-order formats only.
 +    */
 +   if (fd5_pipe2swap(tmpl->format) != WZYX && !fd5_ubwc_swap)
 +      return false;
@@ -471,10 +471,13 @@ index 02ebf9f..3bf4b3b 100644
 +{
 +   screen->a5xx_tpl1_ubwc = debug_get_bool_option("FD_A5XX_TPL1_UBWC", false);
 +
-+   if (!debug_get_bool_option("FD_A5XX_UBWC", false))
++   /* default on: runs ub3 (3 boots) home 24.4 -> 30.5 fps, fast home 35.3 -> 41.7,
++    * Settings 55 -> 60, late frames 1.6-2.2 % -> 0.2-0.4 %; FD_A5XX_UBWC=0: off
++    */
++   if (!debug_get_bool_option("FD_A5XX_UBWC", true))
 +      return;
 +
-+   fd5_ubwc_swap = debug_get_bool_option("FD_A5XX_UBWC_SWAP", false);
++   fd5_ubwc_swap = debug_get_bool_option("FD_A5XX_UBWC_SWAP", true);
 +   screen->a5xx_ubwc_gmem = debug_get_bool_option("FD_A5XX_UBWC_GMEM", false);
 +   screen->a5xx_ubwc_ok = fd5_ubwc_ok;
 +   if (!screen->tile_mode)
@@ -508,7 +511,7 @@ index f557e4b..2bdce73 100644
     ir3_screen_init(pscreen);
  
 diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_texture.c b/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
-index e0b6955..188d5e1 100644
+index e0b6955..5eeefc2 100644
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
 @@ -13,6 +13,7 @@
@@ -563,7 +566,7 @@ index e0b6955..188d5e1 100644
     return &so->base;
  }
  
-+/* lavender (freedreno-a5xx-ubwc.patch), only with FD_A5XX_UBWC=1: a view that
++/* lavender (freedreno-a5xx-ubwc.patch), with UBWC on (FD_A5XX_UBWC, default 1): a view that
 + * reads a UBWC resource as another format class (UINT, R32, ...) - whether the
 + * compression survives that is unknown - takes UBWC off the resource first, as
 + * a6xx's fd6_validate_format() does. In the driver thread, before the views are

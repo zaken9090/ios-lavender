@@ -318,3 +318,22 @@ Other per-pass differences seen:
 - **UBWC destination for the 2D engine** (RB_2D_DST_FLAGS) and image/SSBO access to UBWC surfaces: not exercised.
 - **MDSS scanout of these buffers**: not tested. The blob's pbuffer and gralloc buffers are linear here
   (`debug.gralloc.gfx_ubwc_disable=1`).
+
+## 10. Result on the phone (userland/mesa/freedreno-a5xx-ubwc.patch, 2026-11-29)
+
+Default on since then (FD_A5XX_UBWC=1, FD_A5XX_UBWC_SWAP=1; `glenv=FD_A5XX_UBWC=0` turns it off). 4K kernel
+run-46264080521, eight cores, same bench as series abE (docs/CORES.md):
+
+| | home (slow) | home (fast) | Settings | late frames | render avg |
+|---|---|---|---|---|---|
+| abE1-3, linear | 24.4 | 35.3 | 55.2 | 1.6-2.2 % | 3.3-3.6 ms |
+| ub3, ub3s2, ub3s3, UBWC | 30.2-31.0 | 41.4-42.0 | 60.0 | 0.2-0.4 % | 2.3-2.8 ms |
+
+- ub1 (RGBA-order formats only) gave nothing (fast home 34.6): CoreAnimation's targets are BGRA.
+- ub2 (BGRA too): red and blue swapped. RB writes a tiled target in R,G,B,A order whatever RB_MRT_BUF_INFO
+  COLOR_SWAP says (as the 2D engine does). Fix: a tiled BGRA-class resource is sampled as its RGBA twin
+  (fd5_pipe_sampler_view.texconst0_tiled, picked in emit_textures from the resource's tile mode, so an
+  uncompressed resource goes back to the normal descriptor).
+- Tour ubt1 (all apps, switcher, App Library, 2 rounds): colours and blur right, no hangs, GPU pool peak 81 MB
+  (as before).
+- No gain from FD_A5XX_TPL1_UBWC=1 (ub4: 30.6 / 42.0) or FD_A5XX_UBWC_GMEM=1 (ub5: 30.4 / 41.3): both stay off.

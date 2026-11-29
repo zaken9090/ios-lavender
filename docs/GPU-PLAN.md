@@ -931,3 +931,6 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   per frame. Home screen: ~4.7 GB/s written, ~190 MB a frame (~19 screens). So UBWC on the own targets would cover
   nearly all GPU write traffic (and their reads as textures); only the final copy stays linear. Next: capture
   the blob's UBWC on Android (tools/android-capture, ANDROID-CAPTURE.md 8), then Mesa a5xx UBWC.
+- 2026-11-29 night, **UBWC on (Mesa a5xx, default)**: userland/mesa/freedreno-a5xx-ubwc.patch, details and the
+  table in docs/UBWC-A5XX.md 10. Three boots: home 24.4 -> 30.5 fps, fast home 35.3 -> 41.7, Settings 55 -> 60,
+  late frames 1.6-2.2 % -> 0.2-0.4 %. Tiled BGRA targets are written in RGBA order (RB ignores COLOR_SWAP there).
