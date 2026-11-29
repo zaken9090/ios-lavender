@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # From HakiOS (github.com/oosexgang/hackios-xnu-kernel, userland/mkeagl.py), MIT License,
-# Copyright (c) 2025-2026 the HakiOS authors. Unchanged; lavender CI runs it (.github/workflows/userland.yml).
+# Copyright (c) 2025-2026 the HakiOS authors. lavender CI runs it (.github/workflows/userland.yml).
+# lavender change (patch_memo.py): every generated entry has a hook ahead of the library's call -
+#   #ifdef EAGL_HOOK_glName / EAGL_HOOK_glName(context, arguments...) / #elif defined(EAGL_HOOK_OTHER) /
+#   EAGL_HOOK_OTHER(context, offset) / #endif
+# (glName without its OES/EXT/APPLE/ARB ending; none for glGet*, glIs*, glGen*). With neither macro
+# defined the compiled entries are what they were.
 """Make the function table of src/eagl.c: one function of ours for every entry of the table that
 Darwin's OpenGLES hands out through -[EAGLContext getMacroContextPrivate] (src/eagl_slots.txt).
 
@@ -128,6 +133,10 @@ for offset, name, kind, function in entries:
             n = int(vector.group(2))
             emit('\t\teagl_trace_floats(value, count * %d);' % (n * n if vector.group(1) else n))
         emit('\t}')
+        if not re.match(r'gl(Get|Is|Gen)[A-Z]', name):
+            hook = re.sub(r'(OES|EXT|APPLE|ARB)$', '', name)
+            emit('#ifdef EAGL_HOOK_%s\n\tEAGL_HOOK_%s(context%s);\n#elif defined(EAGL_HOOK_OTHER)\n\tEAGL_HOOK_OTHER(context, %#x);\n#endif'
+                 % (hook, hook, ''.join(', ' + p[1] for p in params), offset))
         if ret == 'void':
             emit('\t%s(%s);\n\tEAGL_LEAVE(context, %#x);\n}' % (function, args, offset))
         else:
