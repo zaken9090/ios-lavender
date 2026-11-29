@@ -1,0 +1,67 @@
+lavender: build flavour TOPAZ_MIXED (CI topaz_mixed=1) - the 16 KiB kernel with __ARM_AMP__ and two clusters; lv_amp_ute defaults to 0 there
+
+diff --git a/makedefs/MakeInc.def b/makedefs/MakeInc.def
+index 798f146..507e9dc 100644
+--- a/makedefs/MakeInc.def
++++ b/makedefs/MakeInc.def
+@@ -63,7 +63,7 @@ MACHINE_FLAGS_ARM64_VMAPPLE = -DARM64_BOARD_CONFIG_VMAPPLE              -march=a
+ MACHINE_FLAGS_ARM64_BCM2837 = -DARM64_BOARD_CONFIG_BCM2837
+ # topaz: Cortex-A53/A73 are ARMv8.0 (no LSE atomics, RCpc, PAN or FP16). An explicit
+ # -mcpu: -arch arm64 otherwise keeps clang's apple-m1 default and its LSE/RCpc features
+-MACHINE_FLAGS_ARM64_SWEET = -DARM64_BOARD_CONFIG_SWEET                -mcpu=cortex-a53 $(if $(filter 1,$(TOPAZ_4K)),-DTOPAZ_4K=1)
++MACHINE_FLAGS_ARM64_SWEET = -DARM64_BOARD_CONFIG_SWEET                -mcpu=cortex-a53 $(if $(filter 1,$(TOPAZ_4K)),-DTOPAZ_4K=1) $(if $(filter 1,$(TOPAZ_MIXED)),-DTOPAZ_MIXED=1)
+ 
+ 
+ #
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index e928c97..60b8afd 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -1142,7 +1142,11 @@ sched_clutch_bucket_group_init(
+ 	/* lavender (mk_ampute.py): utility / background prefer the E cluster, as CLPC recommends on Apple's chips */
+ 	static int lv_ute = -1;
+ 	if (lv_ute < 0) {
++#if defined(TOPAZ_MIXED)
++		uint32_t v = 0;         /* lavender (mk_mixbuild.py): the E cluster is a 4 KiB-granule core for kernel threads only */
++#else
+ 		uint32_t v = 1;         /* runs k8e / k8f (Silver 1747 MHz): late frames 1.5 % -> 0.9-1.2 %, frames started late 90 -> 25 */
++#endif
+ 		(void)PE_parse_boot_argn("lv_amp_ute", &v, sizeof(v));
+ 		lv_ute = v != 0;
+ 	}
+diff --git a/pexpert/pexpert/arm64/SWEET.h b/pexpert/pexpert/arm64/SWEET.h
+index cfeb976..8a591f5 100644
+--- a/pexpert/pexpert/arm64/SWEET.h
++++ b/pexpert/pexpert/arm64/SWEET.h
+@@ -35,8 +35,18 @@
+ #define __ARM_ENABLE_SWAP__       1
+ #define __ARM_V8_CRYPTO_EXTENSIONS__ 1
+ /* topaz: Cortex-A53/A73 have no PAN (ARMv8.1); MSR PAN is undefined there */
++#if defined(TOPAZ_4K) && defined(TOPAZ_MIXED)
++#error "TOPAZ_4K and TOPAZ_MIXED exclude each other"
++#endif
+ #if !defined(TOPAZ_4K)
+ #define __ARM_16K_PG__            1
++#if defined(TOPAZ_MIXED)
++/*
++ * lavender (mk_mixbuild.py): the 16 KiB kernel with a P and an E cluster (ADT cluster-type). The E cores
++ * walk a 4 KiB mirror of the kernel tables (docs/MIXED-GRANULE.md, xnu 1208) and run kernel threads only.
++ */
++#define __ARM_AMP__               1
++#endif
+ #else
+ /*
+  * 4 KiB pages run all eight topaz cores: gold A73 = P cluster (boot, pset0),
+diff --git a/pexpert/pexpert/arm64/board_config.h b/pexpert/pexpert/arm64/board_config.h
+index 0d5f7cc..f962a66 100644
+--- a/pexpert/pexpert/arm64/board_config.h
++++ b/pexpert/pexpert/arm64/board_config.h
+@@ -102,7 +102,7 @@
+ 
+ #define MAX_L2_CLINE                   6
+ #define MAX_CPUS                       8
+-#if defined(TOPAZ_4K)
++#if defined(TOPAZ_4K) || defined(TOPAZ_MIXED)   /* lavender (mk_mixbuild.py): TOPAZ_MIXED is AMP too */
+ #define MAX_CPU_CLUSTERS               2
+ #else
+ #define MAX_CPU_CLUSTERS               1

@@ -25,6 +25,9 @@ on:
       topaz_4k:
         description: "0 = 16 KiB granule, the four Gold cores (default again since 2026-11-30: home 44.5 vs ~33.5 fps with UBWC + glmemo); 1 = 4 KiB, all eight cores (the Silver A53s have no 16K granule)"
         default: "0"
+      topaz_mixed:
+        description: "1 = TOPAZ_MIXED (xnu 1207): the 16 KiB kernel with AMP clusters, for the mixed-granule work (lv_mix=2, docs/MIXED-GRANULE.md); overrides topaz_4k"
+        default: "0"
 
 concurrency:
   # one run per runner type, so the same commit can be built on both and the first result used
@@ -118,16 +121,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/.ccache
-          key: ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ (inputs.topaz_4k || '0') == '1' && '-4k' || '' }}-${{ env.BASE_SHA }}-${{ hashFiles('xnu/patches/**', '.github/workflows/xnu.yml') }}
+          key: ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ inputs.topaz_mixed == '1' && '-mix' || ((inputs.topaz_4k || '0') == '1' && '-4k' || '') }}-${{ env.BASE_SHA }}-${{ hashFiles('xnu/patches/**', '.github/workflows/xnu.yml') }}
           restore-keys: |
-            ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ (inputs.topaz_4k || '0') == '1' && '-4k' || '' }}-${{ env.BASE_SHA }}-
-            ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ (inputs.topaz_4k || '0') == '1' && '-4k' || '' }}-
+            ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ inputs.topaz_mixed == '1' && '-mix' || ((inputs.topaz_4k || '0') == '1' && '-4k' || '') }}-${{ env.BASE_SHA }}-
+            ccache-${{ runner.arch }}-${{ env.KERNEL_CONFIG }}${{ inputs.topaz_mixed == '1' && '-mix' || ((inputs.topaz_4k || '0') == '1' && '-4k' || '') }}-
 
       - name: Build
         working-directory: dxb
         env:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
-          TOPAZ_4K: ${{ (inputs.topaz_4k || '0') == '1' && '1' || '' }}
+          TOPAZ_4K: ${{ inputs.topaz_mixed != '1' && (inputs.topaz_4k || '0') == '1' && '1' || '' }}
+          TOPAZ_MIXED: ${{ inputs.topaz_mixed == '1' && '1' || '' }}
         run: |
           ccache -z
           bash build.sh

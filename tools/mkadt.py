@@ -54,7 +54,7 @@ def cstr(*strings):
     return b"".join(s.encode() + b"\0" for s in strings)
 
 
-def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_path=None, gold_only=False):
+def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_path=None, gold_only=False, mix_b=False):
     counter = iter(range(1, 1000))
 
     def node(name, props=(), children=()):
@@ -83,9 +83,15 @@ def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_p
 
     # cluster-type: 'P' Gold, 'E' Silver (an AMP kernel places each core by it); the Silver nodes keep the
     # Gold nodes' compatible: SweetCPU matches 'qcom,kryo470'. Gold stays cpu0, the core the shim boots on.
-    cores = [(m, 0, ord("P"), GOLD_HZ) for m in GOLD_MPIDR]
+    # (mpidr, cluster-id, cluster-type, clock, l2-cache-id)
+    cores = [(m, 0, ord("P"), GOLD_HZ, 0) for m in GOLD_MPIDR]
+    if mix_b:
+        # mixed-granule phase B (TOPAZ_MIXED kernel, xnu 1208, docs/MIXED-GRANULE.md 7): the last Gold core is a
+        # cluster of its own, 'E', so that cpu3 can run in 4 KiB mode on the kernel mirror (lv_mix=2
+        # lv_mix_4k_cpus=0x8). Physically still a Gold core: same L2, same clock.
+        cores[3] = (GOLD_MPIDR[3], 1, ord("E"), GOLD_HZ, 0)
     if not gold_only:
-        cores += [(m, 1, ord("E"), SILVER_HZ) for m in SILVER_MPIDR]
+        cores += [(m, 1, ord("E"), SILVER_HZ, 1) for m in SILVER_MPIDR]
     cpus = node("cpus", [("#address-cells", u32(1)), ("#size-cells", u32(0))], [
         node(f"cpu{i}", [
             ("device_type", cstr("cpu")),
@@ -96,7 +102,7 @@ def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_p
             ("cluster-type", u32(ctype)),
             ("die-cluster-id", u32(cl)),
             ("cluster-core-id", u32(i % 4)),
-            ("l2-cache-id", u32(cl)),
+            ("l2-cache-id", u32(l2)),
             ("l3-cache-id", u32(0)),
             ("state", cstr("running" if i == 0 else "stopped")),
             ("timebase-frequency", u32(TIMEBASE)),
@@ -105,7 +111,7 @@ def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_p
             ("memory-frequency", u32(1804800000)),
             ("peripheral-frequency", u32(TIMEBASE)),
             ("fixed-frequency", u32(TIMEBASE)),
-        ]) for i, (mpidr, cl, ctype, hz) in enumerate(cores)])
+        ]) for i, (mpidr, cl, ctype, hz, l2) in enumerate(cores)])
 
     arm_io = node("arm-io", [
         ("device_type", cstr("sweet-io")),
@@ -211,8 +217,13 @@ if __name__ == "__main__":
     ap.add_argument("--bt", help="real iPhone X device tree to copy arm-io/uart1/bluetooth from")
     ap.add_argument("--gold-only", action="store_true", help="only the four Gold cores (the default; kept for old scripts)")
     ap.add_argument("--all8", action="store_true", help="the four Silver cores too (for a 4 KiB-granule TOPAZ_4K kernel, cpus=8)")
+    ap.add_argument("--mix-b", action="store_true",
+                    help="mixed-granule phase B: Gold cpu3 (MPIDR 0x103) as its own 'E' cluster (TOPAZ_MIXED kernel, cpus=4)")
     a = ap.parse_args()
-    blob = adt.serialize(build(a.product, baseband_path=a.baseband, wlan_path=a.wlan, bt_path=a.bt, gold_only=not a.all8))
+    if a.mix_b and a.all8:
+        ap.error("--mix-b is the four Gold cores only")
+    blob = adt.serialize(build(a.product, baseband_path=a.baseband, wlan_path=a.wlan, bt_path=a.bt, gold_only=not a.all8,
+                               mix_b=a.mix_b))
     open(a.out, "wb").write(blob)
     if a.dump:
         adt.dump(adt.parse(blob)[0])
