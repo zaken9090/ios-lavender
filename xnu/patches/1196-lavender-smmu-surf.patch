@@ -1,0 +1,23 @@
+lavender: boot-arg lv_smmu_surf (bits: kernel-memory / wrapped surfaces the GPU gets as they are behind the SMMU)
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index 96bfa58..af13d40 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -1026,6 +1026,16 @@ RedwoodGPUUserClient::surfaceBuffer(struct redwood_surface * request)
+ 	 * SweetSurface allocates beyond the picture, when the descriptor has them.
+ 	 */
+ 	size = round_page_64(s->allocSize);
++	static uint32_t smmu_surf = 99;
++	if (smmu_surf == 99) {
++		smmu_surf = 3;
++		(void)PE_parse_boot_argn("lv_smmu_surf", &smmu_surf, sizeof(smmu_surf));     /* lavender (mk_smmusurf.py) */
++	}
++	/* bit 0: kernel-memory surfaces, bit 1: surfaces around a program's memory (wrapped) */
++	if (!redwood_gpu_identity() && !s->gpuPool && !(smmu_surf & (s->wrapped ? 2 : 1))) {
++		s->release();
++		return kIOReturnUnsupported;
++	}
+ 	if (!redwood_gpu_identity() && !s->wrapped) {
+ 		IOBufferMemoryDescriptor * bmd = OSDynamicCast(IOBufferMemoryDescriptor, s->memory);
+ 		uint64_t want = round_page_64(s->allocSize + 64ull * s->bytesPerRow);
