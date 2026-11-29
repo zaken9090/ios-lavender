@@ -1,0 +1,69 @@
+lavender: GPU pool use (now / peak / chunks mapped) at the end of the LVM line
+
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index db7d2a7..d71111a 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -57,6 +57,7 @@ extern "C" bool redwood_gpu_vbif(uint64_t *out, const uint8_t *sel_next);
+ static uint32_t vbif_sel, vbif_sweep;      /* lv_vbif, lv_vbif_sweep (mk_gpuvbif.py) */
+ extern "C" bool redwood_gpu_stats(uint64_t *busy, uint32_t *mhz, uint32_t *submits, uint32_t *recovered, uint32_t *failed);
+ extern "C" void redwood_gpu_watchdog(void);     /* RedwoodGPU.cpp (mk_gpuwatchdog.py) */
++extern "C" void topaz_gpu_pool_stat(uint32_t *used_mb, uint32_t *peak_mb, uint32_t *chunks);    /* mk_gpupoolstat.py */
+ 
+ static volatile uint32_t *tm, *pll_gold, *pll_silver, *gold_rcg, *apcs_common;
+ static volatile uint32_t *gfx_cc;               /* GPU clock controller page with the gfx3d RCG (xnu/src/mk_spmilock.py) */
+@@ -935,6 +936,12 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
+ 		} else {
+ 			n += snprintf(line + n, sizeof(line) - n, " | bat -");
+ 		}
++		{
++			/* lavender (mk_gpupoolstat.py): at the end, so that tools/metrics.py reads the rest as before */
++			uint32_t pu = 0, pp = 0, pc = 0;
++			topaz_gpu_pool_stat(&pu, &pp, &pc);
++			n += snprintf(line + n, sizeof(line) - n, " | pool %u/%u MB c %u", pu, pp, pc);
++		}
+ 		if (ns != 0 && !quiet) {
+ 			IOLog("%s\n", line);
+ 		}
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 440366b..567d094 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -183,6 +183,20 @@ static IOMemoryDescriptor *gpu_chunk_md[GPU_POOL_CHUNKS];  /* lavender: a chunk'
+ static bool gpu_pool_ready;
+ static struct { uint64_t start, size; } pool_free[2048];
+ static unsigned pool_free_count;
++static uint64_t pool_used, pool_peak;           /* lavender: bytes of the pool given out (mk_gpupoolstat.py) */
++
++extern "C" void topaz_gpu_pool_stat(uint32_t *used_mb, uint32_t *peak_mb, uint32_t *chunks);
++void
++topaz_gpu_pool_stat(uint32_t *used_mb, uint32_t *peak_mb, uint32_t *chunks)
++{
++	uint32_t n = 0;
++	for (unsigned c = 0; c < GPU_POOL_CHUNKS; c++) {
++		n += gpu_chunk_va[c] != NULL;
++	}
++	*used_mb = (uint32_t)(pool_used >> 20);
++	*peak_mb = (uint32_t)(pool_peak >> 20);
++	*chunks = n;
++}
+ 
+ static void
+ range_free(void *table, unsigned *count, unsigned max, uint64_t address, uint64_t size)
+@@ -313,6 +327,8 @@ topaz_gpu_pool_alloc(uint64_t size, void **va)
+ 	if (va != NULL) {
+ 		*va = gpu_chunk_va[c] + (pa - GPU_POOL_BASE - c * GPU_POOL_CHUNK);
+ 	}
++	pool_used += size;                              /* lavender: mk_gpupoolstat.py */
++	pool_peak = pool_used > pool_peak ? pool_used : pool_peak;
+ 	return pa;
+ }
+ 
+@@ -330,6 +346,7 @@ pool_give_back(uint64_t pa, uint64_t size)
+ 	size = (size + GPU_POOL_UNIT - 1) & ~(GPU_POOL_UNIT - 1);
+ 	if (pa >= GPU_POOL_BASE && pa + size <= GPU_POOL_BASE + GPU_POOL_SIZE) {
+ 		range_free(pool_free, &pool_free_count, 2048, pa, size);
++		pool_used = pool_used >= size ? pool_used - size : 0;      /* lavender: mk_gpupoolstat.py */
+ 	}
+ }
+ /* boot-arg gpu_identity (default 1): the SMMU passes addresses through (TopazGpuW G1), GPU VA = PA */
