@@ -924,3 +924,10 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   defaults): 0 hangs, 647 MHz 84 % in the bench; settings 44.5 fps that run while ReportCrash /
   aggregated / axassetsd took a core each (CPU-bound, not the GPU). Decided: kernel-memory surfaces
   to the GPU (lv_smmu_surf bit 1) not pursued for now - sxt3 vs sxt4 differ by ~1 fps.
+- 2026-11-29 evening, **where a frame's bytes go (UBWC share)**: userland freedreno-lvstat.patch (env
+  FD_LV_STAT=1 via glenv=, a `fd-lv` line every 2 s), run lvs1 (4K kernel, 8 cores, userland 46268329020):
+  the GL context's own targets (CoreAnimation's offscreen / canvas textures) take **84-95 %** of the bytes
+  written, shared targets (IOSurfaces, display surfaces) 5-16 % - about 1 shared batch (the copy to the display)
+  per frame. Home screen: ~4.7 GB/s written, ~190 MB a frame (~19 screens). So UBWC on the own targets would cover
+  nearly all GPU write traffic (and their reads as textures); only the final copy stays linear. Next: capture
+  the blob's UBWC on Android (tools/android-capture, ANDROID-CAPTURE.md 8), then Mesa a5xx UBWC.
