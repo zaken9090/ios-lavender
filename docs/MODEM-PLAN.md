@@ -199,3 +199,4 @@ Each step is checked from the USB log; a SIM card and a call need the user.
 - Also seen (im2, SpringBoard log): every app's notification repository fails to read at boot ("Error reading
   notification repository. Deleting file." - MobileSMS, Health, siri, wifid, ...): open item (data protection /
   keybag stand-in). Messages "!" badge: not found in imagent's log yet.
+- 2026-11-29, **decision (user): leave SOS.** No local patch of CommCenter's ticket check. lv_bsp stays off by default.
