@@ -164,10 +164,10 @@ index 9a5fdd0..e70e614 100644
  
     if (buffers & FD_BUFFER_COLOR) {
 diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_emit.c b/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
-index 8137297..05098f6 100644
+index 8137297..867e071 100644
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
-@@ -363,20 +363,48 @@ emit_textures(struct fd_context *ctx, struct fd_ringbuffer *ring,
+@@ -363,20 +363,51 @@ emit_textures(struct fd_context *ctx, struct fd_ringbuffer *ring,
              tex->textures[i] ? fd5_pipe_sampler_view(tex->textures[i])
                               : &dummy_view;
           enum a5xx_tile_mode tile_mode = TILE5_LINEAR;
@@ -203,8 +203,12 @@ index 8137297..05098f6 100644
 +            }
 +         }
 +
++         /* lavender (freedreno-a5xx-ubwc.patch): tiled BGRA-class: sampled as its RGBA twin */
++         uint32_t texconst0 = (tile_mode != TILE5_LINEAR && view->texconst0_tiled) ?
++            view->texconst0_tiled : view->texconst0;
           OUT_RING(ring,
-                   view->texconst0 | A5XX_TEX_CONST_0_TILE_MODE(tile_mode));
+-                  view->texconst0 | A5XX_TEX_CONST_0_TILE_MODE(tile_mode));
++                  texconst0 | A5XX_TEX_CONST_0_TILE_MODE(tile_mode));
           OUT_RING(ring, view->texconst1);
           OUT_RING(ring, view->texconst2);
 -         OUT_RING(ring, view->texconst3);
@@ -218,7 +222,7 @@ index 8137297..05098f6 100644
                        (uint64_t)view->texconst5 << 32, 0);
           } else {
              OUT_RING(ring, 0x00000000);
-@@ -978,8 +1006,14 @@ fd5_emit_restore(struct fd_batch *batch, struct fd_ringbuffer *ring)
+@@ -978,8 +1009,14 @@ fd5_emit_restore(struct fd_batch *batch, struct fd_ringbuffer *ring)
        OUT_RING(ring, 0x40000800); /* SP_DBG_ECO_CNTL */
     }
  
@@ -504,7 +508,7 @@ index f557e4b..2bdce73 100644
     ir3_screen_init(pscreen);
  
 diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_texture.c b/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
-index e0b6955..dd85d3a 100644
+index e0b6955..188d5e1 100644
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
 @@ -13,6 +13,7 @@
@@ -515,7 +519,47 @@ index e0b6955..dd85d3a 100644
  #include "fd5_texture.h"
  
  static enum a5xx_tex_clamp
-@@ -209,6 +210,33 @@ fd5_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
+@@ -107,6 +108,21 @@ fd5_sampler_state_create(struct pipe_context *pctx,
+    return so;
+ }
+ 
++/* lavender (freedreno-a5xx-ubwc.patch): the RGBA-order twin of a BGRA-class format, as
++ * RB stores it in a tiled surface; PIPE_FORMAT_NONE when the format needs no twin.
++ */
++static enum pipe_format
++lv_tiled_twin(enum pipe_format format)
++{
++   switch (format) {
++   case PIPE_FORMAT_B8G8R8A8_UNORM: return PIPE_FORMAT_R8G8B8A8_UNORM;
++   case PIPE_FORMAT_B8G8R8X8_UNORM: return PIPE_FORMAT_R8G8B8X8_UNORM;
++   case PIPE_FORMAT_B8G8R8A8_SRGB:  return PIPE_FORMAT_R8G8B8A8_SRGB;
++   case PIPE_FORMAT_B8G8R8X8_SRGB:  return PIPE_FORMAT_R8G8B8X8_SRGB;
++   default:                         return PIPE_FORMAT_NONE;
++   }
++}
++
+ static struct pipe_sampler_view *
+ fd5_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
+                         const struct pipe_sampler_view *cso)
+@@ -152,6 +168,17 @@ fd5_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
+       so->texconst0 |= A5XX_TEX_CONST_0_SRGB;
+    }
+ 
++   {
++      enum pipe_format twin = lv_tiled_twin(format);
++      if (twin != PIPE_FORMAT_NONE) {
++         so->texconst0_tiled = A5XX_TEX_CONST_0_FMT(fd5_pipe2tex(twin)) |
++                               A5XX_TEX_CONST_0_SAMPLES(fd_msaa_samples(prsc->nr_samples)) |
++                               fd5_tex_swiz(twin, cso->swizzle_r, cso->swizzle_g,
++                                            cso->swizzle_b, cso->swizzle_a) |
++                               COND(util_format_is_srgb(twin), A5XX_TEX_CONST_0_SRGB);
++      }
++   }
++
+    if (cso->target == PIPE_BUFFER) {
+       unsigned elements = cso->u.buf.size / util_format_get_blocksize(format);
+ 
+@@ -209,6 +236,33 @@ fd5_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
     return &so->base;
  }
  
@@ -549,13 +593,30 @@ index e0b6955..dd85d3a 100644
  void
  fd5_texture_init(struct pipe_context *pctx)
  {
-@@ -216,4 +244,6 @@ fd5_texture_init(struct pipe_context *pctx)
+@@ -216,4 +270,6 @@ fd5_texture_init(struct pipe_context *pctx)
     pctx->bind_sampler_states = fd_sampler_states_bind;
     pctx->create_sampler_view = fd5_sampler_view_create;
     pctx->set_sampler_views = fd_set_sampler_views;
 +   if (fd_context(pctx)->screen->a5xx_ubwc_ok)
 +      pctx->set_sampler_views = fd5_set_sampler_views;
  }
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_texture.h b/src/gallium/drivers/freedreno/a5xx/fd5_texture.h
+index b4ea5b3..13acaca 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_texture.h
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_texture.h
+@@ -32,6 +32,12 @@ fd5_sampler_stateobj(struct pipe_sampler_state *samp)
+ struct fd5_pipe_sampler_view {
+    struct pipe_sampler_view base;
+    uint32_t texconst0, texconst1, texconst2, texconst3, texconst5;
++   /* lavender (freedreno-a5xx-ubwc.patch): texconst0 for a tiled (UBWC) resource of a
++    * BGRA-class format: RB writes tiled surfaces without its COLOR_SWAP (run ub2: red and
++    * blue swapped), so their memory holds R,G,B,A and they are sampled as the RGBA
++    * equivalent. 0: same as texconst0.
++    */
++   uint32_t texconst0_tiled;
+    uint32_t texconst6, texconst7, texconst8, texconst9, texconst10, texconst11;
+    uint32_t offset;
+ };
 diff --git a/src/gallium/drivers/freedreno/freedreno_gmem.c b/src/gallium/drivers/freedreno/freedreno_gmem.c
 index f7fa597..f60a1e1 100644
 --- a/src/gallium/drivers/freedreno/freedreno_gmem.c
