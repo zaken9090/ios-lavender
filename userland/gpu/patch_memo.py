@@ -1,10 +1,19 @@
-"""lavender: is the start of every display frame the same draws as the frame before? (eagl.c, glmemo=1; glmemo=2 skips it)
+"""lavender: the start of a display frame that is the same draws as the frame before is not drawn again (eagl.c, glmemo)
+
+On by default (glmemo=2); boot-arg glmemo=1 measures only, glmemo=0 turns everything off (every hook is one
+test of a global int). Results on the phone (home page swipes, 2026-11-29):
+  stage 1 (glmemo=1): ~65 canvas entries a frame, ~29 Mpx; common prefix 18.5 entries, 20.5 Mpx; L >= 8 in
+    28 of 29 frames; base-free in all; ~1000 stale refs a frame (offscreen work in the prefix must run).
+  stage 2 + copy-on-write (glmemo=2): home 30.5 -> 33.3 fps (3 boots), GPU busy ~83 -> ~70 %, ~3 cow copies
+    a frame, early replays 0, unreplayable 0; tour clean (switcher, App Library blur, all apps), 0 hangs.
+    backboardd's CPU is the limit now.
+
 
 A GL trace of home-screen page swipes: every display frame begins with the same ~13 draws into the canvas
 (the wallpaper: a 256x1 gradient over the screen, five big shape textures, one offscreen group composited
-back), ~11.6 of ~32 Mpx a frame. Stage 2 would skip that prefix and blit a copy of what it left. This is
-stage 1, a measurement only - nothing drawn changes. Boot-arg glmemo=1 (default off: every hook is one test
-of a global int, memo_on). With it, a line a second while display frames are drawn:
+back), ~11.6 of ~32 Mpx a frame. Stage 2 skips that prefix and blits a copy of what it left. Stage 1, the
+measurement (all modes but 0; glmemo=1 alone draws nothing differently), writes a line a second while display
+frames are drawn:
 
   redwood-gl: memo: F display frames, canvas E entries/frame (A Mpx), common prefix P entries (Q Mpx),
               L>=8 in N, L min a max b, base-free B; stale-ref S draws in T frames;
@@ -35,7 +44,10 @@ How. Per context (struct eagl .memo, allocated on the first call with glmemo=1, 
     hash of the bytes GL reads (unpack row length/skip/alignment followed; > 16 MB: unique), sub-image /
     compressed alike, copies = f(source ctid, rectangle), mipmap = f(ctid); IOSurface textures a new id at
     texImageIOSurface/attachImage and every refill (surface_to_texture); shared shown surfaces add their
-    seed when drawn with; delete forgets; parameters (filters, wraps, levels, anisotropy) beside it;
+    surface ID and seed in every signature that samples them (attached or shown: the GPU reads the memory,
+    nothing refills it, so a changed surface breaks the chain and the cache is not used; whoever writes the
+    memory moves the seed, eagl's own target_to_surface() included); delete forgets; parameters (filters,
+    wraps, levels, anisotropy) beside it;
   - a draw: sig = mix(state, program + uniforms, for each bound unit (0-7) its ctid + parameters, the
     target's kind ("display" or "offscreen") and size - not its name nor what it holds -, mode, count,
     index type, indices relative to their minimum, and for each enabled attrib (0-7) size/type/normalized/
@@ -108,7 +120,7 @@ def sub(old, new):
 # ---- the switch, what the early code calls -----------------------------------------------------------
 sub('''static unsigned dup_calls[5], dup_same[5];  /* lavender: program, unit, bind, matrix, attrib (patch_dups.py) */
 ''', '''static unsigned dup_calls[5], dup_same[5];  /* lavender: program, unit, bind, matrix, attrib (patch_dups.py) */
-static int memo_on;                     /* lavender: boot-arg glmemo=1 - is a frame's start the last one's; 2: skip it (patch_memo.py) */
+static int memo_on = 2;                 /* lavender: skip the cached start of display frames; boot-arg glmemo=1: measure only, 0: off (patch_memo.py) */
 struct memo;
 enum {                                  /* (patch_memo.py) the state followed, a hash of the last call each */
 	MEMO_BLENDFUNC, MEMO_BLENDEQ, MEMO_BLENDCOLOR, MEMO_COLORMASK, MEMO_VIEWPORT, MEMO_SCISSOR, MEMO_DEPTHFUNC,
@@ -475,7 +487,8 @@ memo_tex_content(struct memo *m, struct eagl *e, GLuint name, struct memo_tex *t
 		struct image *image = image_of(e, name);
 
 		if (image != NULL && image->surface != NULL) {
-			h = memo_mix(h, IOSurfaceGetSeed(image->surface));
+			/* (the GPU reads its memory, no refill: whoever writes it moves the seed - eagl's target_to_surface() too) */
+			h = memo_mix(memo_mix(h, IOSurfaceGetID(image->surface)), IOSurfaceGetSeed(image->surface));
 		}
 	}
 	return h;
@@ -2324,7 +2337,7 @@ sub('''	e->attaching += now_us() - began;
 /* (the "image" is the target''')
 sub('''	if (attached++ < 24) {
 ''', '''	if (memo_on) {
-		memo_surface(e, image->texture, false, image->width, image->height);    /* lavender: patch_memo.py */
+		memo_surface(e, image->texture, image->shared, image->width, image->height);    /* lavender: patch_memo.py */
 	}
 	if (attached++ < 24) {
 ''')
@@ -2442,7 +2455,7 @@ sub('''#undef glBindTexture                    /* lavender: patch_canvas.py */
 # ---- the boot-arg ------------------------------------------------------------------------------------
 sub('''		pace_lines = strstr(arguments, "glpace=1") != NULL;     /* lavender: patch_pace.py */
 ''', '''		pace_lines = strstr(arguments, "glpace=1") != NULL;     /* lavender: patch_pace.py */
-		memo_on = strstr(arguments, "glmemo=2") != NULL ? 2 : strstr(arguments, "glmemo=1") != NULL;    /* lavender: patch_memo.py */
+		memo_on = strstr(arguments, "glmemo=0") != NULL ? 0 : strstr(arguments, "glmemo=1") != NULL ? 1 : 2;     /* lavender: patch_memo.py */
 		if (memo_on) {
 			say("redwood-gl: glmemo=%d: draw signatures and the display frames' common start, a line a second (%s)''' + NL + '''",
 			    memo_on, memo_on == 2 ? "the cached start of display frames is not drawn" : "nothing changes");
