@@ -18,8 +18,15 @@ behind unpremultiplied, times the matrix plus the bias, clamped, premultiplied, 
 layer's opacity; blending off for the draw (the program blends), put back after; unit 7's texture, the
 framebuffer bindings and the scissor put back. No loss: the same result the fetch program gives, from an exact
 copy (BGRA8 like the canvas). Cost: one copy of the draw's box per vcm draw (an icon: 70 x 70).
-Boot-arg glvcopy=0: as before (drawn as the picture). glcensus=1 counts these as "drawn with our program for a
-colour matrix over what is behind".
+Only for layers boxed to a small part of the target (scissor on, at most a quarter of the viewport: the tab-bar
+icons). The lock screen's vcm layers cover the whole screen, and there what is behind them is black - the
+poster's red gradient is the layer itself (trace: the display painted black, then a no-program draw of a
+1125x2436 layer that holds the gradient): the matrix of black came out black (all black, light-grey clock),
+where an iPhone shows the gradient. Those stay as before (as the picture) until a trace says what they are:
+with gltrace_place a listed no-program draw now also writes "gl-at:     no program: function N, numbers: ..."
+and for vcm "gl-at:     vcm: box ... : over a copy / as the picture".
+Boot-args: glvcopy=0 as before for all, glvcopy=2 the copy for all. glcensus=1 counts the copied ones as "drawn
+with our program for a colour matrix over what is behind".
 
 usage: python patch_vibrantcopy.py EAGL_C   (after patch_memo.py; run by .github/workflows/userland.yml)
 """
@@ -112,8 +119,22 @@ vcopy_begin(struct eagl *e, GLint enabled[4])
 		x1 = box[0] + box[2] < x1 ? box[0] + box[2] : x1;
 		y1 = box[1] + box[3] < y1 ? box[1] + box[3] : y1;
 	}
+	if (trace_listed) {
+		say("gl-at:     vcm: box %d,%d to %d,%d (scissor %s) of a viewport %dx%d: %s@NL@", x0, y0, x1, y1, boxed ? "on" : "off",
+		    view[2], view[3], x1 <= x0 || y1 <= y0 ? "empty" : vcopy_on == 2 || (boxed && (int64_t)(x1 - x0) * (y1 - y0) * 4 <=
+		    (int64_t)view[2] * view[3]) ? "over a copy of what is behind" : "as the picture (not boxed to a small part)");
+	}
 	if (x1 <= x0 || y1 <= y0) {
 		return false;                   /* (nothing of it is drawn anyway) */
+	}
+	if (vcopy_on != 2 && (!boxed || (int64_t)(x1 - x0) * (y1 - y0) * 4 > (int64_t)view[2] * view[3])) {
+		/*
+		 * Only a layer boxed to a small part of the target (the scissor: a tab-bar icon, 70 x 70). The lock
+		 * screen's vcm layers cover the whole screen, and what is behind them is black there (the poster's
+		 * gradient is the layer itself): the matrix of black is black, where an iPhone shows the gradient.
+		 * Until that is understood (glvcopy=2: copy for all), those are drawn as before - as the picture.
+		 */
+		return false;
 	}
 	glActiveTexture(GL_TEXTURE0 + VCOPY_UNIT);
 	if (vcopy_tex == 0 || x1 - x0 > vcopy_w || y1 - y0 > vcopy_h) {
@@ -205,7 +226,21 @@ sub('''		e->vblur_bound = false;
 	if (e->blended) {''')
 sub('''		fetch_offered = strstr(arguments, "glfetch=0") == NULL;
 ''', '''		fetch_offered = strstr(arguments, "glfetch=0") == NULL;
-		vcopy_on = strstr(arguments, "glvcopy=0") == NULL;      /* lavender: patch_vibrantcopy.py */
+		vcopy_on = strstr(arguments, "glvcopy=0") != NULL ? 0 : strstr(arguments, "glvcopy=2") != NULL ? 2 : 1;   /* lavender: patch_vibrantcopy.py */
 ''')
+# gltrace_place: of a listed draw with no program, CoreAnimation's function and its numbers (what vcm is given)
+sub('''	if (e->program == 0) {
+		e->line.vrd += function == FUNCTION_VARIABLE_DOWNSAMPLE;''', '''	if (trace_listed && e->program == 0) {
+		char numbers[200] = "";
+		size_t used = 0;
+
+		for (unsigned i = 0; function < 90 && i < function_given[function] && used < sizeof(numbers) - 16; i++) {
+			used += (size_t)snprintf(numbers + used, sizeof(numbers) - used, " %.3g", (double)function_values[function][i]);
+		}
+		say("gl-at:     no program: function %u (\\"%s\\"), numbers:%s@NL@", function, census_name(function),
+		    numbers[0] ? numbers : " none");          /* lavender: patch_vibrantcopy.py */
+	}
+	if (e->program == 0) {
+		e->line.vrd += function == FUNCTION_VARIABLE_DOWNSAMPLE;'''.replace('@NL@', NL))
 open(path, 'w', newline='\n').write(s)
 print('ok')
