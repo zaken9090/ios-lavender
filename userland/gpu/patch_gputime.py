@@ -26,7 +26,7 @@ static bool who_put_off(struct image *image);
 
 /* lavender (patch_gputime.py): GPU time per kind of pass, glgputime=1 */
 #define GT_SLOTS 4
-#define GT_MAX 96
+#define GT_MAX 256
 static int gt_on;
 static void *gt_ctx;
 static struct {
@@ -128,19 +128,15 @@ gt_frame(struct eagl *e)
 	gt.slot = (gt.slot + 1) % GT_SLOTS;
 	unsigned s = gt.slot;                   /* the oldest: its results are in by now (else skipped) */
 	if (gt.n[s] != 0) {
-		GLuint avail = 0;
-		gt.getuiv(gt.q[s][gt.n[s] - 1], 0x8867, &avail);        /* GL_QUERY_RESULT_AVAILABLE */
-		if (avail) {
-			for (unsigned i = 0; i < gt.n[s]; i++) {
-				uint64_t ns = 0;
-				gt.get64(gt.q[s][i], 0x8866, &ns);              /* GL_QUERY_RESULT */
-				gt.ns[gt.kind[s][i]] += ns;
-				gt.passes[gt.kind[s][i]]++;
-			}
-			gt.frames++;
-		} else {
-			gt.lost++;
+		/* (GL_QUERY_RESULT_AVAILABLE stays false with the threaded context: the result is asked for; a frame
+		 * GT_SLOTS - 1 back has long been drawn) */
+		for (unsigned i = 0; i < gt.n[s]; i++) {
+			uint64_t ns = 0;
+			gt.get64(gt.q[s][i], 0x8866, &ns);              /* GL_QUERY_RESULT */
+			gt.ns[gt.kind[s][i]] += ns;
+			gt.passes[gt.kind[s][i]]++;
 		}
+		gt.frames++;
 	}
 	gt.n[s] = 0;
 	uint64_t now = now_us();
