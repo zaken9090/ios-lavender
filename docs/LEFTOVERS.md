@@ -271,6 +271,7 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 | 2026-11-30 | userland patch_memopass (glmemopass=1, measuring) | home swipes: ~1500 offscreen passes/s (~35/frame, ~2 draws each); unchanged in place 2 %, same picture as any pass of the last frame ~11 % (~3 % of the pixels): skipping repeated offscreen passes is not worth it | removed |
 | 2026-11-30 | userland freedreno-lvgmemsel (FD_LV_GMEM=DRAWS,KPX: big batches in GMEM, the rest sysmem) | 10,2500: ~10 batches/s tiled, 41.1; 6,2500: 46.5 / 45.2 / 39.0 vs 44.1 / 43.9 without; 6,500: 43.5 - no gain (the canvas comes in many small batches) | removed |
 | 2026-12-01 | userland patch_gputime (glgputime=1, GL_TIME_ELAPSED per pass) | queries run but every result is 0 ns (fd5 time-elapsed: the counter it reads does not tick here); QUERY_RESULT_AVAILABLE never true with the threaded context | removed; per-pass GPU time still unknown |
+| 2026-12-01 | xnu 1218 perfcntl (RBBM_PERFCTR_CNTL 0x464 = 1 after the GPU init; the init wrote 0x500) + patch_gputime per display frame | timer queries still 0 ns (gt7); frame boundary in eagl still per flush | both removed; per-pass GPU time needs Mesa query debugging (fd_acc_query with the threaded context) |
 
 ## New open items (2026-11-27 night: cores and clocks, docs/HARDWARE.md "CPU clocks, voltages, sensors")
 
