@@ -478,8 +478,7 @@ pmap_shadow_ufill(pmap_t pmap, vm_map_address_t va)
 		lvm_uf[c].va = 0;
 		os_atomic_inc(&lvm_uloop, relaxed);
 		if (os_atomic_load(&lvm_uloop, relaxed) <= 8) {
-			printf("LVMIX user: %s: va 0x%llx faults again and again on cpu%d with the shadow filled
-", sh->name,
+			printf("LVMIX user: %s: va 0x%llx faults again and again on cpu%d with the shadow filled\n", sh->name,
 			    (uint64_t)va, c);
 		}
 		goto broken;
@@ -514,8 +513,7 @@ broken:
 	if (!sh->broken) {
 		sh->broken = 1;
 		if (os_atomic_inc_orig(&lvm_ubroken, relaxed) < 8) {
-			printf("LVMIX user: %s leaves E (shadow broken)
-", sh->name);
+			printf("LVMIX user: %s leaves E (shadow broken)\n", sh->name);
 		}
 	}
 	ast_on(AST_PREEMPT | AST_URGENT);
