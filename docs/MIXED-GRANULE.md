@@ -332,3 +332,20 @@ lv_mix_4k_cpus=0x8 lv_mix_verify=10`.
   slow home 28.8 fps: kernel threads that the UI path waits on were sent to cpu3. kpref=2 is not a setting to use.
 - Phase B is proven for correctness (mirror, hooks, 4K TLB stride, cold 4K start, gate, AT self-check). Next:
   phase C (the Silver cores themselves as the 4K E cluster, kernel threads only), then D (user shadows).
+
+## 13. Phase C on the phone (2026-11-30, xnu 1210, kernel run-46388204216, TOPAZ_MIXED)
+
+ADT `tools/adtcpus.py shim/out/lavender-full-bt.adt shim/out/lavender-full-bt-mixc.adt --silver` (= the `-8c` copy:
+Gold 0x100-0x103 = P cluster 0, Silver 0x0-0x3 = E cluster 1), boot-args `cpus=8 lv_mix=2 lv_mix_verify=10`
+(xnu 1210: every E-cluster CPU starts on the 4 KiB mirror, `lv_mix_4k_cpus` not needed; `lv_mix_e4k=0` = mask only).
+Userland 46361913628.
+- All four A53s cold-start in 4 KiB mode: `LVMIX cpu4..7 ... gran 4K`, `LV SILVER: L 72 -> 91 (1747 MHz)`.
+- mc1-mc6: verify `bad 0 missing 0` (up to 53k ptes), `LVMIX at` on cpu4-7 `bad 0` every pass, `repairs 0 net 0
+  kfail 0`, moves 5-18.
+- Slow / fast home, Settings (fps): kpref=1 (default) mc3 45.0 / 42.6, mc4 42.7 / 45.0 (mc1 37.5 / 35.7: one low
+  run, not repeated); kpref=0 mc2 43.6 / 36.2, mc5 41.6 / 45.3; kpref=2 mc6 43.6 / 49.1; Settings 60 in all.
+  16K four Gold default (gwc): 43.6. Within noise: the Silver cores neither cost nor give fps with kernel threads only.
+- Silver load (LVM line, `| silver a b c d`): 0 % with kpref 0 / 1; kpref=2 cpu4-7 about 8 / 3 / 1 / 0 %.
+- **Open:** mc7 (kpref=2, app-open script) hung during boot right after launchd's mount-phase-1 (log stops, no
+  panic, LVMIX lines stop, lv:fastboot not taken). mc6 with the same boot-args booted fine. Not seen with kpref 0 / 1
+  (5 boots). To find before phase D (more work on Silver): a watchdog / stall dump of the CPUs' PCs.
