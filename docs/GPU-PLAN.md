@@ -1038,3 +1038,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   blur). A pass that leaves its target with the content id it had before: ~2 %; one whose result equals a
   picture any pass of the last frame made (CA's pool rotates targets): ~11 %, ~3 % of the pixels. The offscreen
   pictures really change every frame while content moves; caching them is not worth it. Measuring patch removed.
+- 2026-11-30 late night, **GMEM only for big batches** (userland freedreno-lvgmemsel.patch, env FD_LV_GMEM=DRAWS,KPX;
+  Mesa's own choice tiles every cleared batch or > 5 draws, which made home slower before): with 6 draws / 2.5 Mpx
+  ~90 canvas batches a second went to tiles: slow home 46.5 / 45.2 / 39.0 vs 44.1 / 43.9 sysmem - no gain; the
+  canvas is drawn in many small batches (CA's backdrop reads split it), so tiles pay their load / store each time.
+  Removed (LEFTOVERS).
