@@ -1019,3 +1019,12 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   se2 / se4 41.5 / 40.7 (+3 fps); app-open script se5 / se6: long frames 35 / 29, late 388 / 177 of 12859 / 14188
   (within the spread of earlier runs, 16-41), switcher cards right. Known-good: kernel run-46455855982 +
   userland 46466561237.
+- 2026-11-30 night, **Mesa built with LTO + -mcpu=cortex-a73** (.github/workflows/userland.yml edits
+  mk-mesa-mac.sh's meson line; userland 46475162252). Full profile pg3 (sweetprof_full=1) first: Mesa's 22 % is
+  state handling spread thin (st_prepare_draw atoms 310 samples, fd5_program_emit 163, draw_impl, use_program,
+  fd_submit_append_bo ...), "Espresso" 6 % is really libsystem_malloc (szone/nanov2/tiny free lists; the
+  profiler's image list lacks it, as libsystem_platform's memmove shows as dnssd), fd_submit_sp_destroy ->
+  slab_destroy_child + free on every submit (~1 %). Bench (kernel run-46455855982), LTO vs userland 46466561237:
+  slow home 41.2 / 47.6 vs 36.6 / 44.8, fast home 40.2 / 48.5 vs 38.9 / 37.9; app-open lt5: long frames 18,
+  late 169 of 14752, render > 50 ms windows 14 (base runs 23-27), no GPU hang, switcher cards right.
+  Known-good: kernel run-46455855982 + userland 46475162252.
