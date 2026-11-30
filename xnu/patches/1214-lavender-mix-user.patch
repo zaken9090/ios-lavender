@@ -205,7 +205,7 @@ index d8f7c85..0d37091 100644
  
  #if __arm64__
 diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
-index d5621a3..4968bc9 100644
+index d5621a3..2a7de40 100644
 --- a/osfmk/arm/pmap/pmap_shadow.c
 +++ b/osfmk/arm/pmap/pmap_shadow.c
 @@ -28,6 +28,8 @@
@@ -412,7 +412,7 @@ index d5621a3..4968bc9 100644
  	for (uint32_t i = 0; i < 4 && pmap_shadow_on_4k(); i++) {
  		if (get_preemption_level() != 1 || !ml_get_interrupts_enabled() || th->bound_processor != PROCESSOR_NULL ||
  		    (th->th_bound_cluster_id != THREAD_BOUND_CLUSTER_NONE && th->th_bound_cluster_id != p_id)) {
-@@ -1129,6 +1198,547 @@ lvm_mix_at_all(void)
+@@ -1129,6 +1198,551 @@ lvm_mix_at_all(void)
  	printf("LVMIX mix: repairs %llu net %llu moves %llu kfail %llu\n", os_atomic_load(&lvm_repairs, relaxed),
  	    os_atomic_load(&lvm_net, relaxed), os_atomic_load(&lvm_moves, relaxed), os_atomic_load(&lvm_kfail, relaxed));
  }
@@ -445,10 +445,13 @@ index d5621a3..4968bc9 100644
 +	uint32_t n;
 +} lvm_uf[MAX_CPUS];
 +
++static uint64_t lvm_tset;               /* lv_mix_tset: bit i = the i-th name of lv_mix_tasks (0 = all of them) */
++
 +static bool
 +lvm_task_listed(const char *name, unsigned len)
 +{
 +	const char *p = lvm_tasks;
++	uint32_t idx = 0;
 +
 +	if (name == NULL || len == 0) {
 +		return false;
@@ -460,9 +463,10 @@ index d5621a3..4968bc9 100644
 +		}
 +		size_t n = (size_t)(q - p);
 +		if ((n == 1 && *p == '*') || (n == len && strncmp(p, name, n) == 0)) {
-+			return true;
++			return lvm_tset == 0 || (idx < 64 && ((lvm_tset >> idx) & 1) != 0);
 +		}
 +		p = (*q != 0) ? q + 1 : q;
++		idx++;
 +	}
 +	return false;
 +}
@@ -960,7 +964,7 @@ index d5621a3..4968bc9 100644
  #endif /* TOPAZ_MIXED */
  
  static void __dead2
-@@ -1183,6 +1793,7 @@ lvm_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1183,6 +1797,7 @@ lvm_thread(__unused void *arg, __unused wait_result_t wr)
  			lvm_verify();
  #if defined(TOPAZ_MIXED)
  			lvm_mix_at_all();
@@ -968,13 +972,14 @@ index d5621a3..4968bc9 100644
  #endif
  		}
  #if defined(TOPAZ_MIXED)
-@@ -1210,6 +1821,13 @@ lvm_startup(void)
+@@ -1210,6 +1825,14 @@ lvm_startup(void)
  		}
  		(void)PE_parse_boot_argn("lv_mix_tlbi", &lv_mix_tlbi, sizeof(lv_mix_tlbi));
  		(void)PE_parse_boot_argn("lv_mix_kpref", &lv_mix_kpref, sizeof(lv_mix_kpref));
 +		(void)PE_parse_boot_argn("lv_mix_e", &lv_mix_e, sizeof(lv_mix_e));            /* lavender (mk_mixuser.py) */
 +		(void)PE_parse_boot_argn("lv_mix_epref", &lv_mix_epref, sizeof(lv_mix_epref));
 +		(void)PE_parse_boot_arg_str("lv_mix_tasks", lvm_tasks, sizeof(lvm_tasks));
++		(void)PE_parse_boot_argn("lv_mix_tset", &lvm_tset, sizeof(lvm_tset));
 +		if (lv_mix_e != 0) {
 +			lvm_nslots = 16384;     /* user slots stay by table address (lv_mix_slots overrides) */
 +			lvm_pool_target = 512;

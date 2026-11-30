@@ -27,7 +27,8 @@ Scheduler: the 1208 gate lets threads of shadowed (not broken) pmaps onto E; vm_
 Verify (every lv_mix_verify s): "LVMIX user: ..." - user slices against the primary leaves, shadow links against
 the primary L2 entries.
 
-Boot-args: lv_mix_e (0 default: kernel threads only, phase C), lv_mix_tasks, lv_mix_epref (1: E preferred below
+Boot-args: lv_mix_e (0 default: kernel threads only, phase C), lv_mix_tasks, lv_mix_tset (bit mask over the
+names of lv_mix_tasks, 0 = all: boot-args are short), lv_mix_epref (1: E preferred below
 default priority, 2: at any priority below RT, 0: never preferred).
 
 usage: python mk_mixuser.py XNU_TREE   (after mk_mixewait.py)
@@ -223,10 +224,13 @@ static struct {
 	uint32_t n;
 } lvm_uf[MAX_CPUS];
 
+static uint64_t lvm_tset;               /* lv_mix_tset: bit i = the i-th name of lv_mix_tasks (0 = all of them) */
+
 static bool
 lvm_task_listed(const char *name, unsigned len)
 {
 	const char *p = lvm_tasks;
+	uint32_t idx = 0;
 
 	if (name == NULL || len == 0) {
 		return false;
@@ -238,9 +242,10 @@ lvm_task_listed(const char *name, unsigned len)
 		}
 		size_t n = (size_t)(q - p);
 		if ((n == 1 && *p == '*') || (n == len && strncmp(p, name, n) == 0)) {
-			return true;
+			return lvm_tset == 0 || (idx < 64 && ((lvm_tset >> idx) & 1) != 0);
 		}
 		p = (*q != 0) ? q + 1 : q;
+		idx++;
 	}
 	return false;
 }
@@ -751,6 +756,7 @@ patch(S, '''		(void)PE_parse_boot_argn("lv_mix_kpref", &lv_mix_kpref, sizeof(lv_
 		(void)PE_parse_boot_argn("lv_mix_e", &lv_mix_e, sizeof(lv_mix_e));            /* lavender (mk_mixuser.py) */
 		(void)PE_parse_boot_argn("lv_mix_epref", &lv_mix_epref, sizeof(lv_mix_epref));
 		(void)PE_parse_boot_arg_str("lv_mix_tasks", lvm_tasks, sizeof(lvm_tasks));
+		(void)PE_parse_boot_argn("lv_mix_tset", &lvm_tset, sizeof(lvm_tset));
 		if (lv_mix_e != 0) {
 			lvm_nslots = 16384;     /* user slots stay by table address (lv_mix_slots overrides) */
 			lvm_pool_target = 512;
