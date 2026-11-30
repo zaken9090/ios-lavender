@@ -19,10 +19,11 @@ set_background_context unconditionally; OSMesa left it NULL: backboardd crashed 
  static struct pipe_frontend_screen *global_fscreen = NULL;
  
  static void
-@@ -163,6 +170,7 @@ create_st_manager(void)
+@@ -187,8 +194,9 @@ create_st_manager(void)
        global_fscreen->screen = osmesa_create_screen();
        global_fscreen->get_param = osmesa_st_get_param;
-       global_fscreen->get_egl_image = NULL;
+       global_fscreen->get_egl_image = osmesa_st_get_egl_image;
+       global_fscreen->validate_egl_image = osmesa_st_validate_egl_image;
 +      global_fscreen->set_background_context = osmesa_st_set_background_context;
     }
  }
