@@ -127,8 +127,7 @@ lv_fresh_note(SweetSurface *s, const char *what, uint32_t fence)
 	lv_fresh_logged++;
 	char name[24];
 	proc_selfname(name, sizeof(name));
-	IOLog("SWEET SURF: lv-gpuw %s: surface %u (%u x %u) by %s pid %d, writer %d, drawn %u fresh %u, pool %d wrapped %d
-",
+	IOLog("SWEET SURF: lv-gpuw %s: surface %u (%u x %u) by %s pid %d, writer %d, drawn %u fresh %u, pool %d wrapped %d\\n",
 	    what, s->id, s->width, s->height, name, proc_selfpid(), s->gpuWriter, fence, s->freshFence, s->gpuPool, s->wrapped);
 }
 

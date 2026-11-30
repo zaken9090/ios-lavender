@@ -14,7 +14,7 @@ index 323a6e2..4f73e53 100644
  	}
  	/* bit 0: kernel-memory surfaces, bit 1: surfaces around a program's memory (wrapped) */
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index d4efe60..7f4ad6e 100644
+index d4efe60..0b0c9fa 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
 @@ -47,6 +47,8 @@
@@ -47,7 +47,7 @@ index d4efe60..7f4ad6e 100644
  			if (key->isEqualTo("lv-show")) {                /* lavender: mk_scanout.py */
  				OSNumber *show = OSDynamicCast(OSNumber, array->getObject(0));
  				s->showID = show != NULL ? show->unsigned32BitValue() : 0;
-@@ -1917,14 +1926,114 @@ sweet_surface_held(IOLock *lock, OSArray *refs, uint32_t id)
+@@ -1917,14 +1926,113 @@ sweet_surface_held(IOLock *lock, OSArray *refs, uint32_t id)
  	return s;
  }
  
@@ -94,8 +94,7 @@ index d4efe60..7f4ad6e 100644
 +	lv_fresh_logged++;
 +	char name[24];
 +	proc_selfname(name, sizeof(name));
-+	IOLog("SWEET SURF: lv-gpuw %s: surface %u (%u x %u) by %s pid %d, writer %d, drawn %u fresh %u, pool %d wrapped %d
-+",
++	IOLog("SWEET SURF: lv-gpuw %s: surface %u (%u x %u) by %s pid %d, writer %d, drawn %u fresh %u, pool %d wrapped %d\n",
 +	    what, s->id, s->width, s->height, name, proc_selfpid(), s->gpuWriter, fence, s->freshFence, s->gpuPool, s->wrapped);
 +}
 +
