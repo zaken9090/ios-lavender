@@ -12,16 +12,20 @@ surface_shared()), so with bit 1 the snapshot targets went to the GPU too.
 Now, boot-arg glsharetarget:
   1 (default)  a target is not shared when it is attached: it is a texture of the library's own, filled from
                the surface and read back into it by the processor (glReadPixels: the CPU writes it, so its
-               readers see it), as with lv_smmu_surf=2 - until it shows itself to be one of the display's
-               surfaces, drawn into as a display frame (>= 1000 x 2000) at least 6 times with no more than
-               4 frames between: then it gets its mirror (surface_mirrored(): the GPU copies the frame into
-               the surface's memory, which only the display reads, by DMA). A snapshot is drawn once.
+               readers see it), as with lv_smmu_surf=2 - until the panel shows it (IOSurfaceIsInUse, which
+               only the framebuffer driver sets, from SwapEnd until the next frame replaced it): then it is one
+               of the display's surfaces and gets its mirror (surface_mirrored(): the GPU copies the frame into
+               the surface's memory, which only the display reads, by DMA); its ID is kept (8), so that
+               CoreAnimation's next -attachImage of it (it attaches its surfaces to new textures again and
+               again) shares it at once. A snapshot is never on the panel. (Run st1: counting draws per
+               texture never got there, the re-attaches reset it.) The display surfaces' first frame or two
+               are read back by the processor.
   0            targets never shared (every frame read back by the processor: slow; for tests)
   2            as before: shared when attached, as far as the kernel allows
 Shown surfaces (-texImageIOSurface: the GPU only reads them) are shared as the kernel allows, so with
 lv_smmu_surf=3 applications' kernel-memory windows are no longer copied (11 MB a change) nor summed.
 With glsharewhy=N the targets kept back say "target (glsharetarget=1)"; a display surface shared later says
-"redwood-gl: target ... shared now: a display surface".
+"redwood-gl: target ... shared now: the panel shows it".
 
 usage: python patch_sharetarget.py EAGL_C   (after patch_vibrantcopy.py; run by .github/workflows/userland.yml)
 """
@@ -41,31 +45,53 @@ def sub(old, new):
 sub('''	bool sub_ok;                    /* ... refilled with glTexSubImage2D (until that fails) */
 ''', '''	bool sub_ok;                    /* ... refilled with glTexSubImage2D (until that fails) */
 	bool share_later;               /* lavender: a target not shared yet - shared once it is a display surface (patch_sharetarget.py) */
-	unsigned share_seen, share_last;        /* ... display frames drawn into it in a row, and the last one's frame */
 ''')
 sub('''static void
 preserve_frame(struct eagl *e, struct image *image)
 {''', '''/*
- * lavender (patch_sharetarget.py): boot-arg glsharetarget - 1: a target is shared (its mirror) only once it
- * is drawn into as a display frame again and again (a display surface: only the display reads it); 0: never;
- * 2: when attached, as before.
+ * lavender (patch_sharetarget.py): boot-arg glsharetarget - 1: a target is shared (its mirror) only once the
+ * panel shows it (a display surface: only the display reads it); 0: never; 2: when attached, as before.
  */
 static int share_targets = 1;
+static uint32_t share_display_ids[8];   /* the IOSurfaces the panel has shown: shared when attached again */
+static unsigned share_display_next;
 
-static void
-share_display_check(struct eagl *e, struct image *image)
+static bool
+share_display_known(uint32_t id)
 {
-	unsigned now = e->frames + 1;
-
-	image->share_seen = image->share_last != 0 && now - image->share_last <= 4 ? image->share_seen + 1 : 1;
-	image->share_last = now;
-	if (image->share_seen < 6) {
-		return;
+	for (unsigned i = 0; i < 8 && id != 0; i++) {
+		if (share_display_ids[i] == id) {
+			return true;
+		}
 	}
-	image->share_later = false;
-	if (surface_mirrored(e, image)) {
-		say("redwood-gl: target %u (IOSurface %u, %d x %d) shared now: a display surface@NL@", image->texture,
-		    IOSurfaceGetID(image->surface), image->width, image->height);
+	return false;
+}
+
+/*
+ * At the first draw of a display frame: a target kept back that the panel is showing (IOSurfaceIsInUse: the
+ * framebuffer driver marks the surface it scans out, from SwapEnd until the next one replaced it - nobody
+ * else does; SweetSurface's use counts are no-ops) is one of the display's surfaces: it gets its mirror,
+ * and its ID is kept so that CoreAnimation's next -attachImage of it (to another texture) shares it at once.
+ */
+static void
+share_display_check(struct eagl *e)
+{
+	for (unsigned i = 0; i < e->image_count; i++) {
+		struct image *image = &e->images[i];
+		uint32_t id;
+
+		if (!image->share_later || image->mirror != 0 || image->surface == NULL || !IOSurfaceIsInUse(image->surface)) {
+			continue;
+		}
+		image->share_later = false;
+		id = IOSurfaceGetID(image->surface);
+		if (!share_display_known(id)) {
+			share_display_ids[share_display_next++ % 8] = id;
+		}
+		if (surface_mirrored(e, image)) {
+			say("redwood-gl: target %u (IOSurface %u, %d x %d) shared now: the panel shows it@NL@", image->texture, id,
+			    image->width, image->height);
+		}
 	}
 }
 
@@ -73,8 +99,8 @@ static void
 preserve_frame(struct eagl *e, struct image *image)
 {'''.replace('@NL@', NL))
 sub('''	if (canvas_frame(e, image)) {
-		e->last_display = image->texture;''', '''	if (image->share_later && image->mirror == 0) {
-		share_display_check(e, image);  /* lavender: patch_sharetarget.py */
+		e->last_display = image->texture;''', '''	if (share_targets == 1) {
+		share_display_check(e);         /* lavender: patch_sharetarget.py */
 	}
 	if (canvas_frame(e, image)) {
 		e->last_display = image->texture;''')
@@ -83,7 +109,7 @@ sub('''	began = now_us();
 		surface_changed(e, image);              /* (what it adds up to now) */
 		surface_to_texture(e, image);
 	}''', '''	began = now_us();
-	if (share_targets < 2 && blit_targets) {
+	if (share_targets < 2 && blit_targets && !share_display_known(IOSurfaceGetID(surface))) {
 		/*
 		 * lavender (patch_sharetarget.py): what the GPU draws into is not shared yet - a processor that reads
 		 * it would see its cache, not the GPU's pixels; the display's surfaces are, later (share_display_check()).
