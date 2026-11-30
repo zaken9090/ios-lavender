@@ -999,5 +999,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     the value "lv-pool". Userland patch_gpuwrote.py: lv-gpuw on mirrored targets; patch_scanout's spare
     scanout surfaces only for lv-pool surfaces (gw2: mirrored snapshots went there - black switcher cards).
   - gw3 vs slw4: long frames 51 -> 16, copy-out frames ~45 -> 0, panel gaps >= 100 ms 21 -> 13; switcher
-    cards right. Left: attach of a new mirrored full-screen target (eagl sums + CPU-uploads the surface
-    into its texture: 30-50 ms, 11 MB) and a few long GL frames (program links, big uploads).
+    cards right. Bench gwc: slow home 43.6, Settings 60.0 (gwb 52.0 was a busy boot: ReportCrash, widget
+    check-in timeouts; "fast home" is bimodal ~35 / ~45 by measured seconds on every build).
+  - Known-good: kernel run-46363275894 (1209) + userland 46361913628. Tried and removed: GPU copy at
+    attach (patch_attachblit, LEFTOVERS). Left: a few long GL frames (attach uploads of other surfaces
+    ~10 MB, program links up to 400 ms).
