@@ -26,8 +26,8 @@ on:
         description: "0 = 16 KiB granule, the four Gold cores (default again since 2026-11-30: home 44.5 vs ~33.5 fps with UBWC + glmemo); 1 = 4 KiB, all eight cores (the Silver A53s have no 16K granule)"
         default: "0"
       topaz_mixed:
-        description: "1 = TOPAZ_MIXED (xnu 1207): the 16 KiB kernel with AMP clusters, for the mixed-granule work (lv_mix=2, docs/MIXED-GRANULE.md); overrides topaz_4k"
-        default: "0"
+        description: "1 = TOPAZ_MIXED (default since 2026-11-30): the 16 KiB kernel with AMP clusters - Gold on 16K, the Silver A53s on a 4 KiB mirror running kernel threads and 7 daemons (xnu 1206-1215, docs/MIXED-GRANULE.md; needs the 8-core ADT and cpus=8); 0 = plain 16K on 4 Gold; overrides topaz_4k"
+        default: "1"
 
 concurrency:
   # one run per runner type, so the same commit can be built on both and the first result used

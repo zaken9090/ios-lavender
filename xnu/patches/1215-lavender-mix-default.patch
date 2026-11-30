@@ -1,0 +1,36 @@
+lavender: the mixed build uses Silver by default - lv_mix=2, lv_mix_e=1, lv_mix_tset=0x7F (7 daemons on Silver) (generator: xnu/src/mk_mixdefault.py)
+
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index 2a7de40..183be30 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -1211,7 +1211,7 @@ struct lvm_ush {
+ 	char name[24];
+ };
+ 
+-uint32_t lv_mix_e;                      /* lv_mix_e: 0 kernel threads only (phase C), 1 the processes in lv_mix_tasks */
++uint32_t lv_mix_e = 1;                  /* lv_mix_e: 0 kernel threads only (phase C), 1 the processes in lv_mix_tasks (mk_mixdefault.py: 1) */
+ uint32_t lv_mix_epref = 1;              /* lv_mix_epref: their threads prefer E: 1 below default priority, 2 any (< RT) */
+ /* background daemons only (nothing the UI waits on: not runningboardd, cfprefsd, launchd, mediaserverd, CommCenter,
+  * wifid, PosterBoard, Spotlight); boot-args are short on this phone, so the list lives here */
+@@ -1227,7 +1227,7 @@ static struct {
+ 	uint32_t n;
+ } lvm_uf[MAX_CPUS];
+ 
+-static uint64_t lvm_tset;               /* lv_mix_tset: bit i = the i-th name of lv_mix_tasks (0 = all of them) */
++static uint64_t lvm_tset = 0x7F;        /* lv_mix_tset: bit i = the i-th name of lv_mix_tasks (0 = all); mk_mixdefault.py: the first 7 */
+ 
+ static bool
+ lvm_task_listed(const char *name, unsigned len)
+@@ -1809,7 +1809,11 @@ lvm_thread(__unused void *arg, __unused wait_result_t wr)
+ static void
+ lvm_startup(void)
+ {
++#if defined(TOPAZ_MIXED)
++	uint32_t on = 2, v;     /* lavender (mk_mixdefault.py): the mixed build uses the Silver cores by default */
++#else
+ 	uint32_t on = 0, v;
++#endif
+ 	thread_t th;
+ 
+ 	(void)PE_parse_boot_argn("lv_mix", &on, sizeof(on));

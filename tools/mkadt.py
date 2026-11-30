@@ -35,8 +35,8 @@ FB_SIZE = (FB_STRIDE * FB_H + 0x3FFF) & ~0x3FFF
 EMMC, EMMC_CQ = 0x0C0C4000, 0x0C0C5000          # sdhc_1: hc_mem, cmdq_mem
 GOLD_MPIDR = (0x100, 0x101, 0x102, 0x103)       # the only cores with a 16K granule
 GOLD_HZ = 2208000000
-# The Silver (A53) cluster: E cores of the 4 KiB-granule kernel (TOPAZ_4K, PLAN S2), only with --all8 (and cpus=8).
-# The default is the 16 KiB kernel on the four Gold cores again (2026-11-30, docs/MIXED-GRANULE.md 11).
+# The Silver (A53) cluster: E cores (cluster-type 'E'). In by default since 2026-11-30 (TOPAZ_MIXED kernel, cpus=8:
+# Silver on the 4 KiB kernel mirror, docs/MIXED-GRANULE.md 13-14); --gold-only for the plain 16K kernel (cpus=4).
 SILVER_MPIDR = (0x000, 0x001, 0x002, 0x003)
 SILVER_HZ = 1747200000                          # xnu 1202 sets them to 1747.2 MHz
 ECID = 0x4C4156454E000001                        # synthetic ("LAVEN" + 1), not the phone's
@@ -215,14 +215,14 @@ if __name__ == "__main__":
     ap.add_argument("--baseband", help="real iPhone X device tree to copy /baseband from")
     ap.add_argument("--wlan", help="real iPhone X device tree to copy arm-io/.../wlan from")
     ap.add_argument("--bt", help="real iPhone X device tree to copy arm-io/uart1/bluetooth from")
-    ap.add_argument("--gold-only", action="store_true", help="only the four Gold cores (the default; kept for old scripts)")
-    ap.add_argument("--all8", action="store_true", help="the four Silver cores too (for a 4 KiB-granule TOPAZ_4K kernel, cpus=8)")
+    ap.add_argument("--gold-only", action="store_true", help="only the four Gold cores (plain 16K kernel, cpus=4)")
+    ap.add_argument("--all8", action="store_true", help="the four Silver cores too (the default since 2026-11-30: TOPAZ_MIXED kernel, cpus=8)")
     ap.add_argument("--mix-b", action="store_true",
                     help="mixed-granule phase B: Gold cpu3 (MPIDR 0x103) as its own 'E' cluster (TOPAZ_MIXED kernel, cpus=4)")
     a = ap.parse_args()
     if a.mix_b and a.all8:
         ap.error("--mix-b is the four Gold cores only")
-    blob = adt.serialize(build(a.product, baseband_path=a.baseband, wlan_path=a.wlan, bt_path=a.bt, gold_only=not a.all8,
+    blob = adt.serialize(build(a.product, baseband_path=a.baseband, wlan_path=a.wlan, bt_path=a.bt, gold_only=a.gold_only or a.mix_b,
                                mix_b=a.mix_b))
     open(a.out, "wb").write(blob)
     if a.dump:
