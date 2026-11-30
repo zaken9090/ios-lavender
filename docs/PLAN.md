@@ -19,6 +19,13 @@ S2. Our Silver cores the way iOS uses E cores: part of the load moves off the Go
     Home-screen list point 1, UBWC: DONE 2026-11-29 (docs/UBWC-A5XX.md 10): home ~30.5, Settings 60 fps, default on.
     Point 2 native resolution: not pursued (GPU-PLAN). Point 3 DONE (glmemo=2, home ~33.3 fps).
     Points 4-5 checked: no lever left there (GPU-PLAN). Next: MIXED-GRANULE.md; backboardd CPU is the limit.
+    2026-11-30 evening: DEFAULT = THE MIXED KERNEL (user: "set Silver with the 7"). CI topaz_mixed default 1
+    (xnu 1206-1215): Gold on 16 KiB, the Silver A53s on a 4 KiB mirror of the kernel tables, kernel threads plus
+    7 daemons (dasd, biomed, coreduetd, contextstored, duetexpertd, analyticsd, mobileassetd) on Silver through
+    4 KiB user shadows. mkadt.py adds Silver unless --gold-only, shim/out/*.adt = the 8-core ones (Gold-only copies
+    *-4gold.adt), cpus=8. Home as the 16K four-Gold kernel (no measurable gain); all 25 daemons cost 10 %
+    (MIXED-GRANULE.md 13-14). Rule: more daemons on Silver only when Gold is short of CPU for work the UI does not
+    wait on, one at a time, measured. Stall watchdog: lv_stall=20 for risky test boots.
 S3. Core voltage and dynamic clocks for Gold + Silver (nothing has to sit at the top clock).
 S4. Back to GPU + DDR: voltage first (the rail does not follow our vote: PM660L S3 852-856 mV at 300 and
     600 MHz), then the highest GPU clock that is stable, then dynamic scaling. Until then GPU DVFS is off

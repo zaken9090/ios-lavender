@@ -1,6 +1,7 @@
 # Mixed granule: Gold on 16 KiB, Silver on 4 KiB, at the same time (design, 2026-11-29)
 
-Status: research and design only, nothing implemented. Evidence paths are relative to the CI tree of a 16K
+Status (2026-11-30): phases A-D implemented (xnu 1206-1215, sections 11-14); the mixed kernel with 7 daemons on
+Silver is the default build. Sections 0-10 are the original design. Evidence paths are relative to the CI tree of a 16K
 build, `ci/bt-46232953770/xnu` (xnu-8796.141.3 + ios-topaz + our series; built with `PLATFORM=MacOSX`,
 `-DARM_LARGE_MEMORY=1`, `-DARM64_BOARD_CONFIG_SWEET`, DEVELOPMENT - read from `build/` compile flags).
 Points marked **[unverified]** are reasoning, not measured.
@@ -408,3 +409,13 @@ App-open script x3 (glpace), same kernel: e=0 ao1 / ao3: long frames 27 / 41, la
 frames; 0x7F ao2 / ao4: 27 / 18, late 539 / 449 of 21309 / 24275 (verify bad 0, 7 shadows). Within noise, maybe
 slightly better. Recommended set if phase D is used: `lv_mix_e=1 lv_mix_tset=0x7F`. Default build stays the 16K
 kernel on 4 Gold: the mixed build gives no measurable fps gain over it.
+
+## 15. Default build (2026-11-30 evening, xnu 1215, kernel run-46448661143 + userland 46361913628)
+
+No mixed boot-args needed: ADT shim/out/lavender-full-bt.adt (8 cores), cpus=8. df1: lv_mix 2, cpu4-7 alive in
+4 KiB mode, 7 shadows (dasd, mobileassetd, contextstored, biomed, coreduetd, analyticsd, duetexpertd), user verify
+bad 0; slow home 39.4 / fast 44.1 fps, Settings 60. df2 app-open script x3: long frames 17, late 163 of 17678
+frames, verify bad 0. One kernel-mirror verify pass in df1 reported bad 1 (heap VA), the next 27 passes bad 0
+(a write in flight longer than the 50 us recheck).
+Rule for more daemons on Silver: only when Gold is short of CPU for work the UI does not wait on; one at a time,
+measured (lv_mix_tset bits).
