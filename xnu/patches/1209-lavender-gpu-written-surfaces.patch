@@ -1,0 +1,118 @@
+lavender: kernel-memory IOSurfaces the GPU draws into go to the GPU as they are (lv_smmu_surf 3); a lock from another task waits for the GPU and drops the CPU cache lines (lv_surf_inval=1; generator: xnu/src/mk_gpuwinval.py)
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index 323a6e2..4f73e53 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -1028,7 +1028,7 @@ RedwoodGPUUserClient::surfaceBuffer(struct redwood_surface * request)
+ 	size = round_page_64(s->allocSize);
+ 	static uint32_t smmu_surf = 99;
+ 	if (smmu_surf == 99) {
+-		smmu_surf = 2;          /* (mk_smmudefault.py: kernel-memory surfaces made black switcher cards, sxt3) */
++		smmu_surf = 3;          /* (mk_gpuwinval.py: the black cards of sxt3 fixed at lock time; 2 = copied by eagl) */
+ 		(void)PE_parse_boot_argn("lv_smmu_surf", &smmu_surf, sizeof(smmu_surf));     /* lavender (mk_smmusurf.py) */
+ 	}
+ 	/* bit 0: kernel-memory surfaces, bit 1: surfaces around a program's memory (wrapped) */
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index d4efe60..e472c65 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -1566,6 +1566,10 @@ IOSurfaceRootUserClient::valueCall(uint32_t selector, IOExternalMethodArguments
+ 		OSDictionary *all = array != NULL ? OSDynamicCast(OSDictionary, array->getObject(0)) : NULL;
+ 		if (array != NULL && array->getCount() == 2 && key != NULL && array->getObject(0) != NULL) {
+ 			s->values->setObject(key, array->getObject(0));
++			if (key->isEqualTo("lv-gpuw")) {                /* lavender: mk_gpuwinval.py */
++				OSNumber *w = OSDynamicCast(OSNumber, array->getObject(0));
++				s->gpuWriter = w != NULL && w->unsigned32BitValue() != 0 ? proc_selfpid() : 0;
++			}
+ 			if (key->isEqualTo("lv-show")) {                /* lavender: mk_scanout.py */
+ 				OSNumber *show = OSDynamicCast(OSNumber, array->getObject(0));
+ 				s->showID = show != NULL ? show->unsigned32BitValue() : 0;
+@@ -1917,6 +1921,63 @@ sweet_surface_held(IOLock *lock, OSArray *refs, uint32_t id)
+ 	return s;
+ }
+ 
++/*
++ * lavender (mk_gpuwinval.py): a surface the GPU draws into (value "lv-gpuw"), locked by a task other
++ * than the one that has it drawn: wait for the GPU's last submission that named it, then drop what this
++ * CPU's cache holds of it (clean + invalidate), so the reader sees what the GPU wrote. Once per fence.
++ */
++bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* RedwoodGPU.cpp */
++extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);  /* osfmk/arm/caches.c: dc civac */
++static uint32_t lv_fresh_on = 99, lv_fresh_told, lv_fresh_n;
++static uint64_t lv_fresh_abs, lv_fresh_said;
++
++static void
++lv_surface_fresh(SweetSurface *s)
++{
++	uint32_t fence = s->drawn;
++
++	if (lv_fresh_on == 99) {
++		lv_fresh_on = 1;
++		(void)PE_parse_boot_argn("lv_surf_inval", &lv_fresh_on, sizeof(lv_fresh_on));
++	}
++	if (!lv_fresh_on || s->gpuWriter == 0 || s->gpuWriter == proc_selfpid() || s->gpuPool || s->wrapped ||
++	    fence == 0 || fence == s->freshFence) {
++		return;
++	}
++	uint64_t t0 = mach_absolute_time(), t1, t2, ns;
++	(void)topaz_surface_drawn(s, 100);
++	t1 = mach_absolute_time();
++	uintptr_t va = s->kernelAddress();
++	uint64_t len = round_page_64(s->allocSize);
++	if (va != 0 && len != 0 && len < (1ull << 31)) {
++		sweet_dcache_flush((vm_offset_t)va, (unsigned)len);
++	}
++	t2 = mach_absolute_time();
++	s->freshFence = fence;
++	lv_fresh_n++;
++	lv_fresh_abs += t2 - t0;
++	if (lv_fresh_told++ < 16) {
++		uint64_t w, f;
++		char name[24];
++		proc_selfname(name, sizeof(name));
++		absolutetime_to_nanoseconds(t1 - t0, &w);
++		absolutetime_to_nanoseconds(t2 - t1, &f);
++		IOLog("SWEET SURF: gpu-written surface %u (%u x %u, %u KB) made fresh for %s: waited %llu us, cache %llu us\n",
++		    s->id, s->width, s->height, s->allocSize >> 10, name, w / 1000, f / 1000);
++	}
++	absolutetime_to_nanoseconds(t2 - lv_fresh_said, &ns);
++	if (ns >= 10ull * NSEC_PER_SEC) {
++		uint64_t all;
++		absolutetime_to_nanoseconds(lv_fresh_abs, &all);
++		if (lv_fresh_said != 0) {
++			IOLog("SWEET SURF: gpu-written: %u made fresh in %llu ms\n", lv_fresh_n, all / 1000000);
++		}
++		lv_fresh_said = t2;
++		lv_fresh_n = 0;
++		lv_fresh_abs = 0;
++	}
++}
++
+ IOReturn
+ IOSurfaceRootUserClient::trapLock(void *id, __unused void *options, void *seedOut,
+     void *, void *, void *)
+@@ -1925,6 +1986,7 @@ IOSurfaceRootUserClient::trapLock(void *id, __unused void *options, void *seedOu
+ 	if (s == NULL) {
+ 		return kIOReturnNotFound;
+ 	}
++	lv_surface_fresh(s);                            /* lavender: mk_gpuwinval.py */
+ 	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
+ 	s->release();
+ 	return ret;
+diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
+index 53a07b0..5264f45 100644
+--- a/iokit/Kernel/arm/SweetSurface.h
++++ b/iokit/Kernel/arm/SweetSurface.h
+@@ -53,8 +53,10 @@ public:
+ 	SweetSurface             *allNext, *allPrev;    /* lavender: every live surface, for the SMS line */
+ 	uint32_t                  drawn;        /* topaz GPU: last submission naming this surface (RedwoodGPU.cpp) */
+ 	uint32_t                  showID;       /* lavender: IOSurface value "lv-show" - the surface shown in this one's place (mk_scanout.py) */
++	int                       gpuWriter;    /* lavender: pid of the task that has the GPU draw into it (value "lv-gpuw"), mk_gpuwinval.py */
++	uint32_t                  freshFence;   /* lavender: the "drawn" fence its CPU cache lines were last dropped for */
+ 
+-	bool init() APPLE_KEXT_OVERRIDE { scanoutPhys = 0; scanoutSlot = -1; values = NULL; purgeable = 0; wrapDelta = 0; wrapped = false; drawn = 0; showID = 0; gpuPool = false; poolSize = 0; creator[0] = 0; arenaChunk = -1; arenaFirst = arenaUnits = 0; allNext = allPrev = NULL; return OSObject::init(); }
++	bool init() APPLE_KEXT_OVERRIDE { scanoutPhys = 0; scanoutSlot = -1; values = NULL; purgeable = 0; wrapDelta = 0; wrapped = false; drawn = 0; showID = 0; gpuWriter = 0; freshFence = 0; gpuPool = false; poolSize = 0; creator[0] = 0; arenaChunk = -1; arenaFirst = arenaUnits = 0; allNext = allPrev = NULL; return OSObject::init(); }
+ 	void free() APPLE_KEXT_OVERRIDE;
+ 
+ 	/* Kernel address of the pixels (mapped on first use), or 0. */
