@@ -1043,3 +1043,11 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   ~90 canvas batches a second went to tiles: slow home 46.5 / 45.2 / 39.0 vs 44.1 / 43.9 sysmem - no gain; the
   canvas is drawn in many small batches (CA's backdrop reads split it), so tiles pay their load / store each time.
   Removed (LEFTOVERS).
+- 2026-11-30 night, **iPhone XR canvas (828x1792 @2x) for fps**: xnu 1217 (mk_canvasadt.py: the canvas comes from
+  the ADT's disp0 canvas-width / -height, a smaller canvas only shown scaled up by QSEED3), eagl patch_xr.py (a
+  display target is >= 800x1700), tools/adtxr.py (canvas + /product artwork-device-subtype 1792, scale 2).
+  Runs xr2 / xr3 (kernel run-46515349958, userland 46515355266): presented 828x1792, GPU 42 % busy and 8 Mpx a
+  frame (X: ~90 %, 18 Mpx), but UIKit shows the red rdar:45025538 bar, no wallpaper and a broken home layout -
+  also after the MobileGestalt cache was rebuilt (lv_mgreset=1, xr3). UIKit has no screen class for 414x896
+  points @2x on an iPhone10,3: a working XR canvas needs the XR's identity (iPhone11,8), not tried. Back on the
+  X canvas with lv_mgreset=1 (xb1): home 44.3 fps, layout right. 1217 / patch_xr change nothing on the X canvas.
