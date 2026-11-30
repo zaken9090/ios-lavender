@@ -23,7 +23,7 @@ static int sum_who;                     /* lavender: boot-arg glsumwho=1 (patch_
 ''')
 sub('''	if (!sum_stat) {
 		return surface_changed_do(e, image);
-	}''', '''	if (sum_who) {
+	}''', r'''	if (sum_who) {
 		static unsigned told_who;
 		unsigned quiet = image->quiet;
 		bool ch = surface_changed_do(e, image);
