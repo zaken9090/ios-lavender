@@ -17,6 +17,9 @@ into fastboot by itself, so the phone needs no hand and the next boot tells what
     that boot, per CPU: tick age, pc, lr, sp, cpsr, thread, backtrace) and "LVSTALL log| ..." lines, then
     cleared.
 
+A panic (debug.c panic_trap_to_debugger: silent on this phone once the early console is gone) takes the same
+way at once, with its message and a frame-pointer backtrace ("LVSTALL: it was a PANIC ...").
+
 Boot-args: lv_stall=N (seconds without the metrics thread, default 0 = off), lv_stall_test=N (stop the beat
 N s after boot: tests the whole path). Lines: "LVSTALL: armed ...", "LVSTALL: last boot stalled ...".
 
@@ -76,7 +79,7 @@ s += r'''
  */
 #define LV_STALL_PA     0xA03F0000ull           /* the last 64 KB of the stock pstore region (0xA0000000, 4 MB) */
 #define LV_STALL_SIZE   0x10000u
-#define LV_STALL_MAGIC  0x314c4c4154535f4cull   /* "L_STALL1" */
+#define LV_STALL_MAGIC  0x324c4c4154535f4cull   /* "L_STALL2" */
 #define LV_STALL_CPUS   8
 #define LV_STALL_FRAMES 14
 
@@ -88,6 +91,9 @@ struct lv_stall_cpu {
 struct lv_stall_hdr {
 	uint64_t magic, now, beat_age_ms, fired_cpu, slide, log_len;
 	struct lv_stall_cpu cpu[LV_STALL_CPUS];
+	uint64_t panic_bt[16];
+	uint32_t panic_nbt, panicked;
+	char panic[640];
 };
 
 extern vm_offset_t vm_kernel_slide;
@@ -258,9 +264,50 @@ lv_stall_tick(uint64_t pc, uint64_t lr, uint64_t fp, uint64_t sp, uint64_t cpsr,
 	if (!__atomic_compare_exchange_n(&lv_stall_fired, &zero, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
 		return;
 	}
+	lv_stall_h.panicked = 0;
 	lv_stall_walk(r, fp, lo, hi);
 	r->done = 1;
 	lv_stall_fire(c, now - beat);
+}
+
+/*
+ * debug.c panic_trap_to_debugger(): once the early console is gone a panic is silent on this phone and the
+ * CPUs stop (no ticks: the stall path above never fires). With lv_stall on: the message, this CPU's frame-
+ * pointer chain, the CPU records and the log tail go to pstore RAM, then the restart into fastboot.
+ */
+void lv_stall_panic(const char *fmt, va_list *args);
+void
+lv_stall_panic(const char *fmt, va_list *args)
+{
+	struct lv_stall_hdr *h = &lv_stall_h;
+	uint32_t zero = 0;
+
+	if (lv_stall_on == 0 || lv_stall_map == 0 ||
+	    !__atomic_compare_exchange_n(&lv_stall_fired, &zero, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		return;
+	}
+	if (fmt != NULL && args != NULL) {
+		va_list copy;
+		va_copy(copy, *args);
+		vsnprintf(h->panic, sizeof(h->panic), fmt, copy);
+		va_end(copy);
+	}
+	h->panicked = 1;
+	h->panic_nbt = 0;
+	uint64_t fp = (uint64_t)__builtin_frame_address(0), start = fp;
+	while (h->panic_nbt < 16 && fp != 0 && (fp & 7) == 0 && fp >= start && fp - start < 0x10000) {
+		const uint64_t *f = (const uint64_t *)fp;
+		h->panic_bt[h->panic_nbt++] = f[1];
+		if (f[0] <= fp) {
+			break;
+		}
+		fp = f[0];
+	}
+	int c = cpu_number();
+	if (c >= 0 && c < LV_STALL_CPUS) {
+		lv_stall_rec[c].done = 1;
+	}
+	lv_stall_fire(c, 0);
 }
 
 /* the last boot's dump, if any: printed and cleared */
@@ -284,20 +331,30 @@ lv_stall_report(void)
 		if (r->tick == 0) {
 			continue;
 		}
-		char bt[LV_STALL_FRAMES * 19 + 1];
-		int n = 0;
-		bt[0] = 0;
-		for (uint32_t f = 0; f < r->nframes && f < LV_STALL_FRAMES; f++) {
-			n += snprintf(bt + n, sizeof(bt) - (size_t)n, " 0x%llx", r->frames[f]);
-		}
+		char bt[7 * 19 + 1];
 		uint64_t ago = 0;
 		if (h->now >= r->tick) {
 			absolutetime_to_nanoseconds(h->now - r->tick, &ago);
 		}
-		printf("LVSTALL cpu%d: tick -%llu ms%s pc 0x%llx lr 0x%llx sp 0x%llx cpsr 0x%llx thread 0x%llx bt%s\n", i,
-		    ago / 1000000, r->done ? " (after)" : "", r->pc, r->lr, r->sp, r->cpsr, r->thread, n ? bt : " -");
+		printf("LVSTALL cpu%d: tick -%llu ms%s pc 0x%llx lr 0x%llx sp 0x%llx cpsr 0x%llx thread 0x%llx frames %u\n", i,
+		    ago / 1000000, r->done ? " (after)" : "", r->pc, r->lr, r->sp, r->cpsr, r->thread, r->nframes);
+		for (uint32_t f0 = 0; f0 < r->nframes && f0 < LV_STALL_FRAMES; f0 += 7) {
+			int n = 0;
+			bt[0] = 0;
+			for (uint32_t f = f0; f < f0 + 7 && f < r->nframes && f < LV_STALL_FRAMES; f++) {
+				n += snprintf(bt + n, sizeof(bt) - (size_t)n, " 0x%llx", r->frames[f]);
+			}
+			printf("LVSTALL cpu%d bt:%s\n", i, bt);
+		}
 	}
-	uint32_t len = h->log_len < LV_STALL_SIZE - sizeof(*h) ? (uint32_t)h->log_len : 0;
+	if (h->panicked) {
+		h->panic[sizeof(h->panic) - 1] = 0;
+		printf("LVSTALL: it was a PANIC (cpu%llu): %s\n", h->fired_cpu, h->panic);
+		for (uint32_t f = 0; f < h->panic_nbt && f < 16; f++) {
+			printf("LVSTALL panic bt %u: 0x%llx\n", f, h->panic_bt[f]);
+		}
+	}
+	uint32_t len = h->log_len <= LV_STALL_SIZE - sizeof(*h) ? (uint32_t)h->log_len : 0;
 	char line[200];
 	uint32_t k = 0;
 	for (uint32_t i = 0; i < len; i++) {
@@ -383,6 +440,17 @@ extern void lv_stall_tick(uint64_t pc, uint64_t lr, uint64_t fp, uint64_t sp, ui
 void
 sleh_irq(arm_saved_state_t *state)
 {''')
+
+dbg = f'{tree}/osfmk/kern/debug.c'
+patch(dbg, '''	sweet_early_panic(panic_format_str, panic_args);
+#endif
+''', '''	sweet_early_panic(panic_format_str, panic_args);
+	{
+		extern void lv_stall_panic(const char *fmt, va_list *args);    /* lavender (mk_stall.py): bsd/dev/sweet_usb.c */
+		lv_stall_panic(panic_format_str, panic_args);
+	}
+#endif
+''')
 
 mt = f'{tree}/iokit/Kernel/arm/LavenderMetrics.cpp'
 patch(mt, '''	for (;;) {
