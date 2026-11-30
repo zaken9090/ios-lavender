@@ -95,6 +95,9 @@ jobs:
         run: |
           # mk-mesa-mac.sh expects to sit next to mesa/ (its patches and redwood-drm)
           cp mesa/mk-mesa-mac.sh .
+          # lavender: Mesa with link-time optimisation and tuned for the Gold cores (A73), where backboardd runs
+          sed -i '' 's/--buildtype=release -Db_ndebug=true/--buildtype=release -Db_ndebug=true -Db_lto=true -Dc_args=-mcpu=cortex-a73 -Dcpp_args=-mcpu=cortex-a73/' mk-mesa-mac.sh
+          grep -n "b_lto" mk-mesa-mac.sh
           mkdir -p build-mesa
           # the script puts /opt/homebrew's bison first; on Intel Homebrew lives in /usr/local
           export PATH="$(brew --prefix bison)/bin:$PATH"
