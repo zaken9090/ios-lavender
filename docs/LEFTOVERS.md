@@ -151,6 +151,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1061 amfi-dev-vars | DIAG | only for the `sweetstderr` process |
 | 1105 mgreset | DIAG | one-shot tool, `lv_mgreset=1` |
 | 1211 stall-watchdog | DIAG | `lv_stall=N` (default 0): CPU records + log tail to pstore RAM, restart into fastboot; silent panics too. Found the 1212 cause |
+| 1214 mix-user (phase D) | TRY-FAILED, inactive | `lv_mix_e=1`: daemons on Silver through 4 KiB user shadows; correct (verify bad 0) but slow home -10 % (ab series); mechanism alone free (an1/an2). Default 0 |
 
 ## iOS image and boot-args (outside the patches)
 

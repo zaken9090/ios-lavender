@@ -358,3 +358,35 @@ Userland 46361913628.
   mc9 (kpref=2, app-open script x3) clean (verify bad 0, net 0, repairs 0), switcher cards right; st5 / st6 the same.
 - Phase C is done for correctness. No fps gain while only kernel threads may use Silver: that comes with phase D
   (user daemons on Silver through lazy shadows).
+
+## 14. Phase D on the phone (2026-11-30, xnu 1214, kernel run-46423350425, TOPAZ_MIXED)
+
+xnu 1214 (xnu/src/mk_mixuser.py): `lv_mix_e=1` gives processes named in `lv_mix_tasks` (default: 25 background
+daemons, kept in the kernel because boot-args are limited to 608 bytes) a lazily filled 4 KiB shadow of their user
+tables at exec; their threads may run on the Silver cores. Same slots as the kernel mirror (one per primary L3 table,
+so the shared cache's nested tables and the commpage are shared by every shadow); slices made on a 4 KiB CPU's
+translation fault (sleh, EL0 and copyio); kept in step by the PTE hooks (pmap_enter's cmpxchg and the software wired
+bit now too), pmap_tte_remove / pmap_unnest / commpage unmap (the whole span of the entry), slices freed with the
+table (full TLB flush); TTBR0 = shadow root with the pmap's ASID; 4 KiB TLB steps for shadowed and nested pmaps;
+scheduler gate opened for shadowed pmaps, `lv_mix_epref` (1: E preferred below default priority, 2: any, 0: never).
+Verify line `LVMIX user: shadows .. slots .. slices .. links .. fills .. bad ..`.
+
+Correctness (all with lv_stall=20): md1 found the unhooked wired bit (bad 105, harmless: software bit); me2 found a
+real one: pmap_trim removes a 32 MiB entry with a one-page range, the shadow kept 15 links to freed slices - fixed by
+clearing the entry's whole span. After that mf1 / mf2 / me1 / mw2 (25 daemons, app-open script x3): bad 0 in every
+verify, broken 0, no stall; 24 shadows, ~400 slots, 2400 slices, 60k fills in one app-open run.
+
+Speed (slow home right after boot, fast home later, Settings 60 in all):
+| run | setting | slow home | fast home |
+|---|---|---|---|
+| ab1 / ab3 / ab5 | lv_mix_e=0 | 42.5 / 41.6 / 44.7 (42.9) | 30.0 / 42.8 / 44.7 |
+| ab2 / ab4 / ab6 | e=1, 25 daemons, E at any priority | 38.4 / 37.9 / 38.8 (38.4) | 43.9 / 41.5 / 44.1 |
+| aq1 / aq2 / aq3 | e=1, E below default priority | 34.3 / 38.3 / 39.1 | 33.6 / 34.4 / 34.3 |
+| ap1 / ap2 | e=1, epref=0 (Edge still puts them on E: Silver 24-28 %) | 40.6 / 39.7 | 44.5 / 35.0 |
+| an1 / an2 | e=1, only nehelper (mechanism on, Silver ~4 %) | 42.3 / 42.4 | 35.2 / 44.7 |
+App-open script: mw2 (25 daemons) 31 long frames / 362 late, mw3 (e=0) 18 / 162 (but mc9, phase C, also had 36 / 405).
+
+- The mechanism costs nothing (an1 / an2 = e=0). The loss comes from the work on Silver: the busy-after-boot
+  daemons on 1.7 GHz A53s make the UI on Gold wait (backboardd got ~60 % of its CPU time in ab2 with Gold not full).
+- **Default stays lv_mix_e=0** (phase C: kernel threads only). Phase D is there for later work (steady-state power,
+  a smaller list, daemons moved after boot) behind the boot-arg.
