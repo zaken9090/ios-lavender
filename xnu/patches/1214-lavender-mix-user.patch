@@ -205,7 +205,7 @@ index d8f7c85..0d37091 100644
  
  #if __arm64__
 diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
-index d5621a3..418adf2 100644
+index d5621a3..4968bc9 100644
 --- a/osfmk/arm/pmap/pmap_shadow.c
 +++ b/osfmk/arm/pmap/pmap_shadow.c
 @@ -28,6 +28,8 @@
@@ -430,7 +430,7 @@ index d5621a3..418adf2 100644
 +};
 +
 +uint32_t lv_mix_e;                      /* lv_mix_e: 0 kernel threads only (phase C), 1 the processes in lv_mix_tasks */
-+uint32_t lv_mix_epref = 1;              /* lv_mix_epref: their threads prefer E */
++uint32_t lv_mix_epref = 1;              /* lv_mix_epref: their threads prefer E: 1 below default priority, 2 any (< RT) */
 +/* background daemons only (nothing the UI waits on: not runningboardd, cfprefsd, launchd, mediaserverd, CommCenter,
 + * wifid, PosterBoard, Spotlight); boot-args are short on this phone, so the list lives here */
 +static char lvm_tasks[640] = "dasd,biomed,coreduetd,contextstored,duetexpertd,analyticsd,mobileassetd,ReportCrash,"
@@ -1005,7 +1005,7 @@ index 1b951d7..dec151a 100644
  		if (!is_translation_fault(fault_code)) {
  			result = arm_fast_fault(map->pmap,
 diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
-index 8d9c8f8..4e77650 100644
+index 8d9c8f8..9d66b33 100644
 --- a/osfmk/kern/sched_clutch.c
 +++ b/osfmk/kern/sched_clutch.c
 @@ -60,6 +60,9 @@ extern uint64_t lv_mix_4k_psets;
@@ -1027,13 +1027,16 @@ index 8d9c8f8..4e77650 100644
  }
  #endif
  
-@@ -1282,6 +1285,10 @@ sched_edge_thread_preferred_cluster(thread_t thread)
+@@ -1282,6 +1285,13 @@ sched_edge_thread_preferred_cluster(thread_t thread)
  	    thread->th_sched_bucket == TH_BUCKET_SHARE_UT || thread->th_sched_bucket == TH_BUCKET_SHARE_BG)) {
  		return (uint32_t)lv_mix_kpref_cluster;  /* lavender (mk_mixcore.py) */
  	}
 +	if (__improbable(lv_mix_e_cluster >= 0) && lv_mix_epref != 0 && thread->map != kernel_map &&
-+	    thread->sched_pri < BASEPRI_RTQUEUES && pmap_shadow_thread_ok(thread)) {
-+		return (uint32_t)lv_mix_e_cluster;      /* lavender (mk_mixuser.py): a shadowed daemon prefers E */
++	    thread->sched_pri < (lv_mix_epref >= 2 ? BASEPRI_RTQUEUES : BASEPRI_DEFAULT) && pmap_shadow_thread_ok(thread)) {
++		/* lavender (mk_mixuser.py): a shadowed daemon prefers E while it runs below default priority (UT / BG, not
++		 * boosted); boosted by the UI (XPC importance, a lock the UI waits on) it goes where Edge puts it (ab2-ab6:
++		 * with every priority on E the home screen right after boot lost 10 %) */
++		return (uint32_t)lv_mix_e_cluster;
 +	}
  #endif
  	sched_clutch_t clutch = sched_clutch_for_thread(thread);

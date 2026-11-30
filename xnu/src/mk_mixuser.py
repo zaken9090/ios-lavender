@@ -27,7 +27,8 @@ Scheduler: the 1208 gate lets threads of shadowed (not broken) pmaps onto E; vm_
 Verify (every lv_mix_verify s): "LVMIX user: ..." - user slices against the primary leaves, shadow links against
 the primary L2 entries.
 
-Boot-args: lv_mix_e (0 default: kernel threads only, phase C), lv_mix_tasks, lv_mix_epref (1).
+Boot-args: lv_mix_e (0 default: kernel threads only, phase C), lv_mix_tasks, lv_mix_epref (1: E preferred below
+default priority, 2: at any priority below RT, 0: never preferred).
 
 usage: python mk_mixuser.py XNU_TREE   (after mk_mixewait.py)
 """
@@ -207,7 +208,7 @@ struct lvm_ush {
 };
 
 uint32_t lv_mix_e;                      /* lv_mix_e: 0 kernel threads only (phase C), 1 the processes in lv_mix_tasks */
-uint32_t lv_mix_epref = 1;              /* lv_mix_epref: their threads prefer E */
+uint32_t lv_mix_epref = 1;              /* lv_mix_epref: their threads prefer E: 1 below default priority, 2 any (< RT) */
 /* background daemons only (nothing the UI waits on: not runningboardd, cfprefsd, launchd, mediaserverd, CommCenter,
  * wifid, PosterBoard, Spotlight); boot-args are short on this phone, so the list lives here */
 static char lvm_tasks[640] = "dasd,biomed,coreduetd,contextstored,duetexpertd,analyticsd,mobileassetd,ReportCrash,"
@@ -958,8 +959,11 @@ patch(C, '''		return (uint32_t)lv_mix_kpref_cluster;  /* lavender (mk_mixcore.py
 	}''', '''		return (uint32_t)lv_mix_kpref_cluster;  /* lavender (mk_mixcore.py) */
 	}
 	if (__improbable(lv_mix_e_cluster >= 0) && lv_mix_epref != 0 && thread->map != kernel_map &&
-	    thread->sched_pri < BASEPRI_RTQUEUES && pmap_shadow_thread_ok(thread)) {
-		return (uint32_t)lv_mix_e_cluster;      /* lavender (mk_mixuser.py): a shadowed daemon prefers E */
+	    thread->sched_pri < (lv_mix_epref >= 2 ? BASEPRI_RTQUEUES : BASEPRI_DEFAULT) && pmap_shadow_thread_ok(thread)) {
+		/* lavender (mk_mixuser.py): a shadowed daemon prefers E while it runs below default priority (UT / BG, not
+		 * boosted); boosted by the UI (XPC importance, a lock the UI waits on) it goes where Edge puts it (ab2-ab6:
+		 * with every priority on E the home screen right after boot lost 10 %) */
+		return (uint32_t)lv_mix_e_cluster;
 	}''')
 
 X = f'{tree}/bsd/kern/kern_exec.c'
