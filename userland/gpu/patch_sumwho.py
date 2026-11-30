@@ -25,9 +25,10 @@ sub('''	if (!sum_stat) {
 		return surface_changed_do(e, image);
 	}''', r'''	if (sum_who) {
 		static unsigned told_who;
-		unsigned quiet = image->quiet;
+		unsigned quiet = image->quiet, looked = image->looked;
 		bool ch = surface_changed_do(e, image);
-		if (ch && told_who < 300 && IOSurfaceGetSeed(image->surface) == image->seed) {
+		/* (a first look always differs from the empty sum: only surfaces looked at before count) */
+		if (ch && looked != 0 && told_who < 300 && IOSurfaceGetSeed(image->surface) == image->seed) {
 			uint32_t f = (uint32_t)IOSurfaceGetPixelFormat(image->surface);
 			told_who++;
 			say("redwood-gl: sumwho: surface %u %ux%u fmt %c%c%c%c (%#x) target %d wrapped %d painted %d quiet-before %u seed %u frame %u\n",
