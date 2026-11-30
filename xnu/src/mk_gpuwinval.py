@@ -11,10 +11,12 @@ the reader (SpringBoard, CPU) saw what its cache still held of the surface, not 
 Here, like a non-coherent SoC's IOSurface lock:
   - eagl names the surfaces it has the GPU write into (IOSurface value "lv-gpuw" = 1, set by the
     task that draws: userland/gpu/patch_gpuwrote.py);
-  - a lock (IOSurfaceLock trap) of such a surface by any OTHER task, when the GPU has been given it since
+  - a lock (IOSurfaceLock trap) of such a surface for reading, or by any OTHER task, when the GPU has been given it since
     the last time (its "drawn" fence moved), waits for that submission (up to 100 ms, as the display
     does) and then cleans + invalidates the surface's lines in this CPU's cache (dc civac by its kernel
-    address); the drawing task's own locks (eagl moves the seed with one right after each blit) skip it;
+    address); the drawing task's own write locks (eagl moves the seed with one right after each blit) skip it
+    (gw1: with every own lock skipped the switcher cards were black - backboardd itself reads the
+    snapshots with read-only locks, eagl's texture fill);
   - lv_smmu_surf default 3 (kernel-memory surfaces to the GPU as they are, as wrapped ones already go).
 
 Boot-args:
@@ -72,7 +74,7 @@ static uint32_t lv_fresh_on = 99, lv_fresh_told, lv_fresh_n;
 static uint64_t lv_fresh_abs, lv_fresh_said;
 
 static void
-lv_surface_fresh(SweetSurface *s)
+lv_surface_fresh(SweetSurface *s, bool readOnly)
 {
 	uint32_t fence = s->drawn;
 
@@ -80,7 +82,7 @@ lv_surface_fresh(SweetSurface *s)
 		lv_fresh_on = 1;
 		(void)PE_parse_boot_argn("lv_surf_inval", &lv_fresh_on, sizeof(lv_fresh_on));
 	}
-	if (!lv_fresh_on || s->gpuWriter == 0 || s->gpuWriter == proc_selfpid() || s->gpuPool || s->wrapped ||
+	if (!lv_fresh_on || s->gpuWriter == 0 || (s->gpuWriter == proc_selfpid() && !readOnly) || s->gpuPool || s->wrapped ||
 	    fence == 0 || fence == s->freshFence) {
 		return;
 	}
@@ -119,14 +121,14 @@ lv_surface_fresh(SweetSurface *s)
 }
 
 IOReturn
-IOSurfaceRootUserClient::trapLock(void *id, __unused void *options, void *seedOut,
+IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
     void *, void *, void *)
 {
 	SweetSurface *s = sweet_surface_held(fLock, fRefs, (uint32_t)(uintptr_t)id);
 	if (s == NULL) {
 		return kIOReturnNotFound;
 	}
-	lv_surface_fresh(s);                            /* lavender: mk_gpuwinval.py */
+	lv_surface_fresh(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);       /* lavender: mk_gpuwinval.py */
 ''')
 
 rg = f'{tree}/iokit/Kernel/arm/RedwoodGPU.cpp'

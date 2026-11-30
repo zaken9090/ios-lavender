@@ -1,4 +1,4 @@
-lavender: kernel-memory IOSurfaces the GPU draws into go to the GPU as they are (lv_smmu_surf 3); a lock from another task waits for the GPU and drops the CPU cache lines (lv_surf_inval=1; generator: xnu/src/mk_gpuwinval.py)
+lavender: kernel-memory IOSurfaces the GPU draws into go to the GPU as they are (lv_smmu_surf 3); a read lock, or any lock from another task, waits for the GPU and drops the CPU cache lines (lv_surf_inval=1; generator: xnu/src/mk_gpuwinval.py)
 
 diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
 index 323a6e2..4f73e53 100644
@@ -14,7 +14,7 @@ index 323a6e2..4f73e53 100644
  	}
  	/* bit 0: kernel-memory surfaces, bit 1: surfaces around a program's memory (wrapped) */
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index d4efe60..e472c65 100644
+index d4efe60..0c271f5 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
 @@ -1566,6 +1566,10 @@ IOSurfaceRootUserClient::valueCall(uint32_t selector, IOExternalMethodArguments
@@ -28,7 +28,7 @@ index d4efe60..e472c65 100644
  			if (key->isEqualTo("lv-show")) {                /* lavender: mk_scanout.py */
  				OSNumber *show = OSDynamicCast(OSNumber, array->getObject(0));
  				s->showID = show != NULL ? show->unsigned32BitValue() : 0;
-@@ -1917,6 +1921,63 @@ sweet_surface_held(IOLock *lock, OSArray *refs, uint32_t id)
+@@ -1917,14 +1921,72 @@ sweet_surface_held(IOLock *lock, OSArray *refs, uint32_t id)
  	return s;
  }
  
@@ -43,7 +43,7 @@ index d4efe60..e472c65 100644
 +static uint64_t lv_fresh_abs, lv_fresh_said;
 +
 +static void
-+lv_surface_fresh(SweetSurface *s)
++lv_surface_fresh(SweetSurface *s, bool readOnly)
 +{
 +	uint32_t fence = s->drawn;
 +
@@ -51,7 +51,7 @@ index d4efe60..e472c65 100644
 +		lv_fresh_on = 1;
 +		(void)PE_parse_boot_argn("lv_surf_inval", &lv_fresh_on, sizeof(lv_fresh_on));
 +	}
-+	if (!lv_fresh_on || s->gpuWriter == 0 || s->gpuWriter == proc_selfpid() || s->gpuPool || s->wrapped ||
++	if (!lv_fresh_on || s->gpuWriter == 0 || (s->gpuWriter == proc_selfpid() && !readOnly) || s->gpuPool || s->wrapped ||
 +	    fence == 0 || fence == s->freshFence) {
 +		return;
 +	}
@@ -90,13 +90,15 @@ index d4efe60..e472c65 100644
 +}
 +
  IOReturn
- IOSurfaceRootUserClient::trapLock(void *id, __unused void *options, void *seedOut,
+-IOSurfaceRootUserClient::trapLock(void *id, __unused void *options, void *seedOut,
++IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
      void *, void *, void *)
-@@ -1925,6 +1986,7 @@ IOSurfaceRootUserClient::trapLock(void *id, __unused void *options, void *seedOu
+ {
+ 	SweetSurface *s = sweet_surface_held(fLock, fRefs, (uint32_t)(uintptr_t)id);
  	if (s == NULL) {
  		return kIOReturnNotFound;
  	}
-+	lv_surface_fresh(s);                            /* lavender: mk_gpuwinval.py */
++	lv_surface_fresh(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);       /* lavender: mk_gpuwinval.py */
  	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
  	s->release();
  	return ret;
