@@ -346,6 +346,15 @@ Userland 46361913628.
   run, not repeated); kpref=0 mc2 43.6 / 36.2, mc5 41.6 / 45.3; kpref=2 mc6 43.6 / 49.1; Settings 60 in all.
   16K four Gold default (gwc): 43.6. Within noise: the Silver cores neither cost nor give fps with kernel threads only.
 - Silver load (LVM line, `| silver a b c d`): 0 % with kpref 0 / 1; kpref=2 cpu4-7 about 8 / 3 / 1 / 0 %.
-- **Open:** mc7 (kpref=2, app-open script) hung during boot right after launchd's mount-phase-1 (log stops, no
-  panic, LVMIX lines stop, lv:fastboot not taken). mc6 with the same boot-args booted fine. Not seen with kpref 0 / 1
-  (5 boots). To find before phase D (more work on Silver): a watchdog / stall dump of the CPUs' PCs.
+- The kpref=2 hang (mc7, st2): found with the new stall watchdog (xnu 1211, `lv_stall=N`: CPU records from timer
+  ticks + log tail to pstore RAM 0xA03F0000, restart into fastboot; silent panics take the same way). It was a
+  panic, "Kernel data abort" in topaz_modem_thread on cpu5: the modem thread read the Q6SS registers after the Q6
+  had started; that read ends with a bus error, which an A73 takes as an asynchronous SError (lv_serror recorded
+  "SError x2" in every boot) and an A53 as a synchronous abort. xnu 1212 drops those reads (now "SError: none"
+  on every boot, Gold too).
+- st4: a Silver CPU started in 16 KiB mode after the 10 s mirror wait ran out (cpu0 busy printing a dump) and never
+  came alive (SweetCPU panic). xnu 1213: E CPUs wait for the mirror as long as it takes.
+- Final kernel run-46403893761 (1210-1213): mc8 (kpref=1) slow home 41.9 / fast 44.9, Settings 60, all checks clean;
+  mc9 (kpref=2, app-open script x3) clean (verify bad 0, net 0, repairs 0), switcher cards right; st5 / st6 the same.
+- Phase C is done for correctness. No fps gain while only kernel threads may use Silver: that comes with phase D
+  (user daemons on Silver through lazy shadows).

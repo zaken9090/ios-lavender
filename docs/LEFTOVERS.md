@@ -68,6 +68,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1049 rmtfs-buffer | FIX | |
 | 1050 modem-diag | FIX + DIAG | GLINK open acks, 8-deep FAT = fix; unserved-QRTR log, TZ log tail = diag |
 | 1075 diag-servers | FIX | the real cause of "Task starvation: diag" |
+| 1212 q6-started-no-reads | FIX | no Q6SS reads after the Q6 runs: bus error = SError on Gold ("SError x2" every boot), kernel data abort on Silver (mixed phase C) |
 
 ## Telephony / ABP (19)
 
@@ -149,6 +150,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1058 / 1060 stderr-tap | DIAG | `sweetstderr=NAME` |
 | 1061 amfi-dev-vars | DIAG | only for the `sweetstderr` process |
 | 1105 mgreset | DIAG | one-shot tool, `lv_mgreset=1` |
+| 1211 stall-watchdog | DIAG | `lv_stall=N` (default 0): CPU records + log tail to pstore RAM, restart into fastboot; silent panics too. Found the 1212 cause |
 
 ## iOS image and boot-args (outside the patches)
 
