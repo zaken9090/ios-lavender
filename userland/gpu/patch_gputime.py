@@ -81,7 +81,13 @@ gt_init(void)
 static void
 gt_pass(struct eagl *e, unsigned kind)
 {
-	if (!gt_on || (gt_ctx != NULL && gt_ctx != (void *)e) || !gt_init()) {
+	if (!gt_on || !gt_init()) {
+		return;
+	}
+	if (gt_ctx == NULL && kind == 0) {
+		gt_ctx = e;                     /* the context that draws into the display */
+	}
+	if (gt_ctx != (void *)e) {
 		return;
 	}
 	if (gt.active) {
@@ -112,9 +118,6 @@ gt_frame(struct eagl *e)
 	if (!gt_on || !gt_init()) {
 		return;
 	}
-	if (gt_ctx == NULL) {
-		gt_ctx = e;
-	}
 	if (gt_ctx != (void *)e) {
 		return;
 	}
@@ -141,8 +144,8 @@ gt_frame(struct eagl *e)
 	}
 	gt.n[s] = 0;
 	uint64_t now = now_us();
-	if (now - gt.said >= 1000000 && gt.frames != 0) {
-		double f = gt.frames;
+	if (now - gt.said >= 1000000) {
+		double f = gt.frames ? gt.frames : 1;
 		say("redwood-gl: gputime: %u frames, display %.2f ms/frame (%.1f passes), big %.2f ms (%.1f), small %.2f ms (%.1f), "
 		    "total %.2f ms; unread %u\n", gt.frames, gt.ns[0] / f / 1e6, gt.passes[0] / f, gt.ns[1] / f / 1e6, gt.passes[1] / f,
 		    gt.ns[2] / f / 1e6, gt.passes[2] / f, (gt.ns[0] + gt.ns[1] + gt.ns[2]) / f / 1e6, gt.lost);
