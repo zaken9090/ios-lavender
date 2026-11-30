@@ -1,10 +1,10 @@
-lavender: mixed granule phase C - E-cluster (Silver A53) CPUs start on the 4 KiB kernel mirror with lv_mix=2 (lv_mix_e4k), lv_mix_kpref default 0, Silver load on the LVM line, Silver clock 1747 MHz in TOPAZ_MIXED when cpus > 4
+lavender: mixed granule phase C - E-cluster (Silver A53) CPUs start on the 4 KiB kernel mirror with lv_mix=2 (lv_mix_e4k), Silver load on the LVM line, Silver clock 1747 MHz in TOPAZ_MIXED when cpus > 4
 
 diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
-index 2cd491c..f96e7a4 100644
+index 2cd491c..293462e 100644
 --- a/iokit/Kernel/arm/LavenderMetrics.cpp
 +++ b/iokit/Kernel/arm/LavenderMetrics.cpp
-@@ -212,7 +212,7 @@ gold_source(uint32_t src)
+@@ -212,12 +212,39 @@ gold_source(uint32_t src)
  	}
  }
  
@@ -13,7 +13,39 @@ index 2cd491c..f96e7a4 100644
  /*
   * lavender (mk_silverclock.py): the Silver cluster's clock, as gold_set_how() does it for Gold. RCG at
   * 0x17911000 (+0x50 cmd, +0x54 cfg, source 3 = PLL, 4 = GPLL0), PLL at 0x17916000.
-@@ -983,10 +983,15 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
+  */
+ #define SILVER_RCG_PA       0x17911000ull
++#if defined(TOPAZ_MIXED)
++/* lavender (mk_mixsilver.py): the Silver cores' load (CPUs 4-7), at the end of the LVM line as " | silver a b c d" */
++static uint32_t silver_busy[4], silver_all[4];
++static void
++silver_load(unsigned pct[4])
++{
++	for (int i = 0; i < 4; i++) {
++		int c = 4 + i;
++		pct[i] = 0;
++		if (c > ml_get_max_cpu_number()) {
++			continue;
++		}
++		processor_t p = cpu_to_processor(c);
++		integer_t t[4] = { 0, 0, 0, 0 };
++		mach_msg_type_number_t n = 4;
++		host_t host = HOST_NULL;
++		if (p == PROCESSOR_NULL || processor_info(p, PROCESSOR_CPU_LOAD_INFO, &host, (processor_info_t)t, &n) != KERN_SUCCESS) {
++			continue;
++		}
++		uint32_t b = (uint32_t)t[0] + (uint32_t)t[1] + (uint32_t)t[3], a = b + (uint32_t)t[2];
++		uint32_t db = b - silver_busy[i], da = a - silver_all[i];
++		silver_busy[i] = b;
++		silver_all[i] = a;
++		pct[i] = da != 0 ? db * 100 / da : 0;
++	}
++}
++#endif
+ static void
+ silver_set(uint32_t l)
+ {
+@@ -983,10 +1010,15 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
  	if (info != 0 && !quiet) {
  		cpu_report();
  	}
@@ -29,6 +61,20 @@ index 2cd491c..f96e7a4 100644
 +#endif
  		if (silver_l != 0) {
  			silver_set(silver_l);
+ 		}
+@@ -1069,6 +1101,13 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
+ 			topaz_gpu_pool_stat(&pu, &pp, &pc);
+ 			n += snprintf(line + n, sizeof(line) - n, " | pool %u/%u MB c %u", pu, pp, pc);
+ 		}
++#if defined(TOPAZ_MIXED)
++		if (ml_get_cpu_count() > 4 && n > 0 && (size_t)n < sizeof(line)) {
++			unsigned sp[4];
++			silver_load(sp);
++			n += snprintf(line + n, sizeof(line) - n, " | silver %u %u %u %u", sp[0], sp[1], sp[2], sp[3]);
++		}
++#endif
+ 		if (ns != 0 && !quiet) {
+ 			IOLog("%s\n", line);
  		}
 diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
 index 2f23350..363b99f 100644
