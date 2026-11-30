@@ -1,0 +1,53 @@
+lavender: env FD_LV_GMEM=DRAWS,KPX - with FD_MESA_DEBUG=sysmem (eagl's default) a batch still renders in GMEM
+(tiles, blending on chip) when its framebuffer has at least KPX thousand pixels and it has at least DRAWS draws;
+the many small offscreen passes stay sysmem. Mesa's own choice (GMEM for every cleared batch or > 5 draws) made
+the home screen slower (GPU-PLAN 2026-11-28: blur reads split the batches; tile setup for ~35 small passes a
+frame). A line every 2 s: "fd-lv gmem: N batches (D draws) in tiles, M sysmem".
+
+diff --git a/src/gallium/drivers/freedreno/freedreno_gmem.c b/src/gallium/drivers/freedreno/freedreno_gmem.c
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c
+@@ -732,8 +732,41 @@ fd_gmem_render_tiles(struct fd_batch *batch)
+       }
+    }
+ 
+-   if (FD_DBG(SYSMEM))
+-      sysmem = true;
++   if (FD_DBG(SYSMEM)) {
++      /* lavender (freedreno-lvgmemsel.patch): big batches with many draws still in tiles */
++      static int lv_sel = -1;
++      static unsigned lv_min_draws, lv_min_kpx, lv_tiles, lv_tile_draws, lv_sys;
++      static uint64_t lv_said;
++      bool lv_pick = false;
++      if (lv_sel < 0) {
++         const char *v = getenv("FD_LV_GMEM");
++         lv_sel = v != NULL;
++         if (lv_sel) {
++            char *end = NULL;
++            lv_min_draws = (unsigned)strtoul(v, &end, 10);
++            lv_min_kpx = (end && *end == ',') ? (unsigned)strtoul(end + 1, NULL, 10) : 2000;
++         }
++      }
++      if (lv_sel && !batch->nondraw && batch->num_draws >= lv_min_draws && batch->num_draws > 5 &&
++          pfb->nr_cbufs > 0 && pfb->cbufs[0] &&
++          (uint64_t)pfb->width * pfb->height >= (uint64_t)lv_min_kpx * 1000)
++         lv_pick = true;
++      sysmem = sysmem || !lv_pick;
++      if (lv_sel && !batch->nondraw && batch->num_draws) {
++         if (!sysmem) {
++            lv_tiles++;
++            lv_tile_draws += batch->num_draws;
++         } else {
++            lv_sys++;
++         }
++         uint64_t now = os_time_get_nano();
++         if (now - lv_said >= 2000000000ull) {
++            fprintf(stderr, "fd-lv gmem: %u batches (%u draws) in tiles, %u sysmem\n", lv_tiles, lv_tile_draws, lv_sys);
++            lv_tiles = lv_tile_draws = lv_sys = 0;
++            lv_said = now;
++         }
++      }
++   }
+ 
+    /* Layered rendering always needs bypass. */
+    for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
