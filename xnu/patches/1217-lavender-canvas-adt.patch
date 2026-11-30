@@ -1,0 +1,31 @@
+lavender: the presented canvas comes from the ADT (arm-io/disp0 canvas-width / -height, as user space reads it); a canvas smaller than the panel (iPhone XR 828x1792) is only shown scaled (generator: xnu/src/mk_canvasadt.py)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index ea1411e..ab111bd 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -437,9 +437,24 @@ AppleCLCD::start(IOService *provider)
+ 		fLogicalW = SWEET_FB_LOGICAL_W;
+ 		fLogicalH = SWEET_FB_LOGICAL_H;
+ 	}
++	/* lavender (mk_canvasadt.py): the ADT's canvas, the size user space reads from disp0 */
++	if (!native && provider != NULL) {
++		OSData *cw = OSDynamicCast(OSData, provider->getProperty("canvas-width"));
++		OSData *ch = OSDynamicCast(OSData, provider->getProperty("canvas-height"));
++		if (cw != NULL && ch != NULL && cw->getLength() >= 4 && ch->getLength() >= 4) {
++			uint32_t cwv = *(const uint32_t *)cw->getBytesNoCopy(), chv = *(const uint32_t *)ch->getBytesNoCopy();
++			if (cwv >= 320 && chv >= 480 && cwv <= 4096 && chv <= 4096) {
++				fLogicalW = cwv;
++				fLogicalH = chv;
++			}
++		}
++	}
+ 	/* x rounded down to 4 pixels: the panel window must start 16-byte aligned (MDP fetch) */
+ 	fOffX = ((int32_t)(fLogicalW - fWidth) / 2) & ~3;
+ 	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
++	if (fOffX < 0 || fOffY < 0) {
++		fOffX = fOffY = 0;              /* lavender: a canvas smaller than the panel is only shown scaled */
++	}
+ 	fLock = IOLockAlloc();
+ 	fClients = OSArray::withCapacity(4);
+ 	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
