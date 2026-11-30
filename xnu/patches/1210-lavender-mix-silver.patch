@@ -1,4 +1,4 @@
-lavender: mixed granule phase C - E-cluster (Silver A53) CPUs start on the 4 KiB kernel mirror with lv_mix=2 (lv_mix_e4k), Silver clock 1747 MHz in TOPAZ_MIXED when cpus > 4
+lavender: mixed granule phase C - E-cluster (Silver A53) CPUs start on the 4 KiB kernel mirror with lv_mix=2 (lv_mix_e4k), lv_mix_kpref default 0, Silver load on the LVM line, Silver clock 1747 MHz in TOPAZ_MIXED when cpus > 4
 
 diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
 index 2cd491c..f96e7a4 100644

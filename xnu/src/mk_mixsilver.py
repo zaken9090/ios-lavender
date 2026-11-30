@@ -7,6 +7,9 @@ kernel mirror. Here:
     mirror, whether or not lv_mix_4k_cpus names it (lv_mix_e4k=0: only the mask, as in phase B). An E CPU
     that cannot get the mirror (lv_mix < 2, or the mirror not ready in 10 s) is logged loudly: with
     TCR.TG1 = 16 KiB an A53 cannot walk the kernel tables.
+  - lv_mix_kpref default 0: with the Silver cores as E, kpref=1 (kernel-map DF/UT/BG threads prefer E)
+    cost the home screen 6 fps (run mc1 37.5 fps, mc2 with 0: 43.6, as the 16K default);
+  - LVM line ends with " | silver a b c d" (load of CPUs 4-7) when there are more than 4 CPUs;
   - xnu 1202's Silver clock (1747.2 MHz, lv_silver_l) in the TOPAZ_MIXED build too, set only when the
     Silver cores are in use (more than 4 CPUs: cpus=8 with an ADT that lists them, tools/mkadt.py --all8);
     with cpus=4 ABL's Silver boot core is off (shim PSCI CPU_OFF) and the Silver PLL is left alone.
