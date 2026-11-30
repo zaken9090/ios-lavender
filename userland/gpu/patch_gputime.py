@@ -88,7 +88,7 @@ gt_pass(struct eagl *e, unsigned kind)
 	}
 	gt.kind[s][gt.n[s]] = (uint8_t)kind;
 	gt.begin(0x88BF, gt.q[s][gt.n[s]]);
-	if (glGetError() != GL_NO_ERROR) {
+	if (glGetError() != 0) {           /* (GL_NO_ERROR) */
 		gt.failed = true;
 		gt.ready = false;
 		say("redwood-gl: gputime: GL_TIME_ELAPSED queries refused by the library\n");
