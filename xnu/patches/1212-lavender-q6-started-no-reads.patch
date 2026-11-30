@@ -1,0 +1,29 @@
+lavender: no Q6SS register reads once the modem Q6 runs (bus error: SError on Gold, kernel data abort on Silver) (generator: xnu/src/mk_q6started.py)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index f3d83ba..64c99dd 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -6248,7 +6248,8 @@ mss_mba_start(void)
+ 	mss_wr(mss_q6, 0x30, mss_rd(mss_q6, 0x30) & ~(1u << 20));       /* I/O clamp off */
+ 	mss_wr(mss_q6, 0x14, mss_rd(mss_q6, 0x14) & ~2u);               /* core out of reset */
+ 	mss_wr(mss_q6, 0x20, mss_rd(mss_q6, 0x20) | 2);                 /* core clock */
+-	LOG("Q6 powered (PWR_CTL %#x RESET %#x), releasing the core", mss_rd(mss_q6, 0x30), mss_rd(mss_q6, 0x14));
++	uint32_t q6_xo = mss_rd(mss_q6, 0x38), q6_pwr = mss_rd(mss_q6, 0x30), q6_rst = mss_rd(mss_q6, 0x14);
++	LOG("Q6 powered (PWR_CTL %#x RESET %#x), releasing the core", q6_pwr, q6_rst);
+ 	IOSleep(50);                                                    /* the line reaches the PC first */
+ 	mss_wr(mss_q6, 0x14, mss_rd(mss_q6, 0x14) & ~1u);               /* run */
+ 
+@@ -6257,8 +6258,10 @@ mss_mba_start(void)
+ 	if (lv_serror_count != 0 || pbl != 1) {
+ 		tz_log_tail();
+ 	}
+-	LOG("Q6 started: xo %#x bhs %u PWR_CTL %#x RESET %#x; PBL status %d (1 = success)", mss_rd(mss_q6, 0x38), bhs,
+-	    mss_rd(mss_q6, 0x30), mss_rd(mss_q6, 0x14), pbl);
++	/* lavender (mk_q6started.py): the Q6SS registers are not read once the core runs (bus error: SError on
++	 * Gold, a synchronous abort on Silver); these are the values from before the release */
++	LOG("Q6 started: xo %#x bhs %u PWR_CTL %#x RESET %#x (before the release); PBL status %d (1 = success)", q6_xo, bhs,
++	    q6_pwr, q6_rst & ~1u, pbl);
+ 	if (pbl != 1) {
+ 		LOG("no boot ROM status: Q6 GFMUX %#x MEM_PWR %#x BHS %#x STRAP %#x; RMB image %#x pbl %#x cmd %#x mba %#x; halt q6 %#x/%#x/%#x",
+ 		    mss_rd(mss_q6, 0x20), mss_rd(mss_q6, 0x34), mss_rd(mss_q6, 0xc4), mss_rd(mss_q6, 0x110), mss_rd(mss_rmb, 0x00),
