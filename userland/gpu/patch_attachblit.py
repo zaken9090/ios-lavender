@@ -7,7 +7,8 @@ of backboardd's frame (runs gw3: "attach" in the long-frame lines, patch_longfra
 surface mirrored (xnu 1209: kernel-memory targets go to the GPU as they are), its memory is a texture
 already (image->mirror): one blit from it into the target's texture (upside down when the target is drawn
 so, as target_to_surface() copies the other way) does the same on the GPU. The sum is not needed for a
-target that is not client memory (frame_begin refills only wrapped targets by their sums).
+target that is not client memory (frame_begin refills only wrapped targets by their sums). Not for the
+display's own surfaces (kernel value "lv-pool"): with those too (run gw4) the screen stopped after 3 s.
 
 usage: python patch_attachblit.py EAGL_C   (after patch_gpuwrote.py; run by .github/workflows/userland.yml)
 """
@@ -26,6 +27,7 @@ def sub(old, new):
 sub('''static bool
 surface_mirrored(struct eagl *e, struct image *image)
 {''', '''static int attach_blit = 1;             /* lavender: boot-arg glattachblit=0 (patch_attachblit.py) */
+static bool lv_pool_surface(IOSurfaceRef surface);     /* patch_gpuwrote.py */
 
 /*
  * lavender (patch_attachblit.py): a mirrored target's texture gets the surface's pixels by the GPU - storage
@@ -37,8 +39,9 @@ mirror_to_texture(struct eagl *e, struct image *image)
 	GLint read = 0, draw = 0, bound = 0;
 	GLboolean boxed;
 
-	if (!attach_blit || image->mirror == 0 || image->wrapped || image->texture == 0 || image->to != GL_TEXTURE_2D) {
-		return false;
+	if (!attach_blit || image->mirror == 0 || image->wrapped || image->texture == 0 || image->to != GL_TEXTURE_2D ||
+	    lv_pool_surface(image->surface)) {
+		return false;   /* (the display's own surfaces as before: gw4, with them too, the screen stopped in 3 s) */
 	}
 	if (memo_on) {
 		memo_tex_writing(e, image->texture, MEMO_W_IOSURFACE);  /* lavender: patch_memo.py */
