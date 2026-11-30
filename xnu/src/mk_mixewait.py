@@ -25,7 +25,7 @@ patch(p, '''		for (uint32_t i = 0; i < 100 && os_atomic_load(&lvm_ready, acquire
 			(void)thread_block(THREAD_CONTINUE_NULL);
 		}''', '''		for (uint32_t i = 0; (i < 100 || is_e) && os_atomic_load(&lvm_ready, acquire) == 0; i++) {
 			if (i != 0 && i % 100 == 0) {
-				printf("LVMIX cpu%d (E): still waiting for the mirror, %u s\n", cpu, i / 10);  /* lavender (mk_mixewait.py) */
+				printf("LVMIX cpu%d (E): still waiting for the mirror, %u s\\n", cpu, i / 10);  /* lavender (mk_mixewait.py) */
 			}
 			assert_wait_timeout((event_t)&lvm_ready, THREAD_UNINT, 100, NSEC_PER_MSEC);
 			(void)thread_block(THREAD_CONTINUE_NULL);
