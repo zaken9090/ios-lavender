@@ -1,4 +1,4 @@
-lavender: kernel-memory IOSurfaces the GPU draws into go to the GPU as they are (lv_smmu_surf 3); a read lock, or any lock from another task, waits for the GPU and drops the CPU cache lines (lv_surf_inval=1, lv_surf_inval_log=N; generator: xnu/src/mk_gpuwinval.py)
+lavender: kernel-memory IOSurfaces the GPU draws into go to the GPU as they are (lv_smmu_surf 3); a read lock, or any lock from another task, waits for the GPU and drops the CPU cache lines (lv_surf_inval=1, lv_surf_inval_log=N); GPU-pool surfaces carry the value lv-pool (generator: xnu/src/mk_gpuwinval.py)
 
 diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
 index 323a6e2..4f73e53 100644
@@ -14,18 +14,28 @@ index 323a6e2..4f73e53 100644
  	}
  	/* bit 0: kernel-memory surfaces, bit 1: surfaces around a program's memory (wrapped) */
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index d4efe60..b2065f7 100644
+index d4efe60..7f4ad6e 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
-@@ -47,6 +47,7 @@
+@@ -47,6 +47,8 @@
  #include <libkern/c++/OSUnserialize.h>
  #include <libkern/c++/OSSerialize.h>
  #include <sys/proc.h>
 +static void lv_fresh_note(SweetSurface *s, const char *what, uint32_t fence);  /* lavender: mk_gpuwinval.py */
++static void lv_pool_mark(SweetSurface *s);                                      /* lavender: mk_gpuwinval.py */
  
  /* topaz GPU (TopazAdreno.cpp): the GPU pool below 4 GiB */
  extern "C" uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);
-@@ -1566,6 +1567,11 @@ IOSurfaceRootUserClient::valueCall(uint32_t selector, IOExternalMethodArguments
+@@ -1275,6 +1277,8 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
+ 			s->mapCache = kIOMapDefaultCache;       /* (the descriptor says write-combined) */
+ 			if (!sweet_surface_publish(s)) {
+ 				ret = kIOReturnNoResources;
++			} else {
++				lv_pool_mark(s);                /* lavender: value "lv-pool" (mk_gpuwinval.py) */
+ 			}
+ 		} else if (pa != 0) {
+ 			topaz_gpu_pool_free(pa, take);
+@@ -1566,6 +1570,11 @@ IOSurfaceRootUserClient::valueCall(uint32_t selector, IOExternalMethodArguments
  		OSDictionary *all = array != NULL ? OSDynamicCast(OSDictionary, array->getObject(0)) : NULL;
  		if (array != NULL && array->getCount() == 2 && key != NULL && array->getObject(0) != NULL) {
  			s->values->setObject(key, array->getObject(0));
@@ -37,7 +47,7 @@ index d4efe60..b2065f7 100644
  			if (key->isEqualTo("lv-show")) {                /* lavender: mk_scanout.py */
  				OSNumber *show = OSDynamicCast(OSNumber, array->getObject(0));
  				s->showID = show != NULL ? show->unsigned32BitValue() : 0;
-@@ -1917,14 +1923,95 @@ sweet_surface_held(IOLock *lock, OSArray *refs, uint32_t id)
+@@ -1917,14 +1926,114 @@ sweet_surface_held(IOLock *lock, OSArray *refs, uint32_t id)
  	return s;
  }
  
@@ -50,6 +60,25 @@ index d4efe60..b2065f7 100644
 +extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);  /* osfmk/arm/caches.c: dc civac */
 +static uint32_t lv_fresh_on = 99, lv_fresh_told, lv_fresh_n, lv_fresh_log = 99, lv_fresh_logged;
 +static uint64_t lv_fresh_abs, lv_fresh_said;
++
++/*
++ * A surface from the GPU pool (the display's) says so: IOSurface value "lv-pool" = true. eagl sends a
++ * frame to a spare scanout surface only for those (patch_scanout.py); before kernel-memory targets were
++ * mirrored every big mirrored target was one, and app snapshots went to scanout surfaces (gw2: black cards).
++ */
++static void
++lv_pool_mark(SweetSurface *s)
++{
++	IOLockLock(sweet_surface_lock);
++	if (s->values == NULL) {
++		s->values = OSDictionary::withCapacity(4);
++	}
++	if (s->values != NULL) {
++		s->values->setObject("lv-pool", kOSBooleanTrue);
++		sweet_values_changed(s);
++	}
++	IOLockUnlock(sweet_surface_lock);
++}
 +
 +/* boot-arg lv_surf_inval_log=N: the first N events on surfaces named "lv-gpuw" (set, locks), for tracing */
 +static void

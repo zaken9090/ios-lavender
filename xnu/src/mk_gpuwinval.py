@@ -19,6 +19,9 @@ Here, like a non-coherent SoC's IOSurface lock:
     snapshots with read-only locks, eagl's texture fill);
   - lv_smmu_surf default 3 (kernel-memory surfaces to the GPU as they are, as wrapped ones already go).
 
+Surfaces from the GPU pool (the display's) carry the IOSurface value "lv-pool" = true, so that eagl
+sends frames to spare scanout surfaces for those only (gw2: the mirrored snapshots went there - black).
+
 Boot-args:
   lv_surf_inval=1     the lock-time wait + invalidate (0: off - with lv_smmu_surf=3 the cards go black)
   lv_surf_inval_log=N the first N events (value set, locks) on such surfaces, a line each (default 0)
@@ -52,6 +55,18 @@ c = f'{tree}/iokit/Kernel/arm/SweetSurface.cpp'
 patch(c, '''#include <sys/proc.h>
 ''', '''#include <sys/proc.h>
 static void lv_fresh_note(SweetSurface *s, const char *what, uint32_t fence);  /* lavender: mk_gpuwinval.py */
+static void lv_pool_mark(SweetSurface *s);                                      /* lavender: mk_gpuwinval.py */
+''')
+patch(c, '''			s->mapCache = kIOMapDefaultCache;       /* (the descriptor says write-combined) */
+			if (!sweet_surface_publish(s)) {
+				ret = kIOReturnNoResources;
+			}
+''', '''			s->mapCache = kIOMapDefaultCache;       /* (the descriptor says write-combined) */
+			if (!sweet_surface_publish(s)) {
+				ret = kIOReturnNoResources;
+			} else {
+				lv_pool_mark(s);                /* lavender: value "lv-pool" (mk_gpuwinval.py) */
+			}
 ''')
 patch(c, '''			if (key->isEqualTo("lv-show")) {                /* lavender: mk_scanout.py */
 ''', '''			if (key->isEqualTo("lv-gpuw")) {                /* lavender: mk_gpuwinval.py */
@@ -78,6 +93,25 @@ bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* Red
 extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);  /* osfmk/arm/caches.c: dc civac */
 static uint32_t lv_fresh_on = 99, lv_fresh_told, lv_fresh_n, lv_fresh_log = 99, lv_fresh_logged;
 static uint64_t lv_fresh_abs, lv_fresh_said;
+
+/*
+ * A surface from the GPU pool (the display's) says so: IOSurface value "lv-pool" = true. eagl sends a
+ * frame to a spare scanout surface only for those (patch_scanout.py); before kernel-memory targets were
+ * mirrored every big mirrored target was one, and app snapshots went to scanout surfaces (gw2: black cards).
+ */
+static void
+lv_pool_mark(SweetSurface *s)
+{
+	IOLockLock(sweet_surface_lock);
+	if (s->values == NULL) {
+		s->values = OSDictionary::withCapacity(4);
+	}
+	if (s->values != NULL) {
+		s->values->setObject("lv-pool", kOSBooleanTrue);
+		sweet_values_changed(s);
+	}
+	IOLockUnlock(sweet_surface_lock);
+}
 
 /* boot-arg lv_surf_inval_log=N: the first N events on surfaces named "lv-gpuw" (set, locks), for tracing */
 static void
