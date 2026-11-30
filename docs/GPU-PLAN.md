@@ -961,3 +961,12 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   memo 1 %), kernel 21 % (8 % at ml_set_interrupts_enabled = time with interrupts off, caller unknown).
   glsumstat (ss1): ~200 ms of sums a second on the home screen for 0-4 changes (all writes that left the seed
   alone). Checking quiet surfaces every 4th frame instead of 2nd (glquiet, removed): +1 fps at most.
+- 2026-11-30, **invisible tab-bar icons (user report: Phone app, unselected tabs on the translucent bar)**: CA draws
+  vibrant layers with its function 45 "vcm" (a colour matrix over what is behind); eagl's program for it reads
+  the backdrop through framebuffer fetch, which the A512 lacks (glfetch=0 everywhere), so the group was drawn as
+  a plain picture: a light glyph on a light bar. userland/gpu/patch_vibrantcopy.py: for a vcm draw boxed to a
+  small part (scissor on, at most a quarter of the viewport) eagl copies the box behind it (glBlitFramebuffer)
+  and a program applies the matrix to the copy. Full-screen vcm (the lock screen's poster gradient over black)
+  stays as before - with the copy it turned black. Runs vc4/vc5 (userland 46325187226): tab icons grey and
+  visible, lock screen red gradient with a light vibrant clock (box 202,261-921,674 through the copy).
+  glvcopy=0: old behaviour; glvcopy=2: every vcm through a copy (diagnostic).
