@@ -1,9 +1,9 @@
 """lavender: glsumwho=1 (diagnostic, default off) - name the surfaces whose sum changed while their IOSurface seed
-did not (the only changes the sums exist for: run pg1, 0-2 a second on the home screen; glsumoff=1 shows the sums
-cost ~2 fps, su1-su4). Line: "redwood-gl: sumwho: surface ID WxH FMT target/wrapped/painted quiet-before N
+did not (the only changes the sums exist for: run pg1, 0-2 a second on the home screen; glsumoff=1, a since removed
+diagnostic, showed the sums cost ~2 fps, su1-su4). Line: "redwood-gl: sumwho: surface ID WxH FMT target/wrapped/painted quiet-before N
 seed S" (the first 300).
 
-usage: python patch_sumwho.py EAGL_C   (after patch_sumoff.py)
+usage: python patch_sumwho.py EAGL_C   (after patch_gpuwrote.py)
 """
 import sys
 
@@ -17,8 +17,8 @@ def sub(old, new):
     s = s.replace(old, new)
 
 
-sub('''static int sum_off;                     /* lavender: boot-arg glsumoff=1 (patch_sumoff.py, diagnostic) */
-''', '''static int sum_off;                     /* lavender: boot-arg glsumoff=1 (patch_sumoff.py, diagnostic) */
+sub('''static int sum_stat;                    /* lavender: boot-arg glsumstat=1 (patch_sumstat.py) */
+''', '''static int sum_stat;                    /* lavender: boot-arg glsumstat=1 (patch_sumstat.py) */
 static int sum_who;                     /* lavender: boot-arg glsumwho=1 (patch_sumwho.py, diagnostic) */
 ''')
 sub('''	if (!sum_stat) {
@@ -43,8 +43,8 @@ sub('''	if (!sum_stat) {
 	if (!sum_stat) {
 		return surface_changed_do(e, image);
 	}''')
-sub('''		sum_off = strstr(arguments, "glsumoff=1") != NULL;          /* lavender: patch_sumoff.py */
-''', '''		sum_off = strstr(arguments, "glsumoff=1") != NULL;          /* lavender: patch_sumoff.py */
+sub('''		sum_stat = strstr(arguments, "glsumstat=1") != NULL;        /* lavender: patch_sumstat.py */
+''', '''		sum_stat = strstr(arguments, "glsumstat=1") != NULL;        /* lavender: patch_sumstat.py */
 		sum_who = strstr(arguments, "glsumwho=1") != NULL;          /* lavender: patch_sumwho.py */
 ''')
 open(path, 'w', newline='\n').write(s)
