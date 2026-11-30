@@ -57,6 +57,13 @@ gt_init(void)
 	if (gt.get64 == NULL) {
 		gt.get64 = (void (*)(GLuint, GLenum, uint64_t *))dlsym(RTLD_DEFAULT, "glGetQueryObjectui64vEXT");
 	}
+	if (gt.get64 == NULL) {
+		/* not a static export of libOSMesa: through the library's own lookup (the GL dispatch has it) */
+		void *(*gpa)(const char *) = (void *(*)(const char *))dlsym(RTLD_DEFAULT, "OSMesaGetProcAddress");
+		if (gpa != NULL && (gt.get64 = (void (*)(GLuint, GLenum, uint64_t *))gpa("glGetQueryObjectui64v")) == NULL) {
+			gt.get64 = (void (*)(GLuint, GLenum, uint64_t *))gpa("glGetQueryObjectui64vEXT");
+		}
+	}
 	if (gt.gen == NULL || gt.begin == NULL || gt.end == NULL || gt.getuiv == NULL || gt.get64 == NULL) {
 		gt.failed = true;
 		say("redwood-gl: gputime: no timer query entry points\n");
