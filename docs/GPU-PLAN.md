@@ -1004,3 +1004,18 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   - Known-good: kernel run-46363275894 (1209) + userland 46361913628. Tried and removed: GPU copy at
     attach (patch_attachblit, LEFTOVERS). Left: a few long GL frames (attach uploads of other surfaces
     ~10 MB, program links up to 400 ms).
+- 2026-11-30 evening, **backboardd on the default (mixed) build, home screen** (kernel run-46448661143 /
+  run-46455855982 = 1216, userland 46361913628+): profile pg1 (sweetprof): QuartzCore 24 %, libOSMesa 22 %,
+  libtopaz-gl 10 %, kernel 22 %. The kernel's top pc (7.6 % of all samples) at
+  ml_set_interrupts_enabled_with_debug+0x114 is **not backboardd's time**: xnu 1216 (mk_profkcaller.py, "k lr" /
+  "k lr2" tables) shows it comes one frame up from Call_continuation - a CPU waking from idle into a backboardd
+  thread with interrupts off, the sampling IPI delivered there. Not a lever.
+  Surface sums (glsumstat): ~150 ms of backboardd a second (own small 24, own big 70-88, wrapped 30 + 16 ms).
+  glsumoff=1 (seed only, diagnostic): slow home 43.2 / 45.6 vs 41.9 / 42.8. glsumwho=1 (patch_sumwho.py) in a
+  home bench (sw2) and the app-open script (sw3): no surface changed without its seed moving (every "change"
+  was a first look) -> patch_sumevery.py: a surface with an unmoved seed is added up every 30th frame
+  (glsumevery=N, 1 = as before, 0 = never).
+  Result (kernel run-46455855982, userland 46466561237): slow home se1 / se3 43.7 / 44.4 fps vs glsumevery=1
+  se2 / se4 41.5 / 40.7 (+3 fps); app-open script se5 / se6: long frames 35 / 29, late 388 / 177 of 12859 / 14188
+  (within the spread of earlier runs, 16-41), switcher cards right. Known-good: kernel run-46455855982 +
+  userland 46466561237.
