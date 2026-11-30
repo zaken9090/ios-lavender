@@ -1,0 +1,397 @@
+lavender: stall watchdog (lv_stall=N) - CPU records from timer ticks + kernel log tail to pstore RAM 0xA03F0000, restart into fastboot; printed at the next boot (generator: xnu/src/mk_stall.py)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 7af4937..c8b9f0d 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -31,6 +31,8 @@ extern void thread_set_thread_name(struct thread *th, const char *name);       /
+ #include <pexpert/pexpert.h>
+ #include <pexpert/device_tree.h>
+ #include <kern/locks.h>
++#include <kern/cpu_number.h>
++#include <sys/msgbuf.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+@@ -421,6 +423,10 @@ ud_setup(void)
+ #define PS_HOLD_PA      0x010ac000u     /* DT restart@10ac000 */
+ 
+ static vm_offset_t spmi_cnfg_map;
++static vm_offset_t spmi_maps[2][512];       /* per channel: [0] observer (read), [1] channel (write) */
++static volatile uint32_t lv_spmi_busy;      /* lavender (mk_stall.py): the SPMI lock is held */
++
++static void lv_stall_prepare(void);    /* lavender (mk_stall.py) */
+ 
+ static int
+ spmi_channel(unsigned peripheral)
+@@ -462,11 +468,13 @@ void
+ lv_spmi_lock(void)
+ {
+ 	lck_mtx_lock(&lv_spmi_mtx);
++	lv_spmi_busy = 1;
+ }
+ 
+ void
+ lv_spmi_unlock(void)
+ {
++	lv_spmi_busy = 0;
+ 	lck_mtx_unlock(&lv_spmi_mtx);
+ }
+ 
+@@ -478,7 +486,7 @@ spmi_byte_bus(bool write, unsigned addr, uint8_t *val)
+ 	if (channel < 0) {
+ 		return -1;
+ 	}
+-	static vm_offset_t maps[2][512];
++	vm_offset_t (*maps)[512] = spmi_maps;   /* lavender (mk_stall.py): file scope, mapped ahead for the stall path */
+ 	vm_offset_t ch = maps[write][channel];
+ 	if (ch == 0) {
+ 		ch = ml_io_map((write ? SPMI_CHNLS_PA : SPMI_OBSRVR_PA) + 0x8000u * (uint32_t)channel, 0x1000);
+@@ -1292,6 +1300,7 @@ ud_gadget_start(void)
+ 		delay(1000);
+ 	}
+ 	printf("LV USB: running (DSTS 0x%08x after %d ms), DMA at 0x%llx\n", dwc_rd(DSTS), i, ud.dma_pa);
++	lv_stall_prepare();     /* lavender (mk_stall.py) */
+ 	if (kernel_thread_start(ud_thread, NULL, &thread) == KERN_SUCCESS) {
+ 		thread_set_thread_name(thread, "ud_thread");      /* lavender: mk_kthreadnames.py */
+ 		thread_deallocate(thread);
+@@ -1322,3 +1331,292 @@ sweet_usb_probe(void)
+ 	ud_gadget_start();
+ }
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
++
++/*
++ * lavender (mk_stall.py): stall watchdog. The metrics thread beats; timer interrupts record each CPU; a beat
++ * older than lv_stall s -> CPU records + kernel log tail to pstore RAM, restart into the bootloader.
++ */
++#define LV_STALL_PA     0xA03F0000ull           /* the last 64 KB of the stock pstore region (0xA0000000, 4 MB) */
++#define LV_STALL_SIZE   0x10000u
++#define LV_STALL_MAGIC  0x314c4c4154535f4cull   /* "L_STALL1" */
++#define LV_STALL_CPUS   8
++#define LV_STALL_FRAMES 14
++
++struct lv_stall_cpu {
++	uint64_t tick, pc, lr, fp, sp, cpsr, thread;
++	uint64_t frames[LV_STALL_FRAMES];
++	uint32_t nframes, done;
++};
++struct lv_stall_hdr {
++	uint64_t magic, now, beat_age_ms, fired_cpu, slide, log_len;
++	struct lv_stall_cpu cpu[LV_STALL_CPUS];
++};
++
++extern vm_offset_t vm_kernel_slide;
++uint32_t lv_stall_on;                   /* lv_stall: seconds; sleh.c looks at it on every timer tick */
++static uint32_t lv_stall_test;
++static uint64_t lv_stall_thr, lv_stall_hold, lv_stall_beat, lv_stall_seen, lv_stall_boot;
++static uint32_t lv_stall_fired;
++static struct lv_stall_cpu lv_stall_rec[LV_STALL_CPUS];
++static struct lv_stall_hdr lv_stall_h;
++static vm_offset_t lv_stall_map, lv_stall_ps;
++static int lv_stall_ch = -1;
++
++void lv_stall_beat_now(void);
++void lv_stall_tick(uint64_t pc, uint64_t lr, uint64_t fp, uint64_t sp, uint64_t cpsr, uint64_t th, uint64_t lo, uint64_t hi);
++
++void
++lv_stall_beat_now(void)
++{
++	uint64_t now = mach_absolute_time();
++	if (lv_stall_test != 0) {
++		uint64_t ns;
++		absolutetime_to_nanoseconds(now - lv_stall_boot, &ns);
++		if (ns > (uint64_t)lv_stall_test * NSEC_PER_SEC) {
++			return;                 /* lv_stall_test: the beat stops */
++		}
++	}
++	lv_stall_beat = now;
++}
++
++static void
++lv_stall_walk(struct lv_stall_cpu *r, uint64_t fp, uint64_t lo, uint64_t hi)
++{
++	r->nframes = 0;
++	if ((r->cpsr & 0xc) == 0) {
++		return;                         /* interrupted at EL0 */
++	}
++	while (r->nframes < LV_STALL_FRAMES && fp >= lo && fp + 16 <= hi && (fp & 7) == 0) {
++		const uint64_t *f = (const uint64_t *)fp;
++		r->frames[r->nframes++] = f[1];
++		if (f[0] <= fp) {
++			break;
++		}
++		fp = f[0];
++	}
++}
++
++static int
++lv_stall_upd(unsigned addr, uint8_t mask, uint8_t bits)
++{
++	uint8_t v = 0;
++	int r = spmi_byte_bus(false, addr, &v);
++	if (r == 0) {
++		v = (uint8_t)((v & ~mask) | bits);
++		r = spmi_byte_bus(true, addr, &v);
++	}
++	return r;
++}
++
++static void
++lv_stall_fire(int c, uint64_t age)
++{
++	uint64_t t0 = mach_absolute_time(), wait, ms;
++	nanoseconds_to_absolutetime(300 * NSEC_PER_MSEC, &wait);
++	while (mach_absolute_time() - t0 < wait) {
++	}
++	struct lv_stall_hdr *h = &lv_stall_h;
++	absolutetime_to_nanoseconds(age, &ms);
++	h->magic = 0;
++	h->now = mach_absolute_time();
++	h->beat_age_ms = ms / 1000000;
++	h->fired_cpu = (uint64_t)c;
++	h->slide = vm_kernel_slide;
++	for (int i = 0; i < LV_STALL_CPUS; i++) {
++		h->cpu[i] = lv_stall_rec[i];
++	}
++	volatile uint8_t *d = (volatile uint8_t *)lv_stall_map;
++	uint32_t room = LV_STALL_SIZE - (uint32_t)sizeof(*h), len = 0;
++	struct msgbuf *mb = msgbufp;
++	if (mb != NULL && mb->msg_magic == MSG_MAGIC && mb->msg_size > 0 && mb->msg_bufc != NULL) {
++		uint32_t size = (uint32_t)mb->msg_size, x = (uint32_t)mb->msg_bufx % size;
++		len = size < room ? size : room;
++		uint32_t at = (x + size - len) % size;
++		for (uint32_t i = 0; i < len; i++) {
++			d[sizeof(*h) + i] = (uint8_t)mb->msg_bufc[(at + i) % size];
++		}
++	}
++	h->log_len = len;
++	const uint8_t *hs = (const uint8_t *)h;
++	for (uint32_t i = 8; i < sizeof(*h); i++) {
++		d[i] = hs[i];
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++	uint64_t m = LV_STALL_MAGIC;
++	for (uint32_t i = 0; i < 8; i++) {
++		d[i] = ((const uint8_t *)&m)[i];
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++
++	/* as ud_reboot_bootloader(), without the SPMI lock (its holder may be the stuck one) */
++	for (int i = 0; i < 50000 && lv_spmi_busy; i++) {
++		delay(1);
++	}
++	int r = lv_stall_ch >= 0 ? lv_stall_upd(PON_SOFT_RB_SPARE, 0xfe, (uint8_t)(PON_REASON_BOOTLOADER << 1)) : -1;
++	if (r == 0) {
++		r = lv_stall_upd(PON_PS_HOLD_RST_CTL2, 0x80, 0);
++		delay(500);
++	}
++	if (r == 0) {
++		r = lv_stall_upd(PON_PS_HOLD_RST_CTL, 0x0f, 1);
++	}
++	if (r == 0) {
++		r = lv_stall_upd(PON_PS_HOLD_RST_CTL2, 0x80, 0x80);
++		delay(500);
++	}
++	if (r == 0 && lv_stall_ps != 0) {
++		*(volatile uint32_t *)lv_stall_ps = 0;
++		__asm__ volatile ("dsb sy" ::: "memory");
++		delay(2000000);
++	}
++	ud_system_reset();
++}
++
++/* sleh.c: the virtual timer interrupt, interrupts off */
++void
++lv_stall_tick(uint64_t pc, uint64_t lr, uint64_t fp, uint64_t sp, uint64_t cpsr, uint64_t th, uint64_t lo, uint64_t hi)
++{
++	int c = cpu_number();
++	if (c < 0 || c >= LV_STALL_CPUS) {
++		return;
++	}
++	uint64_t now = mach_absolute_time();
++	struct lv_stall_cpu *r = &lv_stall_rec[c];
++	if (__atomic_load_n(&lv_stall_fired, __ATOMIC_ACQUIRE) != 0) {
++		if (!r->done) {
++			r->tick = now;
++			r->pc = pc;
++			r->lr = lr;
++			r->fp = fp;
++			r->sp = sp;
++			r->cpsr = cpsr;
++			r->thread = th;
++			lv_stall_walk(r, fp, lo, hi);
++			r->done = 1;
++		}
++		return;
++	}
++	r->tick = now;
++	r->pc = pc;
++	r->lr = lr;
++	r->fp = fp;
++	r->sp = sp;
++	r->cpsr = cpsr;
++	r->thread = th;
++	uint64_t beat = lv_stall_beat;
++	if (beat == 0 || now < beat || now - beat < lv_stall_thr) {
++		lv_stall_seen = 0;
++		return;
++	}
++	uint64_t seen = lv_stall_seen;
++	if (seen == 0 || now < seen) {
++		lv_stall_seen = now;
++		return;
++	}
++	if (now - seen < lv_stall_hold) {
++		return;
++	}
++	uint32_t zero = 0;
++	if (!__atomic_compare_exchange_n(&lv_stall_fired, &zero, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	lv_stall_walk(r, fp, lo, hi);
++	r->done = 1;
++	lv_stall_fire(c, now - beat);
++}
++
++/* the last boot's dump, if any: printed and cleared */
++static void
++lv_stall_report(void)
++{
++	volatile uint8_t *d = (volatile uint8_t *)lv_stall_map;
++	struct lv_stall_hdr *h = &lv_stall_h;
++	uint8_t *hs = (uint8_t *)h;
++	for (uint32_t i = 0; i < sizeof(*h); i++) {
++		hs[i] = d[i];
++	}
++	if (h->magic != LV_STALL_MAGIC) {
++		printf("LVSTALL: no dump from the last boot\n");
++		return;
++	}
++	printf("LVSTALL: last boot stalled: metrics silent %llu ms, seen by cpu%llu, kernel slide 0x%llx, log %llu bytes\n",
++	    h->beat_age_ms, h->fired_cpu, h->slide, h->log_len);
++	for (int i = 0; i < LV_STALL_CPUS; i++) {
++		struct lv_stall_cpu *r = &h->cpu[i];
++		if (r->tick == 0) {
++			continue;
++		}
++		char bt[LV_STALL_FRAMES * 19 + 1];
++		int n = 0;
++		bt[0] = 0;
++		for (uint32_t f = 0; f < r->nframes && f < LV_STALL_FRAMES; f++) {
++			n += snprintf(bt + n, sizeof(bt) - (size_t)n, " 0x%llx", r->frames[f]);
++		}
++		uint64_t ago = 0;
++		if (h->now >= r->tick) {
++			absolutetime_to_nanoseconds(h->now - r->tick, &ago);
++		}
++		printf("LVSTALL cpu%d: tick -%llu ms%s pc 0x%llx lr 0x%llx sp 0x%llx cpsr 0x%llx thread 0x%llx bt%s\n", i,
++		    ago / 1000000, r->done ? " (after)" : "", r->pc, r->lr, r->sp, r->cpsr, r->thread, n ? bt : " -");
++	}
++	uint32_t len = h->log_len < LV_STALL_SIZE - sizeof(*h) ? (uint32_t)h->log_len : 0;
++	char line[200];
++	uint32_t k = 0;
++	for (uint32_t i = 0; i < len; i++) {
++		char ch = (char)d[sizeof(*h) + i];
++		if (ch == '\n' || k == sizeof(line) - 1) {
++			line[k] = 0;
++			printf("LVSTALL log| %s\n", line);
++			k = 0;
++			if (ch == '\n') {
++				continue;
++			}
++		}
++		if (ch != 0) {
++			line[k++] = ch;
++		}
++	}
++	for (uint32_t i = 0; i < 8; i++) {
++		d[i] = 0;
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++	printf("LVSTALL: end of the last boot's dump\n");
++}
++
++static void
++lv_stall_prepare(void)
++{
++	uint32_t s = 0;
++
++	lv_stall_boot = mach_absolute_time();
++	lv_stall_map = ml_io_map(LV_STALL_PA, LV_STALL_SIZE);
++	if (lv_stall_map == 0) {
++		return;
++	}
++	lv_stall_report();
++	(void)PE_parse_boot_argn("lv_stall", &s, sizeof(s));
++	(void)PE_parse_boot_argn("lv_stall_test", &lv_stall_test, sizeof(lv_stall_test));
++	if (s == 0) {
++		return;
++	}
++	lv_spmi_lock();
++	lv_stall_ch = spmi_channel(PON_SOFT_RB_SPARE >> 8);
++	if (lv_stall_ch >= 0) {
++		if (spmi_maps[0][lv_stall_ch] == 0) {
++			spmi_maps[0][lv_stall_ch] = ml_io_map(SPMI_OBSRVR_PA + 0x8000u * (uint32_t)lv_stall_ch, 0x1000);
++		}
++		if (spmi_maps[1][lv_stall_ch] == 0) {
++			spmi_maps[1][lv_stall_ch] = ml_io_map(SPMI_CHNLS_PA + 0x8000u * (uint32_t)lv_stall_ch, 0x1000);
++		}
++		if (spmi_maps[0][lv_stall_ch] == 0 || spmi_maps[1][lv_stall_ch] == 0) {
++			lv_stall_ch = -1;
++		}
++	}
++	lv_spmi_unlock();
++	lv_stall_ps = ml_io_map(PS_HOLD_PA, 0x1000);
++	nanoseconds_to_absolutetime((uint64_t)s * NSEC_PER_SEC, &lv_stall_thr);
++	nanoseconds_to_absolutetime(3 * NSEC_PER_SEC, &lv_stall_hold);
++	lv_stall_on = s;
++	printf("LVSTALL: armed: %u s without the metrics thread -> CPU records + log to 0x%llx, restart into fastboot (SPMI channel %d)%s\n",
++	    s, LV_STALL_PA, lv_stall_ch, lv_stall_test ? " - TEST: the beat stops" : "");
++}
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index 293462e..088ac4e 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -10,6 +10,7 @@
+ #include <kern/clock.h>
+ #include <kern/thread.h>
+ #include <pexpert/pexpert.h>
++extern "C" void lv_stall_beat_now(void);        /* lavender (mk_stall.py): bsd/dev/sweet_usb.c */
+ 
+ #define LVM_CPUS            4
+ #define TSENS_TM_PA         0x010AE000ull
+@@ -1031,6 +1032,7 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
+ 		cpu_dvfs_start();                       /* the clock follows the load (xnu/src/mk_cpudvfs.py) */
+ 	}
+ 	for (;;) {
++		lv_stall_beat_now();                    /* lavender (mk_stall.py): the stall watchdog's heartbeat */
+ 		uint64_t now = mach_absolute_time(), ns = 0;
+ 		unsigned pct[LVM_CPUS];
+ 		char line[420];
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index b804932..1b951d7 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1955,6 +1955,9 @@ handle_simd_trap(arm_saved_state_t *state, uint32_t esr)
+ 	__builtin_unreachable();
+ }
+ 
++extern uint32_t lv_stall_on;            /* lavender (mk_stall.py): bsd/dev/sweet_usb.c */
++extern void lv_stall_tick(uint64_t pc, uint64_t lr, uint64_t fp, uint64_t sp, uint64_t cpsr, uint64_t th, uint64_t lo, uint64_t hi);
++
+ void
+ sleh_irq(arm_saved_state_t *state)
+ {
+@@ -1981,6 +1984,12 @@ sleh_irq(arm_saved_state_t *state)
+ 		INTERRUPT_MASKED_DEBUG_START(rtclock_intr, DBG_INTR_TYPE_TIMER);
+ 		rtclock_intr(TRUE);
+ 		INTERRUPT_MASKED_DEBUG_END();
++		if (__improbable(lv_stall_on != 0)) {   /* lavender (mk_stall.py): where this CPU was */
++			thread_t lv_th = current_thread();
++			uint64_t lv_lo = lv_th != THREAD_NULL ? (uint64_t)lv_th->kernel_stack : 0;
++			lv_stall_tick(get_saved_state_pc(state), get_saved_state_lr(state), get_saved_state_fp(state),
++			    get_saved_state_sp(state), get_saved_state_cpsr(state), (uint64_t)lv_th, lv_lo, lv_lo + kernel_stack_size);
++		}
+ 		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+ 	} else if (intid < 16) {
+ 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_IPI);
