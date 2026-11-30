@@ -470,23 +470,31 @@ pmap_shadow_ufill(pmap_t pmap, vm_map_address_t va)
 	if (sh == NULL || sh->broken || (va >> 47) != 0 || !pmap_shadow_on_4k()) {
 		return false;
 	}
+	/* a page the shadow maps (fill said so) that faults again 16 times in a row on this CPU: something is wrong */
 	int c = cpu_number();
 	vm_offset_t pg = va & ~(vm_offset_t)0xfff;
-	if (c >= 0 && c < MAX_CPUS) {
-		if (lvm_uf[c].va == pg) {
-			if (++lvm_uf[c].n > 16) {
-				lvm_uf[c].n = 0;
-				os_atomic_inc(&lvm_uloop, relaxed);
-				goto broken;
-			}
-		} else {
-			lvm_uf[c].va = pg;
-			lvm_uf[c].n = 1;
+	if (c >= 0 && c < MAX_CPUS && lvm_uf[c].va == pg && lvm_uf[c].n >= 16) {
+		lvm_uf[c].n = 0;
+		lvm_uf[c].va = 0;
+		os_atomic_inc(&lvm_uloop, relaxed);
+		if (os_atomic_load(&lvm_uloop, relaxed) <= 8) {
+			printf("LVMIX user: %s: va 0x%llx faults again and again on cpu%d with the shadow filled
+", sh->name,
+			    (uint64_t)va, c);
 		}
+		goto broken;
 	}
 	for (uint32_t a = 0; a < 3; a++) {
 		int r = lvm_ufill_once(pmap, sh, va);
 		if (r >= 0) {
+			if (c >= 0 && c < MAX_CPUS) {
+				if (r == 1 && lvm_uf[c].va == pg) {
+					lvm_uf[c].n++;
+				} else {
+					lvm_uf[c].va = (r == 1) ? pg : 0;
+					lvm_uf[c].n = (r == 1) ? 1 : 0;
+				}
+			}
 			return r == 1;
 		}
 		if (r == -2) {
@@ -505,7 +513,10 @@ pmap_shadow_ufill(pmap_t pmap, vm_map_address_t va)
 broken:
 	if (!sh->broken) {
 		sh->broken = 1;
-		os_atomic_inc(&lvm_ubroken, relaxed);
+		if (os_atomic_inc_orig(&lvm_ubroken, relaxed) < 8) {
+			printf("LVMIX user: %s leaves E (shadow broken)
+", sh->name);
+		}
 	}
 	ast_on(AST_PREEMPT | AST_URGENT);
 	return false;
