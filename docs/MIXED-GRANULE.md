@@ -390,3 +390,21 @@ App-open script: mw2 (25 daemons) 31 long frames / 362 late, mw3 (e=0) 18 / 162 
   daemons on 1.7 GHz A53s make the UI on Gold wait (backboardd got ~60 % of its CPU time in ab2 with Gold not full).
 - **Default stays lv_mix_e=0** (phase C: kernel threads only). Phase D is there for later work (steady-state power,
   a smaller list, daemons moved after boot) behind the boot-arg.
+
+### 14.1 Which daemons (lv_mix_tset, kernel run-46428901700)
+
+`lv_mix_tset` = bit mask over the 25 names of lv_mix_tasks (0 = all; boot-args are too short for name lists).
+Bits 0-6 = dasd, biomed, coreduetd, contextstored, duetexpertd, analyticsd, mobileassetd; 7-24 = the other 18.
+
+| run | set | slow home | Silver load (sum of 4 cores) |
+|---|---|---|---|
+| bs1 / bs3 | 0x7F (7 daemons) | 44.2 / 41.8 | 57 / 52 % |
+| bs2 / bs4 | 0x1FFFF80 (18 daemons) | 42.5 / 40.9 | 80 / 69 % |
+| ab2 / ab4 / ab6 | all 25 | 38.4 / 37.9 / 38.8 | - / 112 / 154 % |
+
+No single daemon is the cause: either half alone is as e=0 (42.9); all 25 together cost ~10 %. Silver is not full
+then (112-154 % of 400 %) and the GPU's memory wait is the same (~385 cycles), so it is waiting, not bandwidth.
+App-open script x3 (glpace), same kernel: e=0 ao1 / ao3: long frames 27 / 41, late 566 / 514 of 25590 / 22728
+frames; 0x7F ao2 / ao4: 27 / 18, late 539 / 449 of 21309 / 24275 (verify bad 0, 7 shadows). Within noise, maybe
+slightly better. Recommended set if phase D is used: `lv_mix_e=1 lv_mix_tset=0x7F`. Default build stays the 16K
+kernel on 4 Gold: the mixed build gives no measurable fps gain over it.
