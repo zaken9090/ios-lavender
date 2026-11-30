@@ -970,3 +970,13 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   stays as before - with the copy it turned black. Runs vc4/vc5 (userland 46325187226): tab icons grey and
   visible, lock screen red gradient with a light vibrant clock (box 202,261-921,674 through the copy).
   glvcopy=0: old behaviour; glvcopy=2: every vcm through a copy (diagnostic).
+- 2026-11-30, **micro-freezes when apps open/close (user report)**: app-open script (Phone, Safari, Settings,
+  Photos, 3 rounds; steps-ao*/st*/as1) gives 15-25 gaps of 100-400 ms per run in EVERY configuration: default
+  (16K, UBWC, memo) 0.9 % late, without UBWC 1.3 %, without memo 3.9 %, 4K eight cores 3.1 % - none of the
+  week's changes caused them, memo and UBWC reduce them. Ruled out: app-window copies (lv_smmu_surf=3 + a
+  read-only share, removed: same gaps), ASTC decode (glastc=1: same or worse), CPU saturation (most gaps at
+  30-60 % CPU, SpringBoard 40-80 % of a core and backboardd busy). Profile pfb (sweetprof=backboardd during
+  app opens): QuartzCore 25 %, libOSMesa 20 %, a tight loop attributed to libsystem_dnssd+0x9ea0 12 % (most
+  likely memmove of libsystem_platform next to it in the cache: the profiler's image list lacks it),
+  libtopaz-gl 10 %, Espresso 6 % (attribution doubtful). Next: name that loop's callers (lr pairs), then cut
+  the copies it does.
