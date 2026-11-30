@@ -1028,3 +1028,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   slow home 41.2 / 47.6 vs 36.6 / 44.8, fast home 40.2 / 48.5 vs 38.9 / 37.9; app-open lt5: long frames 18,
   late 169 of 14752, render > 50 ms windows 14 (base runs 23-27), no GPU hang, switcher cards right.
   Known-good: kernel run-46455855982 + userland 46475162252.
+- 2026-11-30 night, **Mesa glthread again**: the cz3 crash loop was OSMesa leaving the frontend screen's
+  set_background_context NULL (glthread_thread_initialization -> st_set_background_context -> pc 0, run gt1).
+  With a no-op one (osmesa-background.patch) glthread came up ("osmesa: glthread on", gt2) but the home screen
+  fell to 29.3 / 27.0 fps: eagl and CA query GL state often and every query waits for the glthread queue; the
+  driver already has its own thread (threaded context). Removed (LEFTOVERS).
