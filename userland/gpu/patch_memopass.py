@@ -29,9 +29,35 @@ static struct {
 	uint64_t start;
 	unsigned draws;
 	uint64_t px;
-	unsigned passes, same, d_all, d_same;
-	uint64_t px_all, px_same, said;
+	unsigned passes, same, d_all, d_same, any, d_any;
+	uint64_t px_all, px_same, said, px_any;
+	uint64_t prev[512], cur[512];   /* end ids of the last frame's passes / this frame's (open hash, 0 = free) */
 } mp;
+
+static bool
+memo_pass_had(const uint64_t *set, uint64_t id)
+{
+	for (unsigned i = 0, h = (unsigned)(id ^ (id >> 29)) & 511; i < 512; i++, h = (h + 1) & 511) {
+		if (set[h] == id) {
+			return true;
+		}
+		if (set[h] == 0) {
+			return false;
+		}
+	}
+	return false;
+}
+
+static void
+memo_pass_put(uint64_t *set, uint64_t id)
+{
+	for (unsigned i = 0, h = (unsigned)(id ^ (id >> 29)) & 511; i < 400 && id != 0; i++, h = (h + 1) & 511) {
+		if (set[h] == id || set[h] == 0) {
+			set[h] = id;
+			return;
+		}
+	}
+}
 
 static void
 memo_pass_close(struct memo *m)
@@ -45,6 +71,14 @@ memo_pass_close(struct memo *m)
 			mp.same++;
 			mp.d_same += mp.draws;
 			mp.px_same += mp.px;
+		}
+		if (t != NULL && memo_pass_had(mp.prev, t->ctid)) {
+			mp.any++;               /* the same picture was made by some pass of the last frame */
+			mp.d_any += mp.draws;
+			mp.px_any += mp.px;
+		}
+		if (t != NULL) {
+			memo_pass_put(mp.cur, t->ctid);
 		}
 	}
 	mp.target = 0;
@@ -79,12 +113,16 @@ memo_pass_frame(struct memo *m)
 		return;
 	}
 	memo_pass_close(m);
+	memcpy(mp.prev, mp.cur, sizeof(mp.prev));
+	bzero(mp.cur, sizeof(mp.cur));
 	uint64_t now = now_us();
 	if (now - mp.said >= 1000000) {
-		say("redwood-gl: memopass: %u passes (%u draws, %.1f Mpx of targets), unchanged %u (%u draws, %.1f Mpx)\n",
-		    mp.passes, mp.d_all, (double)mp.px_all / 1e6, mp.same, mp.d_same, (double)mp.px_same / 1e6);
-		mp.passes = mp.same = mp.d_all = mp.d_same = 0;
-		mp.px_all = mp.px_same = 0;
+		say("redwood-gl: memopass: %u passes (%u draws, %.1f Mpx of targets), unchanged %u (%u draws, %.1f Mpx), "
+		    "as some pass of the last frame %u (%u draws, %.1f Mpx)\n",
+		    mp.passes, mp.d_all, (double)mp.px_all / 1e6, mp.same, mp.d_same, (double)mp.px_same / 1e6,
+		    mp.any, mp.d_any, (double)mp.px_any / 1e6);
+		mp.passes = mp.same = mp.d_all = mp.d_same = mp.any = mp.d_any = 0;
+		mp.px_all = mp.px_same = mp.px_any = 0;
 		mp.said = now;
 	}
 }
