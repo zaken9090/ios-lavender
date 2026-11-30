@@ -1,0 +1,62 @@
+lavender: mixed granule phase C - E-cluster (Silver A53) CPUs start on the 4 KiB kernel mirror with lv_mix=2 (lv_mix_e4k), Silver clock 1747 MHz in TOPAZ_MIXED when cpus > 4
+
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index 2cd491c..f96e7a4 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -212,7 +212,7 @@ gold_source(uint32_t src)
+ 	}
+ }
+ 
+-#if defined(TOPAZ_4K)
++#if defined(TOPAZ_4K) || defined(TOPAZ_MIXED)   /* lavender (mk_mixsilver.py) */
+ /*
+  * lavender (mk_silverclock.py): the Silver cluster's clock, as gold_set_how() does it for Gold. RCG at
+  * 0x17911000 (+0x50 cmd, +0x54 cfg, source 3 = PLL, 4 = GPLL0), PLL at 0x17916000.
+@@ -983,10 +983,15 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
+ 	if (info != 0 && !quiet) {
+ 		cpu_report();
+ 	}
+-#if defined(TOPAZ_4K)
++#if defined(TOPAZ_4K) || defined(TOPAZ_MIXED)   /* lavender (mk_mixsilver.py) */
+ 	{
+ 		uint32_t silver_l = 91;                 /* 1747.2 MHz: inside the 872 mV S1 has (mk_silverclock.py) */
+ 		(void)PE_parse_boot_argn("lv_silver_l", &silver_l, sizeof(silver_l));
++#if defined(TOPAZ_MIXED)
++		if (ml_get_cpu_count() <= 4) {
++			silver_l = 0;                   /* Silver not in use (cpus=4): its cluster is off, the PLL left alone */
++		}
++#endif
+ 		if (silver_l != 0) {
+ 			silver_set(silver_l);
+ 		}
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index 2f23350..363b99f 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -844,6 +844,25 @@ pmap_shadow_cpu_prepare(int cpu)
+ {
+ 	uint64_t bit = 1ULL << cpu;
+ 
++	/*
++	 * lavender (mk_mixsilver.py): an E-cluster CPU (the Silver A53s: no 16 KiB granule) always starts on the
++	 * mirror with lv_mix=2; lv_mix_e4k=0 leaves it to lv_mix_4k_cpus (phase B).
++	 */
++	static uint32_t lvm_e4k = 99;
++	if (lvm_e4k == 99) {
++		lvm_e4k = 1;
++		(void)PE_parse_boot_argn("lv_mix_e4k", &lvm_e4k, sizeof(lvm_e4k));
++	}
++	cpu_data_t *cdp = (cpu < MAX_CPUS && CpuDataEntries[cpu].cpu_data_vaddr != NULL) ?
++	    CpuDataEntries[cpu].cpu_data_vaddr : NULL;
++	bool is_e = cdp != NULL && cdp->cpu_cluster_type == CLUSTER_TYPE_E;
++	if (is_e && lvm_e4k != 0 && lvm_mode >= 2 && cpu != 0) {
++		lvm_4k_req |= bit;
++	}
++	if (is_e && lvm_mode < 2) {
++		printf("LVMIX cpu%d is an E core but lv_mix is %u: it starts in 16 KiB mode (an A53 cannot)\n", cpu, lvm_mode);
++	}
++
+ 	if (lvm_mode >= 2 && (lvm_4k_req & bit) != 0) {
+ 		for (uint32_t i = 0; i < 100 && os_atomic_load(&lvm_ready, acquire) == 0; i++) {
+ 			assert_wait_timeout((event_t)&lvm_ready, THREAD_UNINT, 100, NSEC_PER_MSEC);
