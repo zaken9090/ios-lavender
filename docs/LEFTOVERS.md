@@ -270,6 +270,7 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 | 2026-11-30 | userland freedreno-glthread + osmesa-background (glenv=mesa_glthread=true) | the old crash found (OSMesa had no set_background_context: pc 0 on the glthread worker); with it glthread runs, but slow home 29.3 / fast 27.0 fps vs ~44 (gt2): syncs on every GL query | both removed |
 | 2026-11-30 | userland patch_memopass (glmemopass=1, measuring) | home swipes: ~1500 offscreen passes/s (~35/frame, ~2 draws each); unchanged in place 2 %, same picture as any pass of the last frame ~11 % (~3 % of the pixels): skipping repeated offscreen passes is not worth it | removed |
 | 2026-11-30 | userland freedreno-lvgmemsel (FD_LV_GMEM=DRAWS,KPX: big batches in GMEM, the rest sysmem) | 10,2500: ~10 batches/s tiled, 41.1; 6,2500: 46.5 / 45.2 / 39.0 vs 44.1 / 43.9 without; 6,500: 43.5 - no gain (the canvas comes in many small batches) | removed |
+| 2026-12-01 | userland patch_gputime (glgputime=1, GL_TIME_ELAPSED per pass) | queries run but every result is 0 ns (fd5 time-elapsed: the counter it reads does not tick here); QUERY_RESULT_AVAILABLE never true with the threaded context | removed; per-pass GPU time still unknown |
 
 ## New open items (2026-11-27 night: cores and clocks, docs/HARDWARE.md "CPU clocks, voltages, sensors")
 
