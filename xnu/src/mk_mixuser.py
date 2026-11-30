@@ -19,7 +19,7 @@ of va are made to match the primary) -> the shadow's L2 entry linked to that sli
 the normal vm_fault runs and the hook brings the new PTE across. A page that faults 16 times in a row, or no pool
 / no slot, marks the shadow broken: its threads leave E (gate) and stay on P.
 
-Kept in step: pmap_tte_remove (user: the shadow's L2 entries of the range cleared before the caller's TLB flush),
+Kept in step: pte_set_wired (the software wired bit: a direct store, so the verify saw it), pmap_tte_remove (user: the shadow's L2 entries of the range cleared before the caller's TLB flush),
 pmap_unnest (same), pmap_unmap_commpage (same), pmap_destroy (shadow tables back to the pool after the ASID flush).
 TLB: a pmap with a shadow, and nested pmaps once any shadow exists, are flushed in 4 KiB steps (threshold in
 4 KiB steps). TTBR0 on a 4 KiB CPU = the shadow root with the pmap's ASID.
@@ -766,6 +766,22 @@ extern pmap_paddr_t pmap_shadow_user_root(pmap_t pmap);
 #endif /* TOPAZ_MIXED */''')
 
 P = f'{tree}/osfmk/arm/pmap/pmap.c'
+patch(P, '''	if (wired) {
+		*ptep |= ARM_PTE_WIRED;
+	} else {
+		*ptep &= ~ARM_PTE_WIRED;
+	}
+''', '''	if (wired) {
+		*ptep |= ARM_PTE_WIRED;
+	} else {
+		*ptep &= ~ARM_PTE_WIRED;
+	}
+#if __ARM_16K_PG__
+	if (__improbable(lv_mix_live)) {
+		pmap_shadow_kpte_written(ptep);         /* lavender (mk_mixuser.py): the software wired bit too (verify) */
+	}
+#endif
+''')
 patch(P, '''		if (__improbable(lv_mix_live) && success && pmap == kernel_pmap) {''',
       '''		if (__improbable(lv_mix_live) && success && (pmap == kernel_pmap || lv_mix_ush_ever)) {    /* (mk_mixuser.py: user too) */''')
 patch(P, '''	if (__improbable(lv_mix_live) && pmap == kernel_pmap) {

@@ -20,10 +20,22 @@ index 4710f0b..5ebc84b 100644
  	old_map = vm_map_switch(get_task_map(task));
  
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
-index 1f6e51f..461d5dd 100644
+index 1f6e51f..2253236 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -2916,6 +2916,9 @@ pmap_create_options_internal(
+@@ -542,6 +542,11 @@ pte_set_wired(pmap_t pmap, pt_entry_t *ptep, boolean_t wired)
+ 	} else {
+ 		*ptep &= ~ARM_PTE_WIRED;
+ 	}
++#if __ARM_16K_PG__
++	if (__improbable(lv_mix_live)) {
++		pmap_shadow_kpte_written(ptep);         /* lavender (mk_mixuser.py): the software wired bit too (verify) */
++	}
++#endif
+ 	/*
+ 	 * Do not track wired page count for kernel pagetable pages.  Kernel mappings are
+ 	 * not guaranteed to have PTDs in the first place, and kernel pagetable pages are
+@@ -2916,6 +2921,9 @@ pmap_create_options_internal(
  	p->is_64bit = is_64bit;
  	p->nested_pmap = PMAP_NULL;
  	p->type = PMAP_TYPE_USER;
@@ -33,7 +45,7 @@ index 1f6e51f..461d5dd 100644
  
  #if ARM_PARAMETERIZED_PMAP
  	/* Default to the native pt_attr */
-@@ -3259,6 +3262,9 @@ pmap_destroy_internal(
+@@ -3259,6 +3267,9 @@ pmap_destroy_internal(
  		}
  	}
  
@@ -43,7 +55,7 @@ index 1f6e51f..461d5dd 100644
  	pmap_check_ledgers(pmap);
  
  	if (pmap->nested_region_asid_bitmap) {
-@@ -3587,6 +3593,11 @@ pmap_tt_deallocate(
+@@ -3587,6 +3598,11 @@ pmap_tt_deallocate(
  
  	pmap_lock(pmap, PMAP_LOCK_EXCLUSIVE);
  
@@ -55,7 +67,7 @@ index 1f6e51f..461d5dd 100644
  	ptdp = ptep_get_ptd(ttp);
  	ptd_info = ptd_get_info(ptdp, ttp);
  
-@@ -3699,6 +3710,11 @@ pmap_tte_remove(
+@@ -3699,6 +3715,11 @@ pmap_tte_remove(
  	if (__improbable(lv_mix_live) && pmap == kernel_pmap) {
  		pmap_shadow_request_resync();           /* lavender (mk_mixmirror.py): kernel tables are never removed */
  	}
@@ -67,7 +79,7 @@ index 1f6e51f..461d5dd 100644
  #endif
  	FLUSH_PTE_STRONG();
  	// If given a VA range, we're being asked to flush the TLB before the table in ttep is freed.
-@@ -5622,7 +5638,7 @@ pmap_enter_pte(pmap_t pmap, pt_entry_t *pte_p, pt_entry_t *old_pte, pt_entry_t n
+@@ -5622,7 +5643,7 @@ pmap_enter_pte(pmap_t pmap, pt_entry_t *pte_p, pt_entry_t *old_pte, pt_entry_t n
  	} else {
  		success = os_atomic_cmpxchgv(pte_p, *old_pte, new_pte, old_pte, acq_rel);
  #if __ARM_16K_PG__
@@ -76,7 +88,7 @@ index 1f6e51f..461d5dd 100644
  			pmap_shadow_kpte_written(pte_p);        /* lavender (mk_mixmirror.py) */
  		}
  #endif
-@@ -7577,9 +7593,13 @@ MARK_AS_PMAP_TEXT static void
+@@ -7577,9 +7598,13 @@ MARK_AS_PMAP_TEXT static void
  pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
  {
  #if defined(TOPAZ_MIXED)
@@ -92,7 +104,7 @@ index 1f6e51f..461d5dd 100644
  	}
  #endif
  	if (pmap != kernel_pmap) {
-@@ -7602,6 +7622,11 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+@@ -7602,6 +7627,11 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
  
  
  	if (pmap != kernel_pmap) {
@@ -104,7 +116,7 @@ index 1f6e51f..461d5dd 100644
  		set_mmu_ttb((pmap->ttep & TTBR_BADDR_MASK) | (((uint64_t)pmap->hw_asid) << TTBR_ASID_SHIFT));
  	} else if (!pmap_user_ttb_is_clear()) {
  		pmap_clear_user_ttb_internal();
-@@ -9890,6 +9915,11 @@ unnest_subord_done:
+@@ -9890,6 +9920,11 @@ unnest_subord_done:
  		vrestart = vend | PMAP_NEST_GRAND;
  	}
  
@@ -116,7 +128,7 @@ index 1f6e51f..461d5dd 100644
  	FLUSH_PTE_STRONG();
  	PMAP_UPDATE_TLBS(grand, start, addr, false, false);
  
-@@ -10039,12 +10069,21 @@ flush_mmu_tlb_region_asid_async(
+@@ -10039,12 +10074,21 @@ flush_mmu_tlb_region_asid_async(
  	asid = pmap->hw_asid;
  
  #if defined(TOPAZ_MIXED)
@@ -141,7 +153,7 @@ index 1f6e51f..461d5dd 100644
  		} else {
  			flush_mmu_tlb_entries_async(tlbi_asid(asid) | tlbi_addr(s16), tlbi_asid(asid) | tlbi_addr(e16), 4096,
  			    last_level_only);
-@@ -11190,6 +11229,12 @@ pmap_unmap_commpage(
+@@ -11190,6 +11234,12 @@ pmap_unmap_commpage(
  	}
  
  	*ttep = ARM_TTE_EMPTY;
