@@ -1,0 +1,19 @@
+lavender: E-cluster (Silver) CPUs wait for the 4 KiB mirror without the 10 s limit - an A53 cannot start in 16 KiB mode (generator: xnu/src/mk_mixewait.py)
+
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index 363b99f..6563d24 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -864,7 +864,11 @@ pmap_shadow_cpu_prepare(int cpu)
+ 	}
+ 
+ 	if (lvm_mode >= 2 && (lvm_4k_req & bit) != 0) {
+-		for (uint32_t i = 0; i < 100 && os_atomic_load(&lvm_ready, acquire) == 0; i++) {
++		for (uint32_t i = 0; (i < 100 || is_e) && os_atomic_load(&lvm_ready, acquire) == 0; i++) {
++			if (i != 0 && i % 100 == 0) {
++				printf("LVMIX cpu%d (E): still waiting for the mirror, %u s
++", cpu, i / 10);  /* lavender (mk_mixewait.py) */
++			}
+ 			assert_wait_timeout((event_t)&lvm_ready, THREAD_UNINT, 100, NSEC_PER_MSEC);
+ 			(void)thread_block(THREAD_CONTINUE_NULL);
+ 		}
