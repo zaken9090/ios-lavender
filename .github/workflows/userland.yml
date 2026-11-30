@@ -67,7 +67,6 @@ jobs:
           python3 userland/gpu/patch_imageindex.py work/gpu/eagl.c
           python3 userland/gpu/patch_dups.py work/gpu/eagl.c
           python3 userland/gpu/patch_memo.py work/gpu/eagl.c
-          python3 userland/gpu/patch_memopass.py work/gpu/eagl.c
           python3 userland/gpu/patch_vibrantcopy.py work/gpu/eagl.c
           python3 userland/gpu/patch_longframe.py work/gpu/eagl.c
           python3 userland/gpu/patch_gpuwrote.py work/gpu/eagl.c

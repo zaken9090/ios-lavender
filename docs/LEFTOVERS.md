@@ -268,6 +268,7 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 | patch_noflush.py glnoflush=1 | GPU | skip CA's mid-frame glFlush (the glskip calls, ~290 a second) so Mesa's batch is not cut (runs aj1, aj2) | sysmem: home 21.4 fps (same); with glgmem=1: home 16.3, Settings 33.4 (GMEM alone ai3: 15.3 / 32.9) - batches still split at every CA blur read | removed; GMEM stays rejected (slower, not only flicker) |
 | 2026-11-30 | userland patch_sumoff (glsumoff=1) | diagnostic: sums off, seed only: slow home +2 fps (su1-su4) | removed; replaced by patch_sumevery (glsumevery=0 does the same) |
 | 2026-11-30 | userland freedreno-glthread + osmesa-background (glenv=mesa_glthread=true) | the old crash found (OSMesa had no set_background_context: pc 0 on the glthread worker); with it glthread runs, but slow home 29.3 / fast 27.0 fps vs ~44 (gt2): syncs on every GL query | both removed |
+| 2026-11-30 | userland patch_memopass (glmemopass=1, measuring) | home swipes: ~1500 offscreen passes/s (~35/frame, ~2 draws each); unchanged in place 2 %, same picture as any pass of the last frame ~11 % (~3 % of the pixels): skipping repeated offscreen passes is not worth it | removed |
 
 ## New open items (2026-11-27 night: cores and clocks, docs/HARDWARE.md "CPU clocks, voltages, sensors")
 
