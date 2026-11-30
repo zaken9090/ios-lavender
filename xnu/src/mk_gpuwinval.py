@@ -21,6 +21,7 @@ Here, like a non-coherent SoC's IOSurface lock:
 
 Boot-args:
   lv_surf_inval=1     the lock-time wait + invalidate (0: off - with lv_smmu_surf=3 the cards go black)
+  lv_surf_inval_log=N the first N events (value set, locks) on such surfaces, a line each (default 0)
   lv_smmu_surf=3      (mk_smmusurf.py bits; 2 = the old default: kernel-memory surfaces copied by eagl)
 Line: "SWEET SURF: gpu-written surface N (W x H, K KB) made fresh for TASK: waited U us, cache V us"
 (the first 16), and "SWEET SURF: gpu-written: N made fresh in T ms" every 10 s when there were any.
@@ -48,10 +49,15 @@ patch(h, '''	uint32_t                  showID;       /* lavender: IOSurface valu
 patch(h, '''drawn = 0; showID = 0;''', '''drawn = 0; showID = 0; gpuWriter = 0; freshFence = 0;''')
 
 c = f'{tree}/iokit/Kernel/arm/SweetSurface.cpp'
+patch(c, '''#include <sys/proc.h>
+''', '''#include <sys/proc.h>
+static void lv_fresh_note(SweetSurface *s, const char *what, uint32_t fence);  /* lavender: mk_gpuwinval.py */
+''')
 patch(c, '''			if (key->isEqualTo("lv-show")) {                /* lavender: mk_scanout.py */
 ''', '''			if (key->isEqualTo("lv-gpuw")) {                /* lavender: mk_gpuwinval.py */
 				OSNumber *w = OSDynamicCast(OSNumber, array->getObject(0));
 				s->gpuWriter = w != NULL && w->unsigned32BitValue() != 0 ? proc_selfpid() : 0;
+				lv_fresh_note(s, "lv-gpuw set", 0);
 			}
 			if (key->isEqualTo("lv-show")) {                /* lavender: mk_scanout.py */
 ''')
@@ -70,13 +76,36 @@ IOSurfaceRootUserClient::trapLock(void *id, __unused void *options, void *seedOu
  */
 bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* RedwoodGPU.cpp */
 extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);  /* osfmk/arm/caches.c: dc civac */
-static uint32_t lv_fresh_on = 99, lv_fresh_told, lv_fresh_n;
+static uint32_t lv_fresh_on = 99, lv_fresh_told, lv_fresh_n, lv_fresh_log = 99, lv_fresh_logged;
 static uint64_t lv_fresh_abs, lv_fresh_said;
+
+/* boot-arg lv_surf_inval_log=N: the first N events on surfaces named "lv-gpuw" (set, locks), for tracing */
+static void
+lv_fresh_note(SweetSurface *s, const char *what, uint32_t fence)
+{
+	if (lv_fresh_log == 99) {
+		lv_fresh_log = 0;
+		(void)PE_parse_boot_argn("lv_surf_inval_log", &lv_fresh_log, sizeof(lv_fresh_log));
+	}
+	if (lv_fresh_logged >= lv_fresh_log) {
+		return;
+	}
+	lv_fresh_logged++;
+	char name[24];
+	proc_selfname(name, sizeof(name));
+	IOLog("SWEET SURF: lv-gpuw %s: surface %u (%u x %u) by %s pid %d, writer %d, drawn %u fresh %u, pool %d wrapped %d
+",
+	    what, s->id, s->width, s->height, name, proc_selfpid(), s->gpuWriter, fence, s->freshFence, s->gpuPool, s->wrapped);
+}
 
 static void
 lv_surface_fresh(SweetSurface *s, bool readOnly)
 {
 	uint32_t fence = s->drawn;
+
+	if (s->gpuWriter != 0) {
+		lv_fresh_note(s, readOnly ? "read lock" : "write lock", fence);
+	}
 
 	if (lv_fresh_on == 99) {
 		lv_fresh_on = 1;
