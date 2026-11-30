@@ -980,3 +980,24 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   likely memmove of libsystem_platform next to it in the cache: the profiler's image list lacks it),
   libtopaz-gl 10 %, Espresso 6 % (attribution doubtful). Next: name that loop's callers (lr pairs), then cut
   the copies it does.
+- 2026-11-30, **app-open micro-freezes: cause found and cut** (runs slw1-slw4, gw1-gw3; kernel
+  run-46363275894 = 1209, userland 46361913628):
+  - The loop of profile pfb is `_platform_memmove` (+ memcmp) of libsystem_platform (the profiler's image
+    list lacks it; dnssd sits next to it). Callers: _mesa_readpixels 956 samples, eagl surface_changed 548,
+    u_default_texture_subdata 256.
+  - glslow=15000: slow glFlush (15-90 ms) and full-screen glTexImage2D (up to 150 ms). Not the GPU clock:
+    fixed 647 MHz (lv_gpu_dvfs_up=0 down=0, slw2) gave the same; not the contiguous-memory hunt
+    (sweetsurf_contig=0, slw3).
+  - patch_longframe.py (glpace=1: `tl: long f` line per frame > 3 periods, split into gl / ca / flush /
+    wait / copy-out / attach / uploads): ~45 of 51 long frames (55-100 ms) were **copy-out**: one
+    1125x2436 target - the app snapshot CA renders for SpringBoard, a kernel-memory IOSurface - read
+    back by glReadPixels (eagl's glFlush ends the frame), 11 MB through an uncached GPU buffer.
+  - Fix: xnu 1209 (mk_gpuwinval.py) - lv_smmu_surf default 3 (kernel-memory surfaces to the GPU as they
+    are, eagl mirrors such targets: the GPU blits into the surface's memory); a read lock, or any lock by
+    another task, of a surface eagl named "lv-gpuw" waits for the GPU and cleans+invalidates its lines
+    (lv_surf_inval=1; SpringBoard: wait 0-40 ms, cache 4 ms, outside backboardd); GPU-pool surfaces carry
+    the value "lv-pool". Userland patch_gpuwrote.py: lv-gpuw on mirrored targets; patch_scanout's spare
+    scanout surfaces only for lv-pool surfaces (gw2: mirrored snapshots went there - black switcher cards).
+  - gw3 vs slw4: long frames 51 -> 16, copy-out frames ~45 -> 0, panel gaps >= 100 ms 21 -> 13; switcher
+    cards right. Left: attach of a new mirrored full-screen target (eagl sums + CPU-uploads the surface
+    into its texture: 30-50 ms, 11 MB) and a few long GL frames (program links, big uploads).
