@@ -205,7 +205,7 @@ index d8f7c85..0d37091 100644
  
  #if __arm64__
 diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
-index d5621a3..9457b1f 100644
+index d5621a3..418adf2 100644
 --- a/osfmk/arm/pmap/pmap_shadow.c
 +++ b/osfmk/arm/pmap/pmap_shadow.c
 @@ -28,6 +28,8 @@
@@ -412,7 +412,7 @@ index d5621a3..9457b1f 100644
  	for (uint32_t i = 0; i < 4 && pmap_shadow_on_4k(); i++) {
  		if (get_preemption_level() != 1 || !ml_get_interrupts_enabled() || th->bound_processor != PROCESSOR_NULL ||
  		    (th->th_bound_cluster_id != THREAD_BOUND_CLUSTER_NONE && th->th_bound_cluster_id != p_id)) {
-@@ -1129,6 +1198,543 @@ lvm_mix_at_all(void)
+@@ -1129,6 +1198,547 @@ lvm_mix_at_all(void)
  	printf("LVMIX mix: repairs %llu net %llu moves %llu kfail %llu\n", os_atomic_load(&lvm_repairs, relaxed),
  	    os_atomic_load(&lvm_net, relaxed), os_atomic_load(&lvm_moves, relaxed), os_atomic_load(&lvm_kfail, relaxed));
  }
@@ -431,7 +431,11 @@ index d5621a3..9457b1f 100644
 +
 +uint32_t lv_mix_e;                      /* lv_mix_e: 0 kernel threads only (phase C), 1 the processes in lv_mix_tasks */
 +uint32_t lv_mix_epref = 1;              /* lv_mix_epref: their threads prefer E */
-+static char lvm_tasks[320] = "dasd,biomed,coreduetd,contextstored,duetexpertd,analyticsd,mobileassetd";
++/* background daemons only (nothing the UI waits on: not runningboardd, cfprefsd, launchd, mediaserverd, CommCenter,
++ * wifid, PosterBoard, Spotlight); boot-args are short on this phone, so the list lives here */
++static char lvm_tasks[640] = "dasd,biomed,coreduetd,contextstored,duetexpertd,analyticsd,mobileassetd,ReportCrash,"
++    "UserEventAgent,photoanalysisd,aggregated,chronod,nehelper,remindd,healthd,cloudd,homed,suggestd,identityservicesd,"
++    "axassetsd,siriinferenced,searchpartyd,mediaanalysisd,triald,locationd";
 +static struct lvm_ush *lvm_ush_list;
 +static uint32_t lvm_ush_n, lvm_ush_total;
 +static uint64_t lvm_ufills, lvm_ufix, lvm_ubroken, lvm_unoslot, lvm_ufreed, lvm_ucleared, lvm_uloop;
@@ -956,7 +960,7 @@ index d5621a3..9457b1f 100644
  #endif /* TOPAZ_MIXED */
  
  static void __dead2
-@@ -1183,6 +1789,7 @@ lvm_thread(__unused void *arg, __unused wait_result_t wr)
+@@ -1183,6 +1793,7 @@ lvm_thread(__unused void *arg, __unused wait_result_t wr)
  			lvm_verify();
  #if defined(TOPAZ_MIXED)
  			lvm_mix_at_all();
@@ -964,7 +968,7 @@ index d5621a3..9457b1f 100644
  #endif
  		}
  #if defined(TOPAZ_MIXED)
-@@ -1210,6 +1817,13 @@ lvm_startup(void)
+@@ -1210,6 +1821,13 @@ lvm_startup(void)
  		}
  		(void)PE_parse_boot_argn("lv_mix_tlbi", &lv_mix_tlbi, sizeof(lv_mix_tlbi));
  		(void)PE_parse_boot_argn("lv_mix_kpref", &lv_mix_kpref, sizeof(lv_mix_kpref));

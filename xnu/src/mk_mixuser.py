@@ -2,7 +2,7 @@
 shadows of their 16 KiB user tables (patch 1214, docs/MIXED-GRANULE.md 6.1-6.4, 7; after 1206-1213).
 
 lv_mix_e=1 (with lv_mix=2): a process whose executable name is in lv_mix_tasks (comma list, "*" = all; default
-dasd,biomed,coreduetd,contextstored,duetexpertd,analyticsd,mobileassetd) gets, at exec (kern_exec.c, before its
+25 background daemons, see lvm_tasks) gets, at exec (kern_exec.c, before its
 strings are copied out), a shadow: a 4 KiB L0 root, L1 / L2 tables made on demand, all from the mirror's pool.
 Its threads may then run on an E (4 KiB) CPU, and prefer it (lv_mix_epref=1).
 
@@ -208,7 +208,11 @@ struct lvm_ush {
 
 uint32_t lv_mix_e;                      /* lv_mix_e: 0 kernel threads only (phase C), 1 the processes in lv_mix_tasks */
 uint32_t lv_mix_epref = 1;              /* lv_mix_epref: their threads prefer E */
-static char lvm_tasks[320] = "dasd,biomed,coreduetd,contextstored,duetexpertd,analyticsd,mobileassetd";
+/* background daemons only (nothing the UI waits on: not runningboardd, cfprefsd, launchd, mediaserverd, CommCenter,
+ * wifid, PosterBoard, Spotlight); boot-args are short on this phone, so the list lives here */
+static char lvm_tasks[640] = "dasd,biomed,coreduetd,contextstored,duetexpertd,analyticsd,mobileassetd,ReportCrash,"
+    "UserEventAgent,photoanalysisd,aggregated,chronod,nehelper,remindd,healthd,cloudd,homed,suggestd,identityservicesd,"
+    "axassetsd,siriinferenced,searchpartyd,mediaanalysisd,triald,locationd";
 static struct lvm_ush *lvm_ush_list;
 static uint32_t lvm_ush_n, lvm_ush_total;
 static uint64_t lvm_ufills, lvm_ufix, lvm_ubroken, lvm_unoslot, lvm_ufreed, lvm_ucleared, lvm_uloop;
