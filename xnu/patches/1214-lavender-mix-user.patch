@@ -20,7 +20,7 @@ index 4710f0b..5ebc84b 100644
  	old_map = vm_map_switch(get_task_map(task));
  
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
-index 1f6e51f..2253236 100644
+index 1f6e51f..3e082c2 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
 @@ -542,6 +542,11 @@ pte_set_wired(pmap_t pmap, pt_entry_t *ptep, boolean_t wired)
@@ -67,19 +67,22 @@ index 1f6e51f..2253236 100644
  	ptdp = ptep_get_ptd(ttp);
  	ptd_info = ptd_get_info(ptdp, ttp);
  
-@@ -3699,6 +3715,11 @@ pmap_tte_remove(
+@@ -3699,6 +3715,14 @@ pmap_tte_remove(
  	if (__improbable(lv_mix_live) && pmap == kernel_pmap) {
  		pmap_shadow_request_resync();           /* lavender (mk_mixmirror.py): kernel tables are never removed */
  	}
 +#endif
 +#if defined(TOPAZ_MIXED)
 +	if (__improbable(pmap->lv_sh != NULL) && va_end > va_start) {
-+		pmap_shadow_uclear(pmap, va_start, va_end);     /* lavender (mk_mixuser.py) */
++		/* lavender (mk_mixuser.py): everything the entry covered (pmap_trim passes one page as the range) */
++		vm_map_address_t lv_span = (level == PMAP_TT_L1_LEVEL) ? ARM_TT_L1_SIZE : ARM_TT_L2_SIZE;
++		vm_map_address_t lv_s = va_start & ~(lv_span - 1);
++		pmap_shadow_uclear(pmap, lv_s, (va_end > lv_s + lv_span) ? va_end : lv_s + lv_span);
 +	}
  #endif
  	FLUSH_PTE_STRONG();
  	// If given a VA range, we're being asked to flush the TLB before the table in ttep is freed.
-@@ -5622,7 +5643,7 @@ pmap_enter_pte(pmap_t pmap, pt_entry_t *pte_p, pt_entry_t *old_pte, pt_entry_t n
+@@ -5622,7 +5646,7 @@ pmap_enter_pte(pmap_t pmap, pt_entry_t *pte_p, pt_entry_t *old_pte, pt_entry_t n
  	} else {
  		success = os_atomic_cmpxchgv(pte_p, *old_pte, new_pte, old_pte, acq_rel);
  #if __ARM_16K_PG__
@@ -88,7 +91,7 @@ index 1f6e51f..2253236 100644
  			pmap_shadow_kpte_written(pte_p);        /* lavender (mk_mixmirror.py) */
  		}
  #endif
-@@ -7577,9 +7598,13 @@ MARK_AS_PMAP_TEXT static void
+@@ -7577,9 +7601,13 @@ MARK_AS_PMAP_TEXT static void
  pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
  {
  #if defined(TOPAZ_MIXED)
@@ -104,7 +107,7 @@ index 1f6e51f..2253236 100644
  	}
  #endif
  	if (pmap != kernel_pmap) {
-@@ -7602,6 +7627,11 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
+@@ -7602,6 +7630,11 @@ pmap_switch_user_ttb(pmap_t pmap, pmap_cpu_data_t *cpu_data_ptr)
  
  
  	if (pmap != kernel_pmap) {
@@ -116,7 +119,7 @@ index 1f6e51f..2253236 100644
  		set_mmu_ttb((pmap->ttep & TTBR_BADDR_MASK) | (((uint64_t)pmap->hw_asid) << TTBR_ASID_SHIFT));
  	} else if (!pmap_user_ttb_is_clear()) {
  		pmap_clear_user_ttb_internal();
-@@ -9890,6 +9920,11 @@ unnest_subord_done:
+@@ -9890,6 +9923,11 @@ unnest_subord_done:
  		vrestart = vend | PMAP_NEST_GRAND;
  	}
  
@@ -128,7 +131,7 @@ index 1f6e51f..2253236 100644
  	FLUSH_PTE_STRONG();
  	PMAP_UPDATE_TLBS(grand, start, addr, false, false);
  
-@@ -10039,12 +10074,21 @@ flush_mmu_tlb_region_asid_async(
+@@ -10039,12 +10077,21 @@ flush_mmu_tlb_region_asid_async(
  	asid = pmap->hw_asid;
  
  #if defined(TOPAZ_MIXED)
@@ -153,7 +156,7 @@ index 1f6e51f..2253236 100644
  		} else {
  			flush_mmu_tlb_entries_async(tlbi_asid(asid) | tlbi_addr(s16), tlbi_asid(asid) | tlbi_addr(e16), 4096,
  			    last_level_only);
-@@ -11190,6 +11234,12 @@ pmap_unmap_commpage(
+@@ -11190,6 +11237,12 @@ pmap_unmap_commpage(
  	}
  
  	*ttep = ARM_TTE_EMPTY;

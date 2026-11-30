@@ -19,7 +19,7 @@ of va are made to match the primary) -> the shadow's L2 entry linked to that sli
 the normal vm_fault runs and the hook brings the new PTE across. A page that faults 16 times in a row, or no pool
 / no slot, marks the shadow broken: its threads leave E (gate) and stay on P.
 
-Kept in step: pte_set_wired (the software wired bit: a direct store, so the verify saw it), pmap_tte_remove (user: the shadow's L2 entries of the range cleared before the caller's TLB flush),
+Kept in step (the whole span of a removed entry: pmap_trim passes one page): pte_set_wired (the software wired bit: a direct store, so the verify saw it), pmap_tte_remove (user: the shadow's L2 entries of the range cleared before the caller's TLB flush),
 pmap_unnest (same), pmap_unmap_commpage (same), pmap_destroy (shadow tables back to the pool after the ASID flush).
 TLB: a pmap with a shadow, and nested pmaps once any shadow exists, are flushed in 4 KiB steps (threshold in
 4 KiB steps). TTBR0 on a 4 KiB CPU = the shadow root with the pmap's ASID.
@@ -802,7 +802,10 @@ patch(P, '''	if (__improbable(lv_mix_live) && pmap == kernel_pmap) {
 #endif
 #if defined(TOPAZ_MIXED)
 	if (__improbable(pmap->lv_sh != NULL) && va_end > va_start) {
-		pmap_shadow_uclear(pmap, va_start, va_end);     /* lavender (mk_mixuser.py) */
+		/* lavender (mk_mixuser.py): everything the entry covered (pmap_trim passes one page as the range) */
+		vm_map_address_t lv_span = (level == PMAP_TT_L1_LEVEL) ? ARM_TT_L1_SIZE : ARM_TT_L2_SIZE;
+		vm_map_address_t lv_s = va_start & ~(lv_span - 1);
+		pmap_shadow_uclear(pmap, lv_s, (va_end > lv_s + lv_span) ? va_end : lv_s + lv_span);
 	}
 #endif''')
 patch(P, '''	pmap_lock(pmap, PMAP_LOCK_EXCLUSIVE);
