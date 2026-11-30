@@ -1,0 +1,49 @@
+lavender: sweetprof lists the kernel samples by lr and by the return address one frame up (generator: xnu/src/mk_profkcaller.py)
+
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index bb0244e..846214e 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1196,6 +1196,7 @@ void lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs);
+ 
+ #define LVP_N 16384
+ static uint64_t lvp_pc[LVP_N], lvp_lr[LVP_N];
++static uint64_t lvp_lr2[LVP_N];                 /* lavender (mk_profkcaller.py): kernel samples, one frame up */
+ static uint64_t lvp_tid[LVP_N];                 /* lavender: each sample's thread (mk_profthreads.py) */
+ static uint8_t lvp_user[LVP_N];
+ static volatile uint32_t lvp_n, lvp_looks;
+@@ -1219,6 +1220,13 @@ lvp_handler(void *arg __unused)
+ 	lvp_pc[i] = get_saved_state_pc(is);
+ 	lvp_lr[i] = get_saved_state_lr(is);
+ 	lvp_tid[i] = thread_tid(th);
++	lvp_lr2[i] = 0;
++	if (!lvp_user[i]) {
++		uint64_t fp = get_saved_state_fp(is), lo = th->kernel_stack, hi = lo + kernel_stack_size;
++		if (fp >= lo && fp + 16 <= hi && (fp & 7) == 0) {
++			lvp_lr2[i] = ((const uint64_t *)fp)[1];
++		}
++	}
+ }
+ 
+ static int
+@@ -1530,6 +1538,20 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
+ 		}
+ 	}
+ 	lvp_top(name, "u lr", ubuf, nu, 40, map);
++	nk = 0;
++	for (uint32_t i = 0; i < n; i++) {
++		if (!lvp_user[i]) {
++			kbuf[nk++] = lvp_lr[i];
++		}
++	}
++	lvp_top(name, "k lr", kbuf, nk, 30, NULL);     /* lavender (mk_profkcaller.py) */
++	nk = 0;
++	for (uint32_t i = 0; i < n; i++) {
++		if (!lvp_user[i] && lvp_lr2[i] != 0) {
++			kbuf[nk++] = lvp_lr2[i];
++		}
++	}
++	lvp_top(name, "k lr2", kbuf, nk, 30, NULL);
+ 	printf("SPF %s: done\n", name);
+ }
+ 
