@@ -1222,3 +1222,14 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
      then 47.3 / 48.8 vs 50.1 / 50.7 without - noise (+-4 fps), no effect either way.
   4. App-open copies of client-aligned surfaces (bpr 4500/4512) cost ~3-6 ms each; the worst gaps (~345 ms) are frames
      that start late (the app / SpringBoard commit late), not rendering (max ~135 ms): an async copy would not help.
+- 2026-12-02, **black boxes on the lock screen (battery icon, date/clock widget) - cache coherency, fixed (xnu 1224 +
+  1225).** User photos/video: straight-edged black boxes in the shapes of status-bar items and widgets, flickering,
+  right after boot. Not in any USB screenshot (16 in a row clean), so not in what the GPU drew at the time read.
+  lv_idle_flush=1: gone; lv_smmu_arena=0: gone -> since xnu 1220 the GPU uses arena IOSurfaces (cached memory) as
+  they are, and xnu 1219 no longer cleaned every cache at each idle entry. 1224 (mk_zeroflush.py, lv_surf_zflush):
+  a new surface's bzero'd lines are cleaned + invalidated at creation, so they cannot be evicted later over what
+  the GPU drew. 1225 (mk_unlockclean.py, lv_surf_wclean): a write unlock cleans a CPU-drawn surface's lines to
+  memory (not for surfaces the GPU draws into: a first try that cleaned those too wrote stale lines over
+  AegirPoster's and it crashed in a loop, run wc1). Cost: ~1 ms per CPU-drawn unlock (17 in 10 s on the blur
+  bench), blur bench App Library 54-58 / switcher 52-53 (as before). User: no box after 1224 at boot; the brief
+  flashes at unlock and at "searching" (CPU-drawn layers) are what 1225 is for - to be confirmed by eye.
