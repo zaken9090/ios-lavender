@@ -1,0 +1,27 @@
+lavender: uploads into an a5xx UBWC texture keep it compressed (FD_A5XX_UBWC_UPLOAD, default 1; 0 = as before).
+A write-only CPU map no longer uncompresses the texture for good: the tiled staging path writes a linear
+staging texture and the 3D blitter copies it in, compressed. The home screen is DDR-bandwidth bound (DDR 1017
+MHz: 28.5 fps vs ~44 at 1804.8), and uploaded images (wallpaper parts, icons) are sampled every frame.
+
+diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gallium/drivers/freedreno/freedreno_resource.c
+--- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-01 04:22:03.048194449 +0000
++++ mu/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-01 04:52:39.754966000 +0000
+@@ -1038,7 +1038,17 @@
+     * fallback of a blit maps its resources; the tiled staging path below then
+     * still reads it with a GPU blit).
+     */
+-   if (unlikely(rsc->layout.ubwc) && is_a5xx(ctx->screen) && !(usage & TC_TRANSFER_MAP_THREADED_UNSYNC))
++   /* lavender (freedreno-a5xx-ubwcupload.patch): a write-only map (an upload: glTexImage2D / glTexSubImage2D)
++    * keeps UBWC - the tiled staging path below writes a linear staging texture and blits it in, compressed;
++    * the texture is read compressed from then on. FD_A5XX_UBWC_UPLOAD=0: uncompressed first, as before.
++    */
++   static int lv_ubwc_upload = -1;
++   if (lv_ubwc_upload < 0)
++      lv_ubwc_upload = debug_get_bool_option("FD_A5XX_UBWC_UPLOAD", true);
++   if (unlikely(rsc->layout.ubwc) && is_a5xx(ctx->screen) && !(usage & TC_TRANSFER_MAP_THREADED_UNSYNC) &&
++       !(lv_ubwc_upload && (usage & PIPE_MAP_WRITE) && !(usage & (PIPE_MAP_READ | PIPE_MAP_DIRECTLY |
++                                                                 PIPE_MAP_UNSYNCHRONIZED | PIPE_MAP_PERSISTENT |
++                                                                 PIPE_MAP_COHERENT))))
+       a5xx_ubwc_uncompress_for_map(ctx, rsc);
+ 
+    if ((usage & PIPE_MAP_DIRECTLY) && rsc->layout.tile_mode) {
