@@ -135,6 +135,8 @@ def main():
     ap.add_argument("--log")
     ap.add_argument("--settle", type=float, default=20)
     ap.add_argument("--fast", action="store_true", help="the old flick swipes instead of slow finger-like drags")
+    ap.add_argument("--blur", action="store_true",
+                    help="the blur scenes instead: App Library list drags, then app-switcher card drags")
     ap.add_argument("--results", default=os.path.join(HERE, "..", "..", "dump", "bench-results.txt"))
     a = ap.parse_args()
 
@@ -192,21 +194,40 @@ def main():
         # does: the app follows every step and draws each frame itself, as with the
         # user's finger. --fast: the old flicks (400/500 ms), whose rest iOS animates on its own.
         drag, wait = (400, 2.0) if a.fast else (2000, 2.6)
-        m = rd.mark()
-        for _ in range(3):
-            cmd(phone, "lv:swipe 950 1300 150 1300 %d" % drag, wait)   # to the next page
-            cmd(phone, "lv:swipe 150 1300 950 1300 %d" % drag, wait)   # back
-        home_log = rd.since(m)
+        if a.blur:
+            # the App Library (left of the only home page): its list over a full-screen blur, dragged slowly
+            cmd(phone, "lv:swipe 950 1300 150 1300 400", 2.5)
+            m = rd.mark()
+            for _ in range(3):
+                cmd(phone, "lv:swipe 540 1900 540 700 %d" % drag, wait)
+                cmd(phone, "lv:swipe 540 700 540 1900 %d" % drag, wait)
+            home_log = rd.since(m)
+            screenshot(phone, rd, f"bench_{a.tag}_{stamp}_applib.png")
+            cmd(phone, "lv:swipe 540 2330 540 1500 200", 2.0)     # home
+            cmd(phone, "lv:swipe 540 2330 540 1500 900", 3.0)     # the app switcher (held)
+            m = rd.mark()
+            for _ in range(3):
+                cmd(phone, "lv:swipe 250 1200 950 1200 %d" % drag, wait)
+                cmd(phone, "lv:swipe 950 1200 250 1200 %d" % drag, wait)
+            settings_log = rd.since(m)
+            screenshot(phone, rd, f"bench_{a.tag}_{stamp}_switcher.png")
+            cmd(phone, "lv:swipe 540 2330 540 1500 200", 2.0)     # home
+        else:
+            m = rd.mark()
+            for _ in range(3):
+                cmd(phone, "lv:swipe 950 1300 150 1300 %d" % drag, wait)   # to the next page
+                cmd(phone, "lv:swipe 150 1300 950 1300 %d" % drag, wait)   # back
+            home_log = rd.since(m)
 
-        cmd(phone, "lv:tap %d %d" % SETTINGS_ICON, 3.0)
-        m = rd.mark()
-        sdrag, swait = (500, 1.5) if a.fast else (2000, 2.6)
-        for _ in range(3):
-            cmd(phone, "lv:swipe 540 2000 540 500 %d" % sdrag, swait)
-            cmd(phone, "lv:swipe 540 500 540 2000 %d" % sdrag, swait)
-        settings_log = rd.since(m)
-        screenshot(phone, rd, f"bench_{a.tag}_{stamp}_settings.png")
-        cmd(phone, "lv:swipe 540 2330 540 1500 200", 2.0)     # home
+            cmd(phone, "lv:tap %d %d" % SETTINGS_ICON, 3.0)
+            m = rd.mark()
+            sdrag, swait = (500, 1.5) if a.fast else (2000, 2.6)
+            for _ in range(3):
+                cmd(phone, "lv:swipe 540 2000 540 500 %d" % sdrag, swait)
+                cmd(phone, "lv:swipe 540 500 540 2000 %d" % sdrag, swait)
+            settings_log = rd.since(m)
+            screenshot(phone, rd, f"bench_{a.tag}_{stamp}_settings.png")
+            cmd(phone, "lv:swipe 540 2330 540 1500 200", 2.0)     # home
     finally:
         phone.close()
         if log:
@@ -221,9 +242,10 @@ def main():
         therm = f" | gpu {g} C, hottest {h} C (s{s}), load {ld}% (cpu{c} {cp}%)"
     # per-second numbers of each phase (xnu 1160 LVM lines): CPU, busiest core, GPU, heat, battery current
     hm, sm = metrics.short(metrics.parse(home_log)), metrics.short(metrics.parse(settings_log))
+    first, second = ("applib", "switcher") if a.blur else ("home", "settings")
     line = (f"BENCH {a.tag} {stamp} {'fast ' if a.fast else 'slow '}{'' if home else 'NOT-UNLOCKED '}"
-            f"home: {fps_stats(home_log)}{' [' + hm + ']' if hm else ''} | "
-            f"settings: {fps_stats(settings_log)}{' [' + sm + ']' if sm else ''}{therm}")
+            f"{first}: {fps_stats(home_log)}{' [' + hm + ']' if hm else ''} | "
+            f"{second}: {fps_stats(settings_log)}{' [' + sm + ']' if sm else ''}{therm}")
     print(line)
     with open(a.results, "a", encoding="utf-8") as f:
         f.write(line + "\n")

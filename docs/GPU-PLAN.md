@@ -1116,3 +1116,11 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   switcher, Notification / Control Center ~30-45 fps (scenes sc1-sc3, noisy). Tried and removed: UBWC scanout (second
   try), reading the A73/A53 prefetch registers (hung the phone), GPU zeroing of empty textures (glzero=2). Next: a
   reliable bench for the blur scenes (bench.py style, fixed swipes, several runs), then their GPU work per frame.
+- 2026-12-01, **blur scenes bench** (tools/bench.py --blur: App Library list drags, then app-switcher card drags,
+  2 s slow drags x6 each): kernel run-46537612547 + userland 46585859234, runs bl1/bl0/bw1/bg94: App Library 37-44 fps,
+  switcher 31-33 fps; FD_A5XX_UBWC_UPLOAD=0 the same (no effect there). Switcher: GPU busy ~55 %, backboardd's frame
+  ~4.5 ms, every late frame "start" (glpace): the swap comes ~13 ms after the tick and the GPU needs ~15 ms more -
+  ~17.7 ms of GPU a frame, just over a period, so each frame takes two (30 fps) and the GPU idles in between. Gold
+  -18 %: switcher -5 %. Lever: the switcher's GPU work under 16.7 ms (its frame is not traced yet - gltrace_at=58
+  caught the App Library: a static 1127x2438 blurred backdrop drawn each frame, no per-frame re-blur). The empty
+  Settings card in the switcher (when Settings was not opened this boot) is there without the UBWC uploads too.
