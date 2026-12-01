@@ -1066,3 +1066,17 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   the MDP could scan a UBWC canvas directly), display fetch, CA's offscreen passes. xnu 1218 (mk_memhog.py,
   lv_memhog=N, default 0) stays as the tool for such tests. Contiguous-memory scans (vm_page_find_contiguous,
   ~850 MB walked, found 0): 4-8 in a 45 s bench, not the cause.
+- 2026-12-01, **canvas drawn straight into the scanout surfaces (no copy-out) - no gain, removed.** eagl glscan=2:
+  the canvas took turns among the four scanout surfaces (every display framebuffer re-pointed each frame), the
+  last frame copied in only when the frame's first draw did not cover the screen (glmemo's base-free test: 82 %
+  of frames, home 100 %, needed no copy); glscan=3: the same with UBWC scanout surfaces (Mesa imported the
+  IOSurface memory with DRM_FORMAT_MOD_QCOM_COMPRESSED, xnu 1219 had VIG0 fetch MDSS RGBA8888_UBWC: meta at
+  SRC2, bitstream at SRC0, FORMAT bit 31, OP_MODE bit 0, FETCH_CONFIG 0x87 | hbb 2 << 18, unpack 0x03010002 -
+  the panel showed it, one UBWC error status 0xff0001 in a run; xnu 1220 + an eagl thread made lv:shot's linear
+  copy through a shared GL context). Kernel run-46549151617, userland 46551375777, runs sd1/sb*/ss*:
+  slow home glscan=2 43.1 / 41.8 / 41.9 (base 41.7-44.2), glscan=3 37.4 / 37.8 / 38.3 / 37.3; fast home equal
+  (~43-45, noisy). Mpx/frame 15 (glscan=2) and 22-28 (glscan=3) vs 18.5-19.6. FD_LV_STAT (ss2/ss3): the same
+  GPU work a second (~1600 shared batches, 14-17 GB per 2 s, GPU 92 %), glscan=3 ~9 % more bytes a frame.
+  So the copy-out is not what bounds the home screen: without it and without UBWC on the canvas (glscan=2) fps
+  stay; drawing UBWC into imported pool memory is slower than into Mesa's own buffers (cause not found -
+  pool memory attributes for the GPU are a candidate for a separate look). Details in LEFTOVERS.md.
