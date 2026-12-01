@@ -1,0 +1,70 @@
+From feb4a542a957101f3b9cb3388eda849c7f498c39 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Tue, 1 Dec 2026 22:47:13 +0000
+Subject: [PATCH] lavender 1225 unlockclean
+
+---
+ iokit/Kernel/arm/SweetSurface.cpp | 40 +++++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index c7739f5..3d1b90d 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -2056,6 +2056,43 @@ IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
+ 	return ret;
+ }
+ 
++/* lavender (mk_unlockclean.py): a write unlock cleans the surface's lines to memory, for the GPU that reads it */
++extern "C" void sweet_dcache_clean(vm_offset_t addr, unsigned length);  /* osfmk/arm/caches.c: dc cvac */
++static uint32_t lv_wclean_on = 99, lv_wclean_n;
++static uint64_t lv_wclean_abs, lv_wclean_said;
++
++static void
++lv_surface_written(SweetSurface *s)
++{
++	if (lv_wclean_on == 99) {
++		lv_wclean_on = 1;
++		(void)PE_parse_boot_argn("lv_surf_wclean", &lv_wclean_on, sizeof(lv_wclean_on));
++	}
++	if (!lv_wclean_on || s->gpuPool || s->wrapped || s->gpuWriter != 0) {
++		return;
++	}
++	uintptr_t va = s->kernelAddress();
++	uint64_t len = round_page_64(s->allocSize), t0 = mach_absolute_time(), t1, ns;
++	if (va == 0 || len == 0 || len >= (1ull << 31)) {
++		return;
++	}
++	sweet_dcache_clean((vm_offset_t)va, (unsigned)len);
++	t1 = mach_absolute_time();
++	lv_wclean_n++;
++	lv_wclean_abs += t1 - t0;
++	absolutetime_to_nanoseconds(t1 - lv_wclean_said, &ns);
++	if (ns >= 10ull * NSEC_PER_SEC) {
++		uint64_t all;
++		absolutetime_to_nanoseconds(lv_wclean_abs, &all);
++		if (lv_wclean_said != 0) {
++			IOLog("SWEET SURF: written: %u cleaned at unlock in %llu ms\n", lv_wclean_n, all / 1000000);
++		}
++		lv_wclean_said = t1;
++		lv_wclean_n = 0;
++		lv_wclean_abs = 0;
++	}
++}
++
+ IOReturn
+ IOSurfaceRootUserClient::trapUnlock(void *id, void *options, void *seedOut,
+     void *, void *, void *)
+@@ -2064,6 +2101,9 @@ IOSurfaceRootUserClient::trapUnlock(void *id, void *options, void *seedOut,
+ 	if (s == NULL) {
+ 		return kIOReturnNotFound;
+ 	}
++	if (!((uintptr_t)options & kIOSurfaceLockReadOnly)) {
++		lv_surface_written(s);          /* lavender: mk_unlockclean.py */
++	}
+ 	IOReturn ret = sweet_surface_seed_out(s, seedOut,
+ 	    !((uintptr_t)options & kIOSurfaceLockReadOnly));
+ 	s->release();
+-- 
+2.53.0
+
