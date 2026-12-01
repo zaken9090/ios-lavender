@@ -424,5 +424,34 @@ sub('''	from = e->framebuffer != 0 && e->colour != 0 ? memo_tex(m, e->colour) : 
 	}
 	memo_sampled(m, from);''')
 
+# ---- (diagnostic) why the prefix stops matching with offscreen records held
+sub('''	} else {
+		m->sk_mismatch++;
+		if (tw != m->cache_w || th != m->cache_h) {
+			memo_invalidate(m);
+		}
+	}
+	memo_replay(e, m);
+	m->skipping = false;
+	return false;''', '''	} else {
+		m->sk_mismatch++;
+		if (memo_group && m->ndef != 0) {
+			static unsigned told;
+
+			if (told++ < 8) {
+				say("redwood-gl: memo group: mismatch at entry %u of %u: chain %s, replayable %d, size %s, canvas %s, cache %d''' + NL + '''",
+				    j + 1, m->cache_p, j < m->cache_p && m->chain == m->cache_chain[j] ? "same" : "differs", ok,
+				    tw == m->cache_w && th == m->cache_h ? "same" : "differs", canvas_map(e->colour) == m->skip_dst ? "same" : "differs",
+				    m->cache_valid);
+			}
+		}
+		if (tw != m->cache_w || th != m->cache_h) {
+			memo_invalidate(m);
+		}
+	}
+	memo_replay(e, m);
+	m->skipping = false;
+	return false;''')
+
 open(path, 'w', newline='\n').write(s)
 print('ok')
