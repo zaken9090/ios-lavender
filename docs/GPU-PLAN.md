@@ -1207,3 +1207,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
 - 2026-12-01, GMEM once more (details in LEFTOVERS): the glgmem=1 hang is the tile restore (mem->gmem blit); GMEM only
   for batches without a restore runs clean but gives nothing (almost every CoreAnimation batch restores). sysmem stays.
   xnu 1221 (kept, diagnostic): GPU hang dumps print the IB behind the SMMU; scratchpad pm4dec.py decodes them.
+- 2026-12-01, DDR scaling estimate (idle home screen, kernel run-46706647642): CX (PM660L S3) set point stays 848 mV at
+  DDR 1804.8 / 1017.6 / 547.2 MHz and without our GPU CX vote - something else (modem / RPM) holds CX. memcpy 4756 /
+  2907 / 1442 MB/s. Battery current with USB attached does not show power (USB feeds the system). A DDR governor
+  would save only the DDR clock's own power, unmeasurable on the cable: postponed.
