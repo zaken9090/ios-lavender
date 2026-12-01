@@ -1184,5 +1184,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   bpr 4608 copies 7 -> 0, slow seconds 29 -> 8, render max 264 -> 135 ms, late frames 555 -> 150; switcher cards and
   apps render right. Blur bench (low battery): App Library 47-51, switcher 50 (as before). Still copied: surfaces
   whose rows the client set unaligned (bpr 4500/4512/4544, 225x225 bpr 900): the A5xx needs 64-byte texture pitch.
-- 2026-12-01, bench.py --panels: Notification Center and Control Center each pulled open slowly 3x. Baseline
-  (kernel run-46647655296): Notification Center 35-37, Control Center 40-45 fps.
+- 2026-12-01, bench.py --panels: Notification Center (the lock-screen look, red wallpaper) and Control Center (over the
+  home screen, blue) each pulled open slowly 3x from the top edge, closed from the bottom edge. Kernel 1220 (run sapb):
+  Notification Center 39.9, Control Center 56.2 fps. (An earlier run pn0 opened Spotlight inside Notification Center
+  and Control Center over it: not comparable.) Spotlight's Siri suggestions show a name only under App Store: Tips,
+  Reminders and Mail are not installed on this image, not a drawing fault (the same label path draws App Store's).
