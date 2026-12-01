@@ -157,6 +157,7 @@ scan_rotate(struct eagl *e, struct image *image)
 
 patch(e, '''	canvas_tex = scans[pick].texture;
 	scan_cur = pick;
+	scan_gen++;
 	scan_refb(e, from, canvas_tex);''', '''	if (scan_direct == 2) {
 		static bool shot_thread;
 		pthread_t t;
@@ -168,5 +169,6 @@ patch(e, '''	canvas_tex = scans[pick].texture;
 	}
 	canvas_tex = scans[pick].texture;
 	scan_cur = pick;
+	scan_gen++;
 	scan_refb(e, from, canvas_tex);''')
 print('ok')

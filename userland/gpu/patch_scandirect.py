@@ -47,7 +47,8 @@ static unsigned scan_copies, scan_none;
 static int scan_direct;
 static int scan_cur = -1;                       /* the scanout surface that is the canvas now */
 static GLuint scan_pend;                        /* the last frame, until the new canvas has it or needs it not */
-static unsigned scan_dframes, scan_kept, scan_copied, scan_held;
+static unsigned scan_dframes, scan_kept, scan_copied, scan_held, scan_fbfix;
+static unsigned scan_gen;                       /* turns of the canvas so far */
 static void scan_resolve(struct eagl *e, bool covers);
 static bool scan_shown(struct eagl *e, struct image *image);
 static void memo_canvas_moved(struct eagl *e, GLuint from, GLuint to);
@@ -247,11 +248,11 @@ scan_rotate(struct eagl *e, struct image *image)
 	scan_dframes++;
 	if (now - said >= 1000000) {
 		if (said != 0 && scan_dframes > 2) {
-			say("redwood-gl: scan direct: %u frames, %u without the last frame (base-free), %u with it copied in, %u drawn where it was shown''' + NL + '''",
-			    scan_dframes, scan_kept, scan_copied, scan_held);
+			say("redwood-gl: scan direct: %u frames, %u without the last frame (base-free), %u with it copied in, %u drawn where it was shown, %u framebuffers given the new canvas late''' + NL + '''",
+			    scan_dframes, scan_kept, scan_copied, scan_held, scan_fbfix);
 		}
 		said = now;
-		scan_dframes = scan_kept = scan_copied = scan_held = 0;
+		scan_dframes = scan_kept = scan_copied = scan_held = scan_fbfix = 0;
 	}
 	if (pick < 0) {
 		scan_held++;            /* (all four held: drawn into the one the canvas is, seen as it is drawn) */
@@ -259,6 +260,7 @@ scan_rotate(struct eagl *e, struct image *image)
 	}
 	canvas_tex = scans[pick].texture;
 	scan_cur = pick;
+	scan_gen++;
 	scan_refb(e, from, canvas_tex);
 	if (memo_on) {
 		memo_canvas_moved(e, from, canvas_tex);
@@ -291,6 +293,49 @@ scan_resolve(struct eagl *e, bool covers)
 	scan_copied++;
 }
 
+/*
+ * A framebuffer of CoreAnimation's display surfaces about to be drawn into or read from: it has the
+ * canvas of now (scan_refb() knows only the framebuffers noted since the canvas began; another one
+ * still holding an older scanout surface put draws and reads of this frame there - bands in the
+ * app switcher, run sdt1). Checked once per framebuffer and turn.
+ */
+static void
+scan_fixfb(struct eagl *e)
+{
+	static GLuint fbs[8];
+	static unsigned gens[8], next;
+	GLuint fb = e->framebuffer;
+	GLint kind = 0, name = 0;
+	int slot = -1;
+
+	if (canvas_tex == 0 || canvas_e != e || fb == 0 || !canvas_has(e->colour)) {
+		return;
+	}
+	for (int i = 0; i < 8; i++) {
+		if (fbs[i] == fb) {
+			if (gens[i] == scan_gen) {
+				return;
+			}
+			slot = i;
+			break;
+		}
+	}
+	if (slot < 0) {
+		slot = (int)(next++ % 8);
+	}
+	glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &kind);
+	if (kind == GL_TEXTURE) {
+		glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name);
+		if ((GLuint)name != canvas_tex) {
+			(glFramebufferTexture2D)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, canvas_tex, 0);
+			canvas_note_fb(fb, e->colour);
+			scan_fbfix++;
+		}
+	}
+	fbs[slot] = fb;
+	gens[slot] = scan_gen;
+}
+
 /* the frame's end: the display surface `image` names the scanout surface the canvas is (true), or the copy goes on */
 static bool
 scan_shown(struct eagl *e, struct image *image)
@@ -311,6 +356,25 @@ scan_shown(struct eagl *e, struct image *image)
 /*
  * lavender: CoreAnimation draws only the damage since the frame before and leaves the rest of the
  * surface as it is, but the display's two surfaces take turns: the rest is two frames old.''')
+
+sub('''		if (!image->drawn) {
+			preserve_frame(e, image);       /* lavender: the frame starts from the last one */
+		}''', '''		if (!image->drawn) {
+			preserve_frame(e, image);       /* lavender: the frame starts from the last one */
+		}
+		if (scan_direct) {
+			scan_fixfb(e);                  /* lavender: patch_scandirect.py */
+		}''')
+sub('''	clear_now(e);
+	if (e->groups != NULL) {
+		group_read(e, e->colour);
+		if (target == GL_TEXTURE_2D && e->unit < 8) {''', '''	clear_now(e);
+	if (scan_direct) {
+		scan_fixfb(e);                          /* lavender: patch_scandirect.py - a read of the canvas */
+	}
+	if (e->groups != NULL) {
+		group_read(e, e->colour);
+		if (target == GL_TEXTURE_2D && e->unit < 8) {''')
 
 # ---- glmemo's first canvas entry decides (memo_entry: covers = a full colour clear or an opaque full draw)
 sub('''	if (m->entries == 0) {
