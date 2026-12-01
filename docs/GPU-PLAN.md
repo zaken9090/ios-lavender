@@ -1111,3 +1111,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   refilled ones linear as before). up3 / up4: slow home 54.8 / 55.6, fast 45.5 / 49.3. FD_LV_STAT: 94-96 % of the
   bytes GPU-written go to own (UBWC) targets. Bank bit 14 (FD_A5XX_HBB=1 + lv_gpu_hbb=1, hb1): no change (removed).
   Known-good: kernel run-46537612547 + userland 46585859234.
+- 2026-12-01, **after UBWC uploads**: slow home swipes run at 55-61 frames a second (near the 60 Hz cap; misses when a
+  swap comes 10+ ms after the tick and the GPU still has ~5-9 ms). Blur scenes are the slow ones now: App Library,
+  switcher, Notification / Control Center ~30-45 fps (scenes sc1-sc3, noisy). Tried and removed: UBWC scanout (second
+  try), reading the A73/A53 prefetch registers (hung the phone), GPU zeroing of empty textures (glzero=2). Next: a
+  reliable bench for the blur scenes (bench.py style, fixed swipes, several runs), then their GPU work per frame.
