@@ -46,6 +46,7 @@ sub('''		memo_on = strstr(arguments, "glmemo=0") != NULL ? 0 : strstr(arguments,
 sub('''	uint8_t used;                   /* 0 free, 1 in use, 2 deleted */
 };''', '''	uint8_t used;                   /* 0 free, 1 in use, 2 deleted */
 	uint8_t stale;                  /* (patch_memogroup.py) 1: offscreen draws into it held as records; 2: dropped unmade */
+	uint32_t wclear;                /* (patch_memogroup.py) the frame (memo->frame + 1) of its last whole clear */
 };''')
 sub('''	GLsizei count;
 	uint32_t idx_off;
@@ -348,7 +349,14 @@ sub('''	t = target != 0 ? memo_tex(m, target) : NULL;
 	{
 		/* lavender (patch_memogroup.py): an offscreen draw in the left-out prefix is recorded, not drawn */
 		bool defer = memo_group && memo_on == 2 && m->skipping && !display && t != NULL && !unknown && m->ndef < 16 &&
-		    m->recs != NULL && memo_replayable(m, e, type, indices);
+		    m->recs != NULL && t->wclear == m->frame + 1 && memo_replayable(m, e, type, indices);
+
+		/* (only a pass of static inputs - not a material over what the canvas holds, which differs every frame) */
+		for (unsigned u = 0; u < 8 && defer; u++) {
+			struct memo_tex *b = e->bound[u] != 0 ? memo_tex(m, e->bound[u]) : NULL;
+
+			defer = b == NULL || (b->wframe != m->frame + 1 && b->stale == 0 && b != t);
+		}
 
 		m->deferring = defer;
 		memo_writing(e, m, t, MEMO_W_DRAW);
@@ -388,7 +396,11 @@ sub('''	t = memo_tex(m, target);
 	{
 		/* lavender (patch_memogroup.py): an offscreen clear in the left-out prefix is recorded, not made */
 		bool defer = memo_group && memo_on == 2 && m->skipping && !display && t != NULL && m->ndef < 16 && m->recs != NULL &&
-		    (!(m->caps & MEMO_CAP_SCISSOR) || (m->raw_known >> MEMO_SCISSOR & 1));
+		    whole && (!(m->caps & MEMO_CAP_SCISSOR) || (m->raw_known >> MEMO_SCISSOR & 1));
+
+		if (t != NULL && whole && !display) {
+			t->wclear = m->frame + 1;
+		}
 
 		m->deferring = defer;
 		memo_writing(e, m, t, MEMO_W_DRAW);
@@ -423,33 +435,6 @@ sub('''	from = e->framebuffer != 0 && e->colour != 0 ? memo_tex(m, e->colour) : 
 		memo_stale_read(e, m, from);            /* lavender: patch_memogroup.py */
 	}
 	memo_sampled(m, from);''')
-
-# ---- (diagnostic) entry 15's textures in the first frames, matched or not
-sub('''	unsigned j = m->entries - 1;
-
-	if (m->disabled) {
-		return false;
-	}''', '''	unsigned j = m->entries - 1;
-
-	if (memo_group && j == 14) {
-		static unsigned told;
-
-		if (told++ < 40) {
-			say("redwood-gl: memo group: entry 15, frame %u: chain %s, skipping %d, held targets %u, program %u''' + NL + '''", m->frame,
-			    j < m->cache_p && m->chain == m->cache_chain[j] ? "same" : "differs", m->skipping, m->ndef, e->program);
-			for (unsigned u = 0; u < 8; u++) {
-				struct memo_tex *b = e->bound[u] != 0 ? memo_tex(m, e->bound[u]) : NULL;
-
-				if (b != NULL) {
-					say("redwood-gl: memo group:   unit %u texture %u %ux%u ctid %08x stale %u''' + NL + '''", u, e->bound[u], b->w, b->h,
-					    (unsigned)memo_ctid(m, b), b->stale);
-				}
-			}
-		}
-	}
-	if (m->disabled) {
-		return false;
-	}''')
 
 # ---- (diagnostic) why the prefix stops matching with offscreen records held
 sub('''	} else {
