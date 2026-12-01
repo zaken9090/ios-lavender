@@ -1,0 +1,33 @@
+From d283e00dc776b577da0420977db95217825e991e Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Tue, 1 Dec 2026 23:38:34 +0000
+Subject: [PATCH] lavender 1226 metalkeys
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index ab111bd..ce9c9f8 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -555,6 +555,16 @@ AppleCLCD::start(IOService *provider)
+ 	IOAcceleratorES *accel = accelOn ? OSTypeAlloc(IOAcceleratorES) : NULL;
+ 	if (accel != NULL && accel->init()) {
+ 		accel->setName("sgx");
++		{
++			/* lavender (mk_metalkeys.py, METAL-PLAN stage 0): a Metal driver named only on request */
++			char plugin[64] = "", cls[64] = "LVMetalDevice";
++			if (PE_parse_boot_argn("lv_metal_plugin", plugin, sizeof(plugin)) && plugin[0] != 0) {
++				(void)PE_parse_boot_argn("lv_metal_class", cls, sizeof(cls));
++				accel->setProperty("MetalPluginName", plugin);
++				accel->setProperty("MetalPluginClassName", cls);
++				IOLog("SWEET FB: IOAcceleratorES names Metal plugin %s, class %s\n", plugin, cls);
++			}
++		}
+ 		if (accel->attach(this)) {
+ 			accel->registerService();
+ 			IOLog("SWEET FB: empty IOAcceleratorES published (no 30 s wait in CAMetalContextCreate)\n");
+-- 
+2.53.0
+
