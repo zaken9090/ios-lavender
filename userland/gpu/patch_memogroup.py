@@ -85,6 +85,12 @@ sub('''	clear_now(e);
 	if (m->ndef != 0) {
 		/* (patch_memogroup.py) records into offscreen textures among them: each into its own target */
 		GLuint at = ~0u;
+		static unsigned told;
+
+		if (told++ < 6) {
+			say("redwood-gl: memo group: all %u records drawn (%u targets; skipping %d, held %d, entry %u)''' + NL + '''",
+			    m->nrecs, m->ndef, m->skipping, m->held, m->entries);
+		}
 
 		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
 		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
@@ -142,6 +148,14 @@ sub('''			m->nrecs = 0;
 				for (unsigned i = 0; i < m->nrecs; i++) {
 					if (m->recs[i].target != 0) {
 						m->recs[k++] = m->recs[i];
+					}
+				}
+				{
+					static unsigned told;
+
+					if (told++ < 6) {
+						say("redwood-gl: memo group: prefix done at entry %u with %u records, %u offscreen kept, %u targets''' + NL + '''",
+						    j + 1, m->nrecs, k, m->ndef);
 					}
 				}
 				m->nrecs = k;
