@@ -74,7 +74,6 @@ jobs:
           python3 userland/gpu/patch_sumevery.py work/gpu/eagl.c
           python3 userland/gpu/patch_xr.py work/gpu/eagl.c
           python3 userland/gpu/patch_ablate.py work/gpu/eagl.c
-          python3 userland/gpu/patch_shadercache.py work/gpu/eagl.c
           python3 userland/gpu/patch_bbdnano.py work/gpu/bbd_wrap.c
           # Mesa patches of this repo (threaded context for OSMesa + a5xx fixes), applied with the base's by mk-mesa-mac.sh
           cp userland/mesa/*.patch work/mesa/
@@ -100,9 +99,6 @@ jobs:
           cp mesa/mk-mesa-mac.sh .
           # lavender: Mesa with link-time optimisation and tuned for the Gold cores (A73), where backboardd runs
           sed -i '' 's/--buildtype=release -Db_ndebug=true/--buildtype=release -Db_ndebug=true -Db_lto=true -Dc_args=-mcpu=cortex-a73 -Dcpp_args=-mcpu=cortex-a73/' mk-mesa-mac.sh
-          # lavender: the on-disk shader cache (freedreno-lvshadercache.patch, eagl patch_shadercache.py); it needs zlib
-          sed -i '' 's/-Dshader-cache=disabled/-Dshader-cache=enabled -Dzlib=enabled/' mk-mesa-mac.sh
-          grep -n "shader-cache" mk-mesa-mac.sh
           grep -n "b_lto" mk-mesa-mac.sh
           mkdir -p build-mesa
           # the script puts /opt/homebrew's bison first; on Intel Homebrew lives in /usr/local
