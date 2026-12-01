@@ -1,4 +1,4 @@
-lavender: A512 GMEM passes: the blob RB_CCU_CNTL 0x2010f080 and bins in the first 240 KB (FD_LV_A512_GMEM, default 1; 0 = as before).
+lavender: A512 GMEM passes: the blob RB_CCU_CNTL 0x2010f080, bins in the first 240 KB (FD_LV_A512_GMEM), GMEM only for batches without a restore (FD_LV_GMEM_NORESTORE); both default 1.
 
 diff -ru a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
@@ -20,6 +20,28 @@ diff -ru a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/f
  
     emit_zs(ring, pfb->zsbuf, batch->gmem_state);
     emit_mrt(ring, pfb->nr_cbufs, pfb->cbufs, batch->gmem_state);
+diff -ru a/src/gallium/drivers/freedreno/freedreno_gmem.c b/src/gallium/drivers/freedreno/freedreno_gmem.c
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c
+@@ -735,6 +735,18 @@
+    if (FD_DBG(SYSMEM))
+       sysmem = true;
+ 
++   /* lavender (freedreno-lva512gmem.patch): GMEM only for batches that need no restore of what
++    * memory holds (mem->gmem). CoreAnimation reads its target back for every blur, so most batches
++    * after the first restore; those go sysmem. FD_LV_GMEM_NORESTORE=0: as before.
++    */
++   {
++      static int lv_norestore = -1;
++      if (lv_norestore < 0)
++         lv_norestore = debug_get_bool_option("FD_LV_GMEM_NORESTORE", true);
++      if (lv_norestore && batch->restore && ctx->emit_sysmem_prep && !FD_DBG(GMEM))
++         sysmem = true;
++   }
++
+    /* Layered rendering always needs bypass. */
+    for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
+       struct pipe_surface *psurf = pfb->cbufs[i];
 diff -ru a/src/gallium/drivers/freedreno/freedreno_screen.c b/src/gallium/drivers/freedreno/freedreno_screen.c
 --- a/src/gallium/drivers/freedreno/freedreno_screen.c
 +++ b/src/gallium/drivers/freedreno/freedreno_screen.c
