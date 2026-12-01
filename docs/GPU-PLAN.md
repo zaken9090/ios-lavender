@@ -1051,3 +1051,18 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   also after the MobileGestalt cache was rebuilt (lv_mgreset=1, xr3). UIKit has no screen class for 414x896
   points @2x on an iPhone10,3: a working XR canvas needs the XR's identity (iPhone11,8), not tried. Back on the
   X canvas with lv_mgreset=1 (xb1): home 44.3 fps, layout right. 1217 / patch_xr change nothing on the X canvas.
+- 2026-12-01, **what limits the home screen: memory, not CPU compute** (kernel run-46515349958 / run-46537612547,
+  userland 46475162252, slow home fps, two boots each):
+  | setting | slow home |
+  |---|---|
+  | Gold 2208 MHz (lv_gold_l=115) | 45.3 / 42.3 |
+  | Gold 1997 MHz (104, -10 %) | 43.8 / 44.8 |
+  | Gold 1805 MHz (94, -18 %) | 41.0 / 44.8 |
+  | no memory load (lv_memhog=0) | 41.7 / 44.2 |
+  | 4 Silver threads copying 16 MB buffers (lv_memhog=4, ~730 MB/s each) | 15.9 / 26.3 |
+  CA's display thread shows 100 % of a core, but its fps does not follow the CPU clock: it waits on memory
+  (layer-tree pointer chasing, Mesa state) as the GPU does (~800 ns a request). Memory traffic from elsewhere costs
+  40-60 %. Levers therefore = less memory traffic per frame: the canvas -> display copy-out (~22 MB a frame, ~1 GB/s;
+  the MDP could scan a UBWC canvas directly), display fetch, CA's offscreen passes. xnu 1218 (mk_memhog.py,
+  lv_memhog=N, default 0) stays as the tool for such tests. Contiguous-memory scans (vm_page_find_contiguous,
+  ~850 MB walked, found 0): 4-8 in a 45 s bench, not the cause.
