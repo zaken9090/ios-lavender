@@ -1,0 +1,55 @@
+From 6eb5a6796244a69481ef73a890a493c7d968d71d Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Tue, 1 Dec 2026 22:26:35 +0000
+Subject: [PATCH] lavender 1224 zeroflush
+
+---
+ iokit/Kernel/arm/SweetSurface.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 0b0c9fa..c7739f5 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -369,6 +369,22 @@ sweet_arena_sweep_locked(void)
+ 	}
+ }
+ 
++/* lavender (mk_zeroflush.py): a new surface's zeroes out of this CPU's cache, before the GPU or a task uses it */
++extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);  /* osfmk/arm/caches.c: dc civac */
++static uint32_t lv_zflush_on = 99;
++
++static void
++lv_zeroes_out(void *va, uint64_t len)
++{
++	if (lv_zflush_on == 99) {
++		lv_zflush_on = 1;
++		(void)PE_parse_boot_argn("lv_surf_zflush", &lv_zflush_on, sizeof(lv_zflush_on));
++	}
++	if (lv_zflush_on && va != NULL && len != 0 && len < (1ull << 31)) {
++		sweet_dcache_flush((vm_offset_t)va, (unsigned)len);
++	}
++}
++
+ /* Contiguous memory of size bytes from the arena for s, or NULL. */
+ static IOMemoryDescriptor *
+ sweet_arena_take(SweetSurface *s, uint64_t size)
+@@ -1406,6 +1422,7 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
+ 			OSAddAtomic64(-(SInt64)s->allocSize, (volatile SInt64 *)&sweet_surface_wired);
+ 			s->memory = amem;
+ 			bzero((void *)s->kernelAddress(), (size_t)s->arenaUnits * SWEET_ARENA_UNIT);
++			lv_zeroes_out((void *)s->kernelAddress(), (uint64_t)s->arenaUnits * SWEET_ARENA_UNIT);
+ 			s->mapCache = kIOMapDefaultCache;
+ 			if (!sweet_surface_publish(s)) {
+ 				ret = kIOReturnNoResources;
+@@ -1415,6 +1432,7 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
+ 			ret = kIOReturnNoMemory;
+ 		} else {
+ 			bzero(mem->getBytesNoCopy(), s->allocSize);
++			lv_zeroes_out(mem->getBytesNoCopy(), s->allocSize);
+ 			s->memory = mem;
+ 			s->mapCache = kIOMapDefaultCache;
+ 			if (!sweet_surface_publish(s)) {
+-- 
+2.53.0
+
