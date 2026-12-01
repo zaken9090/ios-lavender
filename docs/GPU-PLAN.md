@@ -1189,3 +1189,6 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   Notification Center 39.9, Control Center 56.2 fps. (An earlier run pn0 opened Spotlight inside Notification Center
   and Control Center over it: not comparable.) Spotlight's Siri suggestions show a name only under App Store: Tips,
   Reminders and Mail are not installed on this image, not a drawing fault (the same label path draws App Store's).
+- 2026-12-01, sustained load on xnu 1220 (scratchpad sustain.ps1: app-switcher card drags, 3.5 min): 56.2-57.7 fps every
+  30 s, GPU 49-57 C - no thermal throttling. Remaining app-open copies are surfaces whose rows the client set unaligned
+  (225x225 bpr 900, 1125x2436 bpr 4500/4512); taking 64-byte rows in Mesa (freedreno-lvpitch64) showed no gain (LEFTOVERS).
