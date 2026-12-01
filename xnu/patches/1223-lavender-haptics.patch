@@ -1,0 +1,246 @@
+From 9f2f3505015e094e37f9c229211a2920ad855fbd Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Tue, 1 Dec 2026 20:54:57 +0000
+Subject: [PATCH] lavender 1223 haptics
+
+---
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 143 ++++++++++++++++++++++++--
+ 1 file changed, 134 insertions(+), 9 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+index 3a338ad..b31cd21 100644
+--- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
++++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+@@ -23,6 +23,106 @@ extern "C" void lv_snd_running(bool on);
+ extern "C" void lv_ioaudio2_publish(void);
+ extern "C" void lv_snd_volume(uint32_t value);                         /* TopazAudio.cpp: 0..100 */
+ 
++/* lavender (mk_haptics.py): the PM660 haptics block, slave 1 at 0xc000 (stock DT qcom,haptic@c000) */
++extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);    /* bsd/dev/sweet_usb.c (SPMI lock) */
++#define HAP(r)  ((1u << 16) | (0xc000u + (r)))
++static uint32_t hap_on = 1, hap_level = 1500, hap_hold_ms = 15;
++static bool hap_enabled, hap_playing;
++static uint32_t hap_plays;
++
++static uint8_t
++hap_rd(uint8_t r)
++{
++	uint8_t v = 0;
++	(void)lv_pmic_byte(0, HAP(r), &v);
++	return v;
++}
++
++static int
++hap_wr(uint8_t r, uint8_t v)
++{
++	return lv_pmic_byte(1, HAP(r), &v);
++}
++
++static void
++hap_dump(const char *why)
++{
++	IOLog("haptics %s: type %02x subtype %02x status %02x | 46: %02x %02x %02x %02x %02x %02x %02x %02x | "
++	    "4e: %02x %02x %02x %02x %02x %02x %02x %02x %02x | 5c: %02x | 70: %02x\n", why, hap_rd(0x04), hap_rd(0x05),
++	    hap_rd(0x0a), hap_rd(0x46), hap_rd(0x47), hap_rd(0x48), hap_rd(0x49), hap_rd(0x4a), hap_rd(0x4b), hap_rd(0x4c),
++	    hap_rd(0x4d), hap_rd(0x4e), hap_rd(0x4f), hap_rd(0x50), hap_rd(0x51), hap_rd(0x52), hap_rd(0x53), hap_rd(0x54),
++	    hap_rd(0x55), hap_rd(0x56), hap_rd(0x5c), hap_rd(0x70));
++}
++
++/* the motor on or off (direct mode: the module enabled, then play) */
++static void
++hap_play(bool on)
++{
++	if (!hap_on || on == hap_playing) {
++		return;
++	}
++	int r = 0;
++	if (on) {
++		if (!hap_enabled) {
++			r |= hap_wr(0x46, 0x80);
++			hap_enabled = r == 0;
++		}
++		r |= hap_wr(0x70, 0x80);
++		hap_plays++;
++	} else {
++		r |= hap_wr(0x70, 0x00);
++	}
++	hap_playing = on;
++	if (r != 0) {
++		static uint32_t told;
++		if (told++ < 4) {
++			IOLog("haptics: PMIC write failed (%d), motor off for this boot\n", r);
++		}
++		hap_on = 0;
++	}
++}
++
++/* module off (after a stream stops; the brake has run by then) */
++static void
++hap_idle(void)
++{
++	hap_play(false);
++	if (hap_enabled) {
++		IODelay(20000);
++		(void)hap_wr(0x46, 0x00);
++		hap_enabled = false;
++	}
++}
++
++static void
++hap_boot(void)
++{
++	uint32_t test = 0, cfg = 0;
++	PE_parse_boot_argn("lv_haptics", &hap_on, sizeof(hap_on));
++	PE_parse_boot_argn("lv_hap_level", &hap_level, sizeof(hap_level));
++	PE_parse_boot_argn("lv_hap_hold_ms", &hap_hold_ms, sizeof(hap_hold_ms));
++	PE_parse_boot_argn("lv_hap_test", &test, sizeof(test));
++	PE_parse_boot_argn("lv_hap_cfg", &cfg, sizeof(cfg));
++	if (!hap_on) {
++		return;
++	}
++	hap_dump("at boot");
++	if (cfg) {
++		/* stock DT, as qpnp-haptic writes it: ERM, square, direct, vmax 3200 / 116 << 1, ilim 800 mA, pwm 505 kHz */
++		int r = hap_wr(0x4c, 0x01) | hap_wr(0x4d, 0x01) | hap_wr(0x4e, 0x00) | hap_wr(0x51, (uint8_t)((3200 / 116) << 1)) |
++		    hap_wr(0x52, 0x01) | hap_wr(0x56, 0x01);
++		hap_dump(r == 0 ? "set up (lv_hap_cfg)" : "set up FAILED");
++	}
++	if (test != 0 && test <= 2000) {
++		hap_play(true);
++		IOSleep(test / 2);
++		hap_dump("playing (lv_hap_test)");
++		IOSleep(test - test / 2);
++		hap_idle();
++		hap_dump("after the test");
++	}
++}
++
+ enum : uint32_t {
+ 	A2Rate = 48000, A2Ring = 8192, A2Period = 240, A2Stream = 1,
+ 	A2Safety = 2 * A2Period, A2Latency = A2Period, A2OutLead = 4800,
+@@ -111,6 +211,7 @@ class IOAudio2Device : public IOService
+ 	OSDeclareDefaultStructors(IOAudio2Device);
+ public:
+ 	bool isInput;
++	bool haptic;                    /* lavender (mk_haptics.py): "Actuator", the stream drives the motor */
+ 	const char *uid;
+ 	IOBufferMemoryDescriptor *statusMem, *ring;
+ 	IOLock *lock;
+@@ -120,7 +221,7 @@ public:
+ 	uint32_t volume;
+ 
+ 	bool initRole(bool input, const char *u);
+-	uint32_t channels() const { return isInput ? 1 : 2; }
++	uint32_t channels() const { return isInput || haptic ? 1 : 2; }
+ 	A2Status *status() { return (A2Status *)statusMem->getBytesNoCopy(); }
+ 	void publish(IORegistryEntry *e);
+ 	IOReturn apply(OSObject *props, IORegistryEntry *client);
+@@ -198,7 +299,7 @@ IOAudio2Device::publish(IORegistryEntry *e)
+ 	}
+ 	OSArray *c = OSArray::withCapacity(1);
+ 	if (c != NULL) {
+-		if (!isInput) {
++		if (!isInput && !haptic) {
+ 			/* control 1: output volume, 0..100 = -64 dB .. 0 dB (mk_audio18.py) */
+ 			OSDictionary *v = OSDictionary::withCapacity(16), *m = OSDictionary::withCapacity(4);
+ 			OSArray *map = OSArray::withCapacity(1);
+@@ -263,7 +364,7 @@ IOAudio2Device::startIO()
+ 			IOLockSleep(lock, &stopping, THREAD_UNINT);
+ 		}
+ 		bzero(ring->getBytesNoCopy(), ring->getLength());
+-		if (!isInput) {
++		if (!isInput && !haptic) {
+ 			lv_snd_running(true);
+ 		}
+ 		startTime = mach_absolute_time();
+@@ -299,9 +400,12 @@ IOAudio2Device::stopIO()
+ 			IOLockSleep(lock, &stopping, THREAD_UNINT);
+ 		}
+ 		setProperty("is running", kOSBooleanFalse);
+-		if (!isInput) {
++		if (!isInput && !haptic) {
+ 			lv_snd_running(false);
+ 		}
++		if (haptic) {
++			hap_idle();
++		}
+ 		LOG("%s: stop IO", uid);
+ 	}
+ 	IOLockUnlock(lock);
+@@ -323,6 +427,7 @@ IOAudio2Device::run()
+ 	const uint32_t ch = channels();
+ 	uint64_t done = 0, late = 0, lastlog = mach_absolute_time();
+ 	int32_t peak = 0;
++	uint64_t loud_at = 0;
+ 	for (;;) {
+ 		IOLockLock(lock);
+ 		bool live = running;
+@@ -345,11 +450,23 @@ IOAudio2Device::run()
+ 			if (rest != 0) {
+ 				memcpy(period + first * ch, buf, rest * 2 * ch);
+ 			}
++			int32_t ppeak = 0;
+ 			for (uint32_t i = 0; i < A2Period * ch; i++) {
+ 				int32_t v = period[i] < 0 ? -period[i] : period[i];
+-				peak = v > peak ? v : peak;
++				ppeak = v > ppeak ? v : ppeak;
++			}
++			peak = ppeak > peak ? ppeak : peak;
++			if (haptic) {
++				/* mk_haptics.py: a loud period runs the motor, quiet for hap_hold_ms stops it */
++				if (ppeak > (int32_t)hap_level) {
++					loud_at = done;
++					hap_play(true);
++				} else if (hap_playing && done - loud_at >= (uint64_t)hap_hold_ms * (A2Rate / 1000)) {
++					hap_play(false);
++				}
++			} else {
++				lv_snd_play(period, A2Period);
+ 			}
+-			lv_snd_play(period, A2Period);
+ 			bzero(at, first * 2 * ch);
+ 			if (rest != 0) {
+ 				bzero(buf, rest * 2 * ch);
+@@ -366,8 +483,8 @@ IOAudio2Device::run()
+ 		}
+ 		if (!isInput && mach_absolute_time() - lastlog > a2abs(A2Rate)) {
+ 			lastlog = mach_absolute_time();
+-			LOG("%s: peak %d in the last second, %llu frames, %llu late periods, HAL write end %llu", uid, peak, done, late,
+-			    status()->writeEnd);
++			LOG("%s: peak %d in the last second, %llu frames, %llu late periods, HAL write end %llu%s", uid, peak, done, late,
++			    status()->writeEnd, haptic ? (hap_playing ? ", motor on" : ", motor off") : "");
+ 			peak = 0;
+ 		}
+ 	}
+@@ -480,7 +597,7 @@ IOAudio2DeviceUserClient::registerNotificationPort(mach_port_t, UInt32, io_user_
+ }
+ 
+ static bool
+-a2publish(IOService *res, bool input, const char *uid, const char *nubName)
++a2publish(IOService *res, bool input, const char *uid, const char *nubName, bool haptic = false)
+ {
+ 	IOService *nub = OSTypeAlloc(IOService);
+ 	if (nub == NULL || !nub->init()) {
+@@ -495,6 +612,9 @@ a2publish(IOService *res, bool input, const char *uid, const char *nubName)
+ 	}
+ 	nub->registerService();
+ 	IOAudio2Device *d = OSTypeAlloc(IOAudio2Device);
++	if (d != NULL) {
++		d->haptic = haptic;     /* (before initRole: the ring's size follows channels()) */
++	}
+ 	if (d == NULL || !d->initRole(input, uid) || !d->attach(nub)) {
+ 		OSSafeReleaseNULL(d);
+ 		return false;
+@@ -517,4 +637,9 @@ lv_ioaudio2_publish(void)
+ 	bool s = res != NULL && a2publish(res, false, "Speaker", "lavender-audio-out");
+ 	bool h = res != NULL && a2publish(res, true, "Hawking", "lavender-audio-hawking");
+ 	LOG("published Speaker %d, Hawking %d", s, h);
++	hap_boot();
++	if (res != NULL && hap_on) {
++		bool a = a2publish(res, false, "Actuator", "lavender-audio-actuator", true);
++		LOG("published Actuator %d (haptics: PM660 motor)", a);
++	}
+ }
+-- 
+2.53.0
+
