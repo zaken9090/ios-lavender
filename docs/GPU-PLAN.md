@@ -1145,3 +1145,10 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   CoreAnimation gets no presentation feedback from our IOMobileFramebuffer (only vsync notifications, "presented" =
   the tick) - what makes it start every other tick is open; the next step is a timeline of SpringBoard commits vs
   backboardd frames vs ticks.
+- 2026-12-01, **backboardd in the switcher, with kernel symbols** (CI artifact xnu-kernel-sym: the unstripped kernel;
+  run pbs, sweetprof=backboardd): 5071 samples, kernel 35 %. QuartzCore 20 %, Mesa 11 %, malloc 6.5 % (nano already on,
+  patch_bbdnano), objc / CF / dispatch ~12 %. Kernel: 597 samples at ml_set_interrupts_enabled (time with interrupts
+  off - context switches and wakeups: Call_continuation, workq priority, waitq wakeups, kevent), the rest thin over mach
+  messages, kevents, zalloc, GPU submit, ccdigest (code-signing page hashes) ~1 %, uart_putc (serial=0 changed
+  nothing). backboardd's render thread ~16 ms of CPU a frame in the switcher: it, not the GPU, keeps frames at two
+  periods; SpringBoard ~0.3 core. Tried: on-disk shader cache (no fewer compile stalls), serial=0.
