@@ -1097,3 +1097,13 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   1804.8 MHz gives - the DDR bandwidth itself; at 21 fps (2026-11-28) DDR 1017 vs 1804 made no difference, at 43 it may.
   Next candidates: fewer bytes a pixel (blended full-screen canvas draws: programs 5/3 with 1125x2436 textures), DDR
   1017 vs 1804 again at today's fps to confirm the bandwidth bound.
+- 2026-12-01, **the home screen is DDR-bandwidth bound; uploads keep UBWC: +15-20 %.** DDR at 1017.6 MHz (run dd1):
+  slow home 28.5 fps vs ~44 at 1804.8 (-35 %); a vote of 1958.4 MHz (dd2) gives the same as 1804.8 (the RPM's top).
+  So: fewer bytes. Images CoreAnimation uploads (wallpaper parts, icons) were created UBWC-eligible but their first
+  CPU upload took UBWC off for good (freedreno-a5xx-ubwc.patch: uncompress on every CPU map). New
+  userland/mesa/freedreno-a5xx-ubwcupload.patch: a write-only map keeps UBWC - the tiled staging path writes a linear
+  staging texture and the 3D blitter copies it in, compressed (FD_A5XX_UBWC_UPLOAD=0: as before).
+  Userland 46578959783, kernel run-46537612547: slow home 51.2 / 53.3 fps vs 46.1 (same build, =0), fast home
+  46.5 / 51.9 vs 38.9, Settings 59.4-60; GPU busy 73-75 % (was ~90), GPU 60-66 C (was ~70). Tour uut: home, App
+  Library blur, switcher cards, apps right. App-open script ao1b vs ao0b: late 8.1 % vs 9.2 % of smooth frames,
+  slow seconds 33.9 vs 30.2 fps, worst gap 118 vs 159 ms. Known-good: kernel run-46537612547 + userland 46578959783.
