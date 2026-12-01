@@ -1,0 +1,36 @@
+From 248961614504e16eea475a7f7bfe7d11c40e2dc8 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Tue, 1 Dec 2026 23:51:55 +0000
+Subject: [PATCH] lavender 1227 metalinstall
+
+---
+ bsd/dev/topaz_fw.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
+index 6a42631..f5cce3c 100644
+--- a/bsd/dev/topaz_fw.c
++++ b/bsd/dev/topaz_fw.c
+@@ -424,6 +424,19 @@ lavender_userland_install(void)
+ 			changed += lv_write(path, d, size) == 0;
+ 		}
+ 	}
++	{
++		/* lavender (mk_metalinstall.py, METAL-PLAN stage 1): the Metal driver bundle */
++		uint32_t bsz = 0, psz = 0;
++		const uint8_t *bin = lavender_fw("LVMetal", &bsz), *plist = lavender_fw("LVMetal.plist", &psz);
++		if (bin != NULL && plist != NULL) {
++			static const char dir[] = "/System/Library/Extensions/LVMetal.bundle";
++			int md = lv_mkdirs(dir);
++			int wb = lv_write("/System/Library/Extensions/LVMetal.bundle/LVMetal", bin, bsz);
++			int wp = lv_write("/System/Library/Extensions/LVMetal.bundle/Info.plist", plist, psz);
++			changed += wb == 0;
++			printf("LVINSTALL LVMetal.bundle: dir %d, binary %d (%u bytes), Info.plist %d\n", md, wb, bsz, wp);
++		}
++	}
+ 	/* lavender: root files from the payload, the old one kept once as <path>.lv-orig (xnu/src/mk_rootfiles.py) */
+ 	static const struct { const char *name, *path; } rootf[] = {
+ 		{ "launchd.plist", "/System/Library/xpc/launchd.plist" },
+-- 
+2.53.0
+

@@ -125,8 +125,11 @@ jobs:
             -framework CoreFoundation -framework IOKit -lobjc \
             -o out/libtopaz-inject.dylib gpu/topaz_inject.c
           $CC -o out/backboardd gpu/bbd_wrap.c
+          # lavender: METAL-PLAN stage 1 - the Metal driver bundle's binary and Info.plist (installed by the kernel, xnu 1227)
+          $CC -fobjc-arc -bundle -framework Foundation -framework Metal -o out/LVMetal ../userland/metal/LVMetal.m
+          cp ../userland/metal/Info.plist out/LVMetal.plist
           cp $M/libOSMesa.8.dylib out/
-          for f in out/*.dylib out/backboardd; do codesign -s - -f "$f"; done
+          for f in out/*.dylib out/backboardd out/LVMetal; do codesign -s - -f "$f"; done
           ls -la out
           otool -L out/libtopaz-gl.dylib
 
