@@ -1,0 +1,115 @@
+From c4adec06061c19296c92cf6f41bf4d05617a5113 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Tue, 1 Dec 2026 16:47:54 +0000
+Subject: [PATCH] lavender 1221 gpurail
+
+---
+ iokit/Kernel/arm/TopazRpm.cpp | 70 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 68 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 34afed3..b69bcc7 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1377,9 +1377,49 @@ lv_gpu_clock(bool high)
+ 	}
+ }
+ 
++/* lavender (mk_gpurail.py): GX (smpb 3) and CX (rwcx 0) votes at level lvl, in the sets lv_cx_sets names */
++extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);   /* bsd/dev/sweet_usb.c (read only here) */
++static uint32_t lv_cx_sets_now = 3;
++
++static bool
++lv_gpu_rail_vote(uint32_t lvl)
++{
++	bool ok = topaz_rpm_write(0, 0x62706d73u /* smpb */, 3, 0x6c766c76u /* vlvl */, lvl);
++	if (lv_cx_sets_now & 2) {
++		ok &= topaz_rpm_write(1, 0x78637772u /* rwcx */, 0, 0x6c766c76u /* vlvl */, lvl);
++	}
++	if (lv_cx_sets_now & 1) {
++		ok &= topaz_rpm_write(0, 0x78637772u /* rwcx */, 0, 0x6c766c76u /* vlvl */, lvl);
++	}
++	return ok;
++}
++
++/* PM660L (SID 3) S3 set point in mV, 0 = unreadable */
++static uint32_t
++lv_gpu_rail_mv(void)
++{
++	uint8_t lo = 0, hi = 0;
++	if (lv_pmic_byte(0, (3u << 16) | 0x1a40, &lo) != 0 || lv_pmic_byte(0, (3u << 16) | 0x1a41, &hi) != 0) {
++		return 0;
++	}
++	return ((uint32_t)hi << 8) | lo;
++}
++
+ static void
+ lv_gpu_dvfs_loop(void)
+ {
++	uint32_t rail_dyn = 1, rail_lo = 0x80, rail_us = 3000, rail_hold = 1000;
++	PE_parse_boot_argn("lv_gpu_rail_dyn", &rail_dyn, sizeof(rail_dyn));
++	PE_parse_boot_argn("lv_gpu_rail_lo", &rail_lo, sizeof(rail_lo));
++	PE_parse_boot_argn("lv_gpu_rail_us", &rail_us, sizeof(rail_us));
++	PE_parse_boot_argn("lv_gpu_rail_hold_ms", &rail_hold, sizeof(rail_hold));
++	PE_parse_boot_argn("lv_cx_sets", &lv_cx_sets_now, sizeof(lv_cx_sets_now));
++	if (rail_lo < 0x80 || rail_lo > 0x180) {
++		rail_lo = 0x80;                 /* never below the 300 MHz corner */
++	}
++	bool rail_high = true;                  /* (the start votes 0x180) */
++	uint64_t low_since = 0, rail_low_ns = 0;
++	uint32_t rail_mv = 0;
+ 	uint32_t period = 50, up = 85, down = 40;
+ 	PE_parse_boot_argn("lv_gpu_dvfs_ms", &period, sizeof(period));
+ 	PE_parse_boot_argn("lv_gpu_dvfs_up", &up, sizeof(up));
+@@ -1423,11 +1463,34 @@ lv_gpu_dvfs_loop(void)
+ 				want = false;
+ 			}
+ 			if (want != high) {
++				if (want && rail_dyn && !rail_high) {
++					/* mk_gpurail.py: the rail up first, settled, then the clock */
++					if (!lv_gpu_rail_vote(0x180)) {
++						rail_dyn = 0;
++						LOG("LVDVFS rail: vote 0x180 FAILED, dynamic rail off");
++					}
++					rail_high = true;
++					IODelay(rail_us);
++				}
+ 				lv_gpu_clock(want);
+ 				high = want;
+ 				ups += want;
+ 				downs += !want;
++				low_since = want ? 0 : now;
++			}
++			if (!high && low_since == 0) {
++				low_since = now;        /* (the governor starts at 300 with the rail up) */
++			}
++			if (rail_dyn && rail_high && !high && now - low_since >= rail_hold * 1000000ull) {
++				if (lv_gpu_rail_vote(rail_lo)) {
++					rail_high = false;
++				} else {
++					rail_dyn = 0;
++					(void)lv_gpu_rail_vote(0x180);
++					LOG("LVDVFS rail: vote %#x FAILED, dynamic rail off", rail_lo);
++				}
+ 			}
++			rail_low_ns += rail_high ? 0 : ns;
+ 			span += ns;
+ 			at_high += high ? ns : 0;
+ 		}
+@@ -1435,8 +1498,11 @@ lv_gpu_dvfs_loop(void)
+ 		t0 = now;
+ 		if (now - said >= 1000000000ull) {
+ 			if (span != 0) {
+-				LOG("LVDVFS: %u ups, %u downs, %llu %% of the time at %u MHz%s", ups, downs, at_high * 100 / span,
+-				    lv_gpu_pll_ok ? lv_gpu_hi_mhz : 600, lv_gpu_hot ? " (hot: held at 300)" : "");
++				rail_mv = lv_gpu_rail_mv();
++				LOG("LVDVFS: %u ups, %u downs, %llu %% of the time at %u MHz%s; rail low %llu %%, S3 %u mV", ups, downs,
++				    at_high * 100 / span, lv_gpu_pll_ok ? lv_gpu_hi_mhz : 600, lv_gpu_hot ? " (hot: held at 300)" : "",
++				    rail_low_ns * 100 / span, rail_mv);
++				rail_low_ns = 0;
+ 			}
+ 			said = now;
+ 			ups = downs = 0;
+-- 
+2.53.0
+
