@@ -1,0 +1,79 @@
+From 8c1a826b1174ddafae40ae6d3f5963b25f5f56f6 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Tue, 1 Dec 2026 17:21:46 +0000
+Subject: [PATCH] lavender 1221 hangdumpsmmu
+
+---
+ iokit/Kernel/arm/TopazAdreno.cpp | 46 ++++++++++++++++++++++++++++++--
+ 1 file changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 683cbe8..652af22 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -1307,10 +1307,47 @@ redwood_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t co
+ 	return fence;
+ }
+ 
+-/* n dwords at GPU address va (identity SMMU only), 8 a line */
++static uint64_t *l3_for(uint64_t va, bool create);
++
++/* lavender (mk_hangdumpsmmu.py): n dwords at GPU address va behind the SMMU, a page at a time, 8 a line */
++static void
++hang_words_smmu(const char *why, const char *what, uint64_t va, uint32_t n)
++{
++	uint32_t done = 0;
++
++	while (done < n) {
++		uint64_t at = va + 4ull * done;
++		uint64_t *t = l3_for(at, false);
++		uint64_t pte = t != NULL ? t[(at >> 12) & 511] : 0;
++		if ((pte & 1) == 0) {
++			IOLog("TopazGPU: %s: %s+%03x: GPU address %#llx not mapped
++", why, what, done, at);
++			return;
++		}
++		vm_offset_t m = ml_io_map((vm_offset_t)(pte & 0xffffffff000ull), 0x1000);
++		if (m == 0) {
++			return;
++		}
++		volatile uint32_t *w = (volatile uint32_t *)(m + (at & 0xfff));
++		uint32_t here = (uint32_t)((0x1000 - (at & 0xfff)) / 4);
++		here = here < n - done ? here : n - done;
++		for (uint32_t i = 0; i < here; i += 8) {
++			IOLog("TopazGPU: %s: %s+%03x: %08x %08x %08x %08x %08x %08x %08x %08x
++", why, what, done + i, w[i], w[i + 1],
++			    w[i + 2], w[i + 3], w[i + 4], w[i + 5], w[i + 6], w[i + 7]);
++		}
++		done += here;
++	}
++}
++
++/* n dwords at GPU address va (identity SMMU; behind it: hang_words_smmu), 8 a line */
+ static void
+ hang_words(const char *why, const char *what, uint64_t va, uint32_t n)
+ {
++	if (!gpu_identity && va != 0 && (va & 3) == 0 && n != 0) {
++		hang_words_smmu(why, what, va, n);
++		return;
++	}
+ 	if (!gpu_identity || va == 0 || (va & 3) || n == 0) {
+ 		return;
+ 	}
+@@ -1360,7 +1397,12 @@ hang_dump(const char *why, uint64_t ib1)
+ 			    r[(at + 6) % RB_DWORDS], r[(at + 7) % RB_DWORDS]);
+ 		}
+ 	}
+-	hang_words(why, "IB1", ib1, 352);
++	uint32_t words = 1024;
++	(void)PE_parse_boot_argn("gpu_hangdump_words", &words, sizeof(words));
++	if (!gpu_identity && ib1 >= 0x800) {
++		hang_words(why, "IB1-800", ib1 - 0x800, 512);   /* (in case IB1_BASE moves with the fetch) */
++	}
++	hang_words(why, "IB1", ib1, gpu_identity ? 352 : words);
+ 	hang_words(why, "IB2", ib2, 64);
+ }
+ 
+-- 
+2.53.0
+
