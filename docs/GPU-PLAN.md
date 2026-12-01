@@ -1080,3 +1080,11 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   So the copy-out is not what bounds the home screen: without it and without UBWC on the canvas (glscan=2) fps
   stay; drawing UBWC into imported pool memory is slower than into Mesa's own buffers (cause not found -
   pool memory attributes for the GPU are a candidate for a separate look). Details in LEFTOVERS.md.
+- 2026-12-01, **GPU work of a slow home frame (GL trace tr3) and the offscreen wallpaper group - no gain.** A display
+  frame (~11 flushes): wallpaper prefix (256x1 gradient twice, three wallpaper images, an offscreen group
+  1082x1226 of 4 draws ~5 Mpx composited by one canvas draw), the dock / search / widget materials (copy of the
+  canvas behind, small blur, back), icons 180x180. CoreAnimation takes the group's texture from its pool (237, 240,
+  236, 230, 170 - textures that hold cached icon pages at other times). glmemo_group (recording the prefix's
+  offscreen passes, drawing them only when read) never saved work: records materialised about once a frame,
+  Mpx/frame up (22.8 vs 18.2), slow home 42.4 vs 43.2 (LEFTOVERS). Also checked: the GPU's SMMU maps every
+  buffer (pool and Mesa's own) Normal non-cacheable alike - no attribute difference to exploit.
