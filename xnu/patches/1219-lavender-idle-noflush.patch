@@ -1,0 +1,27 @@
+lavender: an idle core keeps its data cache (no FlushPoU_Dcache before WFI), lv_idle_flush=1: as before (generator: xnu/src/mk_idleflush.py)
+
+ok
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+index d720713..78d79a6 100644
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -120,6 +120,8 @@ sysreg_restore_t sysreg_restore __attribute__((section("__DATA, __const"))) = {
+ //  1 : normal
+ //  2 : overhead simulation (delay & flags)
+ TUNABLE(unsigned int, wfi, "wfi", 1);
++/* lavender (mk_idleflush.py): 1 = flush the data cache before WFI as before; 0 (default) = WFI keeps the caches */
++TUNABLE(unsigned int, lv_idle_flush, "lv_idle_flush", 0);
+ #if DEVELOPMENT || DEBUG
+ 
+ // wfi_flags
+@@ -569,7 +571,9 @@ cpu_idle(void)
+ 
+ 	if (wfi) {
+ #if !defined(APPLE_ARM64_ARCH_FAMILY)
+-		platform_cache_idle_enter();
++		if (lv_idle_flush) {
++			platform_cache_idle_enter();    /* lavender: mk_idleflush.py */
++		}
+ #endif
+ 
+ #if DEVELOPMENT || DEBUG
