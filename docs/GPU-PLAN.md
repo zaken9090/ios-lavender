@@ -1124,3 +1124,10 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   -18 %: switcher -5 %. Lever: the switcher's GPU work under 16.7 ms (its frame is not traced yet - gltrace_at=58
   caught the App Library: a static 1127x2438 blurred backdrop drawn each frame, no per-frame re-blur). The empty
   Settings card in the switcher (when Settings was not opened this boot) is there without the UBWC uploads too.
+- 2026-12-01, **app switcher frame (GL trace swt1, 100 s of card drags)**: per card a 9-slice shadow (program 55, 142x142
+  alpha texture, 54 indices), the snapshot (787x1705 BGRA, CPU-refilled copy of SpringBoard's IOSurface, so UBWC with the
+  upload patch) in four programs (45 / 95 / 51 / 53), a blurred header backdrop (fb 287x615); the background is a
+  281x609 blurred picture scaled up. Nothing redundant that could go without changing the picture (the shadow's centre
+  under an opaque card would, but cards fade when swiped). Tried: a compressed copy of shown surfaces (glscopy, never
+  applied - the snapshots are not shared), GMEM with UBWC (broken). To aim better a per-pass GPU time is needed (timer
+  queries read 0 ns, LEFTOVERS) - the next tooling step.
