@@ -1140,3 +1140,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   frame barely misses the period; SpringBoard ~0.3 core (sweetprof, psb), backboardd ~4.5 ms of GL a frame, GPU ~50 %:
   the frame's latency (commit + CA + GPU in series), not any one load, sets the 30-ish fps. Any cut in a frame's GPU
   or CPU time lifts it (the ablations: 12-17 % each).
+  Ruled out for the switcher's pacing: GL stalls in backboardd (eagl's frame ~4.5 ms incl. OSMesaFlushSync, gpu-wait
+  max ~4 ms), the synthetic touch rate (lv:swipe steps every 8 ms = 125 Hz), sweetfb_hz (only the CPU copy path).
+  CoreAnimation gets no presentation feedback from our IOMobileFramebuffer (only vsync notifications, "presented" =
+  the tick) - what makes it start every other tick is open; the next step is a timeline of SpringBoard commits vs
+  backboardd frames vs ticks.
