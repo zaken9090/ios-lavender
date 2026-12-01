@@ -6,7 +6,7 @@ hci_qca qca_setup / qca_set_speed for wcn3990, before the rampatch: RTS deassert
 0xFC48 {0x11} (3.2 Mbit/s, the speed the stock NVM and DT max-speed have), the request out, ~2 ms, the
 host to 3.2 Mbit/s (blsp2_uart1_apps_clk 51.2 MHz = GPLL0 * 32 / 375, CSR 0xff: clock / 16), flow
 control on again, then the controller's vendor event at the new speed (dropped). NVM tag 17 then says
-3.2 Mbit/s too. No event in 100 ms: the host goes back to 115200 and the old setup goes on.
+3.2 Mbit/s too, and the receive stale timeout is 1023 characters (3.2 ms, as 31 were at 115200). No event in 100 ms: the host goes back to 115200 and the old setup goes on.
 
 usage: python mk_btfast.py XNU_TREE   (after mk_hangdumpsmmu.py)
 """
@@ -64,6 +64,13 @@ sub('''	LOG("version: product %#x patch %#x rom %#x soc %#x -> crbtfw%02x / crnv
 		IODelay(2000);
 		bt_clock_rate(32, 375);                 /* 51.2 MHz */
 		bt_uart_baud(0xff);                     /* clock / 16 = 3.2 Mbit/s */
+		/*
+		 * The stale timeout counts characters: 31 was 2.7 ms at 115200, longer than the 1 ms poll; at
+		 * 3.2 Mbit/s it is 0.1 ms and several transfers ended between two polls - SNAP keeps only the
+		 * last one's count, bytes went missing (Read_Local_Version shifted by one, BlueTool restarted,
+		 * run bf1). 1023 characters (LSB 31, MSB 31 << 7): 3.2 ms, as before.
+		 */
+		wr(uart, U_IPR, 31u | (31u << 7) | 0x20);
 		rx_head = rx_tail = rx_taken = 0;
 		wr(uart, U_MR1, 48u | (1u << 7) | (1u << 6));
 		wr(uart, U_CR, 13u << 4);               /* SET_RFR */

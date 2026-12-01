@@ -1,14 +1,14 @@
-From d840432a32c6d4a8ca4648e3fdb639ccd4dde84d Mon Sep 17 00:00:00 2001
+From c60703abf0cd1dd4c786d3fb86f1112823b9e970 Mon Sep 17 00:00:00 2001
 From: root <root@DESKTOP-IGG5NFN.localdomain>
-Date: Tue, 1 Dec 2026 19:43:12 +0000
+Date: Tue, 1 Dec 2026 20:07:14 +0000
 Subject: [PATCH] lavender 1222 btfast
 
 ---
- iokit/Kernel/arm/LavenderBT.cpp | 58 ++++++++++++++++++++++++++++++++-
- 1 file changed, 57 insertions(+), 1 deletion(-)
+ iokit/Kernel/arm/LavenderBT.cpp | 65 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 64 insertions(+), 1 deletion(-)
 
 diff --git a/iokit/Kernel/arm/LavenderBT.cpp b/iokit/Kernel/arm/LavenderBT.cpp
-index 74de0d8..eb386ce 100644
+index 74de0d8..4d16397 100644
 --- a/iokit/Kernel/arm/LavenderBT.cpp
 +++ b/iokit/Kernel/arm/LavenderBT.cpp
 @@ -97,6 +97,24 @@ bt_pins(void)
@@ -45,7 +45,7 @@ index 74de0d8..eb386ce 100644
  		} else if (id == 27 && tl >= 1) {
  			t[12] &= (uint8_t)~1u;          /* no deep sleep */
  		}
-@@ -485,6 +503,44 @@ bt_setup(void)
+@@ -485,6 +503,51 @@ bt_setup(void)
  	uint32_t soc_ver = (soc << 16) | rom;
  	uint8_t romv = (uint8_t)(((soc_ver & 0xf00) >> 4) | (soc_ver & 0xf));
  	LOG("version: product %#x patch %#x rom %#x soc %#x -> crbtfw%02x / crnv%02x", product, patch, rom, soc, romv, romv);
@@ -62,6 +62,13 @@ index 74de0d8..eb386ce 100644
 +		IODelay(2000);
 +		bt_clock_rate(32, 375);                 /* 51.2 MHz */
 +		bt_uart_baud(0xff);                     /* clock / 16 = 3.2 Mbit/s */
++		/*
++		 * The stale timeout counts characters: 31 was 2.7 ms at 115200, longer than the 1 ms poll; at
++		 * 3.2 Mbit/s it is 0.1 ms and several transfers ended between two polls - SNAP keeps only the
++		 * last one's count, bytes went missing (Read_Local_Version shifted by one, BlueTool restarted,
++		 * run bf1). 1023 characters (LSB 31, MSB 31 << 7): 3.2 ms, as before.
++		 */
++		wr(uart, U_IPR, 31u | (31u << 7) | 0x20);
 +		rx_head = rx_tail = rx_taken = 0;
 +		wr(uart, U_MR1, 48u | (1u << 7) | (1u << 6));
 +		wr(uart, U_CR, 13u << 4);               /* SET_RFR */
