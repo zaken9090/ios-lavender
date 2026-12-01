@@ -1211,3 +1211,14 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   DDR 1804.8 / 1017.6 / 547.2 MHz and without our GPU CX vote - something else (modem / RPM) holds CX. memcpy 4756 /
   2907 / 1442 MB/s. Battery current with USB attached does not show power (USB feeds the system). A DDR governor
   would save only the DDR clock's own power, unmeasurable on the cable: postponed.
+- 2026-12-01, four more checks (kernel run-46706647642, userland 46585859234), nothing kept:
+  1. CPU/GPU overlap: CoreAnimation alternates two display surfaces (lv_swaplog: ids 2 and 4), the presenter queue
+     holds two swaps. sweetfb_nohold=1 (frames never marked in use): Notification Center 38.7 / 38.6 vs 35.2 / 38.9,
+     Control Center the same - the hold does not pace it. In Notification Center backboardd runs 135-153 % CPU (CA
+     render + Mesa thread), SpringBoard 50-73 %, GPU ~80 %: both sides busy, no wait to remove.
+  2. Blur resolution: CoreAnimation blurs in small targets too (App Library frame: 72x31, 1082x1226); the scale is
+     UIKit/CA's own choice as on an iPhone - no sign of a wrong size without a reference trace.
+  3. fp16: Mesa already lowers mediump for a5xx fragment shaders. FD_MESA_DEBUG=nofp16: App Library 55.1 / 57.2,
+     then 47.3 / 48.8 vs 50.1 / 50.7 without - noise (+-4 fps), no effect either way.
+  4. App-open copies of client-aligned surfaces (bpr 4500/4512) cost ~3-6 ms each; the worst gaps (~345 ms) are frames
+     that start late (the app / SpringBoard commit late), not rendering (max ~135 ms): an async copy would not help.
