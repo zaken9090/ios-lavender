@@ -1229,7 +1229,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   they are, and xnu 1219 no longer cleaned every cache at each idle entry. 1224 (mk_zeroflush.py, lv_surf_zflush):
   a new surface's bzero'd lines are cleaned + invalidated at creation, so they cannot be evicted later over what
   the GPU drew. 1225 (mk_unlockclean.py, lv_surf_wclean): a write unlock cleans a CPU-drawn surface's lines to
-  memory (not for surfaces the GPU draws into: a first try that cleaned those too wrote stale lines over
-  AegirPoster's and it crashed in a loop, run wc1). Cost: ~1 ms per CPU-drawn unlock (17 in 10 s on the blur
+  memory (not for surfaces the GPU draws into, where a CPU's lines can be older than the GPU's pixels; a first try
+  that cleaned all of them coincided with a lock screen that never came, run wc1). Cost: ~1 ms per CPU-drawn unlock (17 in 10 s on the blur
   bench), blur bench App Library 54-58 / switcher 52-53 (as before). User: no box after 1224 at boot; the brief
   flashes at unlock and at "searching" (CPU-drawn layers) are what 1225 is for - to be confirmed by eye.
