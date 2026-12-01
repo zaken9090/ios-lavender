@@ -1204,3 +1204,6 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     and "libsystem_dnssd" image names in SPF lines are wrong: their pcs are past those images - malloc, memmove/memset),
     kernel 23 % (interrupts-off stretches, dcache clean/flush ~2 %, buffer zeroing, serial console ~1 %). A flat profile:
     no single lever left on the CPU side.
+- 2026-12-01, GMEM once more (details in LEFTOVERS): the glgmem=1 hang is the tile restore (mem->gmem blit); GMEM only
+  for batches without a restore runs clean but gives nothing (almost every CoreAnimation batch restores). sysmem stays.
+  xnu 1221 (kept, diagnostic): GPU hang dumps print the IB behind the SMMU; scratchpad pm4dec.py decodes them.
