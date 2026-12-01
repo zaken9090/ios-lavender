@@ -1169,3 +1169,9 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   Current lower (switcher 407-419 mA vs ~440, Settings 266 vs ~420). App-open script nfo: slow seconds 2 at 43 fps
   (before 11-15 at 30-34); tour nft (2 rounds): 0 GPU hangs, pictures right; modem / audio / BT / Wi-Fi as before.
   Known-good: kernel run-46647655296 + userland 46585859234.
+- 2026-12-01, **after 1219, the list of follow-ups**: (1) re-tests - 25 daemons on Silver: App Library 57.3-57.6 fps
+  (vs 46-51), home 58.2, less current on the home screen, but app opens' worst gap 341-382 vs 177-292 ms: kept 7
+  (lv_mix_tset=0x1ffffff is the switch); glmidflush noise, glscan=2 worse (LEFTOVERS). (2) other cache maintenance in
+  hot paths: none global left (TopazAdreno kick() cleans the whole 32 KB ring per submission - a few us, left).
+  (3) wake latency: wfi=0 on 1219 is worse (switcher 45-46 vs 52-53): no idle polling needed. (6) idle home screen,
+  display on (scratchpad idlecur.ps1): 45 vs 38 mA (charging offset, noise), CPU 23 vs 34 % - no regression.
