@@ -35,6 +35,8 @@ def sub(old, new, count=1):
 
 
 sub('''static int memo_on = 2;''', '''static int memo_group;                  /* lavender: boot-arg glmemo_group=1 - offscreen passes of the cached prefix left out too (patch_memogroup.py) */
+struct memo;
+static void memo_materialise(struct eagl *e, struct memo *m);
 static int memo_on = 2;''')
 sub('''		memo_on = strstr(arguments, "glmemo=0") != NULL ? 0 : strstr(arguments, "glmemo=1") != NULL ? 1 : 2;     /* lavender: patch_memo.py */''',
     '''		memo_on = strstr(arguments, "glmemo=0") != NULL ? 0 : strstr(arguments, "glmemo=1") != NULL ? 1 : 2;     /* lavender: patch_memo.py */
@@ -63,10 +65,8 @@ sub('''	unsigned ncow;
 
 # ---- the writes that draw the records first: also while they are held after the prefix, and into a stale texture
 sub('''	if (t != NULL && m->skipping && m->nrecs != 0 && t->pend == m->frame + 1) {''',
-    '''	if (t != NULL && (m->skipping || m->held) && m->nrecs != 0 && t->stale == 1 && !m->deferring) {
-		m->g_made++;
-		memo_early(e, m, MEMO_W_DRAW);          /* (patch_memogroup.py: written into before what is held was made) */
-		return;
+    '''	if (t != NULL && m->ndef != 0 && !m->deferring && (t->stale == 1 || t->pend == m->frame + 1)) {
+		memo_materialise(e, m);                 /* (patch_memogroup.py: what is held made first, the prefix still left out) */
 	}
 	if (t != NULL && (m->skipping || m->held) && m->nrecs != 0 && t->pend == m->frame + 1) {''')
 sub('''	if (m != NULL && m->skipping && m->nrecs != 0) {
@@ -201,6 +201,88 @@ sub('''	if (m->skipping) {
 sub('''static bool
 memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, const void *indices)
 {''', '''/*
+ * lavender (patch_memogroup.py): the offscreen records are drawn now, each into its target, and leave the
+ * list; the canvas records stay (the prefix is still left out). What the offscreen records sampled is no
+ * longer pending (no copy-on-write for it) unless a canvas record samples it too.
+ */
+static void
+memo_materialise(struct eagl *e, struct memo *m)
+{
+	GLint read = 0, draw = 0;
+	GLuint at = ~0u;
+	unsigned k = 0, bad = 0;
+
+	if (m->ndef == 0) {
+		return;
+	}
+	clear_now(e);
+	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+	if (e->writer == 0) {
+		glGenFramebuffers(1, &e->writer);
+	}
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, e->writer);
+	for (unsigned i = 0; i < m->nrecs; i++) {
+		const struct memo_rec *r = &m->recs[i];
+
+		if (r->target == 0) {
+			continue;
+		}
+		if (r->target != at) {
+			(glFramebufferTexture2D)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r->target, 0);
+			at = r->target;
+		}
+		bad += !memo_replay_one(e, m, r);
+	}
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+	for (unsigned i = 0; i < m->nrecs; i++) {
+		if (m->recs[i].target != 0) {
+			for (unsigned u = 0; u < 8; u++) {
+				struct memo_tex *t = m->recs[i].bound[u] != 0 ? memo_tex(m, m->recs[i].bound[u]) : NULL;
+
+				if (t != NULL) {
+					t->pend = 0;
+				}
+			}
+		}
+	}
+	for (unsigned i = 0; i < m->nrecs; i++) {
+		if (m->recs[i].target == 0) {
+			m->recs[k++] = m->recs[i];
+		}
+	}
+	m->nrecs = k;
+	for (unsigned i = 0; i < m->nrecs; i++) {
+		for (unsigned u = 0; u < 8; u++) {
+			struct memo_tex *t = m->recs[i].bound[u] != 0 ? memo_tex(m, m->recs[i].bound[u]) : NULL;
+
+			if (t != NULL) {
+				t->pend = m->frame + 1;
+			}
+		}
+	}
+	for (unsigned i = 0; i < m->ndef; i++) {
+		struct memo_tex *d = memo_tex(m, m->def[i]);
+
+		if (d != NULL) {
+			d->stale = 0;
+		}
+	}
+	m->ndef = 0;
+	m->g_made++;
+	if (bad != 0) {
+		m->sk_unreplayable += bad;
+	}
+	if (m->held) {
+		m->held = false;
+		m->nrecs = 0;
+		m->arena_used = 0;
+		memo_release_sides(m);
+	}
+}
+
+/*
  * lavender (patch_memogroup.py): `t` is about to be read by something that is not itself left out: what the
  * held records make, first (stale 1); made never (stale 2): counted.
  */
@@ -217,12 +299,10 @@ memo_stale_read(struct eagl *e, struct memo *m, struct memo_tex *t)
 		t->stale = 0;
 		return;
 	}
-	if ((m->skipping || m->held) && m->nrecs != 0) {
-		m->g_made++;
-		memo_early(e, m, MEMO_W_DRAW);
-	} else {
-		t->stale = 0;
+	if (m->ndef != 0) {
+		memo_materialise(e, m);
 	}
+	t->stale = 0;
 }
 
 static void
