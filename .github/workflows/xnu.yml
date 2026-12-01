@@ -162,6 +162,10 @@ jobs:
           find dxb/fakeroot/System/Library/Kernels -maxdepth 1 -type f -name 'kernel.*' -exec cp {} out/ \;
           ls -la out
           (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+          # lavender: the kernel with its symbols, for the profiler's kernel addresses (a separate artifact)
+          mkdir -p sym
+          find dxb -type f \( -name 'kernel.development*.unstripped' -o -name 'kernel.development.*.unstripped' \) -exec cp {} sym/ \; 2>/dev/null || true
+          ls -la sym
 
       - name: Stage KDK and prerequisite tools for the cache
         if: success() && steps.prereq.outputs.cache-hit != 'true'
@@ -181,6 +185,14 @@ jobs:
             kdk-cache
             dxb/fakeroot
           key: prereq-${{ runner.arch }}-${{ env.DXB_SHA }}-v1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xnu-kernel-sym
+          path: sym/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: always()
