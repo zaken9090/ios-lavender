@@ -1192,3 +1192,15 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
 - 2026-12-01, sustained load on xnu 1220 (scratchpad sustain.ps1: app-switcher card drags, 3.5 min): 56.2-57.7 fps every
   30 s, GPU 49-57 C - no thermal throttling. Remaining app-open copies are surfaces whose rows the client set unaligned
   (225x225 bpr 900, 1125x2436 bpr 4500/4512); taking 64-byte rows in Mesa (freedreno-lvpitch64) showed no gain (LEFTOVERS).
+- 2026-12-01, more searches on xnu 1220 (no change kept):
+  - Notification Center pull (scratchpad nctrace.ps1, 12 slow pulls): ~38 fps, GPU waited 13-19 ms a frame, 48 Mpx/frame
+    (home 26): blur passes of the home screen behind the cover sheet. A traced frame had four full-screen opaque
+    program-3 draws each overwritten by the next; glablate=3: 38.8 vs 38.2 fps - rare or cheap, not the cost.
+  - GPU init vs Linux a5xx_hw_init (A512 branches): VBIF QoS / GATE_OFF_WRREQ, CP MEQ/MERCIU/ROQ, PC_DBG_ECO
+    (0x200/0x200 is A512's), UCHE ways, AHB, hbb, HWCG - all as Linux. Nothing to gain there.
+  - App-open profile of backboardd (sweetprof, run pf1, 16384 samples): QuartzCore 28 % (CA::Render::Updater
+    prepare_sublayer / prepare_layer), Mesa 23 % (texture uploads u_default_texture_subdata, draw_impl, st_prepare_draw,
+    fd_submit_append_bo), our libtopaz-gl 8 % (surface sums ~2.6 %, memo_draw), libsystem_malloc ~6 % (the "Espresso"
+    and "libsystem_dnssd" image names in SPF lines are wrong: their pcs are past those images - malloc, memmove/memset),
+    kernel 23 % (interrupts-off stretches, dcache clean/flush ~2 %, buffer zeroing, serial console ~1 %). A flat profile:
+    no single lever left on the CPU side.
