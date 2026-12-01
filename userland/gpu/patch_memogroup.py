@@ -424,6 +424,33 @@ sub('''	from = e->framebuffer != 0 && e->colour != 0 ? memo_tex(m, e->colour) : 
 	}
 	memo_sampled(m, from);''')
 
+# ---- (diagnostic) entry 15's textures in the first frames, matched or not
+sub('''	unsigned j = m->entries - 1;
+
+	if (m->disabled) {
+		return false;
+	}''', '''	unsigned j = m->entries - 1;
+
+	if (memo_group && j == 14) {
+		static unsigned told;
+
+		if (told++ < 40) {
+			say("redwood-gl: memo group: entry 15, frame %u: chain %s, skipping %d, held targets %u, program %u''' + NL + '''", m->frame,
+			    j < m->cache_p && m->chain == m->cache_chain[j] ? "same" : "differs", m->skipping, m->ndef, e->program);
+			for (unsigned u = 0; u < 8; u++) {
+				struct memo_tex *b = e->bound[u] != 0 ? memo_tex(m, e->bound[u]) : NULL;
+
+				if (b != NULL) {
+					say("redwood-gl: memo group:   unit %u texture %u %ux%u ctid %08x stale %u''' + NL + '''", u, e->bound[u], b->w, b->h,
+					    (unsigned)memo_ctid(m, b), b->stale);
+				}
+			}
+		}
+	}
+	if (m->disabled) {
+		return false;
+	}''')
+
 # ---- (diagnostic) why the prefix stops matching with offscreen records held
 sub('''	} else {
 		m->sk_mismatch++;
@@ -443,6 +470,18 @@ sub('''	} else {
 				    j + 1, m->cache_p, j < m->cache_p && m->chain == m->cache_chain[j] ? "same" : "differs", ok,
 				    tw == m->cache_w && th == m->cache_h ? "same" : "differs", canvas_map(e->colour) == m->skip_dst ? "same" : "differs",
 				    m->cache_valid);
+				for (unsigned u = 0; u < 8; u++) {
+					struct memo_tex *b = e->bound[u] != 0 ? memo_tex(m, e->bound[u]) : NULL;
+					bool held = false;
+
+					for (unsigned i = 0; i < m->ndef; i++) {
+						held |= m->def[i] == e->bound[u];
+					}
+					if (b != NULL) {
+						say("redwood-gl: memo group:   unit %u texture %u %ux%u ctid %08x stale %u%s program %u''' + NL + '''", u,
+						    e->bound[u], b->w, b->h, (unsigned)memo_ctid(m, b), b->stale, held ? " (held target)" : "", e->program);
+					}
+				}
 			}
 		}
 		if (tw != m->cache_w || th != m->cache_h) {
