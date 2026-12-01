@@ -1131,3 +1131,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   under an opaque card would, but cards fade when swiped). Tried: a compressed copy of shown surfaces (glscopy, never
   applied - the snapshots are not shared), GMEM with UBWC (broken). To aim better a per-pass GPU time is needed (timer
   queries read 0 ns, LEFTOVERS) - the next tooling step.
+- 2026-12-01, **pricing the switcher's passes** (userland/gpu/patch_ablate.py, glablate=P,... diagnostic: a program's
+  draws left out; long switcher drags, scratchpad swtrace.ps1): base 31.9 fps / GPU 50 %; without the card shadows
+  (program 55) 35.7; without three card passes (45/51/53) 37.2; without the header blurs (85) 36.7 - each 12-17 %,
+  the GPU ~44-50 % busy in all: the cost is spread, no single pass to fix. Program numbers were the same in two boots
+  except 95 -> 93. glmidflush (the GPU fed every N draws) did not hold up on the bench (LEFTOVERS).
