@@ -1088,3 +1088,12 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   offscreen passes, drawing them only when read) never saved work: records materialised about once a frame,
   Mpx/frame up (22.8 vs 18.2), slow home 42.4 vs 43.2 (LEFTOVERS). Also checked: the GPU's SMMU maps every
   buffer (pool and Mesa's own) Normal non-cacheable alike - no attribute difference to exploit.
+- 2026-12-01, **what does not bound the slow home screen (43-45 fps), measured**: GPU SMMU (gpu_identity=1 with an 8-core
+  2.81g ADT, run id1: 43.4), the UCHE invalidate + WFI at each of ~50 batches a frame (FD_LV_UCHE=0, uc0/uc0b: 39.x, stale
+  garbage), shader precision (glprecision=0, pr0: 43.3), the canvas copy-out (glscan=2), the wallpaper offscreen group
+  (glmemo_group), the a5xx init (UCHE trap / write-through base, cache ways, VBIF QoS already as Linux a5xx_hw_init).
+  Kernel present waits 12-19 ms a frame for the GPU (SWEET FPS "GPU waited"), GPU busy ~90 %: the frame is GPU time.
+  Estimate: ~18 Mpx a frame x ~12 bytes (blend read + write + texture) ~ 200 MB x 43 fps ~ 9 GB/s, near what LPDDR4 at
+  1804.8 MHz gives - the DDR bandwidth itself; at 21 fps (2026-11-28) DDR 1017 vs 1804 made no difference, at 43 it may.
+  Next candidates: fewer bytes a pixel (blended full-screen canvas draws: programs 5/3 with 1125x2436 textures), DDR
+  1017 vs 1804 again at today's fps to confirm the bandwidth bound.
