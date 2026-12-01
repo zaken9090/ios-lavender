@@ -1152,3 +1152,20 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   messages, kevents, zalloc, GPU submit, ccdigest (code-signing page hashes) ~1 %, uart_putc (serial=0 changed
   nothing). backboardd's render thread ~16 ms of CPU a frame in the switcher: it, not the GPU, keeps frames at two
   periods; SpringBoard ~0.3 core. Tried: on-disk shader cache (no fewer compile stalls), serial=0.
+- 2026-12-01, **the idle path held the blur scenes: no cache flush before WFI (xnu 1219) - big gain.** wfi=0 (no WFI,
+  run wf0) gave App Library 52.5 and switcher 44-47 fps (vs ~40 / 31-33) at +300 mA: the work was waiting on the idle
+  path, not on any load (every frame hands work between threads on several cores). The L2 SAWs' SPM_CTL is 0 (no
+  hardware low-power sequence), so WFI is plain clock gating - but cpu_idle() calls platform_cache_idle_enter(),
+  which without __ARM_COHERENT_IO__ (our SWEET board config) is FlushPoU_Dcache(): the whole L1 data cache cleaned
+  and invalidated by set/way at every idle entry. xnu/src/mk_idleflush.py (patch 1219): lv_idle_flush=0 by default
+  (WFI keeps the caches; 1 = as before). Kernel run-46647655296 + userland 46585859234:
+  | scene | before | 1219 |
+  |---|---|---|
+  | App Library drags | 37-44 | 50.6 / 50.8 |
+  | app switcher drags | 31-33 | 52.4 / 53.2 |
+  | slow home | 53-56 | 57.5 |
+  | fast home | 46-52 | 56.9 |
+  | Settings | 60 | 60 |
+  Current lower (switcher 407-419 mA vs ~440, Settings 266 vs ~420). App-open script nfo: slow seconds 2 at 43 fps
+  (before 11-15 at 30-34); tour nft (2 rounds): 0 GPU hangs, pictures right; modem / audio / BT / Wi-Fi as before.
+  Known-good: kernel run-46647655296 + userland 46585859234.
