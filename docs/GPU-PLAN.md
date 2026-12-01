@@ -1107,3 +1107,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   46.5 / 51.9 vs 38.9, Settings 59.4-60; GPU busy 73-75 % (was ~90), GPU 60-66 C (was ~70). Tour uut: home, App
   Library blur, switcher cards, apps right. App-open script ao1b vs ao0b: late 8.1 % vs 9.2 % of smooth frames,
   slow seconds 33.9 vs 30.2 fps, worst gap 118 vs 159 ms. Known-good: kernel run-46537612547 + userland 46578959783.
+  Refined (userland 46585859234): UBWC kept only for images >= 128x128 uploaded fewer than 4 times (small / often
+  refilled ones linear as before). up3 / up4: slow home 54.8 / 55.6, fast 45.5 / 49.3. FD_LV_STAT: 94-96 % of the
+  bytes GPU-written go to own (UBWC) targets. Bank bit 14 (FD_A5XX_HBB=1 + lv_gpu_hbb=1, hb1): no change (removed).
+  Known-good: kernel run-46537612547 + userland 46585859234.
