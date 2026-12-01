@@ -1175,3 +1175,14 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   hot paths: none global left (TopazAdreno kick() cleans the whole 32 KB ring per submission - a few us, left).
   (3) wake latency: wfi=0 on 1219 is worse (switcher 45-46 vs 52-53): no idle polling needed. (6) idle home screen,
   display on (scratchpad idlecur.ps1): 45 vs 38 mA (charging offset, noise), CPU 23 vs 34 % - no regression.
+- 2026-12-01, **app-open stalls: arena IOSurfaces now go to the GPU as they are (xnu 1220, lv_smmu_arena=1 default).**
+  glsharewhy=400 (run sw1) listed every IOSurface eagl copied by CPU at attach: behind the SMMU surfaceBuffer() only
+  took kernel memory that was an IOBufferMemoryDescriptor with 64 rows past the picture; surfaces from the contiguous
+  arena (BGRA, 64-byte rows, >= 64 KB: full-screen app windows 1125x2436 bpr 4608 among them) are a sub-descriptor of
+  the arena and were refused ("library"), so each change was a ~11 MB CPU copy. xnu/src/mk_smmuarena.py accepts them
+  (the arena part already has the 64 rows). App-open script (scratchpad appopen.ps1, 4 apps x3): copies 659 -> 430,
+  bpr 4608 copies 7 -> 0, slow seconds 29 -> 8, render max 264 -> 135 ms, late frames 555 -> 150; switcher cards and
+  apps render right. Blur bench (low battery): App Library 47-51, switcher 50 (as before). Still copied: surfaces
+  whose rows the client set unaligned (bpr 4500/4512/4544, 225x225 bpr 900): the A5xx needs 64-byte texture pitch.
+- 2026-12-01, bench.py --panels: Notification Center and Control Center each pulled open slowly 3x. Baseline
+  (kernel run-46647655296): Notification Center 35-37, Control Center 40-45 fps.

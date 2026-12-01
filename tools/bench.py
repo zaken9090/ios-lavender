@@ -137,6 +137,8 @@ def main():
     ap.add_argument("--fast", action="store_true", help="the old flick swipes instead of slow finger-like drags")
     ap.add_argument("--blur", action="store_true",
                     help="the blur scenes instead: App Library list drags, then app-switcher card drags")
+    ap.add_argument("--panels", action="store_true",
+                    help="the pull-down panels instead: Notification Center, then Control Center, each pulled open slowly 3 times")
     ap.add_argument("--results", default=os.path.join(HERE, "..", "..", "dump", "bench-results.txt"))
     a = ap.parse_args()
 
@@ -194,7 +196,27 @@ def main():
         # does: the app follows every step and draws each frame itself, as with the
         # user's finger. --fast: the old flicks (400/500 ms), whose rest iOS animates on its own.
         drag, wait = (400, 2.0) if a.fast else (2000, 2.6)
-        if a.blur:
+        if a.panels:
+            # Notification Center: pulled down slowly from the top left (the finger held: every frame drawn),
+            # closed by an upward swipe (with no notifications its list cannot be dragged: an upward drag closes it)
+            m = rd.mark()
+            for _ in range(3):
+                cmd(phone, "lv:swipe 250 0 250 1600 %d" % drag, wait)
+                cmd(phone, "lv:swipe 540 2330 540 1200 %d" % drag, wait)
+            home_log = rd.since(m)
+            cmd(phone, "lv:swipe 250 0 250 1600 400", 2.5)
+            screenshot(phone, rd, f"bench_{a.tag}_{stamp}_notif.png")
+            cmd(phone, "lv:swipe 540 2330 540 1200 400", 2.0)     # closed
+            # Control Center: pulled down slowly from the top right (the finger held: every frame drawn), closed
+            m = rd.mark()
+            for _ in range(3):
+                cmd(phone, "lv:swipe 1000 0 1000 1500 %d" % drag, wait)
+                cmd(phone, "lv:swipe 540 2330 540 1200 %d" % drag, wait)
+            settings_log = rd.since(m)
+            cmd(phone, "lv:swipe 1000 0 1000 1500 400", 2.5)
+            screenshot(phone, rd, f"bench_{a.tag}_{stamp}_control.png")
+            cmd(phone, "lv:swipe 540 2330 540 1200 400", 2.0)     # closed
+        elif a.blur:
             # the App Library (left of the only home page): its list over a full-screen blur, dragged slowly
             cmd(phone, "lv:swipe 950 1300 150 1300 400", 2.5)
             m = rd.mark()
@@ -242,7 +264,7 @@ def main():
         therm = f" | gpu {g} C, hottest {h} C (s{s}), load {ld}% (cpu{c} {cp}%)"
     # per-second numbers of each phase (xnu 1160 LVM lines): CPU, busiest core, GPU, heat, battery current
     hm, sm = metrics.short(metrics.parse(home_log)), metrics.short(metrics.parse(settings_log))
-    first, second = ("applib", "switcher") if a.blur else ("home", "settings")
+    first, second = ("notif", "control") if a.panels else ("applib", "switcher") if a.blur else ("home", "settings")
     line = (f"BENCH {a.tag} {stamp} {'fast ' if a.fast else 'slow '}{'' if home else 'NOT-UNLOCKED '}"
             f"{first}: {fps_stats(home_log)}{' [' + hm + ']' if hm else ''} | "
             f"{second}: {fps_stats(settings_log)}{' [' + sm + ']' if sm else ''}{therm}")
