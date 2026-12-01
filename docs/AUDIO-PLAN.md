@@ -119,3 +119,13 @@ path exists, so each kernel piece has been proven before iOS touches it.
 - 2026-12-01, open (rare): run ms2 (kernel run-46734083263) - the phone reset itself silently while TopazAudio set up the
   LPASS SMMU (the log stops after its SMR dump, no panic, no GPU hang line); it came back in MIUI (a hardware / TZ
   watchdog reset). Boots before and after it (bf1, bf2, ms1, ms3) were clean. Watch for it again.
+- 2026-12-02, **haptics (PLAN-DRIVERS 6) work end to end.** xnu 1223 (mk_haptics.py, lv_haptics): a third IOAudio2
+  device "Actuator" (1 ch s16 48 kHz, as D22's mca5a/audio-haptic) whose stream drives the PM660 ERM motor (haptics
+  block slave 1 0xc000: EN_CTL 0x46 bit 7, PLAY 0x70 bit 7; the bootloader's set-up is kept, lv_hap_cfg=1 writes the
+  DT's): a 5 ms period with a peak over lv_hap_level (1500) runs it, lv_hap_hold_ms (15) of quiet stops it.
+  lv_hap_test=MS buzzes once at boot (status 0x82 while it runs; the user felt it). mediaserverd took the device as
+  port 'pact' but its system-sound server said "Device will not vibe as vibrator is not initialized": the iPhone X
+  device tree's /product/haptics and arm-io/haptics-support-interface were missing (mkadt.py --product copies
+  /product's properties only). tools/mkadt.py --haptics D22AP.adt adds both (no syscfg placeholders); with it and
+  lv_mgreset=1 once, a long press on an icon starts IO on Actuator (peak 23519) and the motor runs (run hm2).
+  Boot ADT: shim/out/lavender-full-bt.adt is now built with --product --baseband --wlan --bt --haptics.

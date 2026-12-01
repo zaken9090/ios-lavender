@@ -5,7 +5,7 @@ The kernel runs an iPhone X (D22AP) user space, so the identity is the iPhone's;
 value is the Redmi Note 7's (docs/HARDWARE.md). Node and property names such as `sweet-fbcon`,
 `sweet-io`, `qcom,kryo470` are the ones the base patch series (MakrSas/ios-topaz) matches on.
 
-usage: mkadt.py OUT.adt [--dump] [--product D22AP.adt] [--baseband D22AP.adt]
+usage: mkadt.py OUT.adt [--dump] [--product D22AP.adt] [--baseband D22AP.adt] [--haptics D22AP.adt]
   --product   copy /product from a real iPhone X device tree (Apple file, not in this repository);
               needed by user space later, not by the kernel
 """
@@ -54,7 +54,8 @@ def cstr(*strings):
     return b"".join(s.encode() + b"\0" for s in strings)
 
 
-def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_path=None, gold_only=False, mix_b=False):
+def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_path=None, gold_only=False, mix_b=False,
+          haptics_path=None):
     counter = iter(range(1, 1000))
 
     def node(name, props=(), children=()):
@@ -187,6 +188,23 @@ def build(product_path=None, seed=None, baseband_path=None, wlan_path=None, bt_p
         props.append(("local-mac-address", bytes(6)))
         arm_io.children.append(node("uart1", [("compatible", cstr("uart-1,lavender")), ("device_type", cstr("uart"))],
                                     [node("bluetooth", props)]))
+    if haptics_path:
+        # haptics as on the iPhone X (xnu 1223 "Actuator"): /product/haptics (closed-loop, 3rd-party haptics) and
+        # arm-io/haptics-support-interface. mediaserverd's system-sound server said "Device will not vibe as vibrator
+        # is not initialized" without them. Not copied: syscfg calibration placeholders (TCal, PSCl), phandles.
+        real, _ = adt.parse(open(haptics_path, "rb").read())
+        drop = ("name", "AAPL,phandle")
+        hp = real.child("product").child("haptics")
+        hs = real.child("arm-io").child("haptics-support-interface")
+        hprops = [(k, v) for k, flag, v in hp.props if not flag and k not in drop]
+        sprops = [(k, v) for k, flag, v in hs.props if not flag and k not in drop]
+        arm_io.children.append(node("haptics-support-interface", sprops))
+        for e in extra:
+            if e.name == "product":
+                e.children.append(node("haptics", hprops))
+                break
+        else:
+            extra.append(node("product", [], [node("haptics", hprops)]))
     if baseband_path:
         # /baseband as on the Qualcomm iPhone X: launchd then loads the cellular CommCenter job and
         # libTelephonyBaseband finds its "config" timings. No function-* (they point at Apple GPIO/PMU
@@ -215,6 +233,7 @@ if __name__ == "__main__":
     ap.add_argument("--baseband", help="real iPhone X device tree to copy /baseband from")
     ap.add_argument("--wlan", help="real iPhone X device tree to copy arm-io/.../wlan from")
     ap.add_argument("--bt", help="real iPhone X device tree to copy arm-io/uart1/bluetooth from")
+    ap.add_argument("--haptics", help="real iPhone X device tree to copy /product/haptics and arm-io/haptics-support-interface from")
     ap.add_argument("--gold-only", action="store_true", help="only the four Gold cores (plain 16K kernel, cpus=4)")
     ap.add_argument("--all8", action="store_true", help="the four Silver cores too (the default since 2026-11-30: TOPAZ_MIXED kernel, cpus=8)")
     ap.add_argument("--mix-b", action="store_true",
@@ -223,7 +242,7 @@ if __name__ == "__main__":
     if a.mix_b and a.all8:
         ap.error("--mix-b is the four Gold cores only")
     blob = adt.serialize(build(a.product, baseband_path=a.baseband, wlan_path=a.wlan, bt_path=a.bt, gold_only=a.gold_only or a.mix_b,
-                               mix_b=a.mix_b))
+                               mix_b=a.mix_b, haptics_path=a.haptics))
     open(a.out, "wb").write(blob)
     if a.dump:
         adt.dump(adt.parse(blob)[0])
