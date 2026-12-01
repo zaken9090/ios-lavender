@@ -40,7 +40,7 @@ hang_words_smmu(const char *why, const char *what, uint64_t va, uint32_t n)
 		uint64_t *t = l3_for(at, false);
 		uint64_t pte = t != NULL ? t[(at >> 12) & 511] : 0;
 		if ((pte & 1) == 0) {
-			IOLog("TopazGPU: %s: %s+%03x: GPU address %#llx not mapped\n", why, what, done, at);
+			IOLog("TopazGPU: %s: %s+%03x: GPU address %#llx not mapped\\n", why, what, done, at);
 			return;
 		}
 		vm_offset_t m = ml_io_map((vm_offset_t)(pte & 0xffffffff000ull), 0x1000);
@@ -51,7 +51,7 @@ hang_words_smmu(const char *why, const char *what, uint64_t va, uint32_t n)
 		uint32_t here = (uint32_t)((0x1000 - (at & 0xfff)) / 4);
 		here = here < n - done ? here : n - done;
 		for (uint32_t i = 0; i < here; i += 8) {
-			IOLog("TopazGPU: %s: %s+%03x: %08x %08x %08x %08x %08x %08x %08x %08x\n", why, what, done + i, w[i], w[i + 1],
+			IOLog("TopazGPU: %s: %s+%03x: %08x %08x %08x %08x %08x %08x %08x %08x\\n", why, what, done + i, w[i], w[i + 1],
 			    w[i + 2], w[i + 3], w[i + 4], w[i + 5], w[i + 6], w[i + 7]);
 		}
 		done += here;
