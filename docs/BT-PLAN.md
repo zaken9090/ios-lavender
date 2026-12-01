@@ -41,3 +41,11 @@
   (sweetstderr=bluetoothd / OS_ACTIVITY_DT_MODE) for the nexus error, then the kernel's Skywalk
   user-pipe nexus (os_nexus_controller_create / os_channel_create) on our xnu. Symbols: WSL
   /root/dsc (ipsw), bluetoothd from /root/ipsw/os.dmg (apfs-fuse /mnt/os).
+- 2026-12-01, xnu 1222 (mk_btfast.py, boot-arg lv_bt_speed, default 3200000; 115200 = as before): the host UART and the chip at
+  3.2 Mbit/s, as Linux qca_set_speed for wcn3990 - before the rampatch: RTS down, EDL 0xFC48 {0x11}, host clock 51.2 MHz
+  (GPLL0 * 32 / 375) with CSR 0xff, flow on, the chip's vendor event (ff 02 92 01) at the new speed; NVM tag 17 = 0x11. The
+  receive stale timeout had to grow with it: 31 characters are 0.1 ms at 3.2 Mbit/s, several transfers ended between two
+  1 ms polls and bytes went missing (run bf1: Read_Local_Version shifted by one, BlueTool restarting); 1023 characters
+  (3.2 ms) fixed it. Run bf2: rampatch + NVM loaded at 3.2 Mbit/s, BlueTool init as before, Settings: Bluetooth on, scanning,
+  a device found; stray bytes are all 0x00 between packets (215 in ~1 min of scanning), no packet stuck or shifted.
+  **Queued (user): headset audio (A2DP) retest** - the link used to drop at 115200 (~11 KB/s, below SBC's ~40 KB/s).
