@@ -1136,3 +1136,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   (program 55) 35.7; without three card passes (45/51/53) 37.2; without the header blurs (85) 36.7 - each 12-17 %,
   the GPU ~44-50 % busy in all: the cost is spread, no single pass to fix. Program numbers were the same in two boots
   except 95 -> 93. glmidflush (the GPU fed every N draws) did not hold up on the bench (LEFTOVERS).
+  Switcher pacing (bp1, glframes): display-frame intervals half ~16-20 ms (one period), half ~30-34 ms (two) - each
+  frame barely misses the period; SpringBoard ~0.3 core (sweetprof, psb), backboardd ~4.5 ms of GL a frame, GPU ~50 %:
+  the frame's latency (commit + CA + GPU in series), not any one load, sets the 30-ish fps. Any cut in a frame's GPU
+  or CPU time lifts it (the ablations: 12-17 % each).
