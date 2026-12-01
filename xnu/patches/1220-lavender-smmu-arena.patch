@@ -1,0 +1,31 @@
+From 4994df6e3562ce6641baddbbb9c1877d4b96582c Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Tue, 1 Dec 2026 14:09:07 +0000
+Subject: [PATCH] lavender 1220 smmuarena
+
+---
+ iokit/Kernel/arm/RedwoodGPU.cpp | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index 4f73e53..f61fbcd 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -1039,7 +1039,13 @@ RedwoodGPUUserClient::surfaceBuffer(struct redwood_surface * request)
+ 	if (!redwood_gpu_identity() && !s->wrapped) {
+ 		IOBufferMemoryDescriptor * bmd = OSDynamicCast(IOBufferMemoryDescriptor, s->memory);
+ 		uint64_t want = round_page_64(s->allocSize + 64ull * s->bytesPerRow);
+-		if (bmd != NULL && bmd->getLength() >= want) {
++		static uint32_t smmu_arena = 99;
++		if (smmu_arena == 99) {
++			smmu_arena = 1;
++			(void)PE_parse_boot_argn("lv_smmu_arena", &smmu_arena, sizeof(smmu_arena));  /* lavender (mk_smmuarena.py) */
++		}
++		if ((bmd != NULL && bmd->getLength() >= want) ||
++		    (smmu_arena && s->arenaChunk >= 0 && (uint64_t)s->arenaUnits * (16u << 10) >= want)) {
+ 			size = want;
+ 		} else if (!s->gpuPool) {
+ 			s->release();
+-- 
+2.53.0
+
