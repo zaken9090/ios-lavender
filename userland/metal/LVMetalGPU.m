@@ -296,6 +296,19 @@ lv_gpu(void)
 					d.nssbo = 1;
 					d.grid[0] = 9; d.grid[1] = 23; d.grid[2] = 1;
 					d.block[0] = 32; d.block[1] = 4; d.block[2] = 1;
+					if (lv_bootarg("lv_metal_cstest", 0) == 5) {
+						/* as Pride: a render pass into the R8 texture the kernel samples, not flushed, then the dispatch */
+						struct lvmtl_pass p;
+						memset(&p, 0, sizeof(p));
+						p.color[0] = src;
+						p.load[0] = 2;
+						p.clear[0][0] = 0.5f;
+						p.width = 281;
+						p.height = 609;
+						api.pass_begin(&p);
+						api.pass_end();
+						fprintf(stderr, "LVMetal: T9 after a cleared pass into its source\n");
+					}
 					api.dispatch(&d);
 					fprintf(stderr, "LVMetal: T9 F11H dispatched (a reset above means it faulted)\n");
 				}
