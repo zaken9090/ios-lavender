@@ -416,6 +416,36 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 		if (g == NULL) {
 			return self;
 		}
+		/* function constants (Iridium: spec constants; the cache has the defaults): what the functions carry */
+		static int told;
+		for (id f in @[ d.vertexFunction ?: (id)[NSNull null], d.fragmentFunction ?: (id)[NSNull null] ]) {
+			if (f == [NSNull null] || told >= 6) {
+				continue;
+			}
+			told++;
+			NSDictionary *fc = [f respondsToSelector:@selector(functionConstantsDictionary)] ? [f functionConstantsDictionary] : nil;
+			fprintf(stderr, "LVMetal: function %s (%s): %lu constants\n", [[f name] UTF8String], object_getClassName(f),
+			    (unsigned long)fc.count);
+			if (told == 1) {
+				unsigned n = 0;
+				for (Class c = object_getClass(f); c != Nil && c != [NSObject class]; c = class_getSuperclass(c)) {
+					Method *ms = class_copyMethodList(c, &n);
+					for (unsigned i = 0; i < n; i++) {
+						const char *s = sel_getName(method_getName(ms[i]));
+						if (strcasestr(s, "constant") != NULL || strcasestr(s, "special") != NULL) {
+							fprintf(stderr, "LVMetal:   %s -%s\n", class_getName(c), s);
+						}
+					}
+					free(ms);
+					Ivar *iv = class_copyIvarList(c, &n);
+					for (unsigned i = 0; i < n; i++) {
+						fprintf(stderr, "LVMetal:   %s ivar %s %s\n", class_getName(c), ivar_getName(iv[i]),
+						    ivar_getTypeEncoding(iv[i]) ?: "");
+					}
+					free(iv);
+				}
+			}
+		}
 		_rec[0] = lv_shader_rec(d.vertexFunction.name, 0);
 		_rec[1] = lv_shader_rec(d.fragmentFunction.name, 1);
 		for (int st = 0; st < 2; st++) {
