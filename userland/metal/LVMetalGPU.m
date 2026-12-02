@@ -221,13 +221,42 @@ lv_record_value(id cv, id key, const void *value, MTLDataType type)
 	}
 }
 
-static IMP o_setIdx, o_setRange, o_setName;
+/* hooked selectors: 0-3 the library's specializing calls, 4-6 the constant-value setters; per class that has them
+ * (Metal's image: MTLFunctionConstantValues and its MTLFunctionConstantValuesInternal, _MTLLibrary ...) */
+#define LV_MAXHOOK 8
+#define LV_KINDS 7
+static struct { __unsafe_unretained Class c; IMP orig; } hk[LV_KINDS][LV_MAXHOOK];
+static unsigned nhk[LV_KINDS];
+
+/*
+ * The original of a hooked method. A subclass's original may call super, which lands in the superclass's hook: the
+ * search then starts above the class already used (per thread), so the chain runs once (no loop). LV_CALL wraps
+ * the call and puts the cursor back.
+ */
+static __thread __unsafe_unretained Class lv_cur[LV_KINDS];
+
+static IMP
+lv_orig(int kind, id self)
+{
+	Class start = lv_cur[kind] != Nil ? class_getSuperclass(lv_cur[kind]) : object_getClass(self);
+	for (Class c = start; c != Nil; c = class_getSuperclass(c)) {
+		for (unsigned i = 0; i < nhk[kind]; i++) {
+			if (hk[kind][i].c == c) {
+				lv_cur[kind] = c;
+				return hk[kind][i].orig;
+			}
+		}
+	}
+	return NULL;
+}
+
+#define LV_CALL(kind, expr) do { __unsafe_unretained Class lv_saved = lv_cur[kind]; expr; lv_cur[kind] = lv_saved; } while (0)
 
 static void
 h_setIdx(id self, SEL _cmd, const void *value, MTLDataType type, NSUInteger index)
 {
 	lv_record_value(self, @(index), value, type);
-	((void (*)(id, SEL, const void *, MTLDataType, NSUInteger))o_setIdx)(self, _cmd, value, type, index);
+	LV_CALL(4, ((void (*)(id, SEL, const void *, MTLDataType, NSUInteger))lv_orig(4, self))(self, _cmd, value, type, index));
 }
 
 static void
@@ -237,14 +266,14 @@ h_setRange(id self, SEL _cmd, const void *values, MTLDataType type, NSRange rang
 	for (NSUInteger i = 0; i < range.length && sz != 0; i++) {
 		lv_record_value(self, @(range.location + i), (const uint8_t *)values + i * sz, type);
 	}
-	((void (*)(id, SEL, const void *, MTLDataType, NSRange))o_setRange)(self, _cmd, values, type, range);
+	LV_CALL(5, ((void (*)(id, SEL, const void *, MTLDataType, NSRange))lv_orig(5, self))(self, _cmd, values, type, range));
 }
 
 static void
 h_setName(id self, SEL _cmd, const void *value, MTLDataType type, NSString *name)
 {
 	lv_record_value(self, [name copy], value, type);
-	((void (*)(id, SEL, const void *, MTLDataType, NSString *))o_setName)(self, _cmd, value, type, name);
+	LV_CALL(6, ((void (*)(id, SEL, const void *, MTLDataType, NSString *))lv_orig(6, self))(self, _cmd, value, type, name));
 }
 
 static void
@@ -262,23 +291,7 @@ lv_attach(id f, id cv)
 	}
 }
 
-/* the library's specializing calls, per class that implements them (Metal's image) */
-#define LV_MAXHOOK 8
-static struct { __unsafe_unretained Class c; IMP orig; } hk[4][LV_MAXHOOK];
-static unsigned nhk[4];
-
-static IMP
-lv_orig(int kind, id self)
-{
-	for (Class c = object_getClass(self); c != Nil; c = class_getSuperclass(c)) {
-		for (unsigned i = 0; i < nhk[kind]; i++) {
-			if (hk[kind][i].c == c) {
-				return hk[kind][i].orig;
-			}
-		}
-	}
-	return NULL;
-}
+/* the library's specializing calls */
 
 typedef id __attribute__((ns_returns_retained)) (*lv_newfn_t)(id, SEL, id, id, NSError *__autoreleasing *);
 typedef id __attribute__((ns_returns_retained)) (*lv_newdesc_t)(id, SEL, id, NSError *__autoreleasing *);
@@ -286,7 +299,8 @@ typedef id __attribute__((ns_returns_retained)) (*lv_newdesc_t)(id, SEL, id, NSE
 static id __attribute__((ns_returns_retained))
 h_newFn(id self, SEL _cmd, NSString *name, id cv, NSError *__autoreleasing *err)
 {
-	id f = ((lv_newfn_t)lv_orig(0, self))(self, _cmd, name, cv, err);
+	id f;
+	LV_CALL(0, f = ((lv_newfn_t)lv_orig(0, self))(self, _cmd, name, cv, err));
 	lv_attach(f, cv);
 	return f;
 }
@@ -300,13 +314,14 @@ h_newFnAsync(id self, SEL _cmd, NSString *name, id cv, void (^done)(id, NSError 
 			done(f, e);
 		}
 	};
-	((void (*)(id, SEL, NSString *, id, id))lv_orig(1, self))(self, _cmd, name, cv, wrap);
+	LV_CALL(1, ((void (*)(id, SEL, NSString *, id, id))lv_orig(1, self))(self, _cmd, name, cv, wrap));
 }
 
 static id __attribute__((ns_returns_retained))
 h_newDesc(id self, SEL _cmd, id desc, NSError *__autoreleasing *err)
 {
-	id f = ((lv_newdesc_t)lv_orig(2, self))(self, _cmd, desc, err);
+	id f;
+	LV_CALL(2, f = ((lv_newdesc_t)lv_orig(2, self))(self, _cmd, desc, err));
 	lv_attach(f, [desc respondsToSelector:@selector(constantValues)] ? [desc constantValues] : nil);
 	return f;
 }
@@ -321,34 +336,24 @@ h_newDescAsync(id self, SEL _cmd, id desc, void (^done)(id, NSError *))
 			done(f, e);
 		}
 	};
-	((void (*)(id, SEL, id, id))lv_orig(3, self))(self, _cmd, desc, wrap);
+	LV_CALL(3, ((void (*)(id, SEL, id, id))lv_orig(3, self))(self, _cmd, desc, wrap));
 }
 
 void
 lv_metal_hooks(void)
 {
 	Class cvc = objc_getClass("MTLFunctionConstantValues");
-	Method m;
-	if (cvc != Nil) {
-		if ((m = class_getInstanceMethod(cvc, @selector(setConstantValue:type:atIndex:))) != NULL) {
-			o_setIdx = method_setImplementation(m, (IMP)h_setIdx);
-		}
-		if ((m = class_getInstanceMethod(cvc, @selector(setConstantValues:type:withRange:))) != NULL) {
-			o_setRange = method_setImplementation(m, (IMP)h_setRange);
-		}
-		if ((m = class_getInstanceMethod(cvc, @selector(setConstantValue:type:withName:))) != NULL) {
-			o_setName = method_setImplementation(m, (IMP)h_setName);
-		}
-	}
 	Dl_info info;
 	if (cvc == Nil || dladdr((__bridge const void *)cvc, &info) == 0 || info.dli_fname == NULL) {
 		fprintf(stderr, "LVMetal: hooks: no MTLFunctionConstantValues\n");
 		return;
 	}
-	static const char *const sels[4] = { "newFunctionWithName:constantValues:error:",
+	static const char *const sels[LV_KINDS] = { "newFunctionWithName:constantValues:error:",
 		"newFunctionWithName:constantValues:completionHandler:", "newFunctionWithDescriptor:error:",
-		"newFunctionWithDescriptor:completionHandler:" };
-	static const IMP imps[4] = { (IMP)h_newFn, (IMP)h_newFnAsync, (IMP)h_newDesc, (IMP)h_newDescAsync };
+		"newFunctionWithDescriptor:completionHandler:", "setConstantValue:type:atIndex:",
+		"setConstantValues:type:withRange:", "setConstantValue:type:withName:" };
+	static const IMP imps[LV_KINDS] = { (IMP)h_newFn, (IMP)h_newFnAsync, (IMP)h_newDesc, (IMP)h_newDescAsync,
+		(IMP)h_setIdx, (IMP)h_setRange, (IMP)h_setName };
 	unsigned nc = 0;
 	const char **names = objc_copyClassNamesForImage(info.dli_fname, &nc);
 	for (unsigned i = 0; i < nc; i++) {
@@ -357,7 +362,7 @@ lv_metal_hooks(void)
 		Method *ms = c != Nil ? class_copyMethodList(c, &nm) : NULL;
 		for (unsigned j = 0; j < nm; j++) {
 			const char *s = sel_getName(method_getName(ms[j]));
-			for (int k = 0; k < 4; k++) {
+			for (int k = 0; k < LV_KINDS; k++) {
 				if (strcmp(s, sels[k]) == 0 && nhk[k] < LV_MAXHOOK) {
 					hk[k][nhk[k]].c = c;
 					hk[k][nhk[k]].orig = method_setImplementation(ms[j], imps[k]);
@@ -369,8 +374,7 @@ lv_metal_hooks(void)
 		free(ms);
 	}
 	free(names);
-	fprintf(stderr, "LVMetal: hooks: constant values %d/%d/%d, %u classes in %s\n", o_setIdx != NULL, o_setRange != NULL,
-	    o_setName != NULL, nc, info.dli_fname);
+	fprintf(stderr, "LVMetal: hooks: %u/%u/%u setters, %u classes in %s\n", nhk[4], nhk[5], nhk[6], nc, info.dli_fname);
 }
 
 NSData *

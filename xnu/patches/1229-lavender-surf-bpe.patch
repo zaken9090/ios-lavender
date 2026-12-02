@@ -1,0 +1,32 @@
+From 59739b63fa90b0cfae82e6091f1384038e65794e Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Wed, 2 Dec 2026 09:43:50 +0000
+Subject: [PATCH] lavender 1229 surfbpe
+
+---
+ iokit/Kernel/arm/RedwoodGPU.cpp | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index f61fbcd..8f57a46 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -1016,7 +1016,14 @@ RedwoodGPUUserClient::surfaceBuffer(struct redwood_surface * request)
+ 			}
+ 		}
+ 	}
+-	if (!s->gpuPool && (s->bytesPerElement != 4 || s->planeCount > 1 || (s->bytesPerRow & 63) != 0)) {
++	static uint32_t surf_bpe = 99;
++	if (surf_bpe == 99) {
++		surf_bpe = 1;
++		(void)PE_parse_boot_argn("lv_surf_bpe", &surf_bpe, sizeof(surf_bpe));      /* lavender (mk_surfbpe.py) */
++	}
++	bool bpe_ok = s->bytesPerElement == 4 || (surf_bpe && (s->bytesPerElement == 1 || s->bytesPerElement == 2 ||
++	    s->bytesPerElement == 8));
++	if (!s->gpuPool && (!bpe_ok || s->planeCount > 1 || (s->bytesPerRow & 63) != 0)) {
+ 		s->release();
+ 		return kIOReturnUnsupported;
+ 	}
+-- 
+2.53.0
+
