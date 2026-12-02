@@ -251,7 +251,47 @@ lv_gpu(void)
 			 * T9 (lv_metal_cstest=2): the real MPS kernel F11H from the cache, with resources as T6-T8 (which pass) and a
 			 * parameter buffer starting as Pride's did (281x91); faults like Pride's dispatches (FAR 0x41a800) or not.
 			 */
-			if (lv_bootarg("lv_metal_cstest", 0) >= 2 && setdbg != NULL) {
+			/* T12 (lv_metal_cstest=7): Pride's setup kernel from the cache, as Pride runs it (particles 160 KB, params) */
+			if (lv_bootarg("lv_metal_cstest", 0) == 7 && setdbg != NULL) {
+				setdbg(0x80000000u);
+				const struct lvmc_rec *r = NULL;
+				for (uint32_t i = 0; i < nrecs; i++) {
+					if (recs[i].stage == 2 && strcmp(recs[i].name, "setup") == 0) {
+						r = &recs[i];
+					}
+				}
+				struct lvmtl_spec sp[3] = { { .id = 0, .bits = 32 }, { .id = 1, .bits = 1 }, { .id = 2, .bits = 1 } };
+				void *cs = r != NULL && r->lib < nlibs ? api.shader_spirv(2, (const uint32_t *)(cache + lib_off[r->lib]),
+				    lib_size[r->lib] / 4, "setup", sp, 3) : NULL;
+				void *m0 = NULL, *m1 = NULL;
+				lvmtl_res *b0 = api.buffer_create(163840, &m0), *b1 = api.buffer_create(16384, &m1);
+				fprintf(stderr, "LVMetal: T12 setup: rec %p shader %p nbuf %u\n", (const void *)r, cs, r ? r->nbuf : 0);
+				if (cs != NULL && b0 != NULL && b1 != NULL) {
+					static const uint32_t params[4] = { 0x43bb8000, 0x444b0000, 4, 64 };
+					memset(m0, 0, 163840);
+					memset(m1, 0, 16384);
+					memcpy(m1, params, sizeof(params));
+					struct lvmtl_dispatch d;
+					memset(&d, 0, sizeof(d));
+					d.cs.shader = cs;
+					d.cs.nbuf = 2;
+					d.cs.ptr[0] = 0;
+					d.cs.ptr[1] = 1ull << 32;
+					d.ssbo[0] = b0;
+					d.ssbo[1] = b1;
+					d.nssbo = 2;
+					d.grid[0] = 128; d.grid[1] = 1; d.grid[2] = 1;
+					d.block[0] = 32; d.block[1] = 1; d.block[2] = 1;
+					api.dispatch(&d);
+					const uint32_t *w = m0;
+					unsigned nz = 0;
+					for (unsigned k = 0; k < 163840 / 4; k++) {
+						nz += w[k] != 0;
+					}
+					fprintf(stderr, "LVMetal: T12 setup done: CPU view %u words not 0 (%08x %08x %08x %08x)\n", nz, w[0], w[1], w[2], w[3]);
+				}
+			}
+			if (lv_bootarg("lv_metal_cstest", 0) >= 2 && lv_bootarg("lv_metal_cstest", 0) <= 6 && setdbg != NULL) {
 				setdbg(0x80000000u);            /* (dispatches waited for, SSBOs read back) */
 				const struct lvmc_rec *r = NULL;
 				for (uint32_t i = 0; i < nrecs; i++) {
