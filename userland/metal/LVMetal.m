@@ -257,14 +257,22 @@ lv_metal_allowed(void)
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d
 {
-	return [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:NULL plane:0];
+	LVTexture *t = [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:NULL plane:0];
+	if (d.width >= 1000 && d.height >= 1000) {
+		fprintf(stderr, "LVMetal: big texture %p %lux%lu fmt %lu usage %lu storage %lu\n", (__bridge void *)t,
+		    (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat, (unsigned long)d.usage,
+		    (unsigned long)d.storageMode);
+	}
+	return t;
 }
 
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane
 {
-	fprintf(stderr, "LVMetal: texture on IOSurface %u (%lux%lu fmt %lu)\n", IOSurfaceGetID(surface), (unsigned long)d.width,
-	    (unsigned long)d.height, (unsigned long)d.pixelFormat);
-	return [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:surface plane:plane];
+	LVTexture *t = [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:surface plane:plane];
+	fprintf(stderr, "LVMetal: texture %p on IOSurface %u (%lux%lu fmt %lu usage %lu)\n", (__bridge void *)t,
+	    IOSurfaceGetID(surface), (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat,
+	    (unsigned long)d.usage);
+	return t;
 }
 
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)d

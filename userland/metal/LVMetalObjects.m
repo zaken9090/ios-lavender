@@ -1129,7 +1129,7 @@ lv_thumb(id enc, unsigned commit)
 		id t = ts[i];
 		BOOL lt = [t isKindOfClass:[LVTexture class]];
 		fprintf(stderr, "LVMetal: thumb? commit %u %s tex %lu: %s %lux%lu fmt %lu usage %lu iosurface %p\n", commit,
-		    object_getClassName(enc), (unsigned long)i, object_getClassName(t), (unsigned long)[(id<MTLTexture>)t width],
+		    object_getClassName(enc), (unsigned long)i, object_getClassName(t), (__bridge void *)t, (unsigned long)[(id<MTLTexture>)t width],
 		    (unsigned long)[(id<MTLTexture>)t height], (unsigned long)[(id<MTLTexture>)t pixelFormat],
 		    (unsigned long)[(id<MTLTexture>)t usage], lt ? (void *)((LVTexture *)t)->_iosurface : NULL);
 		if (!lt || ((LVTexture *)t)->_iosurface == NULL) {
