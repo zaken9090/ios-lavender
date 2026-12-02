@@ -192,6 +192,15 @@ lv_metal_make_class(void)
 	}
 	free(m);
 	class_addProtocol(c, @protocol(MTLDevice));
+	/* Metal's MTLAddDevice asserts [newDevice conformsToProtocol:@protocol(MTLDeviceSPI)] (run mt5) */
+	const char *const spi[] = { "MTLDeviceSPI", "MTLDeviceSPIDebugging" };
+	for (unsigned i = 0; i < sizeof(spi) / sizeof(spi[0]); i++) {
+		Protocol *p = objc_getProtocol(spi[i]);
+		if (p != NULL) {
+			class_addProtocol(c, p);
+		}
+		fprintf(stderr, "LVMetal: protocol %s %s\n", spi[i], p != NULL ? "added" : "not found");
+	}
 	objc_registerClassPair(c);
 	fprintf(stderr, "LVMetal: class LVMetalDevice made under _MTLDevice in %s\n", getprogname());
 }
