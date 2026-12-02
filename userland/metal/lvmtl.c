@@ -743,6 +743,17 @@ lvmtl_dispatch(const struct lvmtl_dispatch *d)
             fprintf(stderr, "lvmtl: dispatch samp %u: %p\n", i, d->cs.samp[i]);
          fprintf(stderr, "lvmtl: dispatch ubo %u ptrs: %llx %llx %llx\n", d->cs.nbuf, (unsigned long long)d->cs.ptr[0],
                  (unsigned long long)d->cs.ptr[1], (unsigned long long)d->cs.ptr[2]);
+         /* the kernel's parameters as the GPU will see them (first 256 bytes of each SSBO) */
+         for (unsigned i = 0; i < d->nssbo && i < 2; i++) {
+            uint32_t w[64] = { 0 };
+            unsigned n = d->ssbo[i] ? MIN2(d->ssbo[i]->pr->width0, 256) : 0;
+            if (n)
+               pipe_buffer_read(pctx, d->ssbo[i]->pr, 0, n, w);
+            for (unsigned k = 0; k < n / 4; k += 16)
+               fprintf(stderr, "lvmtl: dispatch ssbo %u +%03x: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                       i, k * 4, w[k], w[k + 1], w[k + 2], w[k + 3], w[k + 4], w[k + 5], w[k + 6], w[k + 7], w[k + 8],
+                       w[k + 9], w[k + 10], w[k + 11], w[k + 12], w[k + 13], w[k + 14], w[k + 15]);
+         }
       }
    }
    pctx->launch_grid(pctx, &g);
