@@ -34,6 +34,7 @@ struct lvmtl_api {
 	void (*pass_end)(void);
 	void (*flush)(int);
 	void (*dispatch)(const struct lvmtl_dispatch *);
+	void (*texture_download)(lvmtl_res *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, size_t);
 };
 
 /* NULL: CPU-only (no libOSMesa entry points, no GPU in this process, or boot-arg lv_metal_gpu=0) */

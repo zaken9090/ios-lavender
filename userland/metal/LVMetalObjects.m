@@ -299,6 +299,17 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
      mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice
 {
 	(void)bpi;
+	const struct lvmtl_api *g = lv_gpu();
+	if (_gpuWritten && _gpu != NULL && g != NULL && g->texture_download != NULL && _iosurface == NULL) {
+		static int told;
+		if (told++ < 4) {
+			fprintf(stderr, "LVMetal: getBytes %lux%lu of a GPU-drawn %lux%lu texture (read back from the GPU)\n",
+			    (unsigned long)region.size.width, (unsigned long)region.size.height, (unsigned long)_width, (unsigned long)_height);
+		}
+		g->texture_download(_gpu, (unsigned)level, (unsigned)slice, (unsigned)region.origin.x, (unsigned)region.origin.y,
+		    (unsigned)region.size.width, (unsigned)region.size.height, out, bpr);
+		return;
+	}
 	uint8_t *base = [self lv_base];
 	NSUInteger bw, bh, bb;
 	lv_block(_pixelFormat, &bw, &bh, &bb);
@@ -895,6 +906,9 @@ lv_default_depth(void)
 		}
 		if (slot & 0x80) {          /* a written texture: an image */
 			slot &= 0x7f;
+			if ([tx isKindOfClass:[LVTexture class]]) {
+				((LVTexture *)tx)->_gpuWritten = YES;
+			}
 			if (slot < 8) {
 				d.cs.img[slot] = tr;
 				d.cs.nimg = MAX(d.cs.nimg, slot + 1);
@@ -1040,6 +1054,9 @@ lv_default_depth(void)
 			continue;
 		}
 		p.color[i] = r;
+		if ([t isKindOfClass:[LVTexture class]]) {
+			((LVTexture *)t)->_gpuWritten = YES;
+		}
 		p.level[i] = (unsigned)a.level;
 		p.slice[i] = (unsigned)(a.slice + a.depthPlane);
 		p.load[i] = (uint8_t)a.loadAction;

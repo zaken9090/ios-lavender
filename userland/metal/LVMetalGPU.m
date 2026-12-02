@@ -228,7 +228,7 @@ lv_gpu(void)
 #define SYM(f) api.f = dlsym(h, "lvmtl_" #f)
 		SYM(init); SYM(shader_create); SYM(shader_spirv); SYM(sampler_create); SYM(blend_create); SYM(depth_create);
 		SYM(state_destroy); SYM(buffer_create); SYM(texture_create); SYM(texture_iosurface); SYM(texture_upload);
-		SYM(res_destroy); SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush); SYM(dispatch);
+		SYM(res_destroy); SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush); SYM(dispatch); SYM(texture_download);
 #undef SYM
 		if (api.init == NULL || api.flush == NULL || api.draw == NULL || api.shader_spirv == NULL) {
 			fprintf(stderr, "LVMetal: libOSMesa has no lvmtl entry points\n");

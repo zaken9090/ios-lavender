@@ -110,6 +110,9 @@ lvmtl_res *lvmtl_texture_create(unsigned format, unsigned type, unsigned w, unsi
 lvmtl_res *lvmtl_texture_iosurface(uint32_t surface_id, unsigned format);
 void lvmtl_texture_upload(lvmtl_res *tex, unsigned level, unsigned slice, unsigned x, unsigned y, unsigned z,
                           unsigned w, unsigned h, unsigned d, const void *data, size_t row_bytes, size_t image_bytes);
+/* read a texture back (after the GPU drew into it): waits for the GPU work that writes it */
+void lvmtl_texture_download(lvmtl_res *tex, unsigned level, unsigned slice, unsigned x, unsigned y, unsigned w,
+                            unsigned h, void *data, size_t row_bytes);
 void lvmtl_res_destroy(lvmtl_res *res);
 
 void lvmtl_pass_begin(const struct lvmtl_pass *p);

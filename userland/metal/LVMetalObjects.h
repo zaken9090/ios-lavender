@@ -31,6 +31,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	NSUInteger _iosurfacePlane, _rowBytes, _slices, _rows;
 	lvmtl_res *_gpu;                /* stage 3: made at first GPU use; CPU writes uploaded when _dirty */
 	BOOL _dirty, _gpuTried;
+	BOOL _gpuWritten;               /* the GPU drew into it (render target, image): getBytes reads the GPU's copy */
 }
 @property (nonatomic, readonly) MTLTextureType textureType;
 @property (nonatomic, readonly) MTLPixelFormat pixelFormat;

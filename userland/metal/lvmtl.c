@@ -439,6 +439,26 @@ lvmtl_texture_upload(lvmtl_res *tex, unsigned level, unsigned slice, unsigned x,
 }
 
 LVMTL_EXPORT void
+lvmtl_texture_download(lvmtl_res *tex, unsigned level, unsigned slice, unsigned x, unsigned y, unsigned w, unsigned h,
+                       void *data, size_t row_bytes)
+{
+   struct pipe_box box;
+   struct pipe_transfer *xfer = NULL;
+   u_box_3d(x, y, slice, w, h, 1, &box);
+   LOCK;
+   const uint8_t *src = pctx->texture_map(pctx, tex->pr, level, PIPE_MAP_READ, &box, &xfer);
+   if (src) {
+      const struct util_format_description *fd = util_format_description(tex->pr->format);
+      unsigned bw = fd->block.width, bh = fd->block.height, bb = fd->block.bits / 8;
+      unsigned rows = (h + bh - 1) / bh, len = (w + bw - 1) / bw * bb;
+      for (unsigned r = 0; r < rows; r++)
+         memcpy((uint8_t *)data + r * row_bytes, src + r * xfer->stride, MIN2(len, row_bytes));
+      pctx->texture_unmap(pctx, xfer);
+   }
+   UNLOCK;
+}
+
+LVMTL_EXPORT void
 lvmtl_res_destroy(lvmtl_res *r)
 {
    if (!r)
