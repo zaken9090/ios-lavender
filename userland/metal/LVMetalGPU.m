@@ -237,6 +237,11 @@ lv_gpu(void)
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {
+			int ir3dbg = lv_bootarg("lv_metal_ir3dbg", 0);
+			void (*setdbg)(unsigned) = dlsym(h, "lvmtl_set_debug");
+			if (ir3dbg != 0 && setdbg != NULL) {
+				setdbg((unsigned)ir3dbg);
+			}
 			lv_load_cache();
 			if (lv_bootarg("lv_metal_watch", 1)) {
 				lv_watch(3);

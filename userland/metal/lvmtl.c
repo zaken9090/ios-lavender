@@ -179,6 +179,15 @@ make_cso(int stage, nir_shader *nir)
    return stage == 1 ? pctx->create_fs_state(pctx, &s) : pctx->create_vs_state(pctx, &s);
 }
 
+extern int ir3_shader_debug;   /* (enum ir3_shader_debug in ir3_compiler.h) */
+
+LVMTL_EXPORT void
+lvmtl_set_debug(unsigned ir3_flags)
+{
+   ir3_shader_debug = (int)ir3_flags;
+   fprintf(stderr, "lvmtl: ir3_shader_debug %#x\n", ir3_flags);
+}
+
 LVMTL_EXPORT void *
 lvmtl_shader_create(int stage, const void *data, size_t size)
 {

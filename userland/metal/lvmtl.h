@@ -84,6 +84,8 @@ struct lvmtl_spec {
 
 /* 0: no GPU (software screen, or the device cannot be opened in this process) */
 int lvmtl_init(void);
+/* ir3's debug flags (IR3_DBG_*: 32 shows the compute shaders' code, 16 fragment, 1 vertex; errors always) */
+void lvmtl_set_debug(unsigned ir3_flags);
 /* stage: 0 vertex, 1 fragment, 2 compute (a kernel: its threadgroup size is SpecIds 0-2, so it comes from SPIR-V) */
 /* a shader from serialized NIR (lvlower.c output, made on the host) */
 void *lvmtl_shader_create(int stage, const void *nir, size_t size);
