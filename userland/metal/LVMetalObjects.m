@@ -1228,7 +1228,13 @@ lv_thumb(id enc, unsigned commit)
 		if ([enc isKindOfClass:[LVComputeEncoder class]]) {
 			LVComputeEncoder *ce = enc;
 			kernels += ce.dispatches;
-			if (g != NULL && g->dispatch != NULL) {
+			/* compute faults on the GPU for now (each dispatch resets it; after twenty the UI stops): off unless
+			 * boot-arg lv_metal_compute=1 (runs prdl-prdo) */
+			static int compute = -1;
+			if (compute < 0) {
+				compute = lv_bootarg("lv_metal_compute", 0);
+			}
+			if (g != NULL && g->dispatch != NULL && compute) {
 				for (NSData *r in ce->_records) {
 					g->dispatch(r.bytes);
 				}

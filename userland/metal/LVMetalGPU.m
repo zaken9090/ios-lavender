@@ -242,6 +242,10 @@ lv_gpu(void)
 			if (ir3dbg != 0 && setdbg != NULL) {
 				setdbg((unsigned)ir3dbg);
 			}
+			void (*cstest)(void) = dlsym(h, "lvmtl_cstest");
+			if (lv_bootarg("lv_metal_cstest", 0) && cstest != NULL) {
+				cstest();
+			}
 			lv_load_cache();
 			if (lv_bootarg("lv_metal_watch", 1)) {
 				lv_watch(3);
