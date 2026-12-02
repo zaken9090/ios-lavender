@@ -131,6 +131,64 @@ lv_metal_allowed(void)
 	return @"Adreno 512 (lavender)";
 }
 
+/* what an A11 (Apple4) answers: CAMetalLayer threw "unsupported extended range format" without it (run mt6) */
+- (BOOL)supportsFamily:(MTLGPUFamily)family
+{
+	BOOL r = (family >= MTLGPUFamilyApple1 && family <= MTLGPUFamilyApple4) || family == MTLGPUFamilyCommon1 ||
+	    family == MTLGPUFamilyCommon2;
+	fprintf(stderr, "LVMetal: -supportsFamily:%ld -> %d\n", (long)family, r);
+	return r;
+}
+
+- (BOOL)supportsFeatureSet:(MTLFeatureSet)set
+{
+	BOOL r = set <= 15;     /* iOS GPU families 1-4, v1-v5 (MTLFeatureSet_iOS_GPUFamily1_v1 .. GPUFamily4_v2) */
+	fprintf(stderr, "LVMetal: -supportsFeatureSet:%lu -> %d\n", (unsigned long)set, r);
+	return r;
+}
+
+- (BOOL)supportsTextureSampleCount:(NSUInteger)n
+{
+	return n == 1 || n == 4;
+}
+
+- (MTLSize)maxThreadsPerThreadgroup
+{
+	return MTLSizeMake(512, 512, 512);
+}
+
+- (uint64_t)registryID
+{
+	return 0x4c56;
+}
+
+- (BOOL)isLowPower
+{
+	return NO;
+}
+
+- (BOOL)isHeadless
+{
+	return NO;
+}
+
+- (BOOL)isRemovable
+{
+	return NO;
+}
+
+- (BOOL)hasUnifiedMemory
+{
+	return YES;
+}
+
+- (BOOL)respondsToSelector:(SEL)sel
+{
+	BOOL r = [super respondsToSelector:sel];
+	fprintf(stderr, "LVMetal: -respondsToSelector:%s -> %d\n", sel_getName(sel), r);
+	return r;
+}
+
 - (NSString *)description
 {
 	return @"<LVMetalDevice: Adreno 512>";
