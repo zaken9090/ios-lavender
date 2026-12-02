@@ -39,3 +39,19 @@ only to an allow-list of processes (the device's init returns nil elsewhere). Qu
 4. The compiler plugin and wider allow-list, process by process, measured (fps, memory) against the GL path.
 
 Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stage 3 two to four months.
+
+## Progress
+
+- 2026-12-02, stage 0/1a (xnu 1226 + 1227, userland/metal/LVMetal.m): with lv_metal_plugin=LVMetal the kernel names
+  the plugin on IOAcceleratorES and installs /System/Library/Extensions/LVMetal.bundle from the payload. Metal's
+  checks, in the order met: the bundle's NSPrincipalClass must be a subclass of the private _MTLDevice (made at load
+  under it, objc_allocateClassPair, methods copied from LVMetalDeviceImpl) -> [[cls alloc] initWithAcceleratorPort:]
+  -> MTLAddDevice asserts conformsToProtocol:MTLDeviceSPI (added at run time) -> _MTLDevice's own init must run
+  (objc_msgSendSuper; else newDefaultLibraryWithBundle: crashes on a NULL library builder) -> CAMetalLayer wants
+  extended-range formats: supportsFamily: answers Apple1-4/Common1-2. Gating: the _MTLDevice subclass exists only in
+  lv_metal_procs (default AegirPoster); a nil init elsewhere made QuartzCore retry forever and backboardd stopped
+  drawing (mt4), so other processes get a plain NSObject class and Metal passes the plugin over (UI on GL as before).
+  Now (mt8): AegirPoster gets the device, loads its default library, asks supportsFamily Apple3/Apple6, then dies in
+  its renderer as before Metal (nil inserted into an array): _MTLDevice's own newTexture/newBuffer/pipeline answer nil.
+  Next: real objects - MTLBuffer (shared memory), MTLTexture (Mesa resource / IOSurface), MTLCommandQueue/Buffer,
+  then render pipelines (shaders, stage 3).
