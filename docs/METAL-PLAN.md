@@ -114,7 +114,12 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   - Not seen yet on screen: the lock screen's poster is "Collections" (the red-blue gradient is that poster, not a
     fallback); AegirPoster renders the Astronomy ("Planetarium") previews. In the poster gallery every preview is
     black, also of posters without Metal (Emoji, Colour, Collections): a PosterBoard snapshot problem of its own.
-    AegirPoster sometimes stays busy (20-40 % CPU) without making textures or commits (mtk): open.
+    AegirPoster sometimes stays busy (20-40 % CPU) without making textures or commits (mtk). Found with LVMetal's
+    watchdog (lv_metal_watch, thread stacks when nothing is committed 15/35/55 s after the GPU path came up; run mtm):
+    its main thread waits in xpc_connection_send_message_with_reply_sync under CoreLocation (CLCopyTechnologies...):
+    locationd does not answer (idle, 0-2 % CPU). Not Metal: the Planetarium poster needs the location first. The
+    editor of the poster then waits for its first frame and shows black with no buttons. Next: why locationd hangs
+    (sweetstderr=locationd).
   - Ways to drive it: lv:swipe x y x y 1500 (long press) opens the poster switcher and launches AegirPoster; "+" opens
     the gallery; tapping a Planetarium card opens its editor (nothing is added without the "Add" button).
 
