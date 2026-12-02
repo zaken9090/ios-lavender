@@ -95,7 +95,19 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
 
+      # lavender: Mesa takes ~5.5 of the ~6 minutes; its output is kept while its inputs (the patches incl. the
+      # generated lvmtl one, mk-mesa-mac.sh, redwood-drm, this file) stay the same: LVMetal-only changes build in ~1 min
+      - name: Mesa from the cache
+        id: mesacache
+        uses: actions/cache@v4
+        with:
+          path: |
+            work/build-mesa/out
+            work/sym
+          key: mesa-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('work/mesa/**', '.github/workflows/userland.yml') }}
+
       - name: Mesa (freedreno + softpipe, OSMesa)
+        if: steps.mesacache.outputs.cache-hit != 'true'
         working-directory: work
         run: |
           # mk-mesa-mac.sh expects to sit next to mesa/ (its patches and redwood-drm)
