@@ -265,7 +265,8 @@ lv_gpu(void)
 				void *map = NULL;
 				lvmtl_res *pb = api.buffer_create(16384, &map);
 				lvmtl_res *src = api.texture_create(10, 2, 281, 609, 1, 1, 1, 1 | 4);         /* R8, read + render target */
-				lvmtl_res *dst = api.texture_create(80, 2, 281, 91, 1, 1, 1, 1 | 2);          /* BGRA, read + write */
+				/* the output: BGRA, or with lv_metal_cstest=4 R16Float as Pride's (pipe format 80) */
+				lvmtl_res *dst = api.texture_create(lv_bootarg("lv_metal_cstest", 0) == 4 ? 25 : 80, 2, 281, 91, 1, 1, 1, 1 | 2);
 				struct lvmtl_sampler_desc sd = { .mag = 1, .min = 1, .normalized = 1, .lod_max = 1000.0f };
 				void *smp = api.sampler_create(&sd);
 				fprintf(stderr, "LVMetal: T9 F11H: rec %p shader %p buf %p src %p dst %p\n", (const void *)r, cs, (void *)pb,
