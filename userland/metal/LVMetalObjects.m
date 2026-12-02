@@ -237,7 +237,7 @@ static NSMutableArray *lv_wrote_surfaces;
 	for (LVTexture *t in done) {
 		if (IOSurfaceLock(t->_iosurface, 0, NULL) == 0) {
 			static int said;
-			if (said < 12 && IOSurfaceGetBytesPerRow(t->_iosurface) % 256 != 0) {
+			if (said < 16) {
 				/* what this CPU sees of the frame the GPU drew (512 samples), and who else holds the surface */
 				const uint8_t *base = IOSurfaceGetBaseAddress(t->_iosurface);
 				size_t rb = IOSurfaceGetBytesPerRow(t->_iosurface), w = IOSurfaceGetWidth(t->_iosurface),

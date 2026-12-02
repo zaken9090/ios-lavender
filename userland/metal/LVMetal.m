@@ -126,8 +126,19 @@ lv_ca_log_one(const char *cls, SEL sel, int kind)
 		method_setImplementation(m, imp_implementationWithBlock(^void(id me) {
 			static int said;
 			if (said++ < 12) {
-				fprintf(stderr, "LVMetal: calog: -[%s %s] on %p\n", cls, name, (__bridge void *)me);
+				/* the drawable's surface, and a second later whether the render server holds it */
+				id tex = [me respondsToSelector:@selector(texture)] ? [me performSelector:@selector(texture)] : nil;
+				IOSurfaceRef sf = [tex respondsToSelector:@selector(iosurface)] ? [(LVTexture *)tex iosurface] : NULL;
+				fprintf(stderr, "LVMetal: calog: -[%s %s] on %p, IOSurface %u\n", cls, name, (__bridge void *)me,
+				    sf != NULL ? IOSurfaceGetID(sf) : 0);
 				lv_callers(name);
+				if (sf != NULL) {
+					dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{
+						IOSurfaceRef s2 = [(LVTexture *)tex iosurface];
+						fprintf(stderr, "LVMetal: calog: IOSurface %u a second after the present: use count %d, in use %d, seed %u\n",
+						    IOSurfaceGetID(s2), (int)IOSurfaceGetUseCount(s2), (int)IOSurfaceIsInUse(s2), IOSurfaceGetSeed(s2));
+					});
+				}
 			}
 			((void (*)(id, SEL))orig)(me, sel);
 		}));
