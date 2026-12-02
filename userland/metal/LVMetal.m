@@ -20,6 +20,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sys/sysctl.h>
+#include <execinfo.h>
+#include <dlfcn.h>
 
 static char lv_procs[256];
 
@@ -61,6 +63,101 @@ lv_metal_allowed(void)
 
 @interface LVMetalDeviceImpl : NSObject <MTLDevice>
 @end
+
+/*
+ * Boot-arg lv_metal_calog=1: who makes the textures on IOSurfaces and how a frame is handed to CoreAnimation
+ * (CAMetalLayer -nextDrawable, CAMetalDrawable -present...: Pride's frame is right in its surface and not shown).
+ */
+static int
+lv_ca_log(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		on = lv_bootarg("lv_metal_calog", 0);
+	}
+	return on;
+}
+
+static void
+lv_callers(const char *what)
+{
+	static int said;
+	if (!lv_ca_log() || said++ >= 12) {
+		return;
+	}
+	void *bt[12];
+	int n = backtrace(bt, 12);
+	char line[900];
+	int len = 0;
+	for (int i = 2; i < n && len < (int)sizeof(line) - 80; i++) {
+		Dl_info di;
+		if (dladdr(bt[i], &di) != 0 && di.dli_sname != NULL) {
+			len += snprintf(line + len, sizeof(line) - (size_t)len, " < %.60s", di.dli_sname);
+		} else {
+			len += snprintf(line + len, sizeof(line) - (size_t)len, " < %p", bt[i]);
+		}
+	}
+	fprintf(stderr, "LVMetal: %s:%s\n", what, line);
+}
+
+static void
+lv_ca_log_one(const char *cls, SEL sel, int kind)
+{
+	Class c = objc_getClass(cls);
+	Method m = c != Nil ? class_getInstanceMethod(c, sel) : NULL;
+	if (m == NULL) {
+		fprintf(stderr, "LVMetal: calog: no -[%s %s]\n", cls, sel_getName(sel));
+		return;
+	}
+	IMP orig = method_getImplementation(m);
+	const char *name = sel_getName(sel);
+	if (kind == 0) {            /* id f(void) */
+		method_setImplementation(m, imp_implementationWithBlock(^id(id me) {
+			id r = ((id (*)(id, SEL))orig)(me, sel);
+			static int said;
+			if (said++ < 12) {
+				fprintf(stderr, "LVMetal: calog: -[%s %s] on %p -> %p (%s)\n", cls, name, (__bridge void *)me, (__bridge void *)r,
+				    r != nil ? object_getClassName(r) : "nil");
+				lv_callers(name);
+			}
+			return r;
+		}));
+	} else if (kind == 1) {     /* void f(void) */
+		method_setImplementation(m, imp_implementationWithBlock(^void(id me) {
+			static int said;
+			if (said++ < 12) {
+				fprintf(stderr, "LVMetal: calog: -[%s %s] on %p\n", cls, name, (__bridge void *)me);
+				lv_callers(name);
+			}
+			((void (*)(id, SEL))orig)(me, sel);
+		}));
+	} else {                    /* void f(double) */
+		method_setImplementation(m, imp_implementationWithBlock(^void(id me, double t) {
+			static int said;
+			if (said++ < 12) {
+				fprintf(stderr, "LVMetal: calog: -[%s %s] %f on %p\n", cls, name, t, (__bridge void *)me);
+				lv_callers(name);
+			}
+			((void (*)(id, SEL, double))orig)(me, sel, t);
+		}));
+	}
+}
+
+static void
+lv_ca_log_install(void)
+{
+	static int done;
+	if (!lv_ca_log() || done) {
+		return;
+	}
+	done = 1;
+	lv_ca_log_one("CAMetalLayer", sel_registerName("nextDrawable"), 0);
+	lv_ca_log_one("CAMetalDrawable", sel_registerName("present"), 1);
+	lv_ca_log_one("CAMetalDrawable", sel_registerName("presentAtTime:"), 2);
+	lv_ca_log_one("CAMetalDrawable", sel_registerName("presentAfterMinimumDuration:"), 2);
+	lv_ca_log_one("CAMetalDrawable", sel_registerName("texture"), 0);
+	lv_ca_log_one("CALayer", sel_registerName("setContentsChanged"), 1);
+}
 
 @implementation LVMetalDeviceImpl
 
@@ -270,6 +367,8 @@ lv_metal_allowed(void)
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane
 {
 	LVTexture *t = [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:surface plane:plane];
+	lv_ca_log_install();
+	lv_callers("texture on an IOSurface");
 	fprintf(stderr, "LVMetal: texture %p on IOSurface %u (%lux%lu fmt %lu usage %lu)\n", (__bridge void *)t,
 	    IOSurfaceGetID(surface), (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat,
 	    (unsigned long)d.usage);
