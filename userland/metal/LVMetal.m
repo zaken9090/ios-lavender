@@ -171,6 +171,28 @@ lv_metal_allowed(void)
 	return MTLSizeMake(512, 512, 512);
 }
 
+/*
+ * Limits (A11-class values where the Adreno 512 allows them). _MTLDevice's own answer is 0: MetalKit's mesh buffers
+ * check length - 1 < maxBufferLength and gave nil, which ModelIO put into an array (PridePoster, run prd6).
+ */
+- (NSUInteger)maxBufferLength { return 256u << 20; }
+- (NSUInteger)maxThreadgroupMemoryLength { return 16384; }
+- (uint64_t)recommendedMaxWorkingSetSize { return 1024ull << 20; }
+- (NSUInteger)currentAllocatedSize { return 0; }
+- (NSUInteger)maxArgumentBufferSamplerCount { return 16; }
+- (NSUInteger)maxTransferRate { return 0; }
+- (BOOL)areProgrammableSamplePositionsSupported { return NO; }
+- (BOOL)areRasterOrderGroupsSupported { return NO; }
+- (BOOL)isDepth24Stencil8PixelFormatSupported { return YES; }
+- (BOOL)supports32BitFloatFiltering { return YES; }
+- (BOOL)supports32BitMSAA { return NO; }
+- (BOOL)supportsBCTextureCompression { return NO; }
+- (BOOL)supportsQueryTextureLOD { return YES; }
+- (BOOL)supportsShaderBarycentricCoordinates { return NO; }
+- (MTLReadWriteTextureTier)readWriteTextureSupport { return MTLReadWriteTextureTierNone; }
+- (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier1; }
+- (NSUInteger)sparseTileSizeInBytes { return 0; }
+
 - (uint64_t)registryID
 {
 	return 0x4c56;
