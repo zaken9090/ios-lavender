@@ -61,3 +61,10 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   compute encoders, placeholder pipeline/sampler/depth states. Run mtb: AegirPoster no longer crashes (no ReportCrash
   load), commits frames of 3 passes / 5-16 draws into PosterBoard's IOSurfaces (1125x2436 R8 and BGRA); the lock screen
   still shows PosterBoard's gradient (nothing drawn yet). Stage 1 target reached. Next: stage 3, shaders.
+- 2026-12-02, stage 3 step 0 (offline, WSL): darlinghq/indium built (libvulkan-dev, LLVM 21); mtl2spv on NanoUniverse's
+  default.metallib (AegirPoster's shaders) stopped at "unsupported function constant type half" - a half branch
+  (Float16 spec constant) added to src/iridium/air.cpp (local patch, /root/lv-work/metal/indium) -> all 27 functions
+  translate (aegir_*/classic_*/globetrotter_* vertex and fragment shaders: earth, luna, saturn, starfield, sun, post,
+  display...). spirv-val: one error, OpDPdx on a half vector (Vulkan wants 32-bit derivatives). Capabilities used:
+  Shader, Float16, Int8/16/64, ImageQuery, PhysicalStorageBufferAddresses (device pointers - the hard part on a5xx).
+  Next: an offline spv -> spirv_to_nir -> ir3 (a512) tool on our Mesa tree (Mesa 25 has no ir3 command line).
