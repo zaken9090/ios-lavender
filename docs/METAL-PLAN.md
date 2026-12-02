@@ -128,6 +128,17 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   - Ways to drive it: lv:swipe x y x y 1500 (long press) opens the poster switcher and launches AegirPoster; "+" opens
     the gallery; tapping a Planetarium card opens its editor (nothing is added without the "Add" button).
 
+- 2026-12-02, first Metal picture on screen (runs prd5-prdd, userland 46896776559, kernel run-46871228587, cache with
+  NanoUniverse + PridePoster + 8 MPSImage kernels): the lock screen's "Collections" poster is PridePosterExtension (the
+  red-blue gradient was its look without Metal). Fixed on the way: device limits (maxBufferLength 0 made MetalKit mesh
+  buffers nil, ModelIO threw), userDictionary/globalTraceObjectID, compute (kernels in the cache, lvmtl_dispatch,
+  pipeline per threadgroup size, encoders in order at commit), 16-bit SSBO stores (32-bit words / atomics), images
+  (written textures: image slot = Iridium binding | 0x80 in the cache, set_shader_images), MPS kernels (local Iridium
+  patches: llvm.fmuladd/fma, IRIDIUM_ONLY to take single functions of MPSImage's metallib; metalcache lib:fn1,fn2),
+  render pass resolveTexture (Pride draws into a memoryless target and resolves into PosterBoard's IOSurface: copied
+  with a pipe blit). Now the poster shows a red-to-black gradient: Pride's frame through our GPU, not complete yet
+  (no ribbons). Tools: lv_metal_thumb (read-back), uncaught-exception stacks, lv_metal_watch.
+
 ## Stage 3 next: running the shaders (plan)
 
 - Iridium needs libLLVM at run time (bitcode reader), too big for the phone. So the translation runs on the host:
