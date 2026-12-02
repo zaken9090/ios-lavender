@@ -180,6 +180,14 @@ make_cso(int stage, nir_shader *nir)
 }
 
 extern int ir3_shader_debug;   /* (enum ir3_shader_debug in ir3_compiler.h) */
+extern int ir3_lv_atomic_order;   /* (userland/mesa/freedreno-a5xx-atomic.patch) */
+
+LVMTL_EXPORT void
+lvmtl_set_atomic(int order)
+{
+   ir3_lv_atomic_order = order;
+   fprintf(stderr, "lvmtl: atomics with source order %d\n", order);
+}
 static unsigned lv_dbg;        /* bit 31: after a dispatch, wait and read its SSBOs back through the driver */
 
 LVMTL_EXPORT void
@@ -1273,7 +1281,11 @@ lvmtl_cstest(void)
       cs_run("T17 long program", cs_end(&b), big, NULL, NULL, samp, 1);
       ok = cs_count("T17", big, 1);
    }
-   if (ok && big && zero) {
+   int order0 = ir3_lv_atomic_order;
+   static const int orders[3] = { 1, 2, 0 };   /* (0, upstream, hangs the GPU: last) */
+   for (int oi = 0; oi < 3 && ok && big && zero; oi++) {
+      ir3_lv_atomic_order = orders[oi];
+      unsigned add = 1 + 0x1000 * orders[oi];   /* (another NIR per order: no cached variant) */
       /*
        * T18: setup's 16-bit stores (lowered to atomic and + atomic or on the 32-bit word, sharing one offset pair):
        * 2048 threads, slot and offset from 64-bit maths on a UBO pointer (setup hangs the GPU, FAR 0x1d70affff0300)
@@ -1288,10 +1300,20 @@ lvmtl_cstest(void)
       nir_def *addr = nir_iadd(&b, ptr, nir_imul(&b, nir_u2u64(&b, gid), nir_imm_int64(&b, 40)));
       nir_def *hi = nir_unpack_64_2x32_split_y(&b, addr), *lo = nir_unpack_64_2x32_split_x(&b, addr);
       nir_ssbo_atomic(&b, 32, hi, lo, nir_imm_int(&b, (int)0xffff0000), .atomic_op = nir_atomic_op_iand);
-      nir_ssbo_atomic(&b, 32, hi, lo, nir_iand_imm(&b, nir_iadd_imm(&b, gid, 1), 0xffff), .atomic_op = nir_atomic_op_ior);
-      cs_run("T18 atomic and + or (16-bit stores)", cs_end(&b), big, NULL, NULL, samp, 1);
-      ok = cs_count("T18", big, 1);
+      nir_ssbo_atomic(&b, 32, hi, lo, nir_iand_imm(&b, nir_iadd_imm(&b, gid, add), 0xffff),
+                      .atomic_op = nir_atomic_op_ior);
+      char nm[64];
+      snprintf(nm, sizeof(nm), "T18 atomic and + or (16-bit stores), order %d", orders[oi]);
+      cs_run(nm, cs_end(&b), big, NULL, NULL, samp, add);
+      if (cs_count(nm, big, add))
+         order0 = orders[oi];       /* the first order that works stays */
+      else if (orders[oi] == 0)
+         ok = 0;
+      if (order0 == orders[oi])
+         break;
    }
+   ir3_lv_atomic_order = order0;
+   fprintf(stderr, "lvmtl: cstest atomics with order %d\n", order0);
    free(zero);
    cs_block[0] = 1;
    cs_grid[0] = 1;

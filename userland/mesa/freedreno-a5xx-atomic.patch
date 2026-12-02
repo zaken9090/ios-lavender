@@ -1,0 +1,32 @@
+--- a/src/freedreno/ir3/ir3_a4xx.c
++++ b/src/freedreno/ir3/ir3_a4xx.c
+@@ -108,11 +108,29 @@
+    array_insert(ctx->block, ctx->block->keeps, stgb);
+ }
+ 
++/*
++ * lavender: which sources the SSBO/image atomic gets in which slot (LVMetal boot-arg lv_metal_atomic). On the
++ * Adreno 512 the upstream order (data, dword offset, 64-bit byte offset) faults: the GPU reads the data register
++ * pair as the address (FAR = data | next register << 32). 0 upstream, 1 (byte offset, dword offset, data),
++ * 2 (byte offset, data, dword offset).
++ */
++int ir3_lv_atomic_order = 0;
++
+ static struct ir3_instruction *
+ emit_atomic(struct ir3_builder *b, nir_atomic_op op, struct ir3_instruction *bo,
+             struct ir3_instruction *data, struct ir3_instruction *offset,
+             struct ir3_instruction *byte_offset)
+ {
++   if (ir3_lv_atomic_order == 1) {
++      struct ir3_instruction *d = data;
++      data = byte_offset;
++      byte_offset = d;
++   } else if (ir3_lv_atomic_order == 2) {
++      struct ir3_instruction *d = data;
++      data = byte_offset;
++      byte_offset = offset;
++      offset = d;
++   }
+    switch (op) {
+    case nir_atomic_op_iadd:
+       return ir3_ATOMIC_S_ADD(b, bo, 0, data, 0, offset, 0, byte_offset, 0);

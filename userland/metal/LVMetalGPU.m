@@ -242,6 +242,11 @@ lv_gpu(void)
 			if (ir3dbg != 0 && setdbg != NULL) {
 				setdbg((unsigned)ir3dbg);
 			}
+			/* a5xx atomics: source order (userland/mesa/freedreno-a5xx-atomic.patch) */
+			void (*setatomic)(int) = dlsym(h, "lvmtl_set_atomic");
+			if (setatomic != NULL) {
+				setatomic(lv_bootarg("lv_metal_atomic", 0));
+			}
 			void (*cstest)(void) = dlsym(h, "lvmtl_cstest");
 			if (lv_bootarg("lv_metal_cstest", 0) && cstest != NULL) {
 				cstest();
