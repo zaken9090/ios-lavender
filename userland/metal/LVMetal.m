@@ -13,6 +13,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -107,6 +108,17 @@ lv_metal_allowed(void)
 	fprintf(stderr, "LVMetal: %s (port %u) in %s\n", how, port, getprogname());
 	if (!lv_metal_allowed()) {
 		return nil;
+	}
+	/*
+	 * _MTLDevice's own init (its library builder and other state): [super init] here would be NSObject's (the
+	 * method is compiled into LVMetalDeviceImpl) and newDefaultLibraryWithBundle: crashed on a NULL builder (mt7).
+	 */
+	Class base = objc_getClass("_MTLDevice");
+	if (base != Nil && [self isKindOfClass:base]) {
+		struct objc_super sup = { .receiver = self, .super_class = base };
+		id r = ((id (*)(struct objc_super *, SEL))objc_msgSendSuper)(&sup, @selector(init));
+		fprintf(stderr, "LVMetal: _MTLDevice init -> %p\n", (__bridge void *)r);
+		return r;
 	}
 	return [super init];
 }
