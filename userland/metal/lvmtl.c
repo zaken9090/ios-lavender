@@ -727,6 +727,24 @@ lvmtl_dispatch(const struct lvmtl_dispatch *d)
       g.block[i] = d->block[i] ? d->block[i] : 1;
       g.grid[i] = d->grid[i];
    }
+   if (lv_dbg) {
+      static int said;
+      if (said++ < 24) {
+         /* what the kernel gets: a NULL in a slot it reads is a zero descriptor (GPU fault at a low address) */
+         for (unsigned i = 0; i < d->cs.ntex; i++)
+            fprintf(stderr, "lvmtl: dispatch tex %u: %p %ux%u fmt %d\n", i, (void *)d->cs.tex[i],
+                    d->cs.tex[i] ? d->cs.tex[i]->pr->width0 : 0, d->cs.tex[i] ? d->cs.tex[i]->pr->height0 : 0,
+                    d->cs.tex[i] ? (int)d->cs.tex[i]->pr->format : -1);
+         for (unsigned i = 0; i < d->cs.nimg; i++)
+            fprintf(stderr, "lvmtl: dispatch img %u: %p %ux%u fmt %d\n", i, (void *)d->cs.img[i],
+                    d->cs.img[i] ? d->cs.img[i]->pr->width0 : 0, d->cs.img[i] ? d->cs.img[i]->pr->height0 : 0,
+                    d->cs.img[i] ? (int)d->cs.img[i]->pr->format : -1);
+         for (unsigned i = 0; i < d->cs.nsamp; i++)
+            fprintf(stderr, "lvmtl: dispatch samp %u: %p\n", i, d->cs.samp[i]);
+         fprintf(stderr, "lvmtl: dispatch ubo %u ptrs: %llx %llx %llx\n", d->cs.nbuf, (unsigned long long)d->cs.ptr[0],
+                 (unsigned long long)d->cs.ptr[1], (unsigned long long)d->cs.ptr[2]);
+      }
+   }
    pctx->launch_grid(pctx, &g);
    if (lv_dbg) {
       static int told;
