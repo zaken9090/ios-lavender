@@ -162,8 +162,10 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   merge, store of the word (two threads storing the two halves of one word at once could lose one; a thread writing
   its own record cannot). setup now fills the buffer (T12: 32768 words), a whole Pride run has no reset and the
   1125x2436 target shows diagonal bands in the thumbs. Real Metal atomics in kernels stay unsupported on a5xx.
-- 2026-12-02, sRGB surfaces: Pride's animation frames go to BGRA8Unorm_sRGB IOSurfaces; the import took the linear
-  format only ("surface N as 81: no", frames drawn nowhere). The resource is now linear with sRGB surface/sampler views.
+- 2026-12-02, IOSurfaces with 64-byte rows: Pride's animation frames go to IOSurfaces it makes itself (BGRA8Unorm_sRGB,
+  1125 pixels in rows of 4544 bytes); freedreno's import wants rows of gmem_align_w pixels (256 bytes) for the GMEM
+  resolve ("surface N as 81: no", frames drawn nowhere). lvmtl draws to memory only, where the a5xx pitch registers
+  count in 64 bytes: userland/mesa/freedreno-lvpitch64.patch + fd_lv_pitch64 set by lvmtl_init.
 
 ## Stage 3 next: running the shaders (plan)
 
