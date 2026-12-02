@@ -719,6 +719,23 @@ lv_default_depth(void)
 	}
 	[_records addObject:[NSData dataWithBytes:&d length:sizeof(d)]];
 	self.gpuDraws++;
+	/* what the first draws are (boot-arg lv_metal_drawlog, default 0: how many to log) */
+	static int drawlog = -1, logged;
+	if (drawlog < 0) {
+		drawlog = lv_bootarg("lv_metal_drawlog", 0);
+	}
+	if (logged < drawlog) {
+		logged++;
+		MTLRenderPassColorAttachmentDescriptor *c0 = self.pass.colorAttachments[0];
+		fprintf(stderr, "LVMetal: draw %d %s prim %u start %u count %u inst %u idx %u | vp %.0f,%.0f %.0fx%.0f z %.1f-%.1f | rt %lux%lu "
+		    "fmt %lu load %lu store %lu resolve %p | vs buf %u tex %u samp %u, fs buf %u tex %u samp %u, ssbo %u | cull %u ccw %u "
+		    "depth %p | ptr0 %#llx %#llx\n", logged, _pipe->_names.UTF8String, d.prim, d.start, d.count, d.instances,
+		    d.index_size, d.viewport[0], d.viewport[1], d.viewport[2], d.viewport[3], d.viewport[4], d.viewport[5],
+		    (unsigned long)rt.width, (unsigned long)rt.height, (unsigned long)rt.pixelFormat, (unsigned long)c0.loadAction,
+		    (unsigned long)c0.storeAction, (__bridge void *)c0.resolveTexture, d.vs.nbuf, d.vs.ntex, d.vs.nsamp,
+		    d.fs.nbuf, d.fs.ntex, d.fs.nsamp, d.nssbo, d.cull, d.front_ccw, d.depth,
+		    (unsigned long long)d.vs.ptr[0], (unsigned long long)d.vs.ptr[1]);
+	}
 }
 
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c
@@ -1135,6 +1152,10 @@ lv_thumb(id enc, unsigned commit)
 			id t = ((LVRenderEncoder *)enc).pass.colorAttachments[i].texture;
 			if (t != nil) {
 				[ts addObject:t];
+			}
+			id rt = ((LVRenderEncoder *)enc).pass.colorAttachments[i].resolveTexture;
+			if (rt != nil) {
+				[ts addObject:rt];
 			}
 		}
 	} else if ([enc isKindOfClass:[LVComputeEncoder class]]) {
