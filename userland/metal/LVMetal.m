@@ -14,6 +14,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <QuartzCore/QuartzCore.h>
 #import "LVMetalObjects.h"
 #import "LVMetalGPU.h"
 #include <stdio.h>
@@ -129,6 +130,16 @@ lv_ca_log_one(const char *cls, SEL sel, int kind)
 				/* the drawable's surface, and a second later whether the render server holds it */
 				id tex = [me respondsToSelector:@selector(texture)] ? [me performSelector:@selector(texture)] : nil;
 				IOSurfaceRef sf = [tex respondsToSelector:@selector(iosurface)] ? [(LVTexture *)tex iosurface] : NULL;
+				id layer = [me respondsToSelector:@selector(layer)] ? [me performSelector:@selector(layer)] : nil;
+				if (layer != nil) {
+					CALayer *l = layer;
+					fprintf(stderr, "LVMetal: calog: layer %p %s, superlayer %p, hidden %d, opacity %.2f, bounds %.0fx%.0f, "
+					    "contents %p, presentsWithTransaction %d, framebufferOnly %d, pixelFormat %lu\n",
+					    (__bridge void *)l, object_getClassName(l), (__bridge void *)l.superlayer, l.hidden, l.opacity,
+					    l.bounds.size.width, l.bounds.size.height, (__bridge void *)l.contents,
+					    (int)[[l valueForKey:@"presentsWithTransaction"] boolValue], (int)[[l valueForKey:@"framebufferOnly"] boolValue],
+					    (unsigned long)[[l valueForKey:@"pixelFormat"] unsignedLongValue]);
+				}
 				fprintf(stderr, "LVMetal: calog: -[%s %s] on %p, IOSurface %u\n", cls, name, (__bridge void *)me,
 				    sf != NULL ? IOSurfaceGetID(sf) : 0);
 				lv_callers(name);
@@ -141,6 +152,12 @@ lv_ca_log_one(const char *cls, SEL sel, int kind)
 				}
 			}
 			((void (*)(id, SEL))orig)(me, sel);
+		}));
+	} else if (kind == 3) {     /* void f(id) */
+		method_setImplementation(m, imp_implementationWithBlock(^void(id me, id a) {
+			fprintf(stderr, "LVMetal: calog: -[%s %s] %p (%s) on %p\n", cls, name, (__bridge void *)a,
+			    a != nil ? object_getClassName(a) : "nil", (__bridge void *)me);
+			((void (*)(id, SEL, id))orig)(me, sel, a);
 		}));
 	} else {                    /* void f(double) */
 		method_setImplementation(m, imp_implementationWithBlock(^void(id me, double t) {
@@ -168,6 +185,9 @@ lv_ca_log_install(void)
 	lv_ca_log_one("CAMetalDrawable", sel_registerName("presentAfterMinimumDuration:"), 2);
 	lv_ca_log_one("CAMetalDrawable", sel_registerName("texture"), 0);
 	lv_ca_log_one("CALayer", sel_registerName("setContentsChanged"), 1);
+	lv_ca_log_one("CAMetalDrawable", sel_registerName("didPresentAtTime:"), 2);
+	lv_ca_log_one("CAMetalDrawable", sel_registerName("sharedEvent"), 0);
+	lv_ca_log_one("CAMetalLayer", sel_registerName("setDevice:"), 3);
 }
 
 @implementation LVMetalDeviceImpl
