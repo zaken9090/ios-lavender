@@ -180,11 +180,13 @@ make_cso(int stage, nir_shader *nir)
 }
 
 extern int ir3_shader_debug;   /* (enum ir3_shader_debug in ir3_compiler.h) */
+static unsigned lv_dbg;        /* bit 31: after a dispatch, wait and read its SSBOs back through the driver */
 
 LVMTL_EXPORT void
 lvmtl_set_debug(unsigned ir3_flags)
 {
-   ir3_shader_debug = (int)ir3_flags;
+   lv_dbg = ir3_flags & 0x80000000u;
+   ir3_shader_debug = (int)(ir3_flags & 0x7fffffffu);
    fprintf(stderr, "lvmtl: ir3_shader_debug %#x\n", ir3_flags);
 }
 
@@ -726,6 +728,25 @@ lvmtl_dispatch(const struct lvmtl_dispatch *d)
       g.grid[i] = d->grid[i];
    }
    pctx->launch_grid(pctx, &g);
+   if (lv_dbg) {
+      static int told;
+      if (told++ < 24) {
+         struct pipe_fence_handle *f = NULL;
+         pctx->flush(pctx, &f, 0);
+         if (f) {
+            screen->fence_finish(screen, NULL, f, OS_TIMEOUT_INFINITE);
+            screen->fence_reference(screen, &f, NULL);
+         }
+         for (unsigned i = 0; i < d->nssbo && i < 4; i++) {
+            uint32_t w[4] = { 0 };
+            if (d->ssbo[i] && d->ssbo[i]->pr->width0 >= 16)
+               pipe_buffer_read(pctx, d->ssbo[i]->pr, 0, 16, w);
+            fprintf(stderr, "lvmtl: dispatch %d grid %ux%ux%u block %ux%ux%u ssbo %u/%u (%u bytes): %08x %08x %08x %08x\n",
+                    told, g.grid[0], g.grid[1], g.grid[2], g.block[0], g.block[1], g.block[2], i, d->nssbo,
+                    d->ssbo[i] ? d->ssbo[i]->pr->width0 : 0, w[0], w[1], w[2], w[3]);
+         }
+      }
+   }
    UNLOCK;
 }
 
