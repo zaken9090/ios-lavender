@@ -1108,6 +1108,26 @@ lvmtl_cstest(void)
       ok = cs_run("T11 64-bit pointer from the UBO", cs_end(&b), ssbo, NULL, NULL, samp, 0x5a5a5a5a);
    }
    memset(cs_ubo, 0, sizeof(cs_ubo));
+   if (ok) {      /* T13: T1 into a buffer made as LVMetal's (persistent + coherent, mapped all the time) */
+      struct pipe_resource tp = t;
+      tp.width0 = 16384;
+      tp.flags = PIPE_RESOURCE_FLAG_MAP_PERSISTENT | PIPE_RESOURCE_FLAG_MAP_COHERENT;
+      tp.bind |= PIPE_BIND_VERTEX_BUFFER | PIPE_BIND_INDEX_BUFFER;
+      struct pipe_resource *pb = screen->resource_create(screen, &tp);
+      struct pipe_transfer *px = NULL;
+      uint32_t *pm = pb ? pipe_buffer_map(pctx, pb, PIPE_MAP_READ | PIPE_MAP_WRITE | PIPE_MAP_PERSISTENT |
+                                          PIPE_MAP_COHERENT | PIPE_MAP_UNSYNCHRONIZED, &px) : NULL;
+      if (pm) {
+         memset(pm, 0, 16384);
+         cs_begin(&b, "lv_t13");
+         nir_store_ssbo(&b, nir_imm_int(&b, 0x13131313), nir_imm_int(&b, 0), nir_imm_int(&b, 0), .write_mask = 1,
+                        .align_mul = 4);
+         ok = cs_run("T13 store into a persistent mapped buffer", cs_end(&b), pb, NULL, NULL, samp, 0x13131313);
+         fprintf(stderr, "lvmtl: cstest T13 CPU view of the persistent map: %08x\n", pm[0]);
+         pipe_buffer_unmap(pctx, px);
+      }
+      pipe_resource_reference(&pb, NULL);
+   }
    pipe_resource_reference(&big, NULL);
    pipe_resource_reference(&img2, NULL);
    pipe_resource_reference(&tex2, NULL);
