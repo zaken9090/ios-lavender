@@ -68,3 +68,30 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   display...). spirv-val: one error, OpDPdx on a half vector (Vulkan wants 32-bit derivatives). Capabilities used:
   Shader, Float16, Int8/16/64, ImageQuery, PhysicalStorageBufferAddresses (device pointers - the hard part on a5xx).
   Next: an offline spv -> spirv_to_nir -> ir3 (a512) tool on our Mesa tree (Mesa 25 has no ir3 command line).
+- 2026-12-02, stage 3 step 1 (offline, userland/metal/spv2ir3): spirv_to_nir -> Vulkan-style prep (inline, remove
+  non-entrypoints, vars_to_ssa) -> IO lowering -> explicit IO -> our a5xx lowering -> ir3_finalize_nir -> ir3 variant
+  for gpu 512. All 27 NanoUniverse functions compile (5-550 instructions, e.g. aegir_saturn_fsh 550, aegir_display_fsh 5).
+  Our lowering, because the a5xx back end (ir3_a4xx.c) has no global memory and no 16-bit memory/varying forms:
+  - Metal buffers: Iridium turns each buffer argument into a UBO holding a 64-bit device pointer
+    (PhysicalStorageBuffer). A pointer is defined as (SSBO slot << 32 | byte offset): load/store_global become
+    load/store_ssbo(hi, lo); ir3 emits `ldgb g[rN]` with the slot in a register. The driver binds each MTLBuffer as an
+    SSBO slot and writes (slot << 32 | offset) into the argument UBO. vulkan_resource_index -> flat index set*8+binding+1.
+  - 16-bit: SSBO/UBO loads in 32-bit words (nir_lower_mem_access_bit_sizes, shifts for 2-aligned half data); half
+    varyings passed as 32-bit (VS store_output widened, FS load_input narrowed after the load).
+  - Textures/samplers: separate objects, flat binding set*8+binding (nir_lower_samplers).
+  Not checked yet: the half derivative (spirv-val error) compiles without complaint, its result is unverified.
+
+## Stage 3 next: running the shaders (plan)
+
+- Iridium needs libLLVM at run time (bitcode reader), too big for the phone. So the translation runs on the host:
+  a cache tool walks the metallibs of the restored rootfs (Apple files, local only, never committed), runs mtl2spv +
+  our lowering and stores serialized NIR (nir_serialize, after our lowering, before ir3) per function, keyed by the
+  metallib function HASH. mkpayload puts the cache into the local payload (not the repo).
+- LVMetal at newRenderPipelineState: looks the vertex/fragment functions up in the cache, deserializes the NIR and
+  hands it to our freedreno gallium (PIPE_SHADER_IR_NIR create_vs/fs_state), which compiles ir3 at run time as for GL.
+  A missing function keeps today's behaviour (clear only, logged).
+- Draws: render encoder state -> pipe_context (framebuffer from the attachments' IOSurfaces as for eagl, viewport,
+  blend/depth from the pipeline, set_shader_buffers for the MTLBuffers, set_constant_buffer for the pointer UBOs,
+  sampler views/states), draw_vbo with vertex pulling (no vertex fetch: shaders read gl_VertexIndex + SSBO).
+- Then MTLBuffer/MTLTexture move to pipe_resources (shared memory now) and commit becomes a real GPU flush with
+  completion handlers on the fence.
