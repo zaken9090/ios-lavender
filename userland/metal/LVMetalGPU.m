@@ -247,6 +247,52 @@ lv_gpu(void)
 				cstest();
 			}
 			lv_load_cache();
+			/*
+			 * T9 (lv_metal_cstest=2): the real MPS kernel F11H from the cache, with resources as T6-T8 (which pass) and a
+			 * parameter buffer starting as Pride's did (281x91); faults like Pride's dispatches (FAR 0x41a800) or not.
+			 */
+			if (lv_bootarg("lv_metal_cstest", 0) == 2 && setdbg != NULL) {
+				setdbg(0x80000000u);            /* (dispatches waited for, SSBOs read back) */
+				const struct lvmc_rec *r = NULL;
+				for (uint32_t i = 0; i < nrecs; i++) {
+					if (recs[i].stage == 2 && strcmp(recs[i].name, "F11H") == 0) {
+						r = &recs[i];
+					}
+				}
+				struct lvmtl_spec sp[3] = { { .id = 0, .bits = 32 }, { .id = 1, .bits = 4 }, { .id = 2, .bits = 1 } };
+				void *cs = r != NULL && r->lib < nlibs ? api.shader_spirv(2, (const uint32_t *)(cache + lib_off[r->lib]),
+				    lib_size[r->lib] / 4, "F11H", sp, 3) : NULL;
+				void *map = NULL;
+				lvmtl_res *pb = api.buffer_create(16384, &map);
+				lvmtl_res *src = api.texture_create(10, 2, 281, 609, 1, 1, 1, 1 | 4);         /* R8, read + render target */
+				lvmtl_res *dst = api.texture_create(80, 2, 281, 91, 1, 1, 1, 1 | 2);          /* BGRA, read + write */
+				struct lvmtl_sampler_desc sd = { .mag = 1, .min = 1, .normalized = 1, .lod_max = 1000.0f };
+				void *smp = api.sampler_create(&sd);
+				fprintf(stderr, "LVMetal: T9 F11H: rec %p shader %p buf %p src %p dst %p\n", (const void *)r, cs, (void *)pb,
+				    (void *)src, (void *)dst);
+				if (cs != NULL && pb != NULL && map != NULL && src != NULL && dst != NULL) {
+					uint32_t head[4] = { 0x005b0119, 0, 0, 0xc0e00000 };
+					memset(map, 0, 16384);
+					memcpy(map, head, sizeof(head));
+					struct lvmtl_dispatch d;
+					memset(&d, 0, sizeof(d));
+					d.cs.shader = cs;
+					d.cs.nbuf = 1;
+					d.cs.ptr[0] = 0;
+					d.cs.tex[2] = src;
+					d.cs.ntex = 3;
+					d.cs.img[1] = dst;
+					d.cs.nimg = 2;
+					d.cs.samp[3] = smp;
+					d.cs.nsamp = 4;
+					d.ssbo[0] = pb;
+					d.nssbo = 1;
+					d.grid[0] = 9; d.grid[1] = 23; d.grid[2] = 1;
+					d.block[0] = 32; d.block[1] = 4; d.block[2] = 1;
+					api.dispatch(&d);
+					fprintf(stderr, "LVMetal: T9 F11H dispatched (a reset above means it faulted)\n");
+				}
+			}
 			if (lv_bootarg("lv_metal_watch", 1)) {
 				lv_watch(3);
 			}
