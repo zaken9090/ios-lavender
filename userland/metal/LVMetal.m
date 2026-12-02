@@ -14,6 +14,7 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import "LVMetalObjects.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -199,6 +200,105 @@ lv_metal_allowed(void)
 	BOOL r = [super respondsToSelector:sel];
 	fprintf(stderr, "LVMetal: -respondsToSelector:%s -> %d\n", sel_getName(sel), r);
 	return r;
+}
+
+/* ---- stage 1b: the objects (LVMetalObjects.m) ---- */
+- (id<MTLCommandQueue>)newCommandQueue
+{
+	return [[LVCommandQueue alloc] initWithDevice:(id<MTLDevice>)self];
+}
+
+- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)n
+{
+	(void)n;
+	return [self newCommandQueue];
+}
+
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
+{
+	return [[LVBuffer alloc] initWithDevice:(id<MTLDevice>)self length:length options:options bytes:NULL];
+}
+
+- (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options
+{
+	return [[LVBuffer alloc] initWithDevice:(id<MTLDevice>)self length:length options:options bytes:bytes];
+}
+
+- (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)p length:(NSUInteger)length options:(MTLResourceOptions)options
+                              deallocator:(void (^)(void *, NSUInteger))dealloc
+{
+	(void)dealloc;
+	/* (a copy for now: the caller's memory stays the caller's) */
+	return [[LVBuffer alloc] initWithDevice:(id<MTLDevice>)self length:length options:options bytes:p];
+}
+
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d
+{
+	return [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:NULL plane:0];
+}
+
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane
+{
+	fprintf(stderr, "LVMetal: texture on IOSurface %u (%lux%lu fmt %lu)\n", IOSurfaceGetID(surface), (unsigned long)d.width,
+	    (unsigned long)d.height, (unsigned long)d.pixelFormat);
+	return [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:surface plane:plane];
+}
+
+- (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)d
+{
+	(void)d;
+	return [[LVState alloc] initWithDevice:(id<MTLDevice>)self];
+}
+
+- (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)d
+{
+	(void)d;
+	return [[LVState alloc] initWithDevice:(id<MTLDevice>)self];
+}
+
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error
+{
+	(void)d;
+	if (error != NULL) {
+		*error = nil;
+	}
+	static unsigned told;
+	if (told++ < 8) {
+		fprintf(stderr, "LVMetal: render pipeline %s / %s (placeholder: no shaders yet)\n", d.vertexFunction.name.UTF8String ?: "-",
+		    d.fragmentFunction.name.UTF8String ?: "-");
+	}
+	return [[LVState alloc] initWithDevice:(id<MTLDevice>)self];
+}
+
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+                                                        reflection:(MTLAutoreleasedRenderPipelineReflection *)r error:(NSError **)error
+{
+	(void)o;
+	if (r != NULL) {
+		*r = nil;
+	}
+	return [self newRenderPipelineStateWithDescriptor:d error:error];
+}
+
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f error:(NSError **)error
+{
+	(void)f;
+	if (error != NULL) {
+		*error = nil;
+	}
+	return [[LVState alloc] initWithDevice:(id<MTLDevice>)self];
+}
+
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)f
+{
+	(void)f;
+	return 64;
+}
+
+- (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)f
+{
+	(void)f;
+	return 64;
 }
 
 - (NSString *)description
