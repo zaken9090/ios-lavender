@@ -1235,8 +1235,12 @@ lv_thumb(id enc, unsigned commit)
 				compute = lv_bootarg("lv_metal_compute", 0);
 			}
 			if (g != NULL && g->dispatch != NULL && compute) {
+				/* lv_metal_compute=N: the first N dispatches of the process only (1 for a single look at a fault) */
+				static int ran;
 				for (NSData *r in ce->_records) {
-					g->dispatch(r.bytes);
+					if (ran++ < compute) {
+						g->dispatch(r.bytes);
+					}
 				}
 			}
 			continue;
