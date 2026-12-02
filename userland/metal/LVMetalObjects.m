@@ -6,6 +6,10 @@
  * Clear), draws are counted and not drawn (no shaders yet: stage 3), blits copy. Pipeline, sampler and
  * depth-stencil states are placeholders. Every message an object does not implement is written to stderr
  * ("LVMetal: <class> -selector") and answered with nil / 0.
+ *
+ * Stage 3 (LVMetalGPU.m, when lv_gpu() answers): buffers are gallium buffers (persistent map), textures get a
+ * gallium texture at first GPU use (IOSurfaces imported), pipelines take their shaders from the cache, render
+ * encoders record draws (struct lvmtl_draw) and commit runs the passes on the GPU, then waits for it.
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -101,10 +105,15 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 		_length = length;
 		_resourceOptions = options;
 		size_t sz = (length + 16383) & ~(size_t)16383;
-		if (posix_memalign(&_mem, 16384, sz ? sz : 16384) != 0) {
-			return nil;
+		const struct lvmtl_api *g = lv_gpu();
+		if (g != NULL && (_gpu = g->buffer_create(sz ? sz : 16384, &_mem)) != NULL) {
+			_freeWhenDone = NO;
+		} else {
+			if (posix_memalign(&_mem, 16384, sz ? sz : 16384) != 0) {
+				return nil;
+			}
+			_freeWhenDone = YES;
 		}
-		_freeWhenDone = YES;
 		memset(_mem, 0, sz ? sz : 16384);
 		if (bytes != NULL) {
 			memcpy(_mem, bytes, length);
@@ -118,7 +127,12 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 	if (_freeWhenDone) {
 		free(_mem);
 	}
+	if (_gpu != NULL) {
+		lv_gpu()->res_destroy(_gpu);
+	}
 }
+
+- (lvmtl_res *)lv_gpuRes { return _gpu; }
 
 - (void *)contents { return _mem; }
 - (NSUInteger)allocatedSize { return _length; }
@@ -183,6 +197,49 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 	if (_iosurface != NULL) {
 		CFRelease(_iosurface);
 	}
+	if (_gpu != NULL) {
+		lv_gpu()->res_destroy(_gpu);
+	}
+}
+
+/* the gallium texture (made at first use: an IOSurface imported, else level 0 of our memory uploaded) */
+- (lvmtl_res *)lv_gpuRes
+{
+	const struct lvmtl_api *g = lv_gpu();
+	if (g == NULL) {
+		return NULL;
+	}
+	@synchronized (self) {
+		if (!_gpuTried) {
+			_gpuTried = YES;
+			if (_iosurface != NULL) {
+				_gpu = g->texture_iosurface(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat);
+			} else {
+				_gpu = g->texture_create((unsigned)_pixelFormat, (unsigned)_textureType, (unsigned)_width, (unsigned)_height,
+				    (unsigned)_depth, (unsigned)_arrayLength, 1, (unsigned)_usage);
+				_dirty = YES;
+			}
+			if (_gpu == NULL) {
+				fprintf(stderr, "LVMetal: no GPU texture for %lux%lu fmt %lu type %lu%s
+", (unsigned long)_width,
+				    (unsigned long)_height, (unsigned long)_pixelFormat, (unsigned long)_textureType,
+				    _iosurface != NULL ? " (IOSurface)" : "");
+			}
+		}
+		if (_gpu != NULL && _dirty && _mem != NULL) {
+			_dirty = NO;
+			if (_textureType == MTLTextureType3D) {
+				g->texture_upload(_gpu, 0, 0, 0, 0, 0, (unsigned)_width, (unsigned)_height, (unsigned)_depth, _mem, _rowBytes,
+				    _rowBytes * _rows);
+			} else {
+				for (NSUInteger sl = 0; sl < _slices; sl++) {
+					g->texture_upload(_gpu, 0, (unsigned)sl, 0, 0, 0, (unsigned)_width, (unsigned)_height, 1,
+					    _mem + _rowBytes * _rows * sl, _rowBytes, _rowBytes * _rows);
+				}
+			}
+		}
+		return _gpu;
+	}
 }
 
 - (uint8_t *)lv_base
@@ -229,6 +286,7 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 	for (NSUInteger y = 0; y < rows && oy + y < _rows; y++) {
 		memcpy(base + (oy + y) * _rowBytes + ox, (const uint8_t *)bytes + y * bpr, MIN(w, bpr ? bpr : w));
 	}
+	_dirty = YES;
 }
 
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level withBytes:(const void *)bytes bytesPerRow:(NSUInteger)bpr
@@ -302,53 +360,333 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 @implementation LVState
 @end
 
-/* ---- encoders: record nothing, the clears happen at commit ---- */
+/* ---- stage 3: states with gallium objects ---- */
+@implementation LVSampler
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLSamplerDescriptor *)d
+{
+	if ((self = [super initWithDevice:device])) {
+		const struct lvmtl_api *g = lv_gpu();
+		if (g != NULL) {
+			struct lvmtl_sampler_desc sd = {
+				.s = (uint8_t)d.sAddressMode, .t = (uint8_t)d.tAddressMode, .r = (uint8_t)d.rAddressMode,
+				.mag = (uint8_t)d.magFilter, .min = (uint8_t)d.minFilter, .mip = (uint8_t)d.mipFilter,
+				.normalized = d.normalizedCoordinates, .compare = (uint8_t)d.compareFunction,
+				.aniso = (uint8_t)d.maxAnisotropy, .border = (uint8_t)d.borderColor,
+				.lod_min = d.lodMinClamp, .lod_max = d.lodMaxClamp,
+			};
+			_cso = g->sampler_create(&sd);
+		}
+	}
+	return self;
+}
+- (void)dealloc
+{
+	if (_cso != NULL) {
+		lv_gpu()->state_destroy(_cso, 0);
+	}
+}
+@end
+
+@implementation LVDepthState
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLDepthStencilDescriptor *)d
+{
+	if ((self = [super initWithDevice:device])) {
+		const struct lvmtl_api *g = lv_gpu();
+		if (g != NULL) {
+			struct lvmtl_depth_desc dd = { .compare = (uint8_t)d.depthCompareFunction, .write = d.depthWriteEnabled };
+			_cso = g->depth_create(&dd);
+		}
+	}
+	return self;
+}
+- (void)dealloc
+{
+	if (_cso != NULL) {
+		lv_gpu()->state_destroy(_cso, 2);
+	}
+}
+@end
+
+@implementation LVPipeline
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLRenderPipelineDescriptor *)d
+{
+	if ((self = [super initWithDevice:device])) {
+		_names = [NSString stringWithFormat:@"%@ / %@", d.vertexFunction.name ?: @"-", d.fragmentFunction.name ?: @"-"];
+		const struct lvmtl_api *g = lv_gpu();
+		if (g == NULL) {
+			return self;
+		}
+		_rec[0] = lv_shader_rec(d.vertexFunction.name, 0);
+		_rec[1] = lv_shader_rec(d.fragmentFunction.name, 1);
+		for (int st = 0; st < 2; st++) {
+			if (_rec[st] == NULL) {
+				continue;
+			}
+			_shader[st] = lv_shader(_rec[st]);
+			for (unsigned e = 0; e < _rec[st]->nemb && e < 8; e++) {
+				struct lvmtl_sampler_desc sd = { .s = _rec[st]->emb[e].s, .t = _rec[st]->emb[e].t, .r = _rec[st]->emb[e].r,
+					.mag = _rec[st]->emb[e].mag, .min = _rec[st]->emb[e].min, .mip = _rec[st]->emb[e].mip,
+					.normalized = _rec[st]->emb[e].norm, .compare = _rec[st]->emb[e].compare,
+					.aniso = _rec[st]->emb[e].aniso, .border = _rec[st]->emb[e].border,
+					.lod_min = _rec[st]->emb[e].lod_min, .lod_max = _rec[st]->emb[e].lod_max };
+				_emb[st][e] = g->sampler_create(&sd);
+			}
+		}
+		struct lvmtl_blend_desc bd;
+		memset(&bd, 0, sizeof(bd));
+		bd.alpha_to_coverage = d.alphaToCoverageEnabled;
+		for (int i = 0; i < LVMTL_MAX_COLOR; i++) {
+			MTLRenderPipelineColorAttachmentDescriptor *c = d.colorAttachments[i];
+			bd.rt[i].enable = c.blendingEnabled;
+			bd.rt[i].write_mask = c.pixelFormat == MTLPixelFormatInvalid ? 0 : (uint8_t)c.writeMask;
+			bd.rt[i].rgb_op = (uint8_t)c.rgbBlendOperation;
+			bd.rt[i].a_op = (uint8_t)c.alphaBlendOperation;
+			bd.rt[i].src_rgb = (uint8_t)c.sourceRGBBlendFactor;
+			bd.rt[i].dst_rgb = (uint8_t)c.destinationRGBBlendFactor;
+			bd.rt[i].src_a = (uint8_t)c.sourceAlphaBlendFactor;
+			bd.rt[i].dst_a = (uint8_t)c.destinationAlphaBlendFactor;
+		}
+		_blend = g->blend_create(&bd);
+		fprintf(stderr, "LVMetal: pipeline %s: vs %p fs %p\n", _names.UTF8String, _shader[0], _shader[1]);
+	}
+	return self;
+}
+- (BOOL)lv_drawable { return _shader[0] != NULL && _shader[1] != NULL && _blend != NULL; }
+- (void)dealloc
+{
+	const struct lvmtl_api *g = lv_gpu();
+	if (g == NULL) {
+		return;
+	}
+	for (int st = 0; st < 2; st++) {
+		for (int e = 0; e < 8; e++) {
+			if (_emb[st][e] != NULL) {
+				g->state_destroy(_emb[st][e], 0);
+			}
+		}
+	}
+	if (_blend != NULL) {
+		g->state_destroy(_blend, 1);
+	}
+}
+@end
+
+static void *
+lv_default_sampler(void)
+{
+	static void *cso;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		struct lvmtl_sampler_desc sd = { .normalized = 1, .lod_max = 1000.0f };
+		cso = lv_gpu()->sampler_create(&sd);
+	});
+	return cso;
+}
+
+static void *
+lv_default_depth(void)
+{
+	static void *cso;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		struct lvmtl_depth_desc dd = { .compare = 7 };
+		cso = lv_gpu()->depth_create(&dd);
+	});
+	return cso;
+}
+
+/* ---- the render encoder: state; draws recorded for commit (stage 3), else counted ---- */
 @implementation LVRenderEncoder
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+{
+	if ((self = [super initWithDevice:device])) {
+		_records = [NSMutableArray array];
+		_keep = [NSMutableArray array];
+		_winding = MTLWindingClockwise;
+	}
+	return self;
+}
 - (void)endEncoding
 {
 	self.ended = YES;
 }
-- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)s { (void)s; }
-- (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { (void)b; (void)o; (void)i; }
-- (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { (void)b; (void)o; (void)i; }
-- (void)setVertexBytes:(const void *)p length:(NSUInteger)l atIndex:(NSUInteger)i { (void)p; (void)l; (void)i; }
-- (void)setFragmentBytes:(const void *)p length:(NSUInteger)l atIndex:(NSUInteger)i { (void)p; (void)l; (void)i; }
-- (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { (void)t; (void)i; }
-- (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { (void)t; (void)i; }
-- (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { (void)s; (void)i; }
-- (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { (void)s; (void)i; }
-- (void)setDepthStencilState:(id<MTLDepthStencilState>)s { (void)s; }
-- (void)setCullMode:(MTLCullMode)m { (void)m; }
-- (void)setFrontFacingWinding:(MTLWinding)w { (void)w; }
-- (void)setViewport:(MTLViewport)v { (void)v; }
-- (void)setScissorRect:(MTLScissorRect)r { (void)r; }
-- (void)setTriangleFillMode:(MTLTriangleFillMode)m { (void)m; }
-- (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a { (void)r; (void)g; (void)b; (void)a; }
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)s
+{
+	_pipe = [(id)s isKindOfClass:[LVPipeline class]] ? (LVPipeline *)s : nil;
+}
+- (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i
+{
+	if (i < 31) { _buf[0][i] = b; _off[0][i] = o; }
+}
+- (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i
+{
+	if (i < 31) { _buf[1][i] = b; _off[1][i] = o; }
+}
+- (void)setVertexBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { if (i < 31) { _off[0][i] = o; } }
+- (void)setFragmentBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { if (i < 31) { _off[1][i] = o; } }
+- (void)lv_bytes:(const void *)p length:(NSUInteger)l index:(NSUInteger)i stage:(int)st
+{
+	if (i < 31) {
+		_buf[st][i] = [[LVBuffer alloc] initWithDevice:self.device length:l options:0 bytes:p];
+		_off[st][i] = 0;
+	}
+}
+- (void)setVertexBytes:(const void *)p length:(NSUInteger)l atIndex:(NSUInteger)i { [self lv_bytes:p length:l index:i stage:0]; }
+- (void)setFragmentBytes:(const void *)p length:(NSUInteger)l atIndex:(NSUInteger)i { [self lv_bytes:p length:l index:i stage:1]; }
+- (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { if (i < 31) { _tex[1][i] = t; } }
+- (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { if (i < 31) { _tex[0][i] = t; } }
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { if (i < 16) { _samp[1][i] = s; } }
+- (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { if (i < 16) { _samp[0][i] = s; } }
+- (void)setDepthStencilState:(id<MTLDepthStencilState>)s
+{
+	_depth = [(id)s isKindOfClass:[LVDepthState class]] ? (LVDepthState *)s : nil;
+}
+- (void)setCullMode:(MTLCullMode)m { _cull = m; }
+- (void)setFrontFacingWinding:(MTLWinding)w { _winding = w; }
+- (void)setViewport:(MTLViewport)v { _viewport = v; _hasViewport = YES; }
+- (void)setScissorRect:(MTLScissorRect)r { _scissor = r; _hasScissor = YES; }
+- (void)setTriangleFillMode:(MTLTriangleFillMode)m { _fill = m; }
+- (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a
+{
+	_blendColor[0] = r; _blendColor[1] = g; _blendColor[2] = b; _blendColor[3] = a;
+}
 - (void)setStencilReferenceValue:(uint32_t)v { (void)v; }
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
 - (void)popDebugGroup { }
 - (void)insertDebugSignpost:(NSString *)s { (void)s; }
+
+/* one draw as struct lvmtl_draw: Metal argument indices -> the shader's slots (cache record) */
+- (void)lv_record:(MTLPrimitiveType)t start:(NSUInteger)start count:(NSUInteger)count instances:(NSUInteger)n
+            index:(id<MTLBuffer>)ib indexType:(MTLIndexType)it indexOffset:(NSUInteger)io
+{
+	self.draws++;
+	if (_pipe == nil || ![_pipe lv_drawable] || count == 0 || n == 0) {
+		return;
+	}
+	static int ccwflip = -1;
+	if (ccwflip < 0) {
+		ccwflip = lv_bootarg("lv_metal_ccwflip", 0) != 0;
+	}
+	struct lvmtl_draw d;
+	memset(&d, 0, sizeof(d));
+	__unsafe_unretained id ssbo[LVMTL_MAX_BUF];
+	for (int st = 0; st < 2; st++) {
+		const struct lvmc_rec *rec = _pipe->_rec[st];
+		struct lvmtl_stage *sg = st ? &d.fs : &d.vs;
+		sg->shader = _pipe->_shader[st];
+		sg->nbuf = MIN(rec->nbuf, LVMTL_MAX_BUF);
+		for (unsigned i = 0; i < sg->nbuf; i++) {
+			unsigned m = (uint8_t)rec->buf[i];
+			id b = m < 31 ? _buf[st][m] : nil;
+			lvmtl_res *r = [b respondsToSelector:@selector(lv_gpuRes)] ? [b lv_gpuRes] : NULL;
+			if (r == NULL) {
+				continue;
+			}
+			unsigned j = 0;
+			while (j < d.nssbo && ssbo[j] != b) {
+				j++;
+			}
+			if (j == d.nssbo) {
+				if (d.nssbo == LVMTL_MAX_BUF) {
+					continue;
+				}
+				ssbo[d.nssbo] = b;
+				d.ssbo[d.nssbo++] = r;
+				[_keep addObject:b];
+			}
+			sg->ptr[i] = ((uint64_t)j << 32) | (uint32_t)_off[st][m];
+		}
+		for (unsigned i = 0; i < rec->ntex && i < 16; i++) {
+			unsigned m = (uint8_t)rec->tex[i].metal, slot = rec->tex[i].slot;
+			if (slot >= LVMTL_MAX_TEX) {
+				continue;
+			}
+			id tx = m < 31 ? _tex[st][m] : nil;
+			if ([tx respondsToSelector:@selector(lv_gpuRes)]) {
+				sg->tex[slot] = [tx lv_gpuRes];
+				[_keep addObject:tx];
+			}
+			sg->ntex = MAX(sg->ntex, slot + 1);
+		}
+		for (unsigned i = 0; i < rec->nsamp && i < 16; i++) {
+			int m = rec->samp[i].metal;
+			unsigned slot = rec->samp[i].slot;
+			if (slot >= LVMTL_MAX_TEX) {
+				continue;
+			}
+			void *cso = NULL;
+			if (m < 0) {
+				cso = _pipe->_emb[st][rec->samp[i].emb & 7];
+			} else if (m < 16 && [_samp[st][m] isKindOfClass:[LVSampler class]]) {
+				cso = ((LVSampler *)_samp[st][m])->_cso;
+				[_keep addObject:_samp[st][m]];
+			}
+			sg->samp[slot] = cso;
+			sg->nsamp = MAX(sg->nsamp, slot + 1);
+		}
+		for (unsigned i = 0; i < sg->nsamp; i++) {
+			if (sg->samp[i] == NULL) {
+				sg->samp[i] = lv_default_sampler();
+			}
+		}
+	}
+	[_keep addObject:_pipe];
+	d.blend = _pipe->_blend;
+	d.depth = _depth != nil && _depth->_cso != NULL ? _depth->_cso : lv_default_depth();
+	if (_depth != nil) {
+		[_keep addObject:_depth];
+	}
+	d.prim = (uint8_t)t;
+	d.cull = (uint8_t)_cull;
+	d.front_ccw = (_winding == MTLWindingClockwise) ^ ccwflip;
+	d.fill_lines = _fill == MTLTriangleFillModeLines;
+	id<MTLTexture> rt = self.pass.colorAttachments[0].texture ?: self.pass.depthAttachment.texture;
+	if (_hasViewport) {
+		d.viewport[0] = _viewport.originX; d.viewport[1] = _viewport.originY;
+		d.viewport[2] = _viewport.width; d.viewport[3] = _viewport.height;
+		d.viewport[4] = _viewport.znear; d.viewport[5] = _viewport.zfar;
+	} else {
+		d.viewport[2] = rt.width; d.viewport[3] = rt.height; d.viewport[5] = 1.0f;
+	}
+	if (_hasScissor) {
+		d.scissor[0] = (int)_scissor.x; d.scissor[1] = (int)_scissor.y;
+		d.scissor[2] = (int)_scissor.width; d.scissor[3] = (int)_scissor.height;
+	}
+	memcpy(d.blend_color, _blendColor, sizeof(d.blend_color));
+	d.start = (unsigned)start;
+	d.count = (unsigned)count;
+	d.instances = (unsigned)n;
+	if (ib != nil) {
+		lvmtl_res *r = [(id)ib respondsToSelector:@selector(lv_gpuRes)] ? [(id)ib lv_gpuRes] : NULL;
+		if (r == NULL) {
+			return;
+		}
+		d.index = r;
+		d.index_size = it == MTLIndexTypeUInt32 ? 4 : 2;
+		d.index_offset = (unsigned)io;
+		[_keep addObject:ib];
+	}
+	[_records addObject:[NSData dataWithBytes:&d length:sizeof(d)]];
+	self.gpuDraws++;
+}
+
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c
 {
-	(void)t; (void)s; (void)c;
-	self.draws++;
+	[self lv_record:t start:s count:c instances:1 index:nil indexType:MTLIndexTypeUInt16 indexOffset:0];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n
 {
-	(void)t; (void)s; (void)c; (void)n;
-	self.draws++;
+	[self lv_record:t start:s count:c instances:n index:nil indexType:MTLIndexTypeUInt16 indexOffset:0];
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it
                   indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
 {
-	(void)t; (void)c; (void)it; (void)b; (void)o;
-	self.draws++;
+	[self lv_record:t start:0 count:c instances:1 index:b indexType:it indexOffset:o];
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it
                   indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o instanceCount:(NSUInteger)n
 {
-	(void)t; (void)c; (void)it; (void)b; (void)o; (void)n;
-	self.draws++;
+	[self lv_record:t start:0 count:c instances:n index:b indexType:it indexOffset:o];
 }
 @end
 
@@ -442,13 +780,78 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
 - (void)popDebugGroup { }
 
-/* the work, on the CPU at once: clears; then the handlers and the drawables */
+/* stage 3: one pass on the GPU (clears, then the recorded draws). NO: an attachment had no GPU texture (CPU clear). */
+- (BOOL)lv_runPass:(LVRenderEncoder *)e gpu:(const struct lvmtl_api *)g
+{
+	struct lvmtl_pass p;
+	memset(&p, 0, sizeof(p));
+	BOOL any = NO, all = YES;
+	for (NSUInteger i = 0; i < LVMTL_MAX_COLOR; i++) {
+		MTLRenderPassColorAttachmentDescriptor *a = e.pass.colorAttachments[i];
+		id t = a.texture;
+		if (t == nil) {
+			continue;
+		}
+		lvmtl_res *r = [t respondsToSelector:@selector(lv_gpuRes)] ? [t lv_gpuRes] : NULL;
+		if (r == NULL) {
+			all = NO;
+			if (a.loadAction == MTLLoadActionClear && [t isKindOfClass:[LVTexture class]]) {
+				[(LVTexture *)t lv_clear:a.clearColor];
+			}
+			continue;
+		}
+		p.color[i] = r;
+		p.level[i] = (unsigned)a.level;
+		p.slice[i] = (unsigned)(a.slice + a.depthPlane);
+		p.load[i] = (uint8_t)a.loadAction;
+		p.clear[i][0] = a.clearColor.red;
+		p.clear[i][1] = a.clearColor.green;
+		p.clear[i][2] = a.clearColor.blue;
+		p.clear[i][3] = a.clearColor.alpha;
+		if (!any) {
+			p.width = (unsigned)[(id<MTLTexture>)t width];
+			p.height = (unsigned)[(id<MTLTexture>)t height];
+		}
+		any = YES;
+	}
+	id dt = e.pass.depthAttachment.texture;
+	lvmtl_res *dr = [dt respondsToSelector:@selector(lv_gpuRes)] ? [dt lv_gpuRes] : NULL;
+	if (dr != NULL) {
+		p.depth = dr;
+		p.depth_load = (uint8_t)e.pass.depthAttachment.loadAction;
+		p.clear_depth = e.pass.depthAttachment.clearDepth;
+		if (!any) {
+			p.width = (unsigned)[(id<MTLTexture>)dt width];
+			p.height = (unsigned)[(id<MTLTexture>)dt height];
+		}
+		any = YES;
+	}
+	if (!any) {
+		return all;
+	}
+	g->pass_begin(&p);
+	for (NSData *r in e->_records) {
+		g->draw(r.bytes);
+	}
+	g->pass_end();
+	return all;
+}
+
+/* the work at commit: on the GPU (stage 3) or on the CPU (clears only); then the handlers and the drawables */
 - (void)commit
 {
 	static unsigned told;
-	NSUInteger draws = 0;
+	NSUInteger draws = 0, gpuDraws = 0;
+	const struct lvmtl_api *g = lv_gpu();
+	CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+	BOOL whole = YES;
 	for (LVRenderEncoder *e in _passes) {
 		draws += e.draws;
+		gpuDraws += e.gpuDraws;
+		if (g != NULL) {
+			whole &= [self lv_runPass:e gpu:g];
+			continue;
+		}
 		for (NSUInteger i = 0; i < 8; i++) {
 			MTLRenderPassColorAttachmentDescriptor *a = e.pass.colorAttachments[i];
 			if (a.texture != nil && a.loadAction == MTLLoadActionClear && [(id)a.texture isKindOfClass:[LVTexture class]]) {
@@ -456,9 +859,14 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 			}
 		}
 	}
-	if (told++ < 8) {
-		fprintf(stderr, "LVMetal: commit: %lu passes, %lu draws (not drawn yet), %lu drawables\n", (unsigned long)_passes.count,
-		    (unsigned long)draws, (unsigned long)_drawables.count);
+	if (g != NULL) {
+		g->flush(1);
+	}
+	told++;
+	if (told <= 8 || (g != NULL && told % 600 == 0)) {
+		fprintf(stderr, "LVMetal: commit %u: %lu passes, %lu draws (%lu on the GPU%s), %lu drawables, %.1f ms\n", told,
+		    (unsigned long)_passes.count, (unsigned long)draws, (unsigned long)gpuDraws, whole ? "" : ", some targets CPU",
+		    (unsigned long)_drawables.count, (CFAbsoluteTimeGetCurrent() - t0) * 1e3);
 	}
 	_status = MTLCommandBufferStatusCompleted;
 	for (MTLCommandBufferHandler h in _scheduled) {

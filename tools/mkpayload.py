@@ -124,7 +124,8 @@ FW_FILES = ("a512_zap.mdt", "a512_zap.b00", "a512_zap.b01", "a512_zap.b02", "a53
 FW_ZAPMEM = 0x10000
 
 
-USERLAND_FILES = ("libOSMesa.8.dylib", "libtopaz-gl.dylib", "libtopaz-inject.dylib", "backboardd", "LVMetal", "LVMetal.plist")
+USERLAND_FILES = ("libOSMesa.8.dylib", "libtopaz-gl.dylib", "libtopaz-inject.dylib", "backboardd", "LVMetal", "LVMetal.plist",
+                  "LVMetal.cache")   # LVMetal.cache: tools/metalcache.py, local only (made from Apple metallibs)
 # files for the iOS root the kernel writes in place (patch 1035), kept out of the repo (Apple's, changed)
 ROOT_FILES = ("launchd.plist",)
 

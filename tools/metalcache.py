@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""lavender METAL-PLAN stage 3: the shader cache LVMetal reads at run time (built on the host, WSL).
+
+Iridium (darlinghq/indium, needs libLLVM) cannot run on the phone, so each metallib is translated here:
+  mtl2spv lib.metallib -> lib.spv + lib.spv.json (per function: bindings, embedded samplers)
+  spv2ir3 lib.spv <function> v|f -o f.nir   (userland/metal/spv2ir3: our a5xx lowering, serialized NIR)
+and packed into one cache file. The metallibs are Apple's (from the restored root): the cache is local only, it
+goes into the payload as LVMetal.cache (mkpayload.py --userland folder), never into the repo.
+
+usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH lib1.metallib [lib2.metallib ...]
+
+Format (little endian), read by userland/metal/LVMetalShaders.m:
+  header: char[8] "LVMC0001", u32 count, u32 0
+  count x record (RECORD bytes):
+    char name[64]; u32 stage (0 vertex, 1 fragment); u32 nir_off; u32 nir_size;
+    u8 nbuf, ntex, nsamp, nemb;
+    i8 buf[16]            Metal buffer index of pointer slot i of the stage's UBO (constbuf 1)
+    {i8 metal; u8 slot;} tex[16]
+    {i8 metal (-1: embedded); u8 slot; u8 emb; u8 0} samp[16]
+    {u8 s, t, r, mag, min, mip, norm, compare, aniso, border, 0, 0; f32 lodmin, lodmax} emb[8]   (MTL enum values)
+  then the NIR blobs (4-byte aligned).
+"""
+import argparse
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+
+ADDR = {"clamp-to-edge": 0, "mirror-clamp-to-edge": 1, "repeat": 2, "mirror-repeat": 3, "clamp-to-zero": 4,
+        "clamp-to-border-color": 5}
+FILT = {"nearest": 0, "linear": 1}
+MIP = {"none": 0, "nearest": 1, "linear": 2}
+CMP = {"none": 0, "never": 0, "less": 1, "equal": 2, "less-equal": 3, "greater": 4, "not-equal": 5,
+       "greater-equal": 6, "always": 7}
+BORDER = {"transparent-black": 0, "opaque-black": 1, "opaque-white": 2}
+HEAD = struct.Struct("<8sII")
+FIXED = struct.Struct("<64sIIIBBBB")
+RECORD = FIXED.size + 16 + 16 * 2 + 16 * 4 + 8 * 20
+
+
+def record(name, stage, off, size, info):
+    bufs, texs, samps = [], [], []
+    for b in info["bindings"]:
+        if b["type"] == "buffer":
+            bufs.append(b["index"])
+        elif b["type"] == "texture":
+            texs.append((b["index"], b["internal-index"]))
+        elif b["type"] == "sampler":
+            samps.append((b["index"], b["internal-index"], max(0, b.get("embedded-sampler-index", 0))))
+    embs = info.get("embedded-samplers", [])
+    if len(bufs) > 16 or len(texs) > 16 or len(samps) > 16 or len(embs) > 8:
+        raise SystemExit(f"{name}: too many bindings")
+    r = FIXED.pack(name.encode()[:63], stage, off, size, len(bufs), len(texs), len(samps), len(embs))
+    r += bytes((x & 0xff) for x in bufs).ljust(16, b"\0")
+    r += b"".join(struct.pack("<bB", m, s) for m, s in texs).ljust(32, b"\0")
+    r += b"".join(struct.pack("<bBBB", m, s, e, 0) for m, s, e in samps).ljust(64, b"\0")
+    for e in embs:
+        r += struct.pack("<12Bff", ADDR[e["width-address-mode"]], ADDR[e["height-address-mode"]],
+                         ADDR[e["depth-address-mode"]], FILT[e["magnification-filter"]],
+                         FILT[e["minification-filter"]], MIP[e["mipmap-filter"]],
+                         int(e["uses-normalized-coordinates"]), CMP[e["compare-function"]],
+                         int(e["anisotropy-level"]), BORDER[e["border-color"]], 0, 0,
+                         float(e["lod-min"]), float(e["lod-max"]))
+    r = r.ljust(RECORD, b"\0")
+    assert len(r) == RECORD
+    return r
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out")
+    ap.add_argument("--mtl2spv", required=True)
+    ap.add_argument("--spv2ir3", required=True)
+    ap.add_argument("libs", nargs="+")
+    a = ap.parse_args()
+    funcs, fails = [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        for li, lib in enumerate(a.libs):
+            spv = os.path.join(tmp, f"l{li}.spv")
+            r = subprocess.run([a.mtl2spv, lib, spv], capture_output=True, text=True)
+            if r.returncode:
+                fails.append(f"{lib}: mtl2spv: {(r.stderr or r.stdout).strip()[-200:]}")
+                continue
+            infos = json.load(open(spv + ".json"))["function-infos"]
+            for key, info in infos.items():
+                kind, name = key.split("@", 1)
+                if kind not in "vf":
+                    fails.append(f"{name}: kind {kind} (kernels later)")
+                    continue
+                nir = os.path.join(tmp, f"f{len(funcs)}.nir")
+                r = subprocess.run([a.spv2ir3, spv, name, kind, "-o", nir], capture_output=True, text=True)
+                if r.returncode or not os.path.exists(nir):
+                    fails.append(f"{name}: spv2ir3: {r.stderr.strip().splitlines()[-1:] if r.stderr else r.returncode}")
+                    continue
+                funcs.append((name, 0 if kind == "v" else 1, open(nir, "rb").read(), info))
+    names = [f[0] for f in funcs]
+    dups = {n for n in names if names.count(n) > 1}
+    if dups:
+        print("duplicate names (first kept):", sorted(dups))
+    off = HEAD.size + RECORD * len(funcs)
+    recs, blobs = b"", b""
+    for name, stage, nir, info in funcs:
+        recs += record(name, stage, off + len(blobs), len(nir), info)
+        blobs += nir + b"\0" * (-len(nir) % 4)
+    open(a.out, "wb").write(HEAD.pack(b"LVMC0001", len(funcs), 0) + recs + blobs)
+    print(f"{a.out}: {len(funcs)} functions, {os.path.getsize(a.out)} bytes; {len(fails)} not translated")
+    for f in fails:
+        print("  ", f)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

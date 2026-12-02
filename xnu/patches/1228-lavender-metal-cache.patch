@@ -1,0 +1,30 @@
+From 73016485b600588e2bd7a4fe0f659411247c5b35 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Wed, 2 Dec 2026 09:13:36 +0000
+Subject: [PATCH] lavender 1228 metalcache
+
+---
+ bsd/dev/topaz_fw.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
+index f5cce3c..c1c854c 100644
+--- a/bsd/dev/topaz_fw.c
++++ b/bsd/dev/topaz_fw.c
+@@ -435,6 +435,13 @@ lavender_userland_install(void)
+ 			int wp = lv_write("/System/Library/Extensions/LVMetal.bundle/Info.plist", plist, psz);
+ 			changed += wb == 0;
+ 			printf("LVINSTALL LVMetal.bundle: dir %d, binary %d (%u bytes), Info.plist %d\n", md, wb, bsz, wp);
++			/* lavender (mk_metalcache.py, METAL-PLAN stage 3): the shader cache, when the payload has one */
++			uint32_t csz = 0;
++			const uint8_t *c = lavender_fw("LVMetal.cache", &csz);
++			if (c != NULL) {
++				int wc = lv_write("/System/Library/Extensions/LVMetal.bundle/shaders.lvmc", c, csz);
++				printf("LVINSTALL LVMetal.bundle: shader cache %d (%u bytes)\n", wc, csz);
++			}
+ 		}
+ 	}
+ 	/* lavender: root files from the payload, the old one kept once as <path>.lv-orig (xnu/src/mk_rootfiles.py) */
+-- 
+2.53.0
+

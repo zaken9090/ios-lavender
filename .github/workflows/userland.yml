@@ -78,6 +78,8 @@ jobs:
           python3 userland/gpu/patch_bbdnano.py work/gpu/bbd_wrap.c
           # Mesa patches of this repo (threaded context for OSMesa + a5xx fixes), applied with the base's by mk-mesa-mac.sh
           cp userland/mesa/*.patch work/mesa/
+          # lavender: METAL-PLAN stage 3 - lvmtl (LVMetal's gallium side) built into libOSMesa
+          python3 userland/metal/mkpatch.py > work/mesa/osmesa-zlvmetal.patch
           python3 userland/gpu/patch_mesacpu.py work
           # lavender installs into existing directories (the kernel writes the files, it makes no
           # directories): libraries in /usr/lib, the real backboardd kept as /usr/sbin/backboardd
@@ -126,7 +128,7 @@ jobs:
             -o out/libtopaz-inject.dylib gpu/topaz_inject.c
           $CC -o out/backboardd gpu/bbd_wrap.c
           # lavender: METAL-PLAN stage 1 - the Metal driver bundle's binary and Info.plist (installed by the kernel, xnu 1227)
-          $CC -fobjc-arc -bundle -framework Foundation -framework Metal -framework IOSurface -o out/LVMetal ../userland/metal/LVMetal.m ../userland/metal/LVMetalObjects.m
+          $CC -fobjc-arc -bundle -framework Foundation -framework Metal -framework IOSurface -o out/LVMetal ../userland/metal/LVMetal.m ../userland/metal/LVMetalObjects.m ../userland/metal/LVMetalGPU.m
           cp ../userland/metal/Info.plist out/LVMetal.plist
           cp $M/libOSMesa.8.dylib out/
           for f in out/*.dylib out/backboardd out/LVMetal; do codesign -s - -f "$f"; done

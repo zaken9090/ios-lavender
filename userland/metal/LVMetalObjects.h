@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurfaceRef.h>
+#import "LVMetalGPU.h"
 
 NSUInteger lv_bpp(MTLPixelFormat f);
 
@@ -11,10 +12,11 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 - (instancetype)initWithDevice:(id<MTLDevice>)device;
 @end
 
-@interface LVBuffer : LVObject <MTLBuffer> {
+@interface LVBuffer : LVObject <MTLBuffer, LVGPUResource> {
 @public
 	void *_mem;
 	BOOL _freeWhenDone;
+	lvmtl_res *_gpu;                /* stage 3: the memory is a gallium buffer's (persistent map) */
 }
 @property (nonatomic, readonly) NSUInteger length;
 @property (nonatomic, readonly) MTLResourceOptions resourceOptions;
@@ -22,11 +24,13 @@ NSUInteger lv_bpp(MTLPixelFormat f);
                          bytes:(const void *)bytes;
 @end
 
-@interface LVTexture : LVObject <MTLTexture> {
+@interface LVTexture : LVObject <MTLTexture, LVGPUResource> {
 @public
 	uint8_t *_mem;
 	IOSurfaceRef _iosurface;
 	NSUInteger _iosurfacePlane, _rowBytes, _slices, _rows;
+	lvmtl_res *_gpu;                /* stage 3: made at first GPU use; CPU writes uploaded when _dirty */
+	BOOL _dirty, _gpuTried;
 }
 @property (nonatomic, readonly) MTLTextureType textureType;
 @property (nonatomic, readonly) MTLPixelFormat pixelFormat;
@@ -41,9 +45,51 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @interface LVState : LVObject <MTLRenderPipelineState, MTLComputePipelineState, MTLSamplerState, MTLDepthStencilState>
 @end
 
-@interface LVRenderEncoder : LVObject <MTLRenderCommandEncoder>
+/* stage 3: states with gallium objects */
+@interface LVSampler : LVState {
+@public
+	void *_cso;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLSamplerDescriptor *)d;
+@end
+
+@interface LVDepthState : LVState {
+@public
+	void *_cso;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLDepthStencilDescriptor *)d;
+@end
+
+@interface LVPipeline : LVState {
+@public
+	const struct lvmc_rec *_rec[2];  /* vertex, fragment */
+	void *_shader[2], *_blend, *_emb[2][8];
+	NSString *_names;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLRenderPipelineDescriptor *)d;
+- (BOOL)lv_drawable;                     /* both shaders there */
+@end
+
+@interface LVRenderEncoder : LVObject <MTLRenderCommandEncoder> {
+@public
+	NSMutableArray *_records;        /* NSData of struct lvmtl_draw, in order */
+	NSMutableArray *_keep;           /* what the records point at */
+	id _buf[2][31];                  /* bound buffers (vertex, fragment) */
+	NSUInteger _off[2][31];
+	id _tex[2][31], _samp[2][16];
+	LVPipeline *_pipe;
+	LVDepthState *_depth;
+	MTLCullMode _cull;
+	MTLWinding _winding;
+	MTLTriangleFillMode _fill;
+	MTLViewport _viewport;
+	BOOL _hasViewport;
+	MTLScissorRect _scissor;
+	BOOL _hasScissor;
+	float _blendColor[4];
+}
 @property (nonatomic, strong) MTLRenderPassDescriptor *pass;
-@property (nonatomic) NSUInteger draws;
+@property (nonatomic) NSUInteger draws, gpuDraws;
 @property (nonatomic) BOOL ended;
 @end
 

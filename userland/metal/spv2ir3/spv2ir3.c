@@ -1,5 +1,6 @@
 /* lavender METAL-PLAN stage 3: offline SPIR-V (Iridium output of a metallib) -> NIR -> ir3 for Adreno 512.
- * usage: spv2ir3 file.spv entry v|f [-p]   (-p prints the final NIR; IR3_SHADER_DEBUG=disasm for the code)
+ * usage: spv2ir3 file.spv entry v|f [-p] [-o out.nir]   (-p prints the final NIR; IR3_SHADER_DEBUG=disasm for the code;
+ *        -o writes the NIR after our lowering, before ir3_finalize_nir, for the run-time cache: nir_serialize)
  * build: userland/metal/spv2ir3/build.sh (against a configured Mesa 25.0.x build tree)
  * Lowering for a5xx (no global memory): a 64-bit "device pointer" is (buffer slot << 32 | offset);
  * load/store_global become load/store_ssbo(slot, offset). */
@@ -9,6 +10,8 @@
 #include "compiler/spirv/nir_spirv.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
+#include "compiler/nir/nir_serialize.h"
+#include "util/blob.h"
 #include "compiler/glsl_types.h"
 #include "ir3/ir3_compiler.h"
 #include "ir3/ir3_nir.h"
@@ -21,7 +24,8 @@ lower_res(nir_builder *b, nir_intrinsic_instr *in, void *data)
    switch (in->intrinsic) {
    case nir_intrinsic_vulkan_resource_index: {
       b->cursor = nir_before_instr(&in->instr);
-      unsigned flat = nir_intrinsic_desc_set(in) * 8 + nir_intrinsic_binding(in) + 1;
+      /* per stage (Iridium: set 0 vertex, 1 fragment) binding 0 is the UBO of buffer pointers -> constbuf 1 */
+      unsigned flat = nir_intrinsic_binding(in) + 1;
       nir_def *idx = nir_iadd_imm(b, in->src[0].ssa, flat);
       nir_def *v = nir_vec2(b, idx, nir_imm_int(b, 0));
       nir_def_replace(&in->def, v);
@@ -112,7 +116,14 @@ main(int argc, char **argv)
       fprintf(stderr, "usage: %s file.spv entry v|f [-p]\n", argv[0]);
       return 2;
    }
-   bool print = argc > 4 && !strcmp(argv[4], "-p");
+   bool print = false;
+   const char *out = NULL;
+   for (int i = 4; i < argc; i++) {
+      if (!strcmp(argv[i], "-p"))
+         print = true;
+      else if (!strcmp(argv[i], "-o") && i + 1 < argc)
+         out = argv[++i];
+   }
    FILE *f = fopen(argv[1], "rb");
    if (!f) { perror(argv[1]); return 2; }
    fseek(f, 0, SEEK_END);
@@ -159,9 +170,7 @@ main(int argc, char **argv)
    NIR_PASS_V(s, nir_lower_system_values);
    NIR_PASS_V(s, nir_remove_dead_variables, nir_var_shader_in | nir_var_shader_out | nir_var_function_temp, NULL);
 
-   /* textures/samplers: one flat binding space */
-   nir_foreach_variable_with_modes(v, s, nir_var_uniform | nir_var_image)
-      v->data.binding = v->data.descriptor_set * 8 + v->data.binding;
+   /* textures/samplers: gallium slot = Iridium's internal binding (texture and sampler slots are separate) */
 
    unsigned ni = 0, no = 0;
    nir_assign_io_var_locations(s, nir_var_shader_in, &ni, stage);
@@ -183,6 +192,16 @@ main(int argc, char **argv)
    s->info.num_ubos = 16;
    s->info.num_ssbos = 16;
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
+
+   if (out) {
+      struct blob b;
+      blob_init(&b);
+      nir_serialize(&b, s, true);
+      FILE *o = fopen(out, "wb");
+      if (!o || fwrite(b.data, 1, b.size, o) != b.size) { perror(out); return 2; }
+      fclose(o);
+      blob_finish(&b);
+   }
 
    struct ir3_shader_nir_options no_opts = { 0 };
    ir3_finalize_nir(c, &no_opts, s);

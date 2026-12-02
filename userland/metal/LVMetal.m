@@ -246,28 +246,21 @@ lv_metal_allowed(void)
 
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)d
 {
-	(void)d;
-	return [[LVState alloc] initWithDevice:(id<MTLDevice>)self];
+	return [[LVSampler alloc] initWithDevice:(id<MTLDevice>)self descriptor:d];
 }
 
 - (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)d
 {
-	(void)d;
-	return [[LVState alloc] initWithDevice:(id<MTLDevice>)self];
+	return [[LVDepthState alloc] initWithDevice:(id<MTLDevice>)self descriptor:d];
 }
 
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error
 {
-	(void)d;
 	if (error != NULL) {
 		*error = nil;
 	}
-	static unsigned told;
-	if (told++ < 8) {
-		fprintf(stderr, "LVMetal: render pipeline %s / %s (placeholder: no shaders yet)\n", d.vertexFunction.name.UTF8String ?: "-",
-		    d.fragmentFunction.name.UTF8String ?: "-");
-	}
-	return [[LVState alloc] initWithDevice:(id<MTLDevice>)self];
+	/* stage 3: shaders from the cache (LVMetalGPU.m); without them the pipeline draws nothing */
+	return [[LVPipeline alloc] initWithDevice:(id<MTLDevice>)self descriptor:d];
 }
 
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o

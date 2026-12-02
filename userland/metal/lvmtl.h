@@ -1,0 +1,100 @@
+/* lavender METAL-PLAN stage 3: the gallium (freedreno a5xx) side of LVMetal.
+ * lvmtl.c is built into libOSMesa.8.dylib (the userland CI turns it into a Mesa patch); LVMetal finds these
+ * functions with dlopen/dlsym (no link: without them LVMetal keeps its CPU-only path).
+ * All functions take one process-wide lock: Metal command buffers commit from any thread.
+ * Formats are MTLPixelFormat values; states use MTL enum values. */
+#ifndef LVMTL_H
+#define LVMTL_H
+#include <stddef.h>
+#include <stdint.h>
+
+#define LVMTL_MAX_COLOR 4
+#define LVMTL_MAX_BUF 16
+#define LVMTL_MAX_TEX 16
+
+typedef struct lvmtl_res lvmtl_res;
+
+struct lvmtl_sampler_desc {
+	uint8_t s, t, r;                        /* MTLSamplerAddressMode */
+	uint8_t mag, min, mip;                  /* MTLSamplerMinMagFilter, MTLSamplerMipFilter */
+	uint8_t normalized, compare, aniso, border;
+	float lod_min, lod_max;
+};
+
+struct lvmtl_blend_desc {
+	struct {
+		uint8_t enable, write_mask;     /* write_mask: MTLColorWriteMask (R 8, G 4, B 2, A 1) */
+		uint8_t rgb_op, a_op;           /* MTLBlendOperation */
+		uint8_t src_rgb, dst_rgb, src_a, dst_a;   /* MTLBlendFactor */
+	} rt[LVMTL_MAX_COLOR];
+	uint8_t alpha_to_coverage;
+};
+
+struct lvmtl_depth_desc {
+	uint8_t compare, write;                 /* MTLCompareFunction (Always + no write: off) */
+	uint8_t stencil;                        /* 0: off (stencil later) */
+};
+
+struct lvmtl_pass {
+	lvmtl_res *color[LVMTL_MAX_COLOR];
+	unsigned level[LVMTL_MAX_COLOR], slice[LVMTL_MAX_COLOR];
+	uint8_t load[LVMTL_MAX_COLOR];          /* MTLLoadAction: 0 don't care, 1 load, 2 clear */
+	float clear[LVMTL_MAX_COLOR][4];
+	lvmtl_res *depth;
+	uint8_t depth_load;
+	double clear_depth;
+	unsigned width, height;
+};
+
+struct lvmtl_stage {
+	void *shader;                           /* lvmtl_shader_create */
+	unsigned nbuf;                          /* pointer slots of the stage's argument UBO */
+	uint64_t ptr[LVMTL_MAX_BUF];            /* (SSBO slot << 32) | offset, see lvmtl_draw.ssbo */
+	lvmtl_res *tex[LVMTL_MAX_TEX];          /* by gallium slot (Iridium internal binding) */
+	void *samp[LVMTL_MAX_TEX];              /* lvmtl_sampler_create, by gallium slot */
+	unsigned ntex, nsamp;
+};
+
+struct lvmtl_draw {
+	struct lvmtl_stage vs, fs;
+	lvmtl_res *ssbo[LVMTL_MAX_BUF];         /* all buffers the draw reads, both stages (one SSBO space) */
+	unsigned nssbo;
+	void *blend, *depth;                    /* lvmtl_blend_create / lvmtl_depth_create */
+	uint8_t prim;                           /* MTLPrimitiveType */
+	uint8_t cull, front_ccw, fill_lines;    /* cull: MTLCullMode; front_ccw: set for the hardware (see lvmtl.c) */
+	float viewport[6];                      /* x, y, w, h, znear, zfar (Metal: top-left origin) */
+	int scissor[4];                         /* x, y, w, h; w == 0: none */
+	float blend_color[4];
+	lvmtl_res *index;                       /* NULL: not indexed */
+	unsigned index_size, index_offset;
+	unsigned start, count, instances, base_instance;
+	int base_vertex;
+};
+
+/* NULL: no GPU (software screen, or the device cannot be opened in this process) */
+int lvmtl_init(void);
+void *lvmtl_shader_create(int fragment, const void *nir, size_t size);
+void lvmtl_shader_destroy(void *shader, int fragment);
+void *lvmtl_sampler_create(const struct lvmtl_sampler_desc *d);
+void *lvmtl_blend_create(const struct lvmtl_blend_desc *d);
+void *lvmtl_depth_create(const struct lvmtl_depth_desc *d);
+void lvmtl_state_destroy(void *state, int kind);   /* 0 sampler, 1 blend, 2 depth */
+
+/* buffers: CPU address in *map stays valid until destroy (persistent, coherent) */
+lvmtl_res *lvmtl_buffer_create(size_t size, void **map);
+/* textures: type MTLTextureType; usage MTLTextureUsage */
+lvmtl_res *lvmtl_texture_create(unsigned format, unsigned type, unsigned w, unsigned h, unsigned depth,
+                                unsigned layers, unsigned levels, unsigned usage);
+lvmtl_res *lvmtl_texture_iosurface(uint32_t surface_id, unsigned format);
+void lvmtl_texture_upload(lvmtl_res *tex, unsigned level, unsigned slice, unsigned x, unsigned y, unsigned z,
+                          unsigned w, unsigned h, unsigned d, const void *data, size_t row_bytes, size_t image_bytes);
+void lvmtl_res_destroy(lvmtl_res *res);
+
+void lvmtl_pass_begin(const struct lvmtl_pass *p);
+void lvmtl_draw(const struct lvmtl_draw *d);
+void lvmtl_pass_end(void);
+/* copy (blit encoder) between buffers */
+void lvmtl_buffer_copy(lvmtl_res *dst, size_t dst_off, lvmtl_res *src, size_t src_off, size_t size);
+/* flush the GPU work; wait != 0: return when done */
+void lvmtl_flush(int wait);
+#endif
