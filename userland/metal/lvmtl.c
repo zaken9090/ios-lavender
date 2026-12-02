@@ -791,11 +791,15 @@ cs_begin(nir_builder *b, const char *name)
 static void *
 cs_end(nir_builder *b)
 {
+   const struct nir_lower_compute_system_values_options cso = { 0 };
+   NIR_PASS_V(b->shader, nir_lower_compute_system_values, &cso);
    nir_shader_gather_info(b->shader, nir_shader_get_entrypoint(b->shader));
    b->shader->info.num_ssbos = LVMTL_SSBO_SLOTS;
    b->shader->info.num_images = 8;
    return make_cso(2, b->shader);
 }
+
+static unsigned cs_grid[3] = { 1, 1, 1 }, cs_block[3] = { 1, 1, 1 };
 
 static int
 cs_run(const char *name, void *cso, struct pipe_resource *ssbo, struct pipe_resource *img, struct pipe_resource *tex,
@@ -808,7 +812,7 @@ cs_run(const char *name, void *cso, struct pipe_resource *ssbo, struct pipe_reso
    uint32_t zero[4] = { 0 };
    pipe_buffer_write(pctx, ssbo, 0, 16, zero);
    pctx->bind_compute_state(pctx, cso);
-   struct pipe_shader_buffer sb = { .buffer = ssbo, .buffer_size = 16 };
+   struct pipe_shader_buffer sb = { .buffer = ssbo, .buffer_size = ssbo->width0 };
    pctx->set_shader_buffers(pctx, PIPE_SHADER_COMPUTE, 0, 1, &sb, 1);
    uint32_t ubo[4] = { 0 };
    struct pipe_constant_buffer cb = { .buffer_size = 16, .user_buffer = ubo };
@@ -837,8 +841,10 @@ cs_run(const char *name, void *cso, struct pipe_resource *ssbo, struct pipe_reso
    pctx->bind_sampler_states(pctx, PIPE_SHADER_COMPUTE, 0, 4, s4);
    struct pipe_grid_info g = { 0 };
    g.work_dim = 3;
-   g.block[0] = g.block[1] = g.block[2] = 1;
-   g.grid[0] = g.grid[1] = g.grid[2] = 1;
+   for (int i = 0; i < 3; i++) {
+      g.block[i] = cs_block[i];
+      g.grid[i] = cs_grid[i];
+   }
    pctx->launch_grid(pctx, &g);
    struct pipe_fence_handle *f = NULL;
    pctx->flush(pctx, &f, 0);
@@ -941,6 +947,74 @@ lvmtl_cstest(void)
       nir_store_ssbo(&b, r, nir_imm_int(&b, 0), nir_imm_int(&b, 0), .write_mask = 1, .align_mul = 4);
       ok = cs_run("T5 texture fetch", cs_end(&b), ssbo, NULL, tex, samp, 0x11);
    }
+   /* T6-T8: as the MPS kernel that faulted (block 32x4, grid 9x23; BGRA image 281x91, R8 texture 281x609) */
+   struct pipe_resource *big = NULL, *img2 = NULL, *tex2 = NULL;
+   if (ok) {
+      t.width0 = 9 * 23 * 128 * 4;
+      big = screen->resource_create(screen, &t);
+      ti.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+      ti.width0 = 281;
+      ti.height0 = 91;
+      img2 = screen->resource_create(screen, &ti);
+      ti.format = PIPE_FORMAT_R8_UNORM;
+      ti.width0 = 281;
+      ti.height0 = 609;
+      ti.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET;
+      tex2 = screen->resource_create(screen, &ti);
+      cs_block[0] = 32; cs_block[1] = 4; cs_block[2] = 1;
+      cs_grid[0] = 9; cs_grid[1] = 23; cs_grid[2] = 1;
+      ok = big && img2 && tex2;
+   }
+   if (ok) {      /* T6: every thread writes its slot of a big SSBO */
+      nir_shader *sh = cs_begin(&b, "lv_t6");
+      sh->info.workgroup_size[0] = 32;
+      sh->info.workgroup_size[1] = 4;
+      nir_def *id = nir_load_global_invocation_id(&b, 32);
+      nir_def *i = nir_iadd(&b, nir_channel(&b, id, 0), nir_imul_imm(&b, nir_channel(&b, id, 1), 9 * 32));
+      nir_store_ssbo(&b, nir_iadd_imm(&b, i, 0x1000), nir_imm_int(&b, 0), nir_ishl_imm(&b, i, 2), .write_mask = 1,
+                     .align_mul = 4);
+      ok = cs_run("T6 32x4 groups x 9x23, big SSBO", cs_end(&b), big, NULL, NULL, samp, 0x1000);
+   }
+   if (ok) {      /* T7: every thread writes its pixel of a 281x91 BGRA image (guarded as MPS) */
+      nir_shader *sh = cs_begin(&b, "lv_t7");
+      sh->info.workgroup_size[0] = 32;
+      sh->info.workgroup_size[1] = 4;
+      nir_def *id = nir_load_global_invocation_id(&b, 32);
+      nir_def *x = nir_channel(&b, id, 0), *y = nir_channel(&b, id, 1);
+      nir_push_if(&b, nir_iand(&b, nir_ult_imm(&b, x, 281), nir_ult_imm(&b, y, 91)));
+      nir_image_store(&b, nir_imm_int(&b, 1), nir_vec4(&b, x, y, nir_imm_int(&b, 0), nir_imm_int(&b, 0)),
+                      nir_undef(&b, 1, 32), nir_imm_vec4(&b, 0.0f, 1.0f, 0.0f, 1.0f), nir_imm_int(&b, 0),
+                      .image_dim = GLSL_SAMPLER_DIM_2D, .format = PIPE_FORMAT_NONE, .src_type = nir_type_float32);
+      nir_pop_if(&b, NULL);
+      ok = cs_run("T7 big BGRA image store", cs_end(&b), big, img2, NULL, samp, 0xff00ff00);
+   }
+   if (ok) {      /* T8: every thread samples a 281x609 R8 texture (made as a render target) into the SSBO */
+      nir_shader *sh = cs_begin(&b, "lv_t8");
+      sh->info.workgroup_size[0] = 32;
+      sh->info.workgroup_size[1] = 4;
+      nir_def *id = nir_load_global_invocation_id(&b, 32);
+      nir_def *i = nir_iadd(&b, nir_channel(&b, id, 0), nir_imul_imm(&b, nir_channel(&b, id, 1), 9 * 32));
+      nir_def *uv = nir_fmul(&b, nir_u2f32(&b, nir_trim_vector(&b, id, 2)), nir_imm_vec2(&b, 1.0f / 281, 1.0f / 609));
+      nir_tex_instr *tx = nir_tex_instr_create(b.shader, 2);
+      tx->op = nir_texop_txl;
+      tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
+      tx->dest_type = nir_type_float32;
+      tx->coord_components = 2;
+      tx->texture_index = 2;
+      tx->sampler_index = 3;
+      tx->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, uv);
+      tx->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_float(&b, 0.0f));
+      nir_def_init(&tx->instr, &tx->def, 4, 32);
+      nir_builder_instr_insert(&b, &tx->instr);
+      nir_def *r = nir_iadd_imm(&b, nir_f2u32(&b, nir_fmul_imm(&b, nir_channel(&b, &tx->def, 0), 255.0f)), 0x77);
+      nir_store_ssbo(&b, r, nir_imm_int(&b, 0), nir_ishl_imm(&b, i, 2), .write_mask = 1, .align_mul = 4);
+      ok = cs_run("T8 sample 281x609 R8 render target", cs_end(&b), big, NULL, tex2, samp, 0x77);
+   }
+   cs_block[0] = cs_block[1] = cs_block[2] = 1;
+   cs_grid[0] = cs_grid[1] = cs_grid[2] = 1;
+   pipe_resource_reference(&big, NULL);
+   pipe_resource_reference(&img2, NULL);
+   pipe_resource_reference(&tex2, NULL);
    fprintf(stderr, "lvmtl: cstest done\n");
    pctx->delete_sampler_state(pctx, samp);
    pipe_resource_reference(&ssbo, NULL);
