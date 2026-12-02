@@ -459,6 +459,31 @@ lvmtl_texture_download(lvmtl_res *tex, unsigned level, unsigned slice, unsigned 
 }
 
 LVMTL_EXPORT void
+lvmtl_texture_copy(lvmtl_res *dst, unsigned dst_level, unsigned dst_slice, lvmtl_res *src, unsigned src_level,
+                   unsigned src_slice)
+{
+   if (!dst || !src)
+      return;
+   struct pipe_blit_info b;
+   memset(&b, 0, sizeof(b));
+   unsigned w = MIN2(u_minify(dst->pr->width0, dst_level), u_minify(src->pr->width0, src_level));
+   unsigned h = MIN2(u_minify(dst->pr->height0, dst_level), u_minify(src->pr->height0, src_level));
+   b.dst.resource = dst->pr;
+   b.dst.level = dst_level;
+   b.dst.format = dst->pr->format;
+   u_box_3d(0, 0, dst_slice, w, h, 1, &b.dst.box);
+   b.src.resource = src->pr;
+   b.src.level = src_level;
+   b.src.format = src->pr->format;
+   u_box_3d(0, 0, src_slice, w, h, 1, &b.src.box);
+   b.mask = PIPE_MASK_RGBA;
+   b.filter = PIPE_TEX_FILTER_NEAREST;
+   LOCK;
+   pctx->blit(pctx, &b);
+   UNLOCK;
+}
+
+LVMTL_EXPORT void
 lvmtl_res_destroy(lvmtl_res *r)
 {
    if (!r)

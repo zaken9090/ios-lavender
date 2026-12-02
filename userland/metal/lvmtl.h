@@ -114,6 +114,9 @@ void lvmtl_texture_upload(lvmtl_res *tex, unsigned level, unsigned slice, unsign
 void lvmtl_texture_download(lvmtl_res *tex, unsigned level, unsigned slice, unsigned x, unsigned y, unsigned w,
                             unsigned h, void *data, size_t row_bytes);
 void lvmtl_res_destroy(lvmtl_res *res);
+/* copy (or resolve) level/slice of src into dst, the whole size of dst (render pass resolveTexture, blits) */
+void lvmtl_texture_copy(lvmtl_res *dst, unsigned dst_level, unsigned dst_slice, lvmtl_res *src, unsigned src_level,
+                        unsigned src_slice);
 
 void lvmtl_pass_begin(const struct lvmtl_pass *p);
 void lvmtl_draw(const struct lvmtl_draw *d);

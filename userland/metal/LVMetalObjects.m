@@ -1090,6 +1090,26 @@ lv_default_depth(void)
 		g->draw(r.bytes);
 	}
 	g->pass_end();
+	/*
+	 * resolveTexture (storeAction MultisampleResolve / StoreAndMultisampleResolve): the pass draws into a memoryless
+	 * (multisampled) target and the picture goes to the resolve texture - PridePoster's IOSurface (run prdc). Our
+	 * targets are single-sampled: a copy.
+	 */
+	for (NSUInteger i = 0; i < LVMTL_MAX_COLOR && g->texture_copy != NULL; i++) {
+		MTLRenderPassColorAttachmentDescriptor *a = e.pass.colorAttachments[i];
+		id rt = a.resolveTexture;
+		if (rt == nil || p.color[i] == NULL || ![rt respondsToSelector:@selector(lv_gpuRes)]) {
+			continue;
+		}
+		lvmtl_res *rr = [rt lv_gpuRes];
+		if (rr != NULL) {
+			g->texture_copy(rr, (unsigned)a.resolveLevel, (unsigned)(a.resolveSlice + a.resolveDepthPlane), p.color[i],
+			    p.level[i], p.slice[i]);
+			if ([rt isKindOfClass:[LVTexture class]]) {
+				((LVTexture *)rt)->_gpuWritten = YES;
+			}
+		}
+	}
 	return all;
 }
 
