@@ -39,5 +39,26 @@ sub('''		if ((argument = strstr(arguments, "glsumevery=")) != NULL) {     /* lav
 ''', '''		seed_target = strstr(arguments, "glseedtarget=0") == NULL;      /* lavender: patch_seedtarget.py */
 		if ((argument = strstr(arguments, "glsumevery=")) != NULL) {     /* lavender: patch_sumevery.py */
 ''')
+# (diagnostic, boot-arg glseedtarget=2: each attach of a surface another process's GPU draws into is logged)
+sub('''	if (attached++ < 24) {
+		say("redwood-gl: -attachImage: texture %d is IOSurface %u''', '''	if (seed_target == 2) {
+		CFTypeRef gw = IOSurfaceCopyValue(surface, CFSTR("lv-gpuw"));
+		static int told;
+
+		if (gw != NULL && told++ < 40) {
+			say("redwood-gl: -attachImage: IOSurface %u (drawn by a GPU user) as texture %d, seed %u%s\\n",
+			    IOSurfaceGetID(surface), texture, IOSurfaceGetSeed(surface), image->shared ? ": its memory" :
+			    image->mirror != 0 ? ": mirrored" : ": a copy");
+		}
+		if (gw != NULL) {
+			CFRelease(gw);
+		}
+	}
+	if (attached++ < 24) {
+		say("redwood-gl: -attachImage: texture %d is IOSurface %u''')
+sub('''		seed_target = strstr(arguments, "glseedtarget=0") == NULL;      /* lavender: patch_seedtarget.py */
+''', '''		seed_target = strstr(arguments, "glseedtarget=0") == NULL;      /* lavender: patch_seedtarget.py */
+		seed_target = strstr(arguments, "glseedtarget=2") != NULL ? 2 : seed_target;
+''')
 open(path, 'w', newline='\n').write(s)
 print('ok')
