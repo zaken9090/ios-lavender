@@ -251,7 +251,7 @@ lv_gpu(void)
 			 * T9 (lv_metal_cstest=2): the real MPS kernel F11H from the cache, with resources as T6-T8 (which pass) and a
 			 * parameter buffer starting as Pride's did (281x91); faults like Pride's dispatches (FAR 0x41a800) or not.
 			 */
-			if (lv_bootarg("lv_metal_cstest", 0) == 2 && setdbg != NULL) {
+			if (lv_bootarg("lv_metal_cstest", 0) >= 2 && setdbg != NULL) {
 				setdbg(0x80000000u);            /* (dispatches waited for, SSBOs read back) */
 				const struct lvmc_rec *r = NULL;
 				for (uint32_t i = 0; i < nrecs; i++) {
@@ -271,7 +271,13 @@ lv_gpu(void)
 				fprintf(stderr, "LVMetal: T9 F11H: rec %p shader %p buf %p src %p dst %p\n", (const void *)r, cs, (void *)pb,
 				    (void *)src, (void *)dst);
 				if (cs != NULL && pb != NULL && map != NULL && src != NULL && dst != NULL) {
-					uint32_t head[4] = { 0x005b0119, 0, 0, 0xc0e00000 };
+					/* Pride's first dispatch's parameters (run cst4); lv_metal_cstest=3: without the two 64-bit values at +0x50 */
+					uint32_t head[32] = { 0x005b0119, 0, 0, 0xc0e00000, 0x3f800000, 0, 0, 0, 0, 0x3f800000, 0, 0, 0x3dffc58e, 0x3dd0d956,
+						0x3dae5d6e, 0x3d8e12d9, 0x3d640606, 0x3d2393de, 0x3cbc8f89, 0, 0x6d9012c0, 1, 0x04d08028, 1, 0, 0, 0, 0,
+						0x3f800000, 0, 0, 0 };
+					if (lv_bootarg("lv_metal_cstest", 0) == 3) {
+						head[20] = head[21] = head[22] = head[23] = 0;
+					}
 					memset(map, 0, 16384);
 					memcpy(map, head, sizeof(head));
 					struct lvmtl_dispatch d;
