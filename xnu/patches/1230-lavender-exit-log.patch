@@ -1,0 +1,63 @@
+From debfbe6b86ef24a9eff094a53e0e75d1e115d7a2 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Wed, 2 Dec 2026 11:26:20 +0000
+Subject: [PATCH] lavender 1230 exitlog
+
+---
+ bsd/kern/kern_exit.c | 40 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index fde499c..45881f9 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1848,6 +1848,46 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+ 	}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		/* lavender (mk_exitlog.py): EXIT lines for the processes in boot-arg lv_exitlog */
++		static char lv_exitlog[128];
++		static int lv_exitlog_read;
++		if (!lv_exitlog_read) {
++			lv_exitlog_read = 1;
++			if (!PE_parse_boot_argn("lv_exitlog", lv_exitlog, sizeof(lv_exitlog))) {
++				lv_exitlog[0] = 0;
++			}
++		}
++		size_t nl = strlen(p->p_comm);
++		bool want = false;
++		for (const char *t = lv_exitlog; *t != 0 && nl > 0;) {
++			const char *end = strchr(t, ',');
++			size_t tl = end != NULL ? (size_t)(end - t) : strlen(t);
++			if (tl == nl && strncmp(t, p->p_comm, nl) == 0) {
++				want = true;
++				break;
++			}
++			if (end == NULL) {
++				break;
++			}
++			t = end + 1;
++		}
++		if (want) {
++			uint32_t ns = 0;
++			uint64_t rcode = 0;
++			if (PROC_HAS_EXITREASON(p)) {
++				ns = p->p_exit_reason->osr_namespace;
++				rcode = p->p_exit_reason->osr_code;
++			}
++			printf("EXIT %s[%d] status 0x%x reason ns %u code 0x%llx\n", p->p_comm, proc_getpid(p), rv, ns, rcode);
++			if (p == current_proc()) {
++				extern void sweet_crash_log(const char *, int, int, uint64_t, uint64_t);
++				sweet_crash_log(p->p_comm, proc_getpid(p), WTERMSIG(rv), 0, 0);
++			}
++		}
++	}
++#endif
+ 
+ 	/*
+ 	 * Generate a corefile/crashlog if:
+-- 
+2.53.0
+
