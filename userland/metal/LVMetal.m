@@ -15,6 +15,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import "LVMetalObjects.h"
+#import "LVMetalGPU.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -366,4 +367,6 @@ lv_metal_make_class(void)
 	}
 	objc_registerClassPair(c);
 	fprintf(stderr, "LVMetal: class LVMetalDevice made under _MTLDevice in %s\n", getprogname());
+	/* stage 3: remember the function constants' values (specialization of the shaders, LVMetalGPU.m) */
+	lv_metal_hooks();
 }

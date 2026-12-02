@@ -4,9 +4,14 @@
  * lvmtl (userland/metal/lvmtl.c, built into /usr/lib/libOSMesa.8.dylib) is found with dlopen/dlsym: without it, or
  * with boot-arg lv_metal_gpu=0, LVMetal stays on the CPU path of stage 1 (clears only). Shaders come from the cache
  * /System/Library/Extensions/LVMetal.bundle/shaders.lvmc (tools/metalcache.py on the host, installed by the kernel,
- * xnu 1228): serialized NIR per Metal function, plus where its buffers, textures and samplers go.
+ * xnu 1228): per Metal function where its buffers, textures and samplers go, its NIR built with the constants'
+ * defaults, and the library's SPIR-V. A function made with constant values (MTLFunctionConstantValues, recorded by
+ * the hooks below) is compiled here from the SPIR-V with those values as specialization constants (Iridium: the
+ * constant with Metal index N is SpecId 3 + N, its "defined" flag SpecId 3 + 65536 + N).
  */
 #import "LVMetalGPU.h"
+#import <objc/runtime.h>
+#import <objc/message.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -37,9 +42,10 @@ lv_bootarg(const char *name, int def)
 
 static struct lvmtl_api api;
 static const struct lvmc_rec *recs;
-static uint32_t nrecs;
+static uint32_t nrecs, nlibs;
 static const uint8_t *cache;
 static size_t cache_size;
+static uint32_t lib_off[16], lib_size[16];
 
 static void
 lv_load_cache(void)
@@ -47,7 +53,7 @@ lv_load_cache(void)
 	const char *path = "/System/Library/Extensions/LVMetal.bundle/shaders.lvmc";
 	int fd = open(path, O_RDONLY);
 	struct stat st;
-	if (fd < 0 || fstat(fd, &st) != 0 || st.st_size < 16) {
+	if (fd < 0 || fstat(fd, &st) != 0 || st.st_size < 16 + 128) {
 		fprintf(stderr, "LVMetal: no shader cache (%s)\n", path);
 		if (fd >= 0) {
 			close(fd);
@@ -56,18 +62,27 @@ lv_load_cache(void)
 	}
 	void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
 	close(fd);
-	if (m == MAP_FAILED || memcmp(m, "LVMC0001", 8) != 0) {
-		fprintf(stderr, "LVMetal: shader cache unreadable\n");
+	if (m == MAP_FAILED || memcmp(m, "LVMC0002", 8) != 0) {
+		fprintf(stderr, "LVMetal: shader cache unreadable (want LVMC0002)\n");
 		return;
 	}
 	cache = m;
 	cache_size = (size_t)st.st_size;
 	memcpy(&nrecs, cache + 8, 4);
-	if (16 + (size_t)nrecs * sizeof(struct lvmc_rec) > cache_size) {
-		nrecs = 0;
+	memcpy(&nlibs, cache + 12, 4);
+	if (nlibs > 16 || 16 + 128 + (size_t)nrecs * sizeof(struct lvmc_rec) > cache_size) {
+		nrecs = nlibs = 0;
+		return;
 	}
-	recs = (const struct lvmc_rec *)(cache + 16);
-	fprintf(stderr, "LVMetal: shader cache: %u functions\n", nrecs);
+	for (uint32_t i = 0; i < nlibs; i++) {
+		memcpy(&lib_off[i], cache + 16 + 8 * i, 4);
+		memcpy(&lib_size[i], cache + 20 + 8 * i, 4);
+		if ((size_t)lib_off[i] + lib_size[i] > cache_size) {
+			lib_size[i] = 0;
+		}
+	}
+	recs = (const struct lvmc_rec *)(cache + 16 + 128);
+	fprintf(stderr, "LVMetal: shader cache: %u functions, %u libraries\n", nrecs, nlibs);
 }
 
 const struct lvmtl_api *
@@ -86,11 +101,11 @@ lv_gpu(void)
 			return;
 		}
 #define SYM(f) api.f = dlsym(h, "lvmtl_" #f)
-		SYM(init); SYM(shader_create); SYM(sampler_create); SYM(blend_create); SYM(depth_create); SYM(state_destroy);
-		SYM(buffer_create); SYM(texture_create); SYM(texture_iosurface); SYM(texture_upload); SYM(res_destroy);
-		SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush);
+		SYM(init); SYM(shader_create); SYM(shader_spirv); SYM(sampler_create); SYM(blend_create); SYM(depth_create);
+		SYM(state_destroy); SYM(buffer_create); SYM(texture_create); SYM(texture_iosurface); SYM(texture_upload);
+		SYM(res_destroy); SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush);
 #undef SYM
-		if (api.init == NULL || api.flush == NULL || api.draw == NULL) {
+		if (api.init == NULL || api.flush == NULL || api.draw == NULL || api.shader_spirv == NULL) {
 			fprintf(stderr, "LVMetal: libOSMesa has no lvmtl entry points\n");
 			return;
 		}
@@ -122,23 +137,272 @@ lv_shader_rec(NSString *name, unsigned stage)
 }
 
 void *
-lv_shader(const struct lvmc_rec *rec)
+lv_shader(const struct lvmc_rec *rec, NSData *specs)
 {
-	static void *made[512];
+	static NSMutableDictionary *made;
 	static NSLock *lock;
 	static dispatch_once_t once;
-	dispatch_once(&once, ^{ lock = [NSLock new]; });
-	size_t i = (size_t)(rec - recs);
-	if (i >= 512) {
-		return NULL;
+	dispatch_once(&once, ^{
+		lock = [NSLock new];
+		made = [NSMutableDictionary dictionary];
+	});
+	uint32_t i = (uint32_t)(rec - recs);
+	NSMutableData *key = [NSMutableData dataWithBytes:&i length:4];
+	if (specs != nil) {
+		[key appendData:specs];
 	}
 	[lock lock];
-	if (made[i] == NULL) {
+	NSValue *v = made[key];
+	void *s = v.pointerValue;
+	if (v == nil) {
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-		made[i] = api.shader_create(rec->stage == 1, cache + rec->nir_off, rec->nir_size);
-		fprintf(stderr, "LVMetal: shader %s -> %p (%.1f ms)\n", rec->name, made[i], (CFAbsoluteTimeGetCurrent() - t0) * 1e3);
+		unsigned n = (unsigned)(specs.length / sizeof(struct lvmtl_spec));
+		if (n == 0) {
+			s = api.shader_create(rec->stage == 1, cache + rec->nir_off, rec->nir_size);
+		} else if (rec->lib < nlibs && lib_size[rec->lib] != 0) {
+			char name[65];
+			memcpy(name, rec->name, 64);
+			name[64] = 0;
+			s = api.shader_spirv(rec->stage == 1, (const uint32_t *)(cache + lib_off[rec->lib]), lib_size[rec->lib] / 4, name,
+			    specs.bytes, n);
+		}
+		made[key] = [NSValue valueWithPointer:s];
+		fprintf(stderr, "LVMetal: shader %s (%u constants) -> %p (%.1f ms)\n", rec->name, n / 2, s,
+		    (CFAbsoluteTimeGetCurrent() - t0) * 1e3);
 	}
-	void *s = made[i];
 	[lock unlock];
 	return s;
+}
+
+/* ---- function constants: what the app set, kept on the MTLFunctionConstantValues and then on the function ---- */
+static char kVals;
+
+static unsigned
+lv_type_size(MTLDataType t)
+{
+	switch (t) {
+	case MTLDataTypeBool: case MTLDataTypeChar: case MTLDataTypeUChar:
+		return 1;
+	case MTLDataTypeHalf: case MTLDataTypeShort: case MTLDataTypeUShort:
+		return 2;
+	case MTLDataTypeFloat: case MTLDataTypeInt: case MTLDataTypeUInt:
+		return 4;
+	case MTLDataTypeLong: case MTLDataTypeULong:
+		return 8;
+	default:
+		return 0;
+	}
+}
+
+static void
+lv_record_value(id cv, id key, const void *value, MTLDataType type)
+{
+	unsigned sz = lv_type_size(type);
+	if (cv == nil || key == nil || value == NULL) {
+		return;
+	}
+	if (sz == 0) {
+		fprintf(stderr, "LVMetal: function constant %s of type %lu not taken\n", [[key description] UTF8String],
+		    (unsigned long)type);
+		return;
+	}
+	uint64_t bits = 0;
+	memcpy(&bits, value, sz);
+	if (type == MTLDataTypeBool) {
+		bits = bits != 0;
+	}
+	@synchronized (cv) {
+		NSMutableDictionary *d = objc_getAssociatedObject(cv, &kVals);
+		if (d == nil) {
+			d = [NSMutableDictionary dictionary];
+			objc_setAssociatedObject(cv, &kVals, d, OBJC_ASSOCIATION_RETAIN);
+		}
+		d[key] = [NSData dataWithBytes:&bits length:8];
+	}
+}
+
+static IMP o_setIdx, o_setRange, o_setName;
+
+static void
+h_setIdx(id self, SEL _cmd, const void *value, MTLDataType type, NSUInteger index)
+{
+	lv_record_value(self, @(index), value, type);
+	((void (*)(id, SEL, const void *, MTLDataType, NSUInteger))o_setIdx)(self, _cmd, value, type, index);
+}
+
+static void
+h_setRange(id self, SEL _cmd, const void *values, MTLDataType type, NSRange range)
+{
+	unsigned sz = lv_type_size(type);
+	for (NSUInteger i = 0; i < range.length && sz != 0; i++) {
+		lv_record_value(self, @(range.location + i), (const uint8_t *)values + i * sz, type);
+	}
+	((void (*)(id, SEL, const void *, MTLDataType, NSRange))o_setRange)(self, _cmd, values, type, range);
+}
+
+static void
+h_setName(id self, SEL _cmd, const void *value, MTLDataType type, NSString *name)
+{
+	lv_record_value(self, [name copy], value, type);
+	((void (*)(id, SEL, const void *, MTLDataType, NSString *))o_setName)(self, _cmd, value, type, name);
+}
+
+static void
+lv_attach(id f, id cv)
+{
+	if (f == nil || cv == nil) {
+		return;
+	}
+	NSDictionary *d;
+	@synchronized (cv) {
+		d = [objc_getAssociatedObject(cv, &kVals) copy];
+	}
+	if (d != nil) {
+		objc_setAssociatedObject(f, &kVals, d, OBJC_ASSOCIATION_RETAIN);
+	}
+}
+
+/* the library's specializing calls, per class that implements them (Metal's image) */
+#define LV_MAXHOOK 8
+static struct { __unsafe_unretained Class c; IMP orig; } hk[4][LV_MAXHOOK];
+static unsigned nhk[4];
+
+static IMP
+lv_orig(int kind, id self)
+{
+	for (Class c = object_getClass(self); c != Nil; c = class_getSuperclass(c)) {
+		for (unsigned i = 0; i < nhk[kind]; i++) {
+			if (hk[kind][i].c == c) {
+				return hk[kind][i].orig;
+			}
+		}
+	}
+	return NULL;
+}
+
+typedef id __attribute__((ns_returns_retained)) (*lv_newfn_t)(id, SEL, id, id, NSError *__autoreleasing *);
+typedef id __attribute__((ns_returns_retained)) (*lv_newdesc_t)(id, SEL, id, NSError *__autoreleasing *);
+
+static id __attribute__((ns_returns_retained))
+h_newFn(id self, SEL _cmd, NSString *name, id cv, NSError *__autoreleasing *err)
+{
+	id f = ((lv_newfn_t)lv_orig(0, self))(self, _cmd, name, cv, err);
+	lv_attach(f, cv);
+	return f;
+}
+
+static void
+h_newFnAsync(id self, SEL _cmd, NSString *name, id cv, void (^done)(id, NSError *))
+{
+	void (^wrap)(id, NSError *) = ^(id f, NSError *e) {
+		lv_attach(f, cv);
+		if (done != nil) {
+			done(f, e);
+		}
+	};
+	((void (*)(id, SEL, NSString *, id, id))lv_orig(1, self))(self, _cmd, name, cv, wrap);
+}
+
+static id __attribute__((ns_returns_retained))
+h_newDesc(id self, SEL _cmd, id desc, NSError *__autoreleasing *err)
+{
+	id f = ((lv_newdesc_t)lv_orig(2, self))(self, _cmd, desc, err);
+	lv_attach(f, [desc respondsToSelector:@selector(constantValues)] ? [desc constantValues] : nil);
+	return f;
+}
+
+static void
+h_newDescAsync(id self, SEL _cmd, id desc, void (^done)(id, NSError *))
+{
+	id cv = [desc respondsToSelector:@selector(constantValues)] ? [desc constantValues] : nil;
+	void (^wrap)(id, NSError *) = ^(id f, NSError *e) {
+		lv_attach(f, cv);
+		if (done != nil) {
+			done(f, e);
+		}
+	};
+	((void (*)(id, SEL, id, id))lv_orig(3, self))(self, _cmd, desc, wrap);
+}
+
+void
+lv_metal_hooks(void)
+{
+	Class cvc = objc_getClass("MTLFunctionConstantValues");
+	Method m;
+	if (cvc != Nil) {
+		if ((m = class_getInstanceMethod(cvc, @selector(setConstantValue:type:atIndex:))) != NULL) {
+			o_setIdx = method_setImplementation(m, (IMP)h_setIdx);
+		}
+		if ((m = class_getInstanceMethod(cvc, @selector(setConstantValues:type:withRange:))) != NULL) {
+			o_setRange = method_setImplementation(m, (IMP)h_setRange);
+		}
+		if ((m = class_getInstanceMethod(cvc, @selector(setConstantValue:type:withName:))) != NULL) {
+			o_setName = method_setImplementation(m, (IMP)h_setName);
+		}
+	}
+	Dl_info info;
+	if (cvc == Nil || dladdr((__bridge const void *)cvc, &info) == 0 || info.dli_fname == NULL) {
+		fprintf(stderr, "LVMetal: hooks: no MTLFunctionConstantValues\n");
+		return;
+	}
+	static const char *const sels[4] = { "newFunctionWithName:constantValues:error:",
+		"newFunctionWithName:constantValues:completionHandler:", "newFunctionWithDescriptor:error:",
+		"newFunctionWithDescriptor:completionHandler:" };
+	static const IMP imps[4] = { (IMP)h_newFn, (IMP)h_newFnAsync, (IMP)h_newDesc, (IMP)h_newDescAsync };
+	unsigned nc = 0;
+	const char **names = objc_copyClassNamesForImage(info.dli_fname, &nc);
+	for (unsigned i = 0; i < nc; i++) {
+		Class c = objc_getClass(names[i]);
+		unsigned nm = 0;
+		Method *ms = c != Nil ? class_copyMethodList(c, &nm) : NULL;
+		for (unsigned j = 0; j < nm; j++) {
+			const char *s = sel_getName(method_getName(ms[j]));
+			for (int k = 0; k < 4; k++) {
+				if (strcmp(s, sels[k]) == 0 && nhk[k] < LV_MAXHOOK) {
+					hk[k][nhk[k]].c = c;
+					hk[k][nhk[k]].orig = method_setImplementation(ms[j], imps[k]);
+					nhk[k]++;
+					fprintf(stderr, "LVMetal: hook %s -%s\n", names[i], s);
+				}
+			}
+		}
+		free(ms);
+	}
+	free(names);
+	fprintf(stderr, "LVMetal: hooks: constant values %d/%d/%d, %u classes in %s\n", o_setIdx != NULL, o_setRange != NULL,
+	    o_setName != NULL, nc, info.dli_fname);
+}
+
+NSData *
+lv_function_specs(id<MTLFunction> f)
+{
+	NSDictionary *d = f != nil ? objc_getAssociatedObject(f, &kVals) : nil;
+	if (d.count == 0) {
+		return nil;
+	}
+	NSDictionary *fc = [(id)f respondsToSelector:@selector(functionConstantsDictionary)] ? [f functionConstantsDictionary] : nil;
+	NSMutableData *out = [NSMutableData data];
+	NSArray *keys = [d.allKeys sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+		return [[a description] compare:[b description]];
+	}];
+	for (id k in keys) {
+		NSUInteger index;
+		if ([k isKindOfClass:[NSNumber class]]) {
+			index = [k unsignedIntegerValue];
+		} else {
+			MTLFunctionConstant *c = fc[k];
+			if (c == nil) {
+				continue;
+			}
+			index = c.index;
+		}
+		struct lvmtl_spec s[2];
+		memset(s, 0, sizeof(s));
+		s[0].id = (uint32_t)(3 + index);
+		memcpy(&s[0].bits, [d[k] bytes], 8);
+		s[1].id = (uint32_t)(3 + 65536 + index);
+		s[1].bits = 1;
+		[out appendBytes:s length:sizeof(s)];
+	}
+	return out;
 }

@@ -3,7 +3,7 @@
 #import <Metal/Metal.h>
 #include "lvmtl.h"
 
-/* the cache record (tools/metalcache.py) */
+/* the cache record (tools/metalcache.py, format LVMC0002) */
 struct lvmc_rec {
 	char name[64];
 	uint32_t stage, nir_off, nir_size;
@@ -12,11 +12,13 @@ struct lvmc_rec {
 	struct { int8_t metal; uint8_t slot; } tex[16];
 	struct { int8_t metal; uint8_t slot, emb, pad; } samp[16];
 	struct { uint8_t s, t, r, mag, min, mip, norm, compare, aniso, border, p0, p1; float lod_min, lod_max; } emb[8];
+	uint32_t lib;
 } __attribute__((packed));
 
 struct lvmtl_api {
 	int (*init)(void);
 	void *(*shader_create)(int, const void *, size_t);
+	void *(*shader_spirv)(int, const uint32_t *, size_t, const char *, const struct lvmtl_spec *, unsigned);
 	void *(*sampler_create)(const struct lvmtl_sampler_desc *);
 	void *(*blend_create)(const struct lvmtl_blend_desc *);
 	void *(*depth_create)(const struct lvmtl_depth_desc *);
@@ -37,8 +39,12 @@ struct lvmtl_api {
 const struct lvmtl_api *lv_gpu(void);
 /* the cache record of a function (stage 0 vertex, 1 fragment), NULL when not cached */
 const struct lvmc_rec *lv_shader_rec(NSString *name, unsigned stage);
-/* the gallium shader of a cache record (made once, kept) */
-void *lv_shader(const struct lvmc_rec *rec);
+/* the gallium shader of a function: its constants (lv_function_specs) specialize the SPIR-V; none: the prebuilt NIR */
+void *lv_shader(const struct lvmc_rec *rec, NSData *specs);
+/* the function's constant values as struct lvmtl_spec (Iridium SpecIds), recorded by lv_metal_hooks; nil: none */
+NSData *lv_function_specs(id<MTLFunction> f);
+/* hooks on MTLFunctionConstantValues and the library's specializing calls (allowed processes only) */
+void lv_metal_hooks(void);
 int lv_bootarg(const char *name, int def);
 
 @protocol LVGPUResource

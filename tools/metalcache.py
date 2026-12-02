@@ -9,8 +9,9 @@ goes into the payload as LVMetal.cache (mkpayload.py --userland folder), never i
 
 usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH lib1.metallib [lib2.metallib ...]
 
-Format (little endian), read by userland/metal/LVMetalShaders.m:
-  header: char[8] "LVMC0001", u32 count, u32 0
+Format (little endian), read by userland/metal/LVMetalGPU.m:
+  header: char[8] "LVMC0002", u32 count, u32 nlibs
+  16 x {u32 off; u32 size}   the libraries' SPIR-V (for run-time specialization: Metal function constants)
   count x record (RECORD bytes):
     char name[64]; u32 stage (0 vertex, 1 fragment); u32 nir_off; u32 nir_size;
     u8 nbuf, ntex, nsamp, nemb;
@@ -18,7 +19,8 @@ Format (little endian), read by userland/metal/LVMetalShaders.m:
     {i8 metal; u8 slot;} tex[16]
     {i8 metal (-1: embedded); u8 slot; u8 emb; u8 0} samp[16]
     {u8 s, t, r, mag, min, mip, norm, compare, aniso, border, 0, 0; f32 lodmin, lodmax} emb[8]   (MTL enum values)
-  then the NIR blobs (4-byte aligned).
+    u32 lib                 its library's SPIR-V (index into the table)
+  then the NIR blobs (the constants' defaults) and the SPIR-V modules (4-byte aligned).
 """
 import argparse
 import json
@@ -36,11 +38,12 @@ CMP = {"none": 0, "never": 0, "less": 1, "equal": 2, "less-equal": 3, "greater":
        "greater-equal": 6, "always": 7}
 BORDER = {"transparent-black": 0, "opaque-black": 1, "opaque-white": 2}
 HEAD = struct.Struct("<8sII")
+LIBS = 16
 FIXED = struct.Struct("<64sIIIBBBB")
-RECORD = FIXED.size + 16 + 16 * 2 + 16 * 4 + 8 * 20
+RECORD = FIXED.size + 16 + 16 * 2 + 16 * 4 + 8 * 20 + 4
 
 
-def record(name, stage, off, size, info):
+def record(name, stage, off, size, info, lib):
     bufs, texs, samps = [], [], []
     for b in info["bindings"]:
         if b["type"] == "buffer":
@@ -63,7 +66,7 @@ def record(name, stage, off, size, info):
                          int(e["uses-normalized-coordinates"]), CMP[e["compare-function"]],
                          int(e["anisotropy-level"]), BORDER[e["border-color"]], 0, 0,
                          float(e["lod-min"]), float(e["lod-max"]))
-    r = r.ljust(RECORD, b"\0")
+    r = r.ljust(RECORD - 4, b"\0") + struct.pack("<I", lib)
     assert len(r) == RECORD
     return r
 
@@ -75,7 +78,7 @@ def main():
     ap.add_argument("--spv2ir3", required=True)
     ap.add_argument("libs", nargs="+")
     a = ap.parse_args()
-    funcs, fails = [], []
+    funcs, fails, spvs = [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         for li, lib in enumerate(a.libs):
             spv = os.path.join(tmp, f"l{li}.spv")
@@ -84,6 +87,9 @@ def main():
                 fails.append(f"{lib}: mtl2spv: {(r.stderr or r.stdout).strip()[-200:]}")
                 continue
             infos = json.load(open(spv + ".json"))["function-infos"]
+            if len(spvs) == LIBS:
+                raise SystemExit("too many libraries")
+            spvs.append(open(spv, "rb").read())
             for key, info in infos.items():
                 kind, name = key.split("@", 1)
                 if kind not in "vf":
@@ -94,17 +100,22 @@ def main():
                 if r.returncode or not os.path.exists(nir):
                     fails.append(f"{name}: spv2ir3: {r.stderr.strip().splitlines()[-1:] if r.stderr else r.returncode}")
                     continue
-                funcs.append((name, 0 if kind == "v" else 1, open(nir, "rb").read(), info))
+                funcs.append((name, 0 if kind == "v" else 1, open(nir, "rb").read(), info, len(spvs) - 1))
     names = [f[0] for f in funcs]
     dups = {n for n in names if names.count(n) > 1}
     if dups:
         print("duplicate names (first kept):", sorted(dups))
-    off = HEAD.size + RECORD * len(funcs)
+    off = HEAD.size + 8 * LIBS + RECORD * len(funcs)
     recs, blobs = b"", b""
-    for name, stage, nir, info in funcs:
-        recs += record(name, stage, off + len(blobs), len(nir), info)
+    for name, stage, nir, info, lib in funcs:
+        recs += record(name, stage, off + len(blobs), len(nir), info, lib)
         blobs += nir + b"\0" * (-len(nir) % 4)
-    open(a.out, "wb").write(HEAD.pack(b"LVMC0001", len(funcs), 0) + recs + blobs)
+    table = b""
+    for spvdata in spvs:
+        table += struct.pack("<II", off + len(blobs), len(spvdata))
+        blobs += spvdata + b"\0" * (-len(spvdata) % 4)
+    table = table.ljust(8 * LIBS, b"\0")
+    open(a.out, "wb").write(HEAD.pack(b"LVMC0002", len(funcs), len(spvs)) + table + recs + blobs)
     print(f"{a.out}: {len(funcs)} functions, {os.path.getsize(a.out)} bytes; {len(fails)} not translated")
     for f in fails:
         print("  ", f)

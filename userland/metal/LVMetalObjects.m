@@ -452,7 +452,7 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 			if (_rec[st] == NULL) {
 				continue;
 			}
-			_shader[st] = lv_shader(_rec[st]);
+			_shader[st] = lv_shader(_rec[st], lv_function_specs(st ? d.fragmentFunction : d.vertexFunction));
 			for (unsigned e = 0; e < _rec[st]->nemb && e < 8; e++) {
 				struct lvmtl_sampler_desc sd = { .s = _rec[st]->emb[e].s, .t = _rec[st]->emb[e].t, .r = _rec[st]->emb[e].r,
 					.mag = _rec[st]->emb[e].mag, .min = _rec[st]->emb[e].min, .mip = _rec[st]->emb[e].mip,

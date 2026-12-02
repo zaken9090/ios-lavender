@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""lavender METAL-PLAN stage 3: the Mesa patch that builds lvmtl.c (+ lvmtl.h) into libOSMesa.8.dylib.
+"""lavender METAL-PLAN stage 3: the Mesa patch that builds lvmtl.c (+ lvmtl.h, lvlower.c) into libOSMesa.8.dylib.
 
 usage: mkpatch.py > work/mesa/osmesa-zlvmetal.patch   (named to apply after the base's osmesa patches)
 """
@@ -7,7 +7,7 @@ import os
 
 here = os.path.dirname(os.path.abspath(__file__))
 out = []
-for name in ("lvmtl.h", "lvmtl.c"):
+for name in ("lvmtl.h", "lvmtl.c", "lvlower.c"):
     lines = open(os.path.join(here, name), newline="").read().replace("\r\n", "\n").split("\n")
     if lines[-1] == "":
         lines.pop()

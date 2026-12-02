@@ -27,9 +27,11 @@
 #include "util/blob.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_serialize.h"
+#include "compiler/glsl_types.h"
 #include <xf86drm.h>
 
 #include "lvmtl.h"
+#include "lvlower.c"
 
 #define LVMTL_EXPORT __attribute__((visibility("default")))
 
@@ -135,6 +137,8 @@ lvmtl_init(void)
    LOCK;
    if (!inited) {
       inited = 1;
+      /* the GLSL type tables (NIR (de)serialization, spirv_to_nir): made by a GL context, which this process may not have */
+      glsl_type_singleton_init_or_ref();
       query_fd = drmOpenWithType("msm", NULL, DRM_NODE_RENDER);
       if (query_fd >= 0)
          screen = osmesa_create_screen();
@@ -175,6 +179,36 @@ lvmtl_shader_create(int fragment, const void *data, size_t size)
       cso = fragment ? pctx->create_fs_state(pctx, &s) : pctx->create_vs_state(pctx, &s);
    } else if (nir) {
       ralloc_free(nir);
+   }
+   UNLOCK;
+   return cso;
+}
+
+LVMTL_EXPORT void *
+lvmtl_shader_spirv(int fragment, const uint32_t *words, size_t nwords, const char *entry,
+                   const struct lvmtl_spec *spec, unsigned nspec)
+{
+   struct nir_spirv_specialization sp[256];
+   void *cso = NULL;
+   if (nspec > 256)
+      nspec = 256;
+   memset(sp, 0, sizeof(sp));
+   for (unsigned i = 0; i < nspec; i++) {
+      sp[i].id = spec[i].id;
+      sp[i].value.u64 = spec[i].bits;
+   }
+   LOCK;
+   const nir_shader_compiler_options *o = screen->get_compiler_options(screen, PIPE_SHADER_IR_NIR,
+                                                                       fragment ? PIPE_SHADER_FRAGMENT : PIPE_SHADER_VERTEX);
+   nir_shader *nir = lv_spirv_lower(words, nwords, fragment ? MESA_SHADER_FRAGMENT : MESA_SHADER_VERTEX, entry, sp, nspec, o);
+   if (nir) {
+      char *err = screen->finalize_nir(screen, nir);
+      if (err) {
+         fprintf(stderr, "lvmtl: finalize: %s\n", err);
+         free(err);
+      }
+      struct pipe_shader_state s = { .type = PIPE_SHADER_IR_NIR, .ir.nir = nir };
+      cso = fragment ? pctx->create_fs_state(pctx, &s) : pctx->create_vs_state(pctx, &s);
    }
    UNLOCK;
    return cso;

@@ -71,9 +71,19 @@ struct lvmtl_draw {
 	int base_vertex;
 };
 
-/* NULL: no GPU (software screen, or the device cannot be opened in this process) */
+/* specialization constant (SPIR-V SpecId; value as its bit pattern) */
+struct lvmtl_spec {
+	uint32_t id, pad;
+	uint64_t bits;
+};
+
+/* 0: no GPU (software screen, or the device cannot be opened in this process) */
 int lvmtl_init(void);
+/* a shader from serialized NIR (lvlower.c output, made on the host) */
 void *lvmtl_shader_create(int fragment, const void *nir, size_t size);
+/* a shader from SPIR-V with specialization constants (Metal function constants): lvlower.c on the phone */
+void *lvmtl_shader_spirv(int fragment, const uint32_t *words, size_t nwords, const char *entry,
+                         const struct lvmtl_spec *spec, unsigned nspec);
 void lvmtl_shader_destroy(void *shader, int fragment);
 void *lvmtl_sampler_create(const struct lvmtl_sampler_desc *d);
 void *lvmtl_blend_create(const struct lvmtl_blend_desc *d);
