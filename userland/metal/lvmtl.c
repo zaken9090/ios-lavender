@@ -871,6 +871,7 @@ cs_end(nir_builder *b)
 }
 
 static unsigned cs_grid[3] = { 1, 1, 1 }, cs_block[3] = { 1, 1, 1 };
+static uint32_t cs_ubo[4];      /* what the kernel's constbuf 1 holds (T10, T11) */
 
 static int
 cs_run(const char *name, void *cso, struct pipe_resource *ssbo, struct pipe_resource *img, struct pipe_resource *tex,
@@ -885,7 +886,7 @@ cs_run(const char *name, void *cso, struct pipe_resource *ssbo, struct pipe_reso
    pctx->bind_compute_state(pctx, cso);
    struct pipe_shader_buffer sb = { .buffer = ssbo, .buffer_size = ssbo->width0 };
    pctx->set_shader_buffers(pctx, PIPE_SHADER_COMPUTE, 0, 1, &sb, 1);
-   uint32_t ubo[4] = { 0 };
+   uint32_t ubo[4] = { cs_ubo[0], cs_ubo[1], cs_ubo[2], cs_ubo[3] };
    struct pipe_constant_buffer cb = { .buffer_size = 16, .user_buffer = ubo };
    u_upload_data(pctx->const_uploader, 0, 16, 16, ubo, &cb.buffer_offset, &cb.buffer);
    cb.user_buffer = NULL;
@@ -1083,6 +1084,30 @@ lvmtl_cstest(void)
    }
    cs_block[0] = cs_block[1] = cs_block[2] = 1;
    cs_grid[0] = cs_grid[1] = cs_grid[2] = 1;
+   if (ok) {      /* T10: a value read from the UBO (not 0) into the SSBO */
+      cs_ubo[0] = 0x0000abcd;
+      cs_begin(&b, "lv_t10");
+      nir_def *v = nir_load_ubo(&b, 1, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 4, .range = ~0);
+      nir_store_ssbo(&b, v, nir_imm_int(&b, 0), nir_imm_int(&b, 0), .write_mask = 1, .align_mul = 4);
+      ok = cs_run("T10 UBO value into the SSBO", cs_end(&b), ssbo, NULL, NULL, samp, 0x0000abcd);
+   }
+   if (ok) {      /* T11: as Pride's setup: a 64-bit pointer from the UBO (slot 0, offset 16) + 64-bit maths, then a store */
+      cs_ubo[0] = 16;
+      cs_ubo[1] = 0;
+      cs_begin(&b, "lv_t11");
+      nir_def *u = nir_load_ubo(&b, 2, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 8, .range = ~0);
+      nir_def *ptr = nir_pack_64_2x32_split(&b, nir_channel(&b, u, 0), nir_channel(&b, u, 1));
+      nir_def *gid = nir_channel(&b, nir_load_workgroup_id(&b), 0);
+      nir_def *addr = nir_iadd(&b, ptr, nir_imul(&b, nir_u2u64(&b, gid), nir_imm_int64(&b, 40)));
+      nir_store_ssbo(&b, nir_imm_int(&b, 0x5a5a5a5a), nir_unpack_64_2x32_split_y(&b, addr),
+                     nir_unpack_64_2x32_split_x(&b, addr), .write_mask = 1, .align_mul = 4);
+      /* (cs_run checks word 0: copy word 4 there in a second store from the same address maths, offset -16) */
+      nir_def *back = nir_iadd(&b, addr, nir_imm_int64(&b, -16));
+      nir_store_ssbo(&b, nir_imm_int(&b, 0x5a5a5a5a), nir_unpack_64_2x32_split_y(&b, back),
+                     nir_unpack_64_2x32_split_x(&b, back), .write_mask = 1, .align_mul = 4);
+      ok = cs_run("T11 64-bit pointer from the UBO", cs_end(&b), ssbo, NULL, NULL, samp, 0x5a5a5a5a);
+   }
+   memset(cs_ubo, 0, sizeof(cs_ubo));
    pipe_resource_reference(&big, NULL);
    pipe_resource_reference(&img2, NULL);
    pipe_resource_reference(&tex2, NULL);
