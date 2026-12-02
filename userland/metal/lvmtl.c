@@ -43,7 +43,6 @@ struct lvmtl_res {
    struct pipe_resource *pr;
    struct pipe_transfer *xfer;
    struct pipe_sampler_view *view;
-   enum pipe_format fmt;      /* the format drawn and sampled with, when not the resource's (sRGB IOSurfaces); else 0 */
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -132,12 +131,15 @@ mtl_format(unsigned f)
    }
 }
 
+extern int fd_lv_pitch64;   /* (userland/mesa/freedreno-lvpitch64.patch) */
+
 LVMTL_EXPORT int
 lvmtl_init(void)
 {
    LOCK;
    if (!inited) {
       inited = 1;
+      fd_lv_pitch64 = 1;      /* (sysmem only here: IOSurfaces with rows of 64 bytes are drawn to as they are) */
       /* the GLSL type tables (NIR (de)serialization, spirv_to_nir): made by a GL context, which this process may not have */
       glsl_type_singleton_init_or_ref();
       query_fd = drmOpenWithType("msm", NULL, DRM_NODE_RENDER);
@@ -480,13 +482,6 @@ lvmtl_texture_iosurface(uint32_t surface_id, unsigned format)
    h.size = s.size;
    lvmtl_res *r = calloc(1, sizeof(*r));
    LOCK;
-   /* an sRGB texture on a surface (BGRA8Unorm_sRGB, Pride's animation frames): the import takes the surface's own
-    * linear format only, so the resource is linear and the surface / sampler views made on it are sRGB */
-   enum pipe_format lin = util_format_linear(t.format);
-   if (lin != t.format) {
-      r->fmt = t.format;
-      t.format = lin;
-   }
    r->pr = t.format != PIPE_FORMAT_NONE ? screen->resource_from_handle(screen, &t, &h, 0) : NULL;
    UNLOCK;
    if (!r->pr) {
@@ -575,7 +570,7 @@ static struct pipe_surface *
 surface(lvmtl_res *r, unsigned level, unsigned slice)
 {
    struct pipe_surface t = { 0 };
-   t.format = r->fmt ? r->fmt : r->pr->format;
+   t.format = r->pr->format;
    t.u.tex.level = level;
    t.u.tex.first_layer = t.u.tex.last_layer = slice;
    return pctx->create_surface(pctx, r->pr, &t);
@@ -636,7 +631,7 @@ view(lvmtl_res *r)
 {
    if (!r->view) {
       struct pipe_sampler_view t;
-      u_sampler_view_default_template(&t, r->pr, r->fmt ? r->fmt : r->pr->format);
+      u_sampler_view_default_template(&t, r->pr, r->pr->format);
       r->view = pctx->create_sampler_view(pctx, r->pr, &t);
    }
    return r->view;

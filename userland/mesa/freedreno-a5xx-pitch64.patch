@@ -1,0 +1,28 @@
+--- a/src/gallium/drivers/freedreno/freedreno_resource.c
++++ b/src/gallium/drivers/freedreno/freedreno_resource.c
+@@ -1583,6 +1583,14 @@
+  * another process by first creating a pipe texture and then calling
+  * resource_get_handle.
+  */
++/*
++ * lavender: LVMetal (lvmtl.c) sets this. IOSurfaces an app makes itself have rows of a multiple of 64 bytes (1125
++ * pixels: 4544), the import wants gmem_align_w pixels (256 bytes) because the GMEM resolve does no less. lvmtl draws
++ * straight to memory (sysmem), where the a5xx pitch registers count in 64 bytes, so such a surface can be drawn to
++ * and sampled as it is (Pride's animation frames; else "surface N: no" and the frame goes nowhere).
++ */
++int fd_lv_pitch64 = 0;
++
+ static struct pipe_resource *
+ fd_resource_from_handle(struct pipe_screen *pscreen,
+                         const struct pipe_resource *tmpl,
+@@ -1634,6 +1642,10 @@
+    else
+       rsc->layout.pitchalign = MAX2(rsc->layout.pitchalign, 5);
+ 
++   /* lavender: see fd_lv_pitch64 */
++   if (fd_lv_pitch64 && is_a5xx(screen))
++      rsc->layout.pitchalign = 6;
++
+    if (rsc->layout.pitch0 < (prsc->width0 * rsc->layout.cpp) ||
+        fd_resource_pitch(rsc, 0) != rsc->layout.pitch0)
+       goto fail;
