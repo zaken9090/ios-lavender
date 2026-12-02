@@ -55,3 +55,9 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   its renderer as before Metal (nil inserted into an array): _MTLDevice's own newTexture/newBuffer/pipeline answer nil.
   Next: real objects - MTLBuffer (shared memory), MTLTexture (Mesa resource / IOSurface), MTLCommandQueue/Buffer,
   then render pipelines (shaders, stage 3).
+- 2026-12-02, stage 1b (LVMetalObjects.m): buffers (memory), textures (own memory, or an IOSurface's for render
+  targets; block-compressed ASTC/ETC2/EAC/PVRTC handled in size and copies - CLKUIMetalAtlas uploads ASTC), command
+  queue / buffer (work at commit on the CPU: render passes clear their attachments, draws only counted), blit and
+  compute encoders, placeholder pipeline/sampler/depth states. Run mtb: AegirPoster no longer crashes (no ReportCrash
+  load), commits frames of 3 passes / 5-16 draws into PosterBoard's IOSurfaces (1125x2436 R8 and BGRA); the lock screen
+  still shows PosterBoard's gradient (nothing drawn yet). Stage 1 target reached. Next: stage 3, shaders.
