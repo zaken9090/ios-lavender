@@ -1233,3 +1233,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   that cleaned all of them coincided with a lock screen that never came, run wc1). Cost: ~1 ms per CPU-drawn unlock (17 in 10 s on the blur
   bench), blur bench App Library 54-58 / switcher 52-53 (as before). User: no box after 1224 at boot; the brief
   flashes at unlock and at "searching" (CPU-drawn layers) are what 1225 is for - to be confirmed by eye.
+- 2026-12-02, open: a dark navy box (the network indicator's dots on what looks like the home screen's blue) behind the
+  lock screen's network indicator, in the GL frame (screenshots nb4, nc5: scratchpad catchnet.ps1 counts R<60 pixels in
+  x 900-1000, y 55-100), only in the first frame after the screen wakes (gone 1 s later), ~1 boot in 5. Not the vcm
+  copy (glvcwhy silent), not the 1224/1225 cache paths (a wider unlock clean, 1228, did not remove it), no surface
+  changed without its seed (glsumwho). Next step when picked up: a GL trace of that first frame after wake.
