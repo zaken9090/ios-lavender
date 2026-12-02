@@ -102,6 +102,35 @@ mem32(nir_intrinsic_op intrin, uint8_t bytes, uint8_t bit_size, uint32_t align, 
                                        .shift = nir_mem_access_shift_method_scalar };
 }
 
+/* writable textures (Metal access::write / read_write): image_deref_* -> image_* with the gallium image slot =
+ * Iridium's internal binding (LVMetal binds them with set_shader_images) */
+static bool
+lower_image(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   switch (in->intrinsic) {
+   case nir_intrinsic_image_deref_load:
+   case nir_intrinsic_image_deref_store:
+   case nir_intrinsic_image_deref_size:
+   case nir_intrinsic_image_deref_samples:
+   case nir_intrinsic_image_deref_atomic:
+   case nir_intrinsic_image_deref_atomic_swap:
+   case nir_intrinsic_image_deref_levels:
+      break;
+   default:
+      return false;
+   }
+   nir_deref_instr *deref = nir_src_as_deref(in->src[0]);
+   nir_variable *var = nir_deref_instr_get_variable(deref);
+   if (!var)
+      return false;
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def *index = nir_imm_int(b, var->data.binding);
+   if (deref->deref_type == nir_deref_type_array)
+      index = nir_iadd(b, index, deref->arr.index.ssa);
+   nir_rewrite_image_intrinsic(in, index, false);
+   return true;
+}
+
 static int
 tsize(const struct glsl_type *t, bool bindless)
 {
@@ -175,6 +204,8 @@ mem:
                                                       .may_lower_unaligned_stores_to_atomics = true };
    NIR_PASS_V(s, nir_lower_mem_access_bit_sizes, &mo);
    NIR_PASS_V(s, nir_lower_samplers);
+   NIR_PASS_V(s, nir_shader_intrinsics_pass, lower_image, nir_metadata_control_flow, NULL);
+   s->info.num_images = 8;
    NIR_PASS_V(s, nir_opt_dce);
    s->info.num_ubos = 16;
    s->info.num_ssbos = 16;

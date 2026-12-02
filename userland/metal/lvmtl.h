@@ -53,6 +53,8 @@ struct lvmtl_stage {
 	lvmtl_res *tex[LVMTL_MAX_TEX];          /* by gallium slot (Iridium internal binding) */
 	void *samp[LVMTL_MAX_TEX];              /* lvmtl_sampler_create, by gallium slot */
 	unsigned ntex, nsamp;
+	lvmtl_res *img[8];                      /* written textures (images), by gallium image slot */
+	unsigned nimg;
 };
 
 struct lvmtl_draw {

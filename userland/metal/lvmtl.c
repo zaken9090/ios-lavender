@@ -376,6 +376,8 @@ lvmtl_texture_create(unsigned format, unsigned type, unsigned w, unsigned h, uns
    t.array_size = (layers ? layers : 1) * (type == 5 || type == 6 ? 6 : 1);
    t.last_level = levels ? levels - 1 : 0;
    t.bind = PIPE_BIND_SAMPLER_VIEW;
+   if (usage & 2)   /* MTLTextureUsageShaderWrite: an image for kernels */
+      t.bind |= PIPE_BIND_SHADER_IMAGE;
    if (usage & 4)   /* MTLTextureUsageRenderTarget */
       t.bind |= util_format_is_depth_or_stencil(t.format) ? PIPE_BIND_DEPTH_STENCIL : PIPE_BIND_RENDER_TARGET;
    t.usage = PIPE_USAGE_DEFAULT;
@@ -403,7 +405,7 @@ lvmtl_texture_iosurface(uint32_t surface_id, unsigned format)
    t.width0 = s.width;
    t.height0 = s.height;
    t.depth0 = t.array_size = 1;
-   t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET;
+   t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET | PIPE_BIND_SHADER_IMAGE;
    struct winsys_handle h = { .type = WINSYS_HANDLE_TYPE_FD };
    h.handle = surface_id;
    h.stride = s.row_bytes;
@@ -563,6 +565,19 @@ bind_stage(enum pipe_shader_type st, const struct lvmtl_stage *s)
       smp[i] = s->samp[i];
    if (s->nsamp)
       pctx->bind_sampler_states(pctx, st, 0, s->nsamp, smp);
+   if (s->nimg) {
+      struct pipe_image_view iv[8];
+      memset(iv, 0, sizeof(iv));
+      for (unsigned i = 0; i < s->nimg && i < 8; i++) {
+         if (!s->img[i])
+            continue;
+         iv[i].resource = s->img[i]->pr;
+         iv[i].format = s->img[i]->pr->format;
+         iv[i].access = iv[i].shader_access = PIPE_IMAGE_ACCESS_READ_WRITE;
+         iv[i].u.tex.last_layer = s->img[i]->pr->array_size - 1;
+      }
+      pctx->set_shader_images(pctx, st, 0, s->nimg, 0, iv);
+   }
 }
 
 static const enum mesa_prim prims[] = { MESA_PRIM_POINTS, MESA_PRIM_LINES, MESA_PRIM_LINE_STRIP, MESA_PRIM_TRIANGLES,

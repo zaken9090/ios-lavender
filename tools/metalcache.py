@@ -7,7 +7,9 @@ Iridium (darlinghq/indium, needs libLLVM) cannot run on the phone, so each metal
 and packed into one cache file. The metallibs are Apple's (from the restored root): the cache is local only, it
 goes into the payload as LVMetal.cache (mkpayload.py --userland folder), never into the repo.
 
-usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH lib1.metallib [lib2.metallib ...]
+usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH lib1.metallib [lib2.metallib[:fn1,fn2,...] ...]
+  lib:fn1,fn2 translates only those functions of a library (big ones such as MPSImage have functions Iridium cannot
+  take, and a whole-library translation stops at the first; IRIDIUM_ONLY, a local Iridium patch)
 
 Format (little endian), read by userland/metal/LVMetalGPU.m:
   header: char[8] "LVMC0002", u32 count, u32 nlibs
@@ -16,7 +18,7 @@ Format (little endian), read by userland/metal/LVMetalGPU.m:
     char name[64]; u32 stage (0 vertex, 1 fragment); u32 nir_off; u32 nir_size;
     u8 nbuf, ntex, nsamp, nemb;
     i8 buf[16]            Metal buffer index of pointer slot i of the stage's UBO (constbuf 1)
-    {i8 metal; u8 slot;} tex[16]
+    {i8 metal; u8 slot;} tex[16]   (slot | 0x80: a written texture, bound as an image)
     {i8 metal (-1: embedded); u8 slot; u8 emb; u8 0} samp[16]
     {u8 s, t, r, mag, min, mip, norm, compare, aniso, border, 0, 0; f32 lodmin, lodmax} emb[8]   (MTL enum values)
     u32 lib                 its library's SPIR-V (index into the table)
@@ -49,9 +51,12 @@ def record(name, stage, off, size, info, lib):
         if b["type"] == "buffer":
             bufs.append(b["index"])
         elif b["type"] == "texture":
-            texs.append((b["index"], b["internal-index"]))
+            # written textures (access::write / read_write) are images: slot | 0x80
+            img = 0x80 if b.get("texture-access-type") in ("write", "read-write") else 0
+            texs.append((b["index"], b["internal-index"] | img))
         elif b["type"] == "sampler":
-            samps.append((b["index"], b["internal-index"], max(0, b.get("embedded-sampler-index", 0))))
+            e = b.get("embedded-sampler-index", 0)  # (SIZE_MAX for a sampler argument)
+            samps.append((b["index"], b["internal-index"], e if 0 <= e < 8 else 0))
     embs = info.get("embedded-samplers", [])
     if len(bufs) > 16 or len(texs) > 16 or len(samps) > 16 or len(embs) > 8:
         raise SystemExit(f"{name}: too many bindings")
@@ -82,7 +87,11 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         for li, lib in enumerate(a.libs):
             spv = os.path.join(tmp, f"l{li}.spv")
-            r = subprocess.run([a.mtl2spv, lib, spv], capture_output=True, text=True)
+            env = dict(os.environ)
+            if ":" in lib:
+                lib, only = lib.split(":", 1)
+                env["IRIDIUM_ONLY"] = only
+            r = subprocess.run([a.mtl2spv, lib, spv], capture_output=True, text=True, env=env)
             if r.returncode:
                 fails.append(f"{lib}: mtl2spv: {(r.stderr or r.stdout).strip()[-200:]}")
                 continue

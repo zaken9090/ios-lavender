@@ -629,14 +629,23 @@ lv_default_depth(void)
 		}
 		for (unsigned i = 0; i < rec->ntex && i < 16; i++) {
 			unsigned m = (uint8_t)rec->tex[i].metal, slot = rec->tex[i].slot;
+			id tx = m < 31 ? _tex[st][m] : nil;
+			lvmtl_res *tr = [tx respondsToSelector:@selector(lv_gpuRes)] ? [tx lv_gpuRes] : NULL;
+			if (tx != nil) {
+				[_keep addObject:tx];
+			}
+			if (slot & 0x80) {          /* a written texture: an image */
+				slot &= 0x7f;
+				if (slot < 8) {
+					sg->img[slot] = tr;
+					sg->nimg = MAX(sg->nimg, slot + 1);
+				}
+				continue;
+			}
 			if (slot >= LVMTL_MAX_TEX) {
 				continue;
 			}
-			id tx = m < 31 ? _tex[st][m] : nil;
-			if ([tx respondsToSelector:@selector(lv_gpuRes)]) {
-				sg->tex[slot] = [tx lv_gpuRes];
-				[_keep addObject:tx];
-			}
+			sg->tex[slot] = tr;
 			sg->ntex = MAX(sg->ntex, slot + 1);
 		}
 		for (unsigned i = 0; i < rec->nsamp && i < 16; i++) {
@@ -879,14 +888,23 @@ lv_default_depth(void)
 	}
 	for (unsigned i = 0; i < rec->ntex && i < 16; i++) {
 		unsigned m = (uint8_t)rec->tex[i].metal, slot = rec->tex[i].slot;
+		id tx = m < 31 ? _tex[m] : nil;
+		lvmtl_res *tr = [tx respondsToSelector:@selector(lv_gpuRes)] ? [tx lv_gpuRes] : NULL;
+		if (tx != nil) {
+			[_keep addObject:tx];
+		}
+		if (slot & 0x80) {          /* a written texture: an image */
+			slot &= 0x7f;
+			if (slot < 8) {
+				d.cs.img[slot] = tr;
+				d.cs.nimg = MAX(d.cs.nimg, slot + 1);
+			}
+			continue;
+		}
 		if (slot >= LVMTL_MAX_TEX) {
 			continue;
 		}
-		id tx = m < 31 ? _tex[m] : nil;
-		if ([tx respondsToSelector:@selector(lv_gpuRes)]) {
-			d.cs.tex[slot] = [tx lv_gpuRes];
-			[_keep addObject:tx];
-		}
+		d.cs.tex[slot] = tr;
 		d.cs.ntex = MAX(d.cs.ntex, slot + 1);
 	}
 	for (unsigned i = 0; i < rec->nsamp && i < 16; i++) {
