@@ -150,6 +150,21 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   debug lv_metal_ir3dbg (bit 31: wait + read back after each dispatch), userland CI keeps Mesa in the actions cache.
   Still: the Pride card stays black (next: thumbs of the ribbon pass with compute on).
 
+- 2026-12-02, the particle kernels wrote nothing (runs cste-cstl, prdv): Pride's `setup` (and `updateParticles`) left the
+  160 KB particle buffer empty and the GPU hung (no progress, SMMU FAR 0x0001d70affff0300). Self-tests T14-T17 (2048
+  threads with setup's 64-bit address maths, ldgb through a pointer, setup's shape through lvmtl_dispatch with two
+  buffers, a long program) pass; T18 (atomic and + atomic or, the form nir_lower_mem_access_bit_sizes gives 16-bit
+  stores) hangs with FAR 0x1ffff0300: the Adreno 512 takes the atomic's data register and the register after it for
+  the 64-bit address (data 0xffff0000; in setup the next register held 0x3ca3d70a). The upstream source order (data,
+  dword offset, byte offset) and (byte offset, dword offset, data) both fault; the right encoding is not known yet
+  (userland/mesa/freedreno-a5xx-atomic.patch + lv_metal_atomic=N keep the orders selectable, T18 runs only then - one
+  order a boot: three hangs in a row took the phone off USB). Fix: lvlower.c turns those and/or pairs into load,
+  merge, store of the word (two threads storing the two halves of one word at once could lose one; a thread writing
+  its own record cannot). setup now fills the buffer (T12: 32768 words), a whole Pride run has no reset and the
+  1125x2436 target shows diagonal bands in the thumbs. Real Metal atomics in kernels stay unsupported on a5xx.
+- 2026-12-02, sRGB surfaces: Pride's animation frames go to BGRA8Unorm_sRGB IOSurfaces; the import took the linear
+  format only ("surface N as 81: no", frames drawn nowhere). The resource is now linear with sRGB surface/sampler views.
+
 ## Stage 3 next: running the shaders (plan)
 
 - Iridium needs libLLVM at run time (bitcode reader), too big for the phone. So the translation runs on the host:
