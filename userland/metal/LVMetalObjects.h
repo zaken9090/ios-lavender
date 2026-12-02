@@ -41,8 +41,6 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface
                          plane:(NSUInteger)plane;
 - (void)lv_clear:(MTLClearColor)c;
-- (void)lv_gpuWrote;            /* the GPU draws into it in the command buffer being made */
-+ (void)lv_moveSeeds;           /* after the commit's flush: the written surfaces' seeds move */
 @end
 
 @interface LVState : LVObject <MTLRenderPipelineState, MTLComputePipelineState, MTLSamplerState, MTLDepthStencilState>

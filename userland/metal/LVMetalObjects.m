@@ -204,73 +204,6 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 	}
 }
 
-/*
- * The GPU draws into the surface's memory and nobody's seed moves: a reader that keeps a copy (backboardd's eagl for a
- * surface it cannot take as it is, CoreAnimation for a layer's contents) goes on showing what it copied first - black,
- * Pride's card in the poster switcher. Surfaces written in a command buffer get their seed moved (lock + unlock) once
- * that buffer's work is done, as eagl does for the surfaces it draws into.
- */
-static NSMutableArray *lv_wrote_surfaces;
-
-- (void)lv_gpuWrote
-{
-	_gpuWritten = YES;
-	if (_iosurface != NULL) {
-		@synchronized ([LVTexture class]) {
-			if (lv_wrote_surfaces == nil) {
-				lv_wrote_surfaces = [NSMutableArray array];
-			}
-			if (![lv_wrote_surfaces containsObject:self]) {
-				[lv_wrote_surfaces addObject:self];
-			}
-		}
-	}
-}
-
-+ (void)lv_moveSeeds
-{
-	NSArray *done = nil;
-	@synchronized ([LVTexture class]) {
-		done = lv_wrote_surfaces;
-		lv_wrote_surfaces = nil;
-	}
-	for (LVTexture *t in done) {
-		if (IOSurfaceLock(t->_iosurface, 0, NULL) == 0) {
-			static int said;
-			if (said < 16) {
-				/* what this CPU sees of the frame the GPU drew (512 samples), and who else holds the surface */
-				const uint8_t *base = IOSurfaceGetBaseAddress(t->_iosurface);
-				size_t rb = IOSurfaceGetBytesPerRow(t->_iosurface), w = IOSurfaceGetWidth(t->_iosurface),
-				    h = IOSurfaceGetHeight(t->_iosurface);
-				unsigned nz = 0, alpha = 0;
-				uint32_t first = 0;
-				for (unsigned k = 0; base != NULL && k < 512; k++) {
-					uint32_t px;
-					memcpy(&px, base + (h * (k / 32 * 2 + 1) / 64) * rb + (w * (k % 32 * 2 + 1) / 64) * 4, 4);
-					nz += (px & 0xffffff) != 0;
-					alpha += (px >> 24) != 0;
-					first = first ? first : px;
-				}
-				said++;
-				fprintf(stderr, "LVMetal: surface %u after the commit: CPU sees %u of 512 samples with colour, %u with alpha (%08x), "
-				    "seed %u, use count %d, in use %d\n", IOSurfaceGetID(t->_iosurface), nz, alpha, first,
-				    IOSurfaceGetSeed(t->_iosurface), (int)IOSurfaceGetUseCount(t->_iosurface), (int)IOSurfaceIsInUse(t->_iosurface));
-				/* the picture itself, 6 x 12 pixels as RRGGBB */
-				for (unsigned y = 0; base != NULL && y < 12; y++) {
-					char line[64];
-					int n = 0;
-					for (unsigned x = 0; x < 6; x++) {
-						const uint8_t *px = base + (h * (2 * y + 1) / 24) * rb + (w * (2 * x + 1) / 12) * 4;
-						n += snprintf(line + n, sizeof(line) - (size_t)n, " %02x%02x%02x", px[2], px[1], px[0]);
-					}
-					fprintf(stderr, "LVMetal: surface rgb |%s |\n", line);
-				}
-			}
-			IOSurfaceUnlock(t->_iosurface, 0, NULL);
-		}
-	}
-}
-
 /* the gallium texture (made at first use: an IOSurface imported, else level 0 of our memory uploaded) */
 - (lvmtl_res *)lv_gpuRes
 {
@@ -283,17 +216,6 @@ static NSMutableArray *lv_wrote_surfaces;
 			_gpuTried = YES;
 			if (_iosurface != NULL) {
 				_gpu = g->texture_iosurface(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat);
-				if (_gpu != NULL) {
-					/* as eagl's own targets (userland/gpu/patch_gpuwrote.py): the kernel makes the surface fresh for
-					 * whoever locks it (waits for the GPU, drops that CPU's cache lines of it) */
-					int32_t one = 1;
-					CFNumberRef n = CFNumberCreate(NULL, kCFNumberSInt32Type, &one);
-					if (n != NULL) {
-						IOSurfaceSetValue(_iosurface, CFSTR("lv-gpuw"), n);
-						IOSurfaceSetValue(_iosurface, CFSTR("lv-mtl"), n);     /* (whose: eagl's glseedtarget=2 log) */
-						CFRelease(n);
-					}
-				}
 			} else {
 				_gpu = g->texture_create((unsigned)_pixelFormat, (unsigned)_textureType, (unsigned)_width, (unsigned)_height,
 				    (unsigned)_depth, (unsigned)_arrayLength, 1, (unsigned)_usage);
@@ -1002,7 +924,7 @@ lv_default_depth(void)
 		if (slot & 0x80) {          /* a written texture: an image */
 			slot &= 0x7f;
 			if ([tx isKindOfClass:[LVTexture class]]) {
-				[(LVTexture *)tx lv_gpuWrote];
+				((LVTexture *)tx)->_gpuWritten = YES;
 			}
 			if (slot < 8) {
 				d.cs.img[slot] = tr;
@@ -1150,7 +1072,7 @@ lv_default_depth(void)
 		}
 		p.color[i] = r;
 		if ([t isKindOfClass:[LVTexture class]]) {
-			[(LVTexture *)t lv_gpuWrote];
+			((LVTexture *)t)->_gpuWritten = YES;
 		}
 		p.level[i] = (unsigned)a.level;
 		p.slice[i] = (unsigned)(a.slice + a.depthPlane);
@@ -1201,7 +1123,7 @@ lv_default_depth(void)
 			g->texture_copy(rr, (unsigned)a.resolveLevel, (unsigned)(a.resolveSlice + a.resolveDepthPlane), p.color[i],
 			    p.level[i], p.slice[i]);
 			if ([rt isKindOfClass:[LVTexture class]]) {
-				[(LVTexture *)rt lv_gpuWrote];
+				((LVTexture *)rt)->_gpuWritten = YES;
 			}
 		}
 	}
@@ -1339,7 +1261,6 @@ lv_thumb(id enc, unsigned commit)
 	}
 	if (g != NULL) {
 		g->flush(1);
-		[LVTexture lv_moveSeeds];
 	}
 	extern volatile unsigned lv_commits;
 	lv_commits++;

@@ -190,105 +190,6 @@ lv_ca_log_install(void)
 	lv_ca_log_one("CAMetalLayer", sel_registerName("setDevice:"), 3);
 }
 
-/*
- * Showing a presented drawable. -[CAMetalDrawable present] puts the drawable's IOSurface into the layer's image queue
- * (CAImageQueueInsertImage succeeds), but the render server (backboardd, CoreAnimation over our GL) never takes an
- * image from that queue: it never attaches the surface, and a second later QuartzCore gives the drawable up
- * (-didPresentAtTime: 0) - Pride's poster stayed the gradient under its Metal layer (runs prej-prel). What the render
- * server does show is a layer whose contents is an IOSurface. So after the present, a sublayer of the CAMetalLayer
- * ("lv-frame", the layer's size, on top) gets the drawable's surface as its contents, in a transaction of its own
- * on the main thread. The drawables take turns among a few surfaces: each frame is a contents change.
- * Boot-arg lv_metal_show=0: not done.
- */
-static int
-lv_show_on(void)
-{
-	static int on = -1;
-	if (on < 0) {
-		on = lv_bootarg("lv_metal_show", 1);
-	}
-	return on;
-}
-
-static void
-lv_show(id drawable)
-{
-	id tex = [drawable respondsToSelector:@selector(texture)] ? [drawable performSelector:@selector(texture)] : nil;
-	CALayer *layer = [drawable respondsToSelector:@selector(layer)] ? [drawable performSelector:@selector(layer)] : nil;
-	IOSurfaceRef sf = [tex respondsToSelector:@selector(iosurface)] ? [(LVTexture *)tex iosurface] : NULL;
-	if (layer == nil || sf == NULL) {
-		return;
-	}
-	CFRetain(sf);
-	void (^put)(void) = ^{
-		[(id)NSClassFromString(@"CATransaction") begin];
-		[(id)NSClassFromString(@"CATransaction") setDisableActions:YES];
-		CALayer *top = nil;
-		for (CALayer *l in layer.sublayers) {
-			if ([l.name isEqualToString:@"lv-frame"]) {
-				top = l;
-			}
-		}
-		if (top == nil) {
-			top = [(id)NSClassFromString(@"CALayer") layer];
-			top.name = @"lv-frame";
-			top.zPosition = 1e6;
-			[layer addSublayer:top];
-			fprintf(stderr, "LVMetal: show: frames of CAMetalLayer %p go to its sublayer %p\n", (__bridge void *)layer,
-			    (__bridge void *)top);
-		}
-		top.frame = layer.bounds;
-		top.contentsScale = layer.contentsScale;
-		top.contentsGravity = @"resize";
-		top.opaque = layer.opaque;
-		top.contents = (__bridge id)sf;
-		[(id)NSClassFromString(@"CATransaction") commit];
-		CFRelease(sf);
-	};
-	if ([NSThread isMainThread]) {
-		put();
-	} else {
-		dispatch_async(dispatch_get_main_queue(), put);
-	}
-}
-
-static void
-lv_show_hook(const char *selname, int kind)
-{
-	Class c = objc_getClass("CAMetalDrawable");
-	SEL sel = sel_registerName(selname);
-	Method m = c != Nil ? class_getInstanceMethod(c, sel) : NULL;
-	if (m == NULL) {
-		fprintf(stderr, "LVMetal: show: no -[CAMetalDrawable %s]\n", selname);
-		return;
-	}
-	IMP orig = method_getImplementation(m);
-	if (kind == 0) {
-		method_setImplementation(m, imp_implementationWithBlock(^void(id me) {
-			((void (*)(id, SEL))orig)(me, sel);
-			lv_show(me);
-		}));
-	} else {
-		method_setImplementation(m, imp_implementationWithBlock(^void(id me, double t) {
-			((void (*)(id, SEL, double))orig)(me, sel, t);
-			lv_show(me);
-		}));
-	}
-}
-
-static void
-lv_show_install(void)
-{
-	static int done;
-	if (done || !lv_show_on()) {
-		return;
-	}
-	done = 1;
-	lv_show_hook("present", 0);
-	lv_show_hook("presentAtTime:", 1);
-	lv_show_hook("presentAfterMinimumDuration:", 1);
-}
-
 @implementation LVMetalDeviceImpl
 
 /* stage 1a: what Metal asks the class before it makes a device */
@@ -497,7 +398,6 @@ lv_show_install(void)
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane
 {
 	LVTexture *t = [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:surface plane:plane];
-	lv_show_install();
 	lv_ca_log_install();
 	lv_callers("texture on an IOSurface");
 	fprintf(stderr, "LVMetal: texture %p on IOSurface %u (%lux%lu fmt %lu usage %lu)\n", (__bridge void *)t,
