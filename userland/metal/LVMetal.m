@@ -56,10 +56,10 @@ lv_metal_allowed(void)
 	return known;
 }
 
-@interface LVMetalDevice : NSObject <MTLDevice>
+@interface LVMetalDeviceImpl : NSObject <MTLDevice>
 @end
 
-@implementation LVMetalDevice
+@implementation LVMetalDeviceImpl
 
 /* stage 1a: what Metal asks the class before it makes a device */
 + (instancetype)alloc
@@ -154,3 +154,38 @@ lv_metal_allowed(void)
 }
 
 @end
+
+/*
+ * Metal takes a driver class only if it is a subclass of its private _MTLDevice. That class is not in the SDK,
+ * so the class Metal is named (LVMetalDevice) is made at load time with _MTLDevice as its superclass, carrying
+ * the methods of LVMetalDeviceImpl above. (Calls to super in them reach NSObject's, not _MTLDevice's.)
+ */
+__attribute__((constructor)) static void
+lv_metal_make_class(void)
+{
+	Class base = objc_getClass("_MTLDevice"), impl = objc_getClass("LVMetalDeviceImpl");
+	if (base == Nil || impl == Nil || objc_getClass("LVMetalDevice") != Nil) {
+		fprintf(stderr, "LVMetal: no _MTLDevice (%p) or impl (%p) - no class
+", (void *)base, (void *)impl);
+		return;
+	}
+	Class c = objc_allocateClassPair(base, "LVMetalDevice", 0);
+	if (c == Nil) {
+		return;
+	}
+	unsigned n = 0;
+	Method *m = class_copyMethodList(impl, &n);
+	for (unsigned i = 0; i < n; i++) {
+		class_addMethod(c, method_getName(m[i]), method_getImplementation(m[i]), method_getTypeEncoding(m[i]));
+	}
+	free(m);
+	m = class_copyMethodList(object_getClass(impl), &n);
+	for (unsigned i = 0; i < n; i++) {
+		class_addMethod(object_getClass(c), method_getName(m[i]), method_getImplementation(m[i]), method_getTypeEncoding(m[i]));
+	}
+	free(m);
+	class_addProtocol(c, @protocol(MTLDevice));
+	objc_registerClassPair(c);
+	fprintf(stderr, "LVMetal: class LVMetalDevice made under _MTLDevice in %s
+", getprogname());
+}
