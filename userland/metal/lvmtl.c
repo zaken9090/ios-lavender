@@ -1107,6 +1107,42 @@ lvmtl_cstest(void)
                      nir_unpack_64_2x32_split_x(&b, back), .write_mask = 1, .align_mul = 4);
       ok = cs_run("T11 64-bit pointer from the UBO", cs_end(&b), ssbo, NULL, NULL, samp, 0x5a5a5a5a);
    }
+   if (ok && big) {   /* T14: as setup with many threads: ptr from the UBO + u64(wg.x*32 + local.x) * 40, 64 groups */
+      cs_ubo[0] = 0;
+      cs_ubo[1] = 0;
+      cs_block[0] = 32;
+      cs_grid[0] = 64;
+      nir_shader *sh = cs_begin(&b, "lv_t14");
+      sh->info.workgroup_size[0] = 32;
+      nir_def *u = nir_load_ubo(&b, 2, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 8, .range = ~0);
+      nir_def *ptr = nir_pack_64_2x32_split(&b, nir_channel(&b, u, 0), nir_channel(&b, u, 1));
+      nir_def *gid = nir_iadd(&b, nir_ishl_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 5),
+                              nir_channel(&b, nir_load_local_invocation_id(&b), 0));
+      nir_def *addr = nir_iadd(&b, ptr, nir_imul(&b, nir_u2u64(&b, gid), nir_imm_int64(&b, 40)));
+      nir_store_ssbo(&b, nir_iadd_imm(&b, gid, 1), nir_unpack_64_2x32_split_y(&b, addr),
+                     nir_unpack_64_2x32_split_x(&b, addr), .write_mask = 1, .align_mul = 4);
+      uint32_t *all = calloc(2048, 40);
+      if (all)
+         pipe_buffer_write(pctx, big, 0, 2048 * 40, all);   /* T6 left its numbers there */
+      ok = cs_run("T14 2048 threads, 64-bit address maths", cs_end(&b), big, NULL, NULL, samp, 1);
+      if (all) {
+         pipe_buffer_read(pctx, big, 0, 2048 * 40, all);
+         unsigned good = 0, nz = 0, firstbad = ~0u;
+         for (unsigned i = 0; i < 2048 * 10; i++) {
+            nz += all[i] != 0;
+            if (i % 10 == 0 && all[i] == i / 10 + 1)
+               good++;
+            else if (i % 10 == 0 && firstbad == ~0u)
+               firstbad = i / 10;
+         }
+         fprintf(stderr, "lvmtl: cstest T14 %u/2048 threads right, %u nonzero words, first wrong thread %d (%08x)\n",
+                 good, nz, (int)firstbad, firstbad < 2048 ? all[firstbad * 10] : 0);
+         ok = ok && good == 2048;
+         free(all);
+      }
+      cs_block[0] = 1;
+      cs_grid[0] = 1;
+   }
    memset(cs_ubo, 0, sizeof(cs_ubo));
    if (ok) {      /* T13: T1 into a buffer made as LVMetal's (persistent + coherent, mapped all the time) */
       struct pipe_resource tp = t;
