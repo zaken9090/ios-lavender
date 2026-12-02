@@ -813,9 +813,26 @@ lvmtl_dispatch(const struct lvmtl_dispatch *d)
             uint32_t w[4] = { 0 };
             if (d->ssbo[i] && d->ssbo[i]->pr->width0 >= 16)
                pipe_buffer_read(pctx, d->ssbo[i]->pr, 0, 16, w);
-            fprintf(stderr, "lvmtl: dispatch %d grid %ux%ux%u block %ux%ux%u ssbo %u/%u (%u bytes): %08x %08x %08x %08x\n",
+            /* the whole buffer: how many words are not zero, and the first of them */
+            unsigned nz = 0, first = ~0u, fv = 0;
+            if (d->ssbo[i]) {
+               struct pipe_transfer *x = NULL;
+               const uint32_t *all = pipe_buffer_map(pctx, d->ssbo[i]->pr, PIPE_MAP_READ, &x);
+               for (unsigned k = 0; all && k < d->ssbo[i]->pr->width0 / 4; k++) {
+                  if (all[k]) {
+                     if (!nz) {
+                        first = k;
+                        fv = all[k];
+                     }
+                     nz++;
+                  }
+               }
+               if (all)
+                  pipe_buffer_unmap(pctx, x);
+            }
+            fprintf(stderr, "lvmtl: dispatch %d grid %ux%ux%u block %ux%ux%u ssbo %u/%u (%u bytes): %08x %08x %08x %08x | %u words not 0, first at %u: %08x\n",
                     told, g.grid[0], g.grid[1], g.grid[2], g.block[0], g.block[1], g.block[2], i, d->nssbo,
-                    d->ssbo[i] ? d->ssbo[i]->pr->width0 : 0, w[0], w[1], w[2], w[3]);
+                    d->ssbo[i] ? d->ssbo[i]->pr->width0 : 0, w[0], w[1], w[2], w[3], nz, first, fv);
          }
       }
    }
