@@ -290,6 +290,7 @@ static NSMutableArray *lv_wrote_surfaces;
 					CFNumberRef n = CFNumberCreate(NULL, kCFNumberSInt32Type, &one);
 					if (n != NULL) {
 						IOSurfaceSetValue(_iosurface, CFSTR("lv-gpuw"), n);
+						IOSurfaceSetValue(_iosurface, CFSTR("lv-mtl"), n);     /* (whose: eagl's glseedtarget=2 log) */
 						CFRelease(n);
 					}
 				}

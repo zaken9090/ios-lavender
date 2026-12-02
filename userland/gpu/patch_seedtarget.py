@@ -42,11 +42,11 @@ sub('''		if ((argument = strstr(arguments, "glsumevery=")) != NULL) {     /* lav
 # (diagnostic, boot-arg glseedtarget=2: each attach of a surface another process's GPU draws into is logged)
 sub('''	if (attached++ < 24) {
 		say("redwood-gl: -attachImage: texture %d is IOSurface %u''', '''	if (seed_target == 2) {
-		CFTypeRef gw = IOSurfaceCopyValue(surface, CFSTR("lv-gpuw"));
+		CFTypeRef gw = IOSurfaceCopyValue(surface, CFSTR("lv-mtl"));
 		static int told;
 
-		if (gw != NULL && told++ < 40) {
-			say("redwood-gl: -attachImage: IOSurface %u (drawn by a GPU user) as texture %d, seed %u%s\\n",
+		if (gw != NULL && told++ < 200) {
+			say("redwood-gl: -attachImage: IOSurface %u (drawn by LVMetal) as texture %d, seed %u%s\\n",
 			    IOSurfaceGetID(surface), texture, IOSurfaceGetSeed(surface), image->shared ? ": its memory" :
 			    image->mirror != 0 ? ": mirrored" : ": a copy");
 		}
