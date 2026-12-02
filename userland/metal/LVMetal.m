@@ -163,6 +163,14 @@ lv_metal_allowed(void)
 __attribute__((constructor)) static void
 lv_metal_make_class(void)
 {
+	/*
+	 * Only in an allowed process. Elsewhere there is no LVMetalDevice: Metal finds the bundle's NSObject class,
+	 * passes the plugin over and the process stays on GL. (An init that answers nil is no way out: QuartzCore
+	 * asked again and again and backboardd stopped drawing, run mt4.)
+	 */
+	if (!lv_metal_allowed()) {
+		return;
+	}
 	Class base = objc_getClass("_MTLDevice"), impl = objc_getClass("LVMetalDeviceImpl");
 	if (base == Nil || impl == Nil || objc_getClass("LVMetalDevice") != Nil) {
 		fprintf(stderr, "LVMetal: no _MTLDevice (%p) or impl (%p) - no class\n", (__bridge void *)base, (__bridge void *)impl);
