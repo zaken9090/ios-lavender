@@ -165,8 +165,7 @@ lv_metal_make_class(void)
 {
 	Class base = objc_getClass("_MTLDevice"), impl = objc_getClass("LVMetalDeviceImpl");
 	if (base == Nil || impl == Nil || objc_getClass("LVMetalDevice") != Nil) {
-		fprintf(stderr, "LVMetal: no _MTLDevice (%p) or impl (%p) - no class
-", (void *)base, (void *)impl);
+		fprintf(stderr, "LVMetal: no _MTLDevice (%p) or impl (%p) - no class\n", (void *)base, (void *)impl);
 		return;
 	}
 	Class c = objc_allocateClassPair(base, "LVMetalDevice", 0);
@@ -186,6 +185,5 @@ lv_metal_make_class(void)
 	free(m);
 	class_addProtocol(c, @protocol(MTLDevice));
 	objc_registerClassPair(c);
-	fprintf(stderr, "LVMetal: class LVMetalDevice made under _MTLDevice in %s
-", getprogname());
+	fprintf(stderr, "LVMetal: class LVMetalDevice made under _MTLDevice in %s\n", getprogname());
 }
