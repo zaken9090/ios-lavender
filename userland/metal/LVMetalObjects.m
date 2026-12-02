@@ -255,6 +255,16 @@ static NSMutableArray *lv_wrote_surfaces;
 				fprintf(stderr, "LVMetal: surface %u after the commit: CPU sees %u of 512 samples with colour, %u with alpha (%08x), "
 				    "seed %u, use count %d, in use %d\n", IOSurfaceGetID(t->_iosurface), nz, alpha, first,
 				    IOSurfaceGetSeed(t->_iosurface), (int)IOSurfaceGetUseCount(t->_iosurface), (int)IOSurfaceIsInUse(t->_iosurface));
+				/* the picture itself, 6 x 12 pixels as RRGGBB */
+				for (unsigned y = 0; base != NULL && y < 12; y++) {
+					char line[64];
+					int n = 0;
+					for (unsigned x = 0; x < 6; x++) {
+						const uint8_t *px = base + (h * (2 * y + 1) / 24) * rb + (w * (2 * x + 1) / 12) * 4;
+						n += snprintf(line + n, sizeof(line) - (size_t)n, " %02x%02x%02x", px[2], px[1], px[0]);
+					}
+					fprintf(stderr, "LVMetal: surface rgb |%s |\n", line);
+				}
 			}
 			IOSurfaceUnlock(t->_iosurface, 0, NULL);
 		}
