@@ -744,12 +744,9 @@ lvmtl_draw(const struct lvmtl_draw *d)
 }
 
 /* a kernel: its stage (pointer UBO, textures, samplers), all buffers as writable SSBOs, then launch_grid */
-LVMTL_EXPORT void
-lvmtl_dispatch(const struct lvmtl_dispatch *d)
+static void
+dispatch_locked(const struct lvmtl_dispatch *d)
 {
-   if (!d->cs.shader || !d->grid[0] || !d->grid[1] || !d->grid[2])
-      return;
-   LOCK;
    pctx->bind_compute_state(pctx, d->cs.shader);
    struct pipe_shader_buffer sb[LVMTL_MAX_BUF] = { 0 };
    for (unsigned i = 0; i < d->nssbo; i++) {
@@ -836,6 +833,15 @@ lvmtl_dispatch(const struct lvmtl_dispatch *d)
          }
       }
    }
+}
+
+LVMTL_EXPORT void
+lvmtl_dispatch(const struct lvmtl_dispatch *d)
+{
+   if (!d->cs.shader || !d->grid[0] || !d->grid[1] || !d->grid[2])
+      return;
+   LOCK;
+   dispatch_locked(d);
    UNLOCK;
 }
 
@@ -872,6 +878,28 @@ cs_end(nir_builder *b)
 
 static unsigned cs_grid[3] = { 1, 1, 1 }, cs_block[3] = { 1, 1, 1 };
 static uint32_t cs_ubo[4];      /* what the kernel's constbuf 1 holds (T10, T11) */
+
+/* 2048 threads, each wrote gid + add at its 40-byte record: count them */
+static int
+cs_count(const char *name, struct pipe_resource *big, uint32_t add)
+{
+   uint32_t *all = malloc(2048 * 40);
+   if (!all)
+      return 0;
+   pipe_buffer_read(pctx, big, 0, 2048 * 40, all);
+   unsigned good = 0, nz = 0, firstbad = ~0u;
+   for (unsigned i = 0; i < 2048 * 10; i++) {
+      nz += all[i] != 0;
+      if (i % 10 == 0 && all[i] == i / 10 + add)
+         good++;
+      else if (i % 10 == 0 && firstbad == ~0u)
+         firstbad = i / 10;
+   }
+   fprintf(stderr, "lvmtl: cstest %s: %s, %u/2048 threads right, %u nonzero words, first wrong thread %d (%08x)\n",
+           name, good == 2048 ? "PASS" : "FAIL", good, nz, (int)firstbad, firstbad < 2048 ? all[firstbad * 10] : 0);
+   free(all);
+   return good == 2048;
+}
 
 static int
 cs_run(const char *name, void *cso, struct pipe_resource *ssbo, struct pipe_resource *img, struct pipe_resource *tex,
@@ -1143,6 +1171,111 @@ lvmtl_cstest(void)
       cs_block[0] = 1;
       cs_grid[0] = 1;
    }
+   /*
+    * T15-T17: what Pride's setup does beyond T14 (setup writes nothing): T15 also reads a word of an SSBO (ldgb) through
+    * a pointer from the UBO; T16 = T15 through lvmtl_dispatch with two buffers (particles + params, ptrs 0 and 1<<32,
+    * as setup); T17 = T14 with a long program (setup: 734 instructions).
+    */
+   uint32_t *zero = calloc(2048, 40);
+   if (ok && big && zero) {
+      const uint32_t hundred = 0x100;
+      pipe_buffer_write(pctx, big, 0, 2048 * 40, zero);
+      pipe_buffer_write(pctx, big, 100000, 4, &hundred);
+      cs_ubo[0] = 0;
+      cs_ubo[1] = 0;
+      cs_block[0] = 32;
+      cs_grid[0] = 64;
+      nir_shader *sh = cs_begin(&b, "lv_t15");
+      sh->info.workgroup_size[0] = 32;
+      nir_def *u = nir_load_ubo(&b, 2, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 8, .range = ~0);
+      nir_def *ptr = nir_pack_64_2x32_split(&b, nir_channel(&b, u, 0), nir_channel(&b, u, 1));
+      nir_def *pa = nir_iadd(&b, ptr, nir_imm_int64(&b, 100000));
+      nir_def *ld = nir_load_ssbo(&b, 1, 32, nir_unpack_64_2x32_split_y(&b, pa), nir_unpack_64_2x32_split_x(&b, pa),
+                                  .align_mul = 4);
+      nir_def *gid = nir_iadd(&b, nir_ishl_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 5),
+                              nir_channel(&b, nir_load_local_invocation_id(&b), 0));
+      nir_def *addr = nir_iadd(&b, ptr, nir_imul(&b, nir_u2u64(&b, gid), nir_imm_int64(&b, 40)));
+      nir_store_ssbo(&b, nir_iadd(&b, gid, ld), nir_unpack_64_2x32_split_y(&b, addr),
+                     nir_unpack_64_2x32_split_x(&b, addr), .write_mask = 1, .align_mul = 4);
+      cs_run("T15 ldgb through a UBO pointer", cs_end(&b), big, NULL, NULL, samp, 0x100);
+      ok = cs_count("T15", big, 0x100);
+   }
+   if (ok && big && zero) {   /* T16: setup's shape through dispatch_locked: params (0x100 at +8) in a second buffer */
+      struct pipe_resource tp = t;
+      tp.width0 = 16384;
+      struct pipe_resource *pr = screen->resource_create(screen, &tp);
+      void *cso = NULL;
+      if (pr) {
+         const uint32_t params[4] = { 0x43bb8000, 0x444b0000, 0x100, 64 };
+         pipe_buffer_write(pctx, pr, 0, 16, params);
+         pipe_buffer_write(pctx, big, 0, 2048 * 40, zero);
+         nir_shader *sh = cs_begin(&b, "lv_t16");
+         sh->info.workgroup_size[0] = 32;
+         nir_def *u = nir_load_ubo(&b, 4, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 16, .range = ~0);
+         nir_def *ptr = nir_pack_64_2x32_split(&b, nir_channel(&b, u, 0), nir_channel(&b, u, 1));
+         nir_def *pp = nir_pack_64_2x32_split(&b, nir_channel(&b, u, 2), nir_channel(&b, u, 3));
+         nir_def *pa = nir_iadd(&b, pp, nir_imm_int64(&b, 8));
+         nir_def *ld = nir_load_ssbo(&b, 1, 32, nir_unpack_64_2x32_split_y(&b, pa), nir_unpack_64_2x32_split_x(&b, pa),
+                                     .align_mul = 8);
+         nir_def *gid = nir_iadd(&b, nir_ishl_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 5),
+                                 nir_channel(&b, nir_load_local_invocation_id(&b), 0));
+         nir_def *addr = nir_iadd(&b, ptr, nir_imul(&b, nir_u2u64(&b, gid), nir_imm_int64(&b, 40)));
+         nir_store_ssbo(&b, nir_iadd(&b, gid, ld), nir_unpack_64_2x32_split_y(&b, addr),
+                        nir_unpack_64_2x32_split_x(&b, addr), .write_mask = 1, .align_mul = 4);
+         cso = cs_end(&b);
+      }
+      if (cso) {
+         struct lvmtl_res r0 = { .pr = big }, r1 = { .pr = pr };
+         struct lvmtl_dispatch d;
+         memset(&d, 0, sizeof(d));
+         d.cs.shader = cso;
+         d.cs.nbuf = 2;
+         d.cs.ptr[0] = 0;
+         d.cs.ptr[1] = 1ull << 32;
+         d.ssbo[0] = &r0;
+         d.ssbo[1] = &r1;
+         d.nssbo = 2;
+         d.grid[0] = 64;
+         d.grid[1] = d.grid[2] = 1;
+         d.block[0] = 32;
+         d.block[1] = d.block[2] = 1;
+         dispatch_locked(&d);
+         struct pipe_fence_handle *f = NULL;
+         pctx->flush(pctx, &f, 0);
+         if (f) {
+            screen->fence_finish(screen, NULL, f, OS_TIMEOUT_INFINITE);
+            screen->fence_reference(screen, &f, NULL);
+         }
+         ok = cs_count("T16 setup's shape through lvmtl_dispatch", big, 0x100);
+         pctx->delete_compute_state(pctx, cso);
+      } else {
+         ok = 0;
+      }
+      pipe_resource_reference(&pr, NULL);
+   }
+   if (ok && big && zero) {   /* T17: T14 with a long program: 200 rounds of a hash into word 1 */
+      pipe_buffer_write(pctx, big, 0, 2048 * 40, zero);
+      nir_shader *sh = cs_begin(&b, "lv_t17");
+      sh->info.workgroup_size[0] = 32;
+      nir_def *u = nir_load_ubo(&b, 2, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 8, .range = ~0);
+      nir_def *ptr = nir_pack_64_2x32_split(&b, nir_channel(&b, u, 0), nir_channel(&b, u, 1));
+      nir_def *gid = nir_iadd(&b, nir_ishl_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 5),
+                              nir_channel(&b, nir_load_local_invocation_id(&b), 0));
+      nir_def *h = gid;
+      for (int k = 0; k < 200; k++)
+         h = nir_ixor(&b, nir_imul_imm(&b, h, 0x27d4eb2d + k), nir_ushr_imm(&b, h, 15));
+      nir_def *addr = nir_iadd(&b, ptr, nir_imul(&b, nir_u2u64(&b, gid), nir_imm_int64(&b, 40)));
+      nir_store_ssbo(&b, nir_iadd_imm(&b, gid, 1), nir_unpack_64_2x32_split_y(&b, addr),
+                     nir_unpack_64_2x32_split_x(&b, addr), .write_mask = 1, .align_mul = 4);
+      nir_def *a4 = nir_iadd(&b, addr, nir_imm_int64(&b, 4));
+      nir_store_ssbo(&b, h, nir_unpack_64_2x32_split_y(&b, a4), nir_unpack_64_2x32_split_x(&b, a4), .write_mask = 1,
+                     .align_mul = 4);
+      cs_run("T17 long program", cs_end(&b), big, NULL, NULL, samp, 1);
+      ok = cs_count("T17", big, 1);
+   }
+   free(zero);
+   cs_block[0] = 1;
+   cs_grid[0] = 1;
    memset(cs_ubo, 0, sizeof(cs_ubo));
    if (ok) {      /* T13: T1 into a buffer made as LVMetal's (persistent + coherent, mapped all the time) */
       struct pipe_resource tp = t;
