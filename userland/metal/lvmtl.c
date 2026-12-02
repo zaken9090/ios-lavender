@@ -10,6 +10,7 @@
  *    holds the pointers.
  *  - viewport: Metal's top-left origin -> scale y negative; clip z 0..1 (clip_halfz), pixel centres at .5.
  */
+#include <unistd.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -187,6 +188,10 @@ lvmtl_set_debug(unsigned ir3_flags)
 {
    lv_dbg = ir3_flags & 0x80000000u;
    ir3_shader_debug = (int)(ir3_flags & 0x7fffffffu);
+   if (ir3_flags & 0x40) {      /* IR3_DBG_DISASM prints to stdout: send it where the log goes */
+      fflush(stdout);
+      dup2(2, 1);
+   }
    fprintf(stderr, "lvmtl: ir3_shader_debug %#x\n", ir3_flags);
 }
 

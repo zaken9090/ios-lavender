@@ -253,7 +253,7 @@ lv_gpu(void)
 			 */
 			/* T12 (lv_metal_cstest=7): Pride's setup kernel from the cache, as Pride runs it (particles 160 KB, params) */
 			if (lv_bootarg("lv_metal_cstest", 0) == 7 && setdbg != NULL) {
-				setdbg(0x80000000u);
+				setdbg(0x80000000u | (unsigned)lv_bootarg("lv_metal_ir3dbg", 0));
 				const struct lvmc_rec *r = NULL;
 				for (uint32_t i = 0; i < nrecs; i++) {
 					if (recs[i].stage == 2 && strcmp(recs[i].name, "setup") == 0) {
