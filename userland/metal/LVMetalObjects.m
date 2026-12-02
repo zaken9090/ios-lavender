@@ -629,7 +629,7 @@ lv_default_depth(void)
 				j++;
 			}
 			if (j == d.nssbo) {
-				if (d.nssbo == LVMTL_MAX_BUF) {
+				if (d.nssbo == LVMTL_SSBO_SLOTS) {
 					continue;
 				}
 				ssbo[d.nssbo] = b;
@@ -905,7 +905,7 @@ lv_default_depth(void)
 			j++;
 		}
 		if (j == d.nssbo) {
-			if (d.nssbo == LVMTL_MAX_BUF) {
+			if (d.nssbo == LVMTL_SSBO_SLOTS) {
 				continue;
 			}
 			ssbo[d.nssbo] = b;

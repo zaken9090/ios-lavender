@@ -12,6 +12,10 @@
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
 
+#ifndef LVMTL_SSBO_SLOTS
+#define LVMTL_SSBO_SLOTS 8      /* (as lvmtl.h) */
+#endif
+
 static bool
 lower_res(nir_builder *b, nir_intrinsic_instr *in, void *data)
 {
@@ -208,7 +212,7 @@ mem:
    s->info.num_images = 8;
    NIR_PASS_V(s, nir_opt_dce);
    s->info.num_ubos = 16;
-   s->info.num_ssbos = 16;
+   s->info.num_ssbos = LVMTL_SSBO_SLOTS;
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
    return s;
 }

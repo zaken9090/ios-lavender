@@ -10,6 +10,9 @@
 
 #define LVMTL_MAX_COLOR 4
 #define LVMTL_MAX_BUF 16
+/* SSBO slots of a draw or dispatch (the shaders say num_ssbos = this: a5xx puts images at IBO num_ssbos + i, and
+ * slot 17 was past what the hardware takes, run prdg) */
+#define LVMTL_SSBO_SLOTS 8
 #define LVMTL_MAX_TEX 16
 
 typedef struct lvmtl_res lvmtl_res;
