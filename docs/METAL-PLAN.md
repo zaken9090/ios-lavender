@@ -118,8 +118,13 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
     watchdog (lv_metal_watch, thread stacks when nothing is committed 15/35/55 s after the GPU path came up; run mtm):
     its main thread waits in xpc_connection_send_message_with_reply_sync under CoreLocation (CLCopyTechnologies...):
     locationd does not answer (idle, 0-2 % CPU). Not Metal: the Planetarium poster needs the location first. The
-    editor of the poster then waits for its first frame and shows black with no buttons. Next: why locationd hangs
-    (sweetstderr=locationd).
+    editor of the poster then waits for its first frame and shows black with no buttons. Why locationd hangs
+    (sweetsample=locationd + tools/ksym.py, run mtp): its main thread makes a CLMescalSigner (FairPlay "Mescal"
+    signing, obfuscated) whose mach_msg to fairplayd.H2 blocks in ipc_mqueue_send_locked - the port's queue is full.
+    fairplayd.H2 (xnu 1230 EXIT lines, run fp2) returns from main with status 0 right after start: it needs the
+    IOKit user client com_apple_driver_FairPlayIOKitUserClient (Apple's FairPlayIOKit kext, device keys), which our
+    kernel has not; launchd starts it again for the queued messages, 22 times a run. FairPlay is DRM with device keys:
+    no stand-in. So the Planetarium poster cannot get past location here; Metal is tried on other users instead.
   - Ways to drive it: lv:swipe x y x y 1500 (long press) opens the poster switcher and launches AegirPoster; "+" opens
     the gallery; tapping a Planetarium card opens its editor (nothing is added without the "Add" button).
 
