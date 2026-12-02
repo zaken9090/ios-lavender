@@ -1082,7 +1082,7 @@ lv_default_depth(void)
  * not zero. (The poster's picture is otherwise seen only after PosterBoard composes it.)
  */
 static void
-lv_thumb(LVRenderEncoder *e, unsigned commit)
+lv_thumb(id enc, unsigned commit)
 {
 	static int want = -1;
 	if (want < 0) {
@@ -1091,8 +1091,25 @@ lv_thumb(LVRenderEncoder *e, unsigned commit)
 	if ((int)commit > want) {
 		return;
 	}
-	for (NSUInteger i = 0; i < LVMTL_MAX_COLOR; i++) {
-		id t = e.pass.colorAttachments[i].texture;
+	/* render passes: their colour attachments; kernels: every texture bound (MPS writes its result as an image) */
+	NSMutableArray *ts = [NSMutableArray array];
+	if ([enc isKindOfClass:[LVRenderEncoder class]]) {
+		for (NSUInteger i = 0; i < LVMTL_MAX_COLOR; i++) {
+			id t = ((LVRenderEncoder *)enc).pass.colorAttachments[i].texture;
+			if (t != nil) {
+				[ts addObject:t];
+			}
+		}
+	} else if ([enc isKindOfClass:[LVComputeEncoder class]]) {
+		for (NSUInteger i = 0; i < 31; i++) {
+			id t = ((LVComputeEncoder *)enc)->_tex[i];
+			if (t != nil && ![ts containsObject:t]) {
+				[ts addObject:t];
+			}
+		}
+	}
+	for (NSUInteger i = 0; i < ts.count; i++) {
+		id t = ts[i];
 		if (![t isKindOfClass:[LVTexture class]] || ((LVTexture *)t)->_iosurface == NULL) {
 			continue;
 		}
@@ -1116,8 +1133,8 @@ lv_thumb(LVRenderEncoder *e, unsigned commit)
 			pic[y][32] = 0;
 		}
 		IOSurfaceUnlock(sf, kIOSurfaceLockReadOnly, NULL);
-		fprintf(stderr, "LVMetal: thumb commit %u pass %p rt %lu: %lux%lu fmt %lu, %u of 512 samples not 0\n", commit,
-		    (__bridge void *)e, (unsigned long)i, (unsigned long)w, (unsigned long)h, (unsigned long)tx.pixelFormat, nonzero);
+		fprintf(stderr, "LVMetal: thumb commit %u %s %p tex %lu: %lux%lu fmt %lu, %u of 512 samples not 0\n", commit,
+		    object_getClassName(enc), (__bridge void *)enc, (unsigned long)i, (unsigned long)w, (unsigned long)h, (unsigned long)tx.pixelFormat, nonzero);
 		for (int y = 0; y < 16; y++) {
 			fprintf(stderr, "LVMetal: thumb |%s|\n", pic[y]);
 		}
@@ -1166,9 +1183,7 @@ lv_thumb(LVRenderEncoder *e, unsigned commit)
 	told++;
 	if (g != NULL) {
 		for (id e in _passes) {
-			if ([e isKindOfClass:[LVRenderEncoder class]]) {
-				lv_thumb(e, told);
-			}
+			lv_thumb(e, told);
 		}
 	}
 	if (told <= 8 || (g != NULL && told % 600 == 0)) {
