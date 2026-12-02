@@ -73,6 +73,7 @@ jobs:
           python3 userland/gpu/patch_gpuwrote.py work/gpu/eagl.c
           python3 userland/gpu/patch_sumwho.py work/gpu/eagl.c
           python3 userland/gpu/patch_sumevery.py work/gpu/eagl.c
+          python3 userland/gpu/patch_seedtarget.py work/gpu/eagl.c
           python3 userland/gpu/patch_xr.py work/gpu/eagl.c
           python3 userland/gpu/patch_ablate.py work/gpu/eagl.c
           python3 userland/gpu/patch_bbdnano.py work/gpu/bbd_wrap.c
