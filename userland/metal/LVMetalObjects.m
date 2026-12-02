@@ -38,6 +38,33 @@ lv_bpp(MTLPixelFormat f)
 	}
 }
 
+
+/* block size of a format: 1x1 x lv_bpp for plain ones; PVRTC, EAC/ETC2 and ASTC in blocks (CLKUIMetalAtlas, mta) */
+static void
+lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
+{
+	static const uint8_t astc[15][2] = { {4,4}, {5,4}, {5,5}, {6,5}, {6,6}, {0,0}, {8,5}, {8,6}, {8,8}, {10,5}, {10,6},
+		{10,8}, {10,10}, {12,10}, {12,12} };
+	NSUInteger v = (NSUInteger)f;
+	*bw = *bh = 1;
+	*bb = lv_bpp(f);
+	if (v >= 160 && v <= 167) {             /* PVRTC: 2 bpp 8x4, 4 bpp 4x4, 8 bytes */
+		*bw = (v == 160 || v == 161 || v == 164 || v == 165) ? 8 : 4;
+		*bh = 4;
+		*bb = 8;
+	} else if (v >= 170 && v <= 183) {      /* EAC / ETC2: 4x4, 8 or 16 bytes */
+		*bw = *bh = 4;
+		*bb = (v >= 174 && v <= 179) ? 16 : 8;
+	} else if ((v >= 186 && v <= 200) || (v >= 204 && v <= 218)) {
+		NSUInteger i = v >= 204 ? v - 204 : v - 186;
+		if (astc[i][0] != 0) {
+			*bw = astc[i][0];
+			*bh = astc[i][1];
+			*bb = 16;
+		}
+	}
+}
+
 /* ---- the base: device, label, a log of messages not implemented ---- */
 @implementation LVObject
 - (instancetype)initWithDevice:(id<MTLDevice>)device
@@ -126,17 +153,21 @@ lv_bpp(MTLPixelFormat f)
 		if (surface != NULL) {
 			_iosurface = (IOSurfaceRef)CFRetain(surface);
 			_slices = 1;
+			_rows = d.height;
 			_iosurfacePlane = plane;
 			_rowBytes = IOSurfaceGetBytesPerRowOfPlane(surface, plane);
 			if (_rowBytes == 0) {
 				_rowBytes = IOSurfaceGetBytesPerRow(surface);
 			}
 		} else {
-			_rowBytes = (_width * lv_bpp(_pixelFormat) + 63) & ~(NSUInteger)63;
+			NSUInteger bw, bh, bb;
+			lv_block(_pixelFormat, &bw, &bh, &bb);
+			_rowBytes = (((_width + bw - 1) / bw) * bb + 63) & ~(NSUInteger)63;
+			_rows = (_height + bh - 1) / bh;
 			/* slices: cube faces x array; twice level 0 for the mip chain (levels after the first are not kept yet) */
 			NSUInteger faces = (_textureType == MTLTextureTypeCube || _textureType == MTLTextureTypeCubeArray) ? 6 : 1;
 			_slices = faces * _arrayLength * _depth;
-			size_t sz = 2 * _rowBytes * _height * _slices;
+			size_t sz = 2 * _rowBytes * _rows * _slices;
 			_mem = calloc(1, sz ? sz : 64);
 			if (_mem == NULL) {
 				return nil;
@@ -187,14 +218,16 @@ lv_bpp(MTLPixelFormat f)
 {
 	(void)bpi;
 	uint8_t *base = [self lv_base];
-	NSUInteger bpp = lv_bpp(_pixelFormat);
+	NSUInteger bw, bh, bb;
+	lv_block(_pixelFormat, &bw, &bh, &bb);
 	if (level != 0 || base == NULL || bytes == NULL || slice >= _slices || region.origin.x >= _width) {
 		return;
 	}
-	base += _rowBytes * _height * slice;
-	for (NSUInteger y = 0; y < region.size.height && region.origin.y + y < _height; y++) {
-		NSUInteger w = MIN(region.size.width, _width - region.origin.x) * bpp;
-		memcpy(base + (region.origin.y + y) * _rowBytes + region.origin.x * bpp, (const uint8_t *)bytes + y * bpr, w);
+	base += _rowBytes * _rows * slice;
+	NSUInteger ox = region.origin.x / bw * bb, oy = region.origin.y / bh, rows = (region.size.height + bh - 1) / bh;
+	NSUInteger w = MIN((region.size.width + bw - 1) / bw * bb, _rowBytes - ox);
+	for (NSUInteger y = 0; y < rows && oy + y < _rows; y++) {
+		memcpy(base + (oy + y) * _rowBytes + ox, (const uint8_t *)bytes + y * bpr, MIN(w, bpr ? bpr : w));
 	}
 }
 
@@ -208,14 +241,16 @@ lv_bpp(MTLPixelFormat f)
 {
 	(void)bpi;
 	uint8_t *base = [self lv_base];
-	NSUInteger bpp = lv_bpp(_pixelFormat);
+	NSUInteger bw, bh, bb;
+	lv_block(_pixelFormat, &bw, &bh, &bb);
 	if (level != 0 || base == NULL || out == NULL || slice >= _slices || region.origin.x >= _width) {
 		return;
 	}
-	base += _rowBytes * _height * slice;
-	for (NSUInteger y = 0; y < region.size.height && region.origin.y + y < _height; y++) {
-		NSUInteger w = MIN(region.size.width, _width - region.origin.x) * bpp;
-		memcpy((uint8_t *)out + y * bpr, base + (region.origin.y + y) * _rowBytes + region.origin.x * bpp, w);
+	base += _rowBytes * _rows * slice;
+	NSUInteger ox = region.origin.x / bw * bb, oy = region.origin.y / bh, rows = (region.size.height + bh - 1) / bh;
+	NSUInteger w = MIN((region.size.width + bw - 1) / bw * bb, _rowBytes - ox);
+	for (NSUInteger y = 0; y < rows && oy + y < _rows; y++) {
+		memcpy((uint8_t *)out + y * bpr, base + (oy + y) * _rowBytes + ox, MIN(w, bpr ? bpr : w));
 	}
 }
 
@@ -250,6 +285,9 @@ lv_bpp(MTLPixelFormat f)
 	} else if (bpp == 8 && _pixelFormat == MTLPixelFormatRGBA16Float) {
 		__fp16 h[4] = { (__fp16)c.red, (__fp16)c.green, (__fp16)c.blue, (__fp16)c.alpha };
 		memcpy(px, h, 8);
+	}
+	if (lv_bpp(_pixelFormat) != 0 && _rows != _height) {
+		return;                         /* (block-compressed: not a render target) */
 	}
 	for (NSUInteger y = 0; y < _height * (_iosurface != NULL ? 1 : _slices); y++) {
 		uint8_t *row = base + y * _rowBytes;
