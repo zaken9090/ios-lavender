@@ -166,15 +166,24 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   1125 pixels in rows of 4544 bytes); freedreno's import wants rows of gmem_align_w pixels (256 bytes) for the GMEM
   resolve ("surface N as 81: no", frames drawn nowhere). lvmtl draws to memory only, where the a5xx pitch registers
   count in 64 bytes: userland/mesa/freedreno-lvpitch64.patch + fd_lv_pitch64 set by lvmtl_init.
-- 2026-12-03, the frame is right, not yet on screen (runs prdx-preb): with the three fixes the surface Pride draws its
-  frame into holds the real poster - white ground, diagonal ribbons in the flag's colours (debug line "surface rgb",
-  6 x 12 pixels read by the CPU after the commit: fdfdfd, 8848b3, 21679f, 59d26b, ffde44, ff5b1f, ff382a ...). The
-  card in the poster switcher still shows the red-to-blue stand-in: nobody else holds the surface (use count 0).
-  Done on the way: LVMetal names the surfaces it draws into ("lv-gpuw") and moves their seed after the commit;
-  eagl copies an attached surface again when its seed moved and nothing was drawn into it here
-  (userland/gpu/patch_seedtarget.py, glseedtarget=0 off) - before, such a layer stayed black.
-  Next: how Pride hands the frame to CoreAnimation (CAMetalLayer drawables are never presented through the command
-  buffer: "0 drawables"; three fmt 80 surfaces take one frame each, the fmt 81 one three).
+- 2026-12-03, the frame is right, not yet on screen (runs prdx-prez): the surfaces Pride draws hold the real poster
+  (white ground with diagonal ribbons in the flag's colours, and a dark variant: read back by the CPU after the commit).
+  Pride presents them itself (-[CAMetalDrawable present], not through the command buffer); QuartzCore's
+  layer_private_present_impl puts the surface into the CAMetalLayer's image queue (CAImageQueueInsertImage succeeds)
+  and gives the drawable up a second later (-didPresentAtTime: 0), and the render server never attaches one of those
+  surfaces (eagl attach log, runs pret-prey). Two things learnt on the way:
+  - the lock poster here is "Collections" (CollectionsPoster, the red-to-blue gradient; it uses Metal only through
+    VideoToolbox's transfer kernels), and the striped Pride poster in the gallery's editor is CoreAnimation's own:
+    the same picture without LVMetal (run prex2). Pride's Metal frames belong to something not on screen in these runs
+    (most likely its wake / unlock animation), so "not shown" is not yet a bug of ours.
+  - VideoToolbox's VTMTSComputeFunction (CollectionsPoster) needs three things Iridium lacks: a static initializer with
+    branches (a switch over FourCCs), texture indices that are function-constant expressions
+    ([[texture(expr)]], air.location_index = a global the initializer computes) and loops with several exits.
+  Tried and removed (did not change what is on screen): an IOSurface sublayer per CAMetalLayer showing each presented
+  drawable, the lv-gpuw value and a seed bump after the commit, eagl re-copying attached surfaces whose seed moved.
+  Kept: boot-arg lv_metal_calog=1 (who makes the surface textures, CAMetalLayer / CAMetalDrawable calls, the layer).
+  UI driving notes: lv:tap / lv:swipe take panel pixels (1080x2340); lv:power toggles (a second press may sleep the
+  panel or open Siri); the editor of the current poster: long press, then tap 540 2165 and 290 1200.
 
 ## Stage 3 next: running the shaders (plan)
 
