@@ -1159,10 +1159,19 @@ lv_thumb(id enc, unsigned commit)
 			}
 		}
 	} else if ([enc isKindOfClass:[LVComputeEncoder class]]) {
+		LVComputeEncoder *ce = enc;
 		for (NSUInteger i = 0; i < 31; i++) {
-			id t = ((LVComputeEncoder *)enc)->_tex[i];
+			id t = ce->_tex[i];
 			if (t != nil && ![ts containsObject:t]) {
 				[ts addObject:t];
+			}
+			/* the kernel's buffers: did it write anything (first words, as the CPU sees them)? */
+			id b = ce->_buf[i];
+			if ([b isKindOfClass:[LVBuffer class]] && ((LVBuffer *)b)->_mem != NULL) {
+				const uint32_t *w = (const uint32_t *)((const uint8_t *)((LVBuffer *)b)->_mem + ce->_off[i]);
+				fprintf(stderr, "LVMetal: thumb commit %u kernel %s buf %lu (%lu bytes, off %lu): %08x %08x %08x %08x %08x %08x %08x %08x\n",
+				    commit, ce->_pipe != nil ? ce->_pipe->_name.UTF8String : "-", (unsigned long)i,
+				    (unsigned long)[(LVBuffer *)b length], (unsigned long)ce->_off[i], w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
 			}
 		}
 	}
