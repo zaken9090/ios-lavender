@@ -166,6 +166,15 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   1125 pixels in rows of 4544 bytes); freedreno's import wants rows of gmem_align_w pixels (256 bytes) for the GMEM
   resolve ("surface N as 81: no", frames drawn nowhere). lvmtl draws to memory only, where the a5xx pitch registers
   count in 64 bytes: userland/mesa/freedreno-lvpitch64.patch + fd_lv_pitch64 set by lvmtl_init.
+- 2026-12-03, the frame is right, not yet on screen (runs prdx-preb): with the three fixes the surface Pride draws its
+  frame into holds the real poster - white ground, diagonal ribbons in the flag's colours (debug line "surface rgb",
+  6 x 12 pixels read by the CPU after the commit: fdfdfd, 8848b3, 21679f, 59d26b, ffde44, ff5b1f, ff382a ...). The
+  card in the poster switcher still shows the red-to-blue stand-in: nobody else holds the surface (use count 0).
+  Done on the way: LVMetal names the surfaces it draws into ("lv-gpuw") and moves their seed after the commit;
+  eagl copies an attached surface again when its seed moved and nothing was drawn into it here
+  (userland/gpu/patch_seedtarget.py, glseedtarget=0 off) - before, such a layer stayed black.
+  Next: how Pride hands the frame to CoreAnimation (CAMetalLayer drawables are never presented through the command
+  buffer: "0 drawables"; three fmt 80 surfaces take one frame each, the fmt 81 one three).
 
 ## Stage 3 next: running the shaders (plan)
 
