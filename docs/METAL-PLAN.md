@@ -81,6 +81,26 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   - Textures/samplers: separate objects, flat binding set*8+binding (nir_lower_samplers).
   Not checked yet: the half derivative (spirv-val error) compiles without complaint, its result is unverified.
 
+- 2026-12-02, stage 3 step 2 (code, not yet on the phone): the run-time path.
+  - lvmtl (userland/metal/lvmtl.c/.h, built into libOSMesa by a Mesa patch the CI makes with mkpatch.py): its own
+    freedreno screen + pipe_context (sysmem: a5xx emits graphics SSBOs for the fragment stage only, not in binning;
+    all buffers of a draw are bound as one SSBO space), shaders from serialized NIR or from SPIR-V with
+    specialization constants (lvlower.c, the lowering shared with spv2ir3), samplers/blend/depth CSOs, buffers with
+    a persistent map, textures (Metal formats -> pipe formats incl. ASTC/ETC2), IOSurface import, passes (clears),
+    draws (vertex pulling: no vertex elements; viewport y flipped for Metal's top-left origin, clip_halfz), flush+wait.
+    LVMetal finds it with dlopen/dlsym (none: CPU path as before; boot-arg lv_metal_gpu=0 forces that).
+  - The cache (tools/metalcache.py, format LVMC0002): per function the binding table (Metal buffer index per pointer
+    slot, texture/sampler slots, embedded samplers), NIR built with the constants' defaults, and the library's SPIR-V.
+    Local only (made from Apple's metallibs), into the payload as LVMetal.cache; xnu 1228 installs it as
+    LVMetal.bundle/shaders.lvmc.
+  - Function constants: NanoUniverse's shaders use 33 of them (aegir_luna_fsh: 156 instructions with defaults, 398 with
+    one constant set), so LVMetal hooks MTLFunctionConstantValues' setters and the library's specializing calls
+    (newFunctionWithName:constantValues:..., ...Descriptor...) to keep the values on the function; a pipeline then
+    compiles from SPIR-V with Iridium's SpecIds (3 + index, defined flag 3 + 65536 + index).
+  - LVMetal: buffers are gallium buffers; textures get a gallium texture at first GPU use (CPU writes uploaded);
+    LVPipeline/LVSampler/LVDepthState hold CSOs; the render encoder records struct lvmtl_draw per draw (pointer UBO =
+    SSBO slot << 32 | offset); commit runs the passes on the GPU and waits.
+
 ## Stage 3 next: running the shaders (plan)
 
 - Iridium needs libLLVM at run time (bitcode reader), too big for the phone. So the translation runs on the host:

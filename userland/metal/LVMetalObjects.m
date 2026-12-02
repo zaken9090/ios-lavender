@@ -220,8 +220,7 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 				_dirty = YES;
 			}
 			if (_gpu == NULL) {
-				fprintf(stderr, "LVMetal: no GPU texture for %lux%lu fmt %lu type %lu%s
-", (unsigned long)_width,
+				fprintf(stderr, "LVMetal: no GPU texture for %lux%lu fmt %lu type %lu%s\n", (unsigned long)_width,
 				    (unsigned long)_height, (unsigned long)_pixelFormat, (unsigned long)_textureType,
 				    _iosurface != NULL ? " (IOSurface)" : "");
 			}
