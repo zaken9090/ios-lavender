@@ -1173,29 +1173,31 @@ lv_thumb(id enc, unsigned commit)
 		    object_getClassName(enc), (unsigned long)i, object_getClassName(t), (__bridge void *)t, (unsigned long)[(id<MTLTexture>)t width],
 		    (unsigned long)[(id<MTLTexture>)t height], (unsigned long)[(id<MTLTexture>)t pixelFormat],
 		    (unsigned long)[(id<MTLTexture>)t usage], lt ? (void *)((LVTexture *)t)->_iosurface : NULL);
-		if (!lt || ((LVTexture *)t)->_iosurface == NULL) {
+		/* read back from the GPU's copy (a CPU look at the IOSurface may see stale caches) */
+		const struct lvmtl_api *g = lv_gpu();
+		if (!lt || g == NULL || g->texture_download == NULL || [(LVTexture *)t lv_gpuRes] == NULL) {
 			continue;
 		}
 		LVTexture *tx = t;
-		IOSurfaceRef sf = tx->_iosurface;
-		NSUInteger bpp = lv_bpp(tx.pixelFormat), w = tx.width, h = tx.height, rb = tx->_rowBytes;
-		if (IOSurfaceLock(sf, kIOSurfaceLockReadOnly, NULL) != 0) {
+		NSUInteger bpp = lv_bpp(tx.pixelFormat), w = tx.width, h = tx.height, rb = w * bpp;
+		uint8_t *base = malloc(rb * h);
+		if (base == NULL) {
 			continue;
 		}
-		const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(sf);
+		g->texture_download(tx->_gpu, 0, 0, 0, 0, (unsigned)w, (unsigned)h, base, rb);
 		static const char shade[] = " .:-=+*#%@";
 		unsigned nonzero = 0;
 		char pic[16][33];
 		for (int y = 0; y < 16; y++) {
 			for (int x = 0; x < 32; x++) {
 				const uint8_t *px = base + (y * h / 16 + h / 32) * rb + (x * w / 32 + w / 64) * bpp;
-				unsigned v = bpp >= 3 ? (px[0] + px[1] + px[2]) / 3 : px[0];
+				unsigned v = bpp >= 3 ? (px[0] + px[1] + px[2]) / 3 : px[bpp - 1];
 				nonzero += v != 0;
 				pic[y][x] = shade[v * 9 / 255];
 			}
 			pic[y][32] = 0;
 		}
-		IOSurfaceUnlock(sf, kIOSurfaceLockReadOnly, NULL);
+		free(base);
 		fprintf(stderr, "LVMetal: thumb commit %u %s %p tex %lu: %lux%lu fmt %lu, %u of 512 samples not 0\n", commit,
 		    object_getClassName(enc), (__bridge void *)enc, (unsigned long)i, (unsigned long)w, (unsigned long)h, (unsigned long)tx.pixelFormat, nonzero);
 		for (int y = 0; y < 16; y++) {
