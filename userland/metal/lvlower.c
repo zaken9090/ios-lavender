@@ -106,6 +106,48 @@ mem32(nir_intrinsic_op intrin, uint8_t bytes, uint8_t bit_size, uint32_t align, 
                                        .shift = nir_mem_access_shift_method_scalar };
 }
 
+/*
+ * The 16-bit stores come out of nir_lower_mem_access_bit_sizes as a pair of 32-bit atomics on the word around them
+ * (and with the mask, then or with the data). The Adreno 512 takes the atomic's data register pair for the address
+ * (SMMU fault at data | next register << 32, GPU hang: self-test T18, Pride's setup kernel), so the pair becomes a
+ * plain load, merge, store of that word. Two threads storing the two halves of one word at once can lose one of the
+ * stores; a thread writing its own record (what the kernels do) cannot. lv_lower_keep_atomics = 1 keeps the atomics.
+ */
+int lv_lower_keep_atomics = 0;
+
+static bool
+is_atomic_unused(nir_instr *i, nir_atomic_op op)
+{
+   if (!i || i->type != nir_instr_type_intrinsic)
+      return false;
+   nir_intrinsic_instr *in = nir_instr_as_intrinsic(i);
+   return in->intrinsic == nir_intrinsic_ssbo_atomic && nir_intrinsic_atomic_op(in) == op &&
+          nir_def_is_unused(&in->def) && in->def.bit_size == 32;
+}
+
+static bool
+unatomic(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   /* (seen at the or: the and before it is already behind the pass's iterator) */
+   if (lv_lower_keep_atomics || !is_atomic_unused(&in->instr, nir_atomic_op_ior))
+      return false;
+   nir_instr *prev = nir_instr_prev(&in->instr);
+   if (!is_atomic_unused(prev, nir_atomic_op_iand))
+      return false;
+   nir_intrinsic_instr *andi = nir_instr_as_intrinsic(prev);
+   if (andi->src[0].ssa != in->src[0].ssa || andi->src[1].ssa != in->src[1].ssa)
+      return false;
+   b->cursor = nir_after_instr(&in->instr);
+   nir_def *w = nir_load_ssbo(b, 1, 32, in->src[0].ssa, in->src[1].ssa, .align_mul = 4,
+                              .access = nir_intrinsic_access(in));
+   w = nir_ior(b, nir_iand(b, w, andi->src[2].ssa), in->src[2].ssa);
+   nir_store_ssbo(b, w, in->src[0].ssa, in->src[1].ssa, .write_mask = 1, .align_mul = 4,
+                  .access = nir_intrinsic_access(in));
+   nir_instr_remove(prev);
+   nir_instr_remove(&in->instr);
+   return true;
+}
+
 /* writable textures (Metal access::write / read_write): image_deref_* -> image_* with the gallium image slot =
  * Iridium's internal binding (LVMetal binds them with set_shader_images) */
 static bool
@@ -207,6 +249,7 @@ mem:
    const nir_lower_mem_access_bit_sizes_options mo = { .callback = mem32, .modes = nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_shared,
                                                       .may_lower_unaligned_stores_to_atomics = true };
    NIR_PASS_V(s, nir_lower_mem_access_bit_sizes, &mo);
+   NIR_PASS_V(s, nir_shader_intrinsics_pass, unatomic, nir_metadata_control_flow, NULL);
    NIR_PASS_V(s, nir_lower_samplers);
    NIR_PASS_V(s, nir_shader_intrinsics_pass, lower_image, nir_metadata_control_flow, NULL);
    s->info.num_images = 8;

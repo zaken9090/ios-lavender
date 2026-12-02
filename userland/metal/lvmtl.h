@@ -86,7 +86,7 @@ struct lvmtl_spec {
 int lvmtl_init(void);
 /* ir3's debug flags (IR3_DBG_*: 32 shows the compute shaders' code, 16 fragment, 1 vertex; errors always) */
 void lvmtl_set_debug(unsigned ir3_flags);
-void lvmtl_set_atomic(int order);     /* a5xx atomics: source order (freedreno-a5xx-atomic.patch) */
+void lvmtl_set_atomic(int n);         /* 0: 16-bit stores without atomics; N: atomics, source order N - 1 */
 /* compute self-tests T1-T5 (one-thread kernels), results to stderr, stop at the first failure */
 void lvmtl_cstest(void);
 /* stage: 0 vertex, 1 fragment, 2 compute (a kernel: its threadgroup size is SpecIds 0-2, so it comes from SPIR-V) */
