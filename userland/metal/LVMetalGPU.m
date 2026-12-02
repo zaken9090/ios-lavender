@@ -294,30 +294,28 @@ lv_metal_hooks(void)
 		fprintf(stderr, "LVMetal: hooks: no MTLFunctionConstantValues\n");
 		return;
 	}
-	static const char *const sels[LV_KINDS] = { "setConstantValue:type:atIndex:", "setConstantValues:type:withRange:",
-		"setConstantValue:type:withName:" };
-	static const IMP imps[LV_KINDS] = { (IMP)h_setIdx, (IMP)h_setRange, (IMP)h_setName };
-	unsigned nc = 0;
-	const char **names = objc_copyClassNamesForImage(info.dli_fname, &nc);
-	for (unsigned i = 0; i < nc; i++) {
-		Class c = objc_getClass(names[i]);
-		unsigned nm = 0;
-		Method *ms = c != Nil ? class_copyMethodList(c, &nm) : NULL;
-		for (unsigned j = 0; j < nm; j++) {
-			const char *s = sel_getName(method_getName(ms[j]));
-			for (int k = 0; k < LV_KINDS; k++) {
-				if (strcmp(s, sels[k]) == 0 && nhk[k] < LV_MAXHOOK) {
-					hk[k][nhk[k]].c = c;
-					hk[k][nhk[k]].orig = method_setImplementation(ms[j], imps[k]);
-					nhk[k]++;
-					fprintf(stderr, "LVMetal: hook %s -%s\n", names[i], s);
-				}
-			}
+	/*
+	 * No hooks for now: hooking the setters of MTLFunctionConstantValuesInternal looped (AegirPoster spun at 30-40 %
+	 * CPU and never drew, runs mtd/mtg). Look at what the values object offers instead (run mth).
+	 */
+	(void)h_setIdx;
+	(void)h_setRange;
+	(void)h_setName;
+	Class ic = objc_getClass("MTLFunctionConstantValuesInternal");
+	for (Class c = ic; c != Nil && c != [NSObject class]; c = class_getSuperclass(c)) {
+		unsigned n = 0;
+		Method *ms = class_copyMethodList(c, &n);
+		for (unsigned i = 0; i < n; i++) {
+			fprintf(stderr, "LVMetal: cv %s -%s %s\n", class_getName(c), sel_getName(method_getName(ms[i])),
+			    method_getTypeEncoding(ms[i]) ?: "");
 		}
 		free(ms);
+		Ivar *iv = class_copyIvarList(c, &n);
+		for (unsigned i = 0; i < n; i++) {
+			fprintf(stderr, "LVMetal: cv %s ivar %s %s\n", class_getName(c), ivar_getName(iv[i]), ivar_getTypeEncoding(iv[i]) ?: "");
+		}
+		free(iv);
 	}
-	free(names);
-	fprintf(stderr, "LVMetal: hooks: %u/%u/%u setters, %u classes in %s\n", nhk[0], nhk[1], nhk[2], nc, info.dli_fname);
 }
 
 NSData *
@@ -327,6 +325,11 @@ lv_function_specs(id<MTLFunction> f)
 	NSDictionary *d;
 	if (cv == nil) {
 		return nil;
+	}
+	static int told;
+	if (told++ < 6) {
+		fprintf(stderr, "LVMetal: %s constants: %s %s\n", [[(id)f name] UTF8String], object_getClassName(cv),
+		    [[[cv description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String]);
 	}
 	@synchronized (cv) {
 		d = [objc_getAssociatedObject(cv, &kVals) copy];
