@@ -26,7 +26,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @public
 	uint8_t *_mem;
 	IOSurfaceRef _iosurface;
-	NSUInteger _iosurfacePlane, _rowBytes;
+	NSUInteger _iosurfacePlane, _rowBytes, _slices;
 }
 @property (nonatomic, readonly) MTLTextureType textureType;
 @property (nonatomic, readonly) MTLPixelFormat pixelFormat;

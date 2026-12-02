@@ -125,6 +125,7 @@ lv_bpp(MTLPixelFormat f)
 		_storageMode = d.storageMode;
 		if (surface != NULL) {
 			_iosurface = (IOSurfaceRef)CFRetain(surface);
+			_slices = 1;
 			_iosurfacePlane = plane;
 			_rowBytes = IOSurfaceGetBytesPerRowOfPlane(surface, plane);
 			if (_rowBytes == 0) {
@@ -132,8 +133,10 @@ lv_bpp(MTLPixelFormat f)
 			}
 		} else {
 			_rowBytes = (_width * lv_bpp(_pixelFormat) + 63) & ~(NSUInteger)63;
-			size_t sz = _rowBytes * _height * _depth * _arrayLength;
-			/* (mip levels after the first are not kept apart yet: level 0 only) */
+			/* slices: cube faces x array; twice level 0 for the mip chain (levels after the first are not kept yet) */
+			NSUInteger faces = (_textureType == MTLTextureTypeCube || _textureType == MTLTextureTypeCubeArray) ? 6 : 1;
+			_slices = faces * _arrayLength * _depth;
+			size_t sz = 2 * _rowBytes * _height * _slices;
 			_mem = calloc(1, sz ? sz : 64);
 			if (_mem == NULL) {
 				return nil;
@@ -185,7 +188,7 @@ lv_bpp(MTLPixelFormat f)
 	(void)bpi;
 	uint8_t *base = [self lv_base];
 	NSUInteger bpp = lv_bpp(_pixelFormat);
-	if (level != 0 || base == NULL || bytes == NULL) {
+	if (level != 0 || base == NULL || bytes == NULL || slice >= _slices || region.origin.x >= _width) {
 		return;
 	}
 	base += _rowBytes * _height * slice;
@@ -206,7 +209,7 @@ lv_bpp(MTLPixelFormat f)
 	(void)bpi;
 	uint8_t *base = [self lv_base];
 	NSUInteger bpp = lv_bpp(_pixelFormat);
-	if (level != 0 || base == NULL || out == NULL) {
+	if (level != 0 || base == NULL || out == NULL || slice >= _slices || region.origin.x >= _width) {
 		return;
 	}
 	base += _rowBytes * _height * slice;
@@ -248,7 +251,7 @@ lv_bpp(MTLPixelFormat f)
 		__fp16 h[4] = { (__fp16)c.red, (__fp16)c.green, (__fp16)c.blue, (__fp16)c.alpha };
 		memcpy(px, h, 8);
 	}
-	for (NSUInteger y = 0; y < _height * _depth * _arrayLength; y++) {
+	for (NSUInteger y = 0; y < _height * (_iosurface != NULL ? 1 : _slices); y++) {
 		uint8_t *row = base + y * _rowBytes;
 		for (NSUInteger x = 0; x < _width; x++) {
 			memcpy(row + x * bpp, px, bpp);
