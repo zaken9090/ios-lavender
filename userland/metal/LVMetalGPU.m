@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include <mach/mach.h>
 
 /* private: a specialized _MTLFunctionInternal keeps the MTLFunctionConstantValues it was made with */
 @interface NSObject (LVMetalPrivate)
@@ -90,6 +91,90 @@ lv_load_cache(void)
 	fprintf(stderr, "LVMetal: shader cache: %u functions, %u libraries\n", nrecs, nlibs);
 }
 
+/*
+ * Watchdog (boot-arg lv_metal_watch, default 1): AegirPoster sometimes stays busy without asking the device for
+ * anything (runs mtd, mtg, mtk, mtl), so PosterBoard's editor waits for its first frame for ever. When no command
+ * buffer has been committed 15 s after the GPU path came up, and twice more 20 s apart, the stacks of all threads
+ * of the process are written out (frames by frame pointer; symbols by dladdr after the threads run again).
+ */
+volatile unsigned lv_commits;
+
+static void
+lv_dump_threads(const char *why)
+{
+	thread_act_array_t th;
+	mach_msg_type_number_t n = 0;
+	if (task_threads(mach_task_self(), &th, &n) != KERN_SUCCESS) {
+		return;
+	}
+	thread_t me = mach_thread_self();
+	enum { NF = 24, NT = 48 };
+	static uint64_t fr[NT][NF];
+	unsigned nf[NT];
+	memset(nf, 0, sizeof(nf));
+	for (mach_msg_type_number_t i = 0; i < n && i < NT; i++) {
+		if (th[i] == me || thread_suspend(th[i]) != KERN_SUCCESS) {
+			continue;
+		}
+		arm_thread_state64_t st;
+		mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+		if (thread_get_state(th[i], ARM_THREAD_STATE64, (thread_state_t)&st, &cnt) == KERN_SUCCESS) {
+			fr[i][nf[i]++] = (uint64_t)arm_thread_state64_get_pc(st);
+			fr[i][nf[i]++] = (uint64_t)arm_thread_state64_get_lr(st);
+			uint64_t fp = (uint64_t)arm_thread_state64_get_fp(st);
+			while (nf[i] < NF && fp != 0 && (fp & 7) == 0) {
+				uint64_t pair[2];
+				vm_size_t got = 0;
+				if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof(pair), (vm_address_t)pair, &got) != KERN_SUCCESS ||
+				    got != sizeof(pair) || pair[1] == 0) {
+					break;
+				}
+				fr[i][nf[i]++] = pair[1] & 0x0000000fffffffffull;     /* (pointer authentication bits off) */
+				if (pair[0] <= fp) {
+					break;
+				}
+				fp = pair[0];
+			}
+		}
+		thread_resume(th[i]);
+	}
+	fprintf(stderr, "LVMetal: watch (%s): %u threads\n", why, (unsigned)n);
+	for (mach_msg_type_number_t i = 0; i < n && i < NT; i++) {
+		char line[1600];
+		size_t o = (size_t)snprintf(line, sizeof(line), "LVMetal: thread %u:", (unsigned)i);
+		for (unsigned k = 0; k < nf[i] && o < sizeof(line) - 80; k++) {
+			Dl_info di;
+			uint64_t a = fr[i][k] & 0x0000000fffffffffull;
+			if (dladdr((const void *)(uintptr_t)a, &di) != 0 && di.dli_sname != NULL) {
+				o += (size_t)snprintf(line + o, sizeof(line) - o, " %s+%llu", di.dli_sname,
+				    (unsigned long long)(a - (uint64_t)(uintptr_t)di.dli_saddr));
+			} else {
+				o += (size_t)snprintf(line + o, sizeof(line) - o, " %#llx", (unsigned long long)a);
+			}
+		}
+		fprintf(stderr, "%s\n", line);
+	}
+	for (mach_msg_type_number_t i = 0; i < n; i++) {
+		mach_port_deallocate(mach_task_self(), th[i]);
+	}
+	mach_port_deallocate(mach_task_self(), me);
+	vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof(th[0]));
+}
+
+static void
+lv_watch(int left)
+{
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (left == 3 ? 15 : 20) * NSEC_PER_SEC),
+	    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		if (lv_commits == 0) {
+			lv_dump_threads("no commit yet");
+		}
+		if (left > 1 && lv_commits == 0) {
+			lv_watch(left - 1);
+		}
+	});
+}
+
 const struct lvmtl_api *
 lv_gpu(void)
 {
@@ -118,6 +203,9 @@ lv_gpu(void)
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {
 			lv_load_cache();
+			if (lv_bootarg("lv_metal_watch", 1)) {
+				lv_watch(3);
+			}
 		}
 	});
 	return ok ? &api : NULL;

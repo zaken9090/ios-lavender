@@ -891,6 +891,8 @@ lv_default_depth(void)
 	if (g != NULL) {
 		g->flush(1);
 	}
+	extern volatile unsigned lv_commits;
+	lv_commits++;
 	told++;
 	if (told <= 8 || (g != NULL && told % 600 == 0)) {
 		fprintf(stderr, "LVMetal: commit %u: %lu passes, %lu draws (%lu on the GPU%s), %lu drawables, %.1f ms\n", told,
