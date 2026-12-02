@@ -866,6 +866,54 @@ lv_default_depth(void)
 	return all;
 }
 
+/*
+ * What the GPU drew, without the UI (boot-arg lv_metal_thumb, default 3: the first N commits): each IOSurface colour
+ * attachment read back as a 32x16 ASCII picture of its brightness (" .:-=+*#%@"), plus how many sampled pixels are
+ * not zero. (The poster's picture is otherwise seen only after PosterBoard composes it.)
+ */
+static void
+lv_thumb(LVRenderEncoder *e, unsigned commit)
+{
+	static int want = -1;
+	if (want < 0) {
+		want = lv_bootarg("lv_metal_thumb", 3);
+	}
+	if ((int)commit > want) {
+		return;
+	}
+	for (NSUInteger i = 0; i < LVMTL_MAX_COLOR; i++) {
+		id t = e.pass.colorAttachments[i].texture;
+		if (![t isKindOfClass:[LVTexture class]] || ((LVTexture *)t)->_iosurface == NULL) {
+			continue;
+		}
+		LVTexture *tx = t;
+		IOSurfaceRef sf = tx->_iosurface;
+		NSUInteger bpp = lv_bpp(tx.pixelFormat), w = tx.width, h = tx.height, rb = tx->_rowBytes;
+		if (IOSurfaceLock(sf, kIOSurfaceLockReadOnly, NULL) != 0) {
+			continue;
+		}
+		const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(sf);
+		static const char shade[] = " .:-=+*#%@";
+		unsigned nonzero = 0;
+		char pic[16][33];
+		for (int y = 0; y < 16; y++) {
+			for (int x = 0; x < 32; x++) {
+				const uint8_t *px = base + (y * h / 16 + h / 32) * rb + (x * w / 32 + w / 64) * bpp;
+				unsigned v = bpp >= 3 ? (px[0] + px[1] + px[2]) / 3 : px[0];
+				nonzero += v != 0;
+				pic[y][x] = shade[v * 9 / 255];
+			}
+			pic[y][32] = 0;
+		}
+		IOSurfaceUnlock(sf, kIOSurfaceLockReadOnly, NULL);
+		fprintf(stderr, "LVMetal: thumb commit %u pass %p rt %lu: %lux%lu fmt %lu, %u of 512 samples not 0\n", commit,
+		    (__bridge void *)e, (unsigned long)i, (unsigned long)w, (unsigned long)h, (unsigned long)tx.pixelFormat, nonzero);
+		for (int y = 0; y < 16; y++) {
+			fprintf(stderr, "LVMetal: thumb |%s|\n", pic[y]);
+		}
+	}
+}
+
 /* the work at commit: on the GPU (stage 3) or on the CPU (clears only); then the handlers and the drawables */
 - (void)commit
 {
@@ -894,6 +942,11 @@ lv_default_depth(void)
 	extern volatile unsigned lv_commits;
 	lv_commits++;
 	told++;
+	if (g != NULL) {
+		for (LVRenderEncoder *e in _passes) {
+			lv_thumb(e, told);
+		}
+	}
 	if (told <= 8 || (g != NULL && told % 600 == 0)) {
 		fprintf(stderr, "LVMetal: commit %u: %lu passes, %lu draws (%lu on the GPU%s), %lu drawables, %.1f ms\n", told,
 		    (unsigned long)_passes.count, (unsigned long)draws, (unsigned long)gpuDraws, whole ? "" : ", some targets CPU",
