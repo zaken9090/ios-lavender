@@ -236,6 +236,26 @@ static NSMutableArray *lv_wrote_surfaces;
 	}
 	for (LVTexture *t in done) {
 		if (IOSurfaceLock(t->_iosurface, 0, NULL) == 0) {
+			static int said;
+			if (said < 12 && IOSurfaceGetBytesPerRow(t->_iosurface) % 256 != 0) {
+				/* what this CPU sees of the frame the GPU drew (512 samples), and who else holds the surface */
+				const uint8_t *base = IOSurfaceGetBaseAddress(t->_iosurface);
+				size_t rb = IOSurfaceGetBytesPerRow(t->_iosurface), w = IOSurfaceGetWidth(t->_iosurface),
+				    h = IOSurfaceGetHeight(t->_iosurface);
+				unsigned nz = 0, alpha = 0;
+				uint32_t first = 0;
+				for (unsigned k = 0; base != NULL && k < 512; k++) {
+					uint32_t px;
+					memcpy(&px, base + (h * (k / 32 * 2 + 1) / 64) * rb + (w * (k % 32 * 2 + 1) / 64) * 4, 4);
+					nz += (px & 0xffffff) != 0;
+					alpha += (px >> 24) != 0;
+					first = first ? first : px;
+				}
+				said++;
+				fprintf(stderr, "LVMetal: surface %u after the commit: CPU sees %u of 512 samples with colour, %u with alpha (%08x), "
+				    "seed %u, use count %d, in use %d\n", IOSurfaceGetID(t->_iosurface), nz, alpha, first,
+				    IOSurfaceGetSeed(t->_iosurface), (int)IOSurfaceGetUseCount(t->_iosurface), (int)IOSurfaceIsInUse(t->_iosurface));
+			}
 			IOSurfaceUnlock(t->_iosurface, 0, NULL);
 		}
 	}
