@@ -824,7 +824,7 @@ lv_default_depth(void)
 		return s;
 	}
 }
-- (NSUInteger)maxTotalThreadsPerThreadgroup { return 512; }
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return (NSUInteger)lv_bootarg("lv_metal_maxthreads", 128); }   /* (512 hung the GPU, run prdl) */
 - (NSUInteger)threadExecutionWidth { return 32; }
 - (NSUInteger)staticThreadgroupMemoryLength { return 0; }
 - (BOOL)supportIndirectCommandBuffers { return NO; }

@@ -168,7 +168,8 @@ lv_metal_allowed(void)
 
 - (MTLSize)maxThreadsPerThreadgroup
 {
-	return MTLSizeMake(512, 512, 512);
+	NSUInteger m = (NSUInteger)lv_bootarg("lv_metal_maxthreads", 128);   /* (512-thread groups hung the GPU, run prdl) */
+	return MTLSizeMake(m, m, 64);
 }
 
 /*
