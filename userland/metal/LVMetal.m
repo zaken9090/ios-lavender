@@ -12,6 +12,7 @@
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -59,6 +60,41 @@ lv_metal_allowed(void)
 @end
 
 @implementation LVMetalDevice
+
+/* stage 1a: what Metal asks the class before it makes a device */
++ (instancetype)alloc
+{
+	fprintf(stderr, "LVMetal: +alloc in %s\n", getprogname());
+	return [super alloc];
+}
+
++ (BOOL)isSubclassOfClass:(Class)c
+{
+	BOOL r = [super isSubclassOfClass:c];
+	fprintf(stderr, "LVMetal: +isSubclassOfClass:%s -> %d\n", class_getName(c), r);
+	return r;
+}
+
++ (BOOL)conformsToProtocol:(Protocol *)p
+{
+	BOOL r = [super conformsToProtocol:p];
+	fprintf(stderr, "LVMetal: +conformsToProtocol:%s -> %d\n", protocol_getName(p), r);
+	return r;
+}
+
++ (BOOL)instancesRespondToSelector:(SEL)sel
+{
+	BOOL r = [super instancesRespondToSelector:sel];
+	fprintf(stderr, "LVMetal: +instancesRespondToSelector:%s -> %d\n", sel_getName(sel), r);
+	return r;
+}
+
++ (BOOL)respondsToSelector:(SEL)sel
+{
+	BOOL r = [super respondsToSelector:sel];
+	fprintf(stderr, "LVMetal: +respondsToSelector:%s -> %d\n", sel_getName(sel), r);
+	return r;
+}
 
 + (BOOL)resolveClassMethod:(SEL)sel
 {
