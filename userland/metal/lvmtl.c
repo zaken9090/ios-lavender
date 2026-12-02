@@ -10,7 +10,6 @@
  *    holds the pointers.
  *  - viewport: Metal's top-left origin -> scale y negative; clip z 0..1 (clip_halfz), pixel centres at .5.
  */
-#include <unistd.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -188,10 +187,6 @@ lvmtl_set_debug(unsigned ir3_flags)
 {
    lv_dbg = ir3_flags & 0x80000000u;
    ir3_shader_debug = (int)(ir3_flags & 0x7fffffffu);
-   if (ir3_flags & 0x40) {      /* IR3_DBG_DISASM prints to stdout: send it where the log goes */
-      fflush(stdout);
-      dup2(2, 1);
-   }
    fprintf(stderr, "lvmtl: ir3_shader_debug %#x\n", ir3_flags);
 }
 
@@ -1277,6 +1272,25 @@ lvmtl_cstest(void)
                      .align_mul = 4);
       cs_run("T17 long program", cs_end(&b), big, NULL, NULL, samp, 1);
       ok = cs_count("T17", big, 1);
+   }
+   if (ok && big && zero) {
+      /*
+       * T18: setup's 16-bit stores (lowered to atomic and + atomic or on the 32-bit word, sharing one offset pair):
+       * 2048 threads, slot and offset from 64-bit maths on a UBO pointer (setup hangs the GPU, FAR 0x1d70affff0300)
+       */
+      pipe_buffer_write(pctx, big, 0, 2048 * 40, zero);
+      nir_shader *sh = cs_begin(&b, "lv_t18");
+      sh->info.workgroup_size[0] = 32;
+      nir_def *u = nir_load_ubo(&b, 2, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 8, .range = ~0);
+      nir_def *ptr = nir_pack_64_2x32_split(&b, nir_channel(&b, u, 0), nir_channel(&b, u, 1));
+      nir_def *gid = nir_iadd(&b, nir_ishl_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 5),
+                              nir_channel(&b, nir_load_local_invocation_id(&b), 0));
+      nir_def *addr = nir_iadd(&b, ptr, nir_imul(&b, nir_u2u64(&b, gid), nir_imm_int64(&b, 40)));
+      nir_def *hi = nir_unpack_64_2x32_split_y(&b, addr), *lo = nir_unpack_64_2x32_split_x(&b, addr);
+      nir_ssbo_atomic(&b, 32, hi, lo, nir_imm_int(&b, (int)0xffff0000), .atomic_op = nir_atomic_op_iand);
+      nir_ssbo_atomic(&b, 32, hi, lo, nir_iand_imm(&b, nir_iadd_imm(&b, gid, 1), 0xffff), .atomic_op = nir_atomic_op_ior);
+      cs_run("T18 atomic and + or (16-bit stores)", cs_end(&b), big, NULL, NULL, samp, 1);
+      ok = cs_count("T18", big, 1);
    }
    free(zero);
    cs_block[0] = 1;
