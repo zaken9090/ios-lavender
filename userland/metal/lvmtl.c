@@ -158,25 +158,43 @@ lvmtl_init(void)
    return ok;
 }
 
-LVMTL_EXPORT void *
-lvmtl_shader_create(int fragment, const void *data, size_t size)
+static const gl_shader_stage gl_stages[3] = { MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT, MESA_SHADER_COMPUTE };
+static const enum pipe_shader_type pipe_stages[3] = { PIPE_SHADER_VERTEX, PIPE_SHADER_FRAGMENT, PIPE_SHADER_COMPUTE };
+
+/* finalized NIR -> the driver's CSO for the stage */
+static void *
+make_cso(int stage, nir_shader *nir)
 {
-   gl_shader_stage st = fragment ? MESA_SHADER_FRAGMENT : MESA_SHADER_VERTEX;
+   char *err = screen->finalize_nir(screen, nir);
+   if (err) {
+      fprintf(stderr, "lvmtl: finalize: %s\n", err);
+      free(err);
+   }
+   if (stage == 2) {
+      struct pipe_compute_state cs = { .ir_type = PIPE_SHADER_IR_NIR, .prog = nir,
+                                       .static_shared_mem = nir->info.shared_size };
+      return pctx->create_compute_state(pctx, &cs);
+   }
+   struct pipe_shader_state s = { .type = PIPE_SHADER_IR_NIR, .ir.nir = nir };
+   return stage == 1 ? pctx->create_fs_state(pctx, &s) : pctx->create_vs_state(pctx, &s);
+}
+
+LVMTL_EXPORT void *
+lvmtl_shader_create(int stage, const void *data, size_t size)
+{
+   if (stage < 0 || stage > 2)
+      return NULL;
+   gl_shader_stage st = gl_stages[stage];
+   int fragment = stage == 1;
    void *cso = NULL;
    LOCK;
-   const nir_shader_compiler_options *o = screen->get_compiler_options(screen, PIPE_SHADER_IR_NIR,
-                                                                       fragment ? PIPE_SHADER_FRAGMENT : PIPE_SHADER_VERTEX);
+   (void)fragment;
+   const nir_shader_compiler_options *o = screen->get_compiler_options(screen, PIPE_SHADER_IR_NIR, pipe_stages[stage]);
    struct blob_reader r;
    blob_reader_init(&r, data, size);
    nir_shader *nir = nir_deserialize(NULL, o, &r);
    if (nir && nir->info.stage == st) {
-      char *err = screen->finalize_nir(screen, nir);
-      if (err) {
-         fprintf(stderr, "lvmtl: finalize: %s\n", err);
-         free(err);
-      }
-      struct pipe_shader_state s = { .type = PIPE_SHADER_IR_NIR, .ir.nir = nir };
-      cso = fragment ? pctx->create_fs_state(pctx, &s) : pctx->create_vs_state(pctx, &s);
+      cso = make_cso(stage, nir);
    } else if (nir) {
       ralloc_free(nir);
    }
@@ -185,11 +203,13 @@ lvmtl_shader_create(int fragment, const void *data, size_t size)
 }
 
 LVMTL_EXPORT void *
-lvmtl_shader_spirv(int fragment, const uint32_t *words, size_t nwords, const char *entry,
+lvmtl_shader_spirv(int stage, const uint32_t *words, size_t nwords, const char *entry,
                    const struct lvmtl_spec *spec, unsigned nspec)
 {
    struct nir_spirv_specialization sp[256];
    void *cso = NULL;
+   if (stage < 0 || stage > 2)
+      return NULL;
    if (nspec > 256)
       nspec = 256;
    memset(sp, 0, sizeof(sp));
@@ -198,27 +218,21 @@ lvmtl_shader_spirv(int fragment, const uint32_t *words, size_t nwords, const cha
       sp[i].value.u64 = spec[i].bits;
    }
    LOCK;
-   const nir_shader_compiler_options *o = screen->get_compiler_options(screen, PIPE_SHADER_IR_NIR,
-                                                                       fragment ? PIPE_SHADER_FRAGMENT : PIPE_SHADER_VERTEX);
-   nir_shader *nir = lv_spirv_lower(words, nwords, fragment ? MESA_SHADER_FRAGMENT : MESA_SHADER_VERTEX, entry, sp, nspec, o);
-   if (nir) {
-      char *err = screen->finalize_nir(screen, nir);
-      if (err) {
-         fprintf(stderr, "lvmtl: finalize: %s\n", err);
-         free(err);
-      }
-      struct pipe_shader_state s = { .type = PIPE_SHADER_IR_NIR, .ir.nir = nir };
-      cso = fragment ? pctx->create_fs_state(pctx, &s) : pctx->create_vs_state(pctx, &s);
-   }
+   const nir_shader_compiler_options *o = screen->get_compiler_options(screen, PIPE_SHADER_IR_NIR, pipe_stages[stage]);
+   nir_shader *nir = lv_spirv_lower(words, nwords, gl_stages[stage], entry, sp, nspec, o);
+   if (nir)
+      cso = make_cso(stage, nir);
    UNLOCK;
    return cso;
 }
 
 LVMTL_EXPORT void
-lvmtl_shader_destroy(void *shader, int fragment)
+lvmtl_shader_destroy(void *shader, int stage)
 {
    LOCK;
-   if (fragment)
+   if (stage == 2)
+      pctx->delete_compute_state(pctx, shader);
+   else if (stage == 1)
       pctx->delete_fs_state(pctx, shader);
    else
       pctx->delete_vs_state(pctx, shader);
@@ -615,6 +629,34 @@ lvmtl_draw(const struct lvmtl_draw *d)
       dc.index_bias = d->base_vertex;
    }
    pctx->draw_vbo(pctx, &info, 0, NULL, &dc, 1);
+   UNLOCK;
+}
+
+/* a kernel: its stage (pointer UBO, textures, samplers), all buffers as writable SSBOs, then launch_grid */
+LVMTL_EXPORT void
+lvmtl_dispatch(const struct lvmtl_dispatch *d)
+{
+   if (!d->cs.shader || !d->grid[0] || !d->grid[1] || !d->grid[2])
+      return;
+   LOCK;
+   pctx->bind_compute_state(pctx, d->cs.shader);
+   struct pipe_shader_buffer sb[LVMTL_MAX_BUF] = { 0 };
+   for (unsigned i = 0; i < d->nssbo; i++) {
+      if (!d->ssbo[i])
+         continue;
+      sb[i].buffer = d->ssbo[i]->pr;
+      sb[i].buffer_size = d->ssbo[i]->pr->width0;
+   }
+   pctx->set_shader_buffers(pctx, PIPE_SHADER_COMPUTE, 0, d->nssbo, sb, (1u << d->nssbo) - 1);
+   bind_stage(PIPE_SHADER_COMPUTE, &d->cs);
+   u_upload_unmap(pctx->const_uploader);
+   struct pipe_grid_info g = { 0 };
+   g.work_dim = 3;
+   for (int i = 0; i < 3; i++) {
+      g.block[i] = d->block[i] ? d->block[i] : 1;
+      g.grid[i] = d->grid[i];
+   }
+   pctx->launch_grid(pctx, &g);
    UNLOCK;
 }
 

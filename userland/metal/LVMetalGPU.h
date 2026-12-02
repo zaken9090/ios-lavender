@@ -33,11 +33,12 @@ struct lvmtl_api {
 	void (*draw)(const struct lvmtl_draw *);
 	void (*pass_end)(void);
 	void (*flush)(int);
+	void (*dispatch)(const struct lvmtl_dispatch *);
 };
 
 /* NULL: CPU-only (no libOSMesa entry points, no GPU in this process, or boot-arg lv_metal_gpu=0) */
 const struct lvmtl_api *lv_gpu(void);
-/* the cache record of a function (stage 0 vertex, 1 fragment), NULL when not cached */
+/* the cache record of a function (stage 0 vertex, 1 fragment, 2 kernel), NULL when not cached */
 const struct lvmc_rec *lv_shader_rec(NSString *name, unsigned stage);
 /* the gallium shader of a function: its constants (lv_function_specs) specialize the SPIR-V; none: the prebuilt NIR */
 void *lv_shader(const struct lvmc_rec *rec, NSData *specs);

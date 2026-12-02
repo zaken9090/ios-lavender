@@ -79,12 +79,22 @@ struct lvmtl_spec {
 
 /* 0: no GPU (software screen, or the device cannot be opened in this process) */
 int lvmtl_init(void);
+/* stage: 0 vertex, 1 fragment, 2 compute (a kernel: its threadgroup size is SpecIds 0-2, so it comes from SPIR-V) */
 /* a shader from serialized NIR (lvlower.c output, made on the host) */
-void *lvmtl_shader_create(int fragment, const void *nir, size_t size);
+void *lvmtl_shader_create(int stage, const void *nir, size_t size);
 /* a shader from SPIR-V with specialization constants (Metal function constants): lvlower.c on the phone */
-void *lvmtl_shader_spirv(int fragment, const uint32_t *words, size_t nwords, const char *entry,
+void *lvmtl_shader_spirv(int stage, const uint32_t *words, size_t nwords, const char *entry,
                          const struct lvmtl_spec *spec, unsigned nspec);
-void lvmtl_shader_destroy(void *shader, int fragment);
+
+/* a compute dispatch (Metal compute encoder): the kernel's stage as for draws, its buffers in one SSBO space */
+struct lvmtl_dispatch {
+	struct lvmtl_stage cs;
+	lvmtl_res *ssbo[LVMTL_MAX_BUF];
+	unsigned nssbo;
+	unsigned grid[3], block[3];             /* threadgroups, threads per threadgroup */
+};
+void lvmtl_dispatch(const struct lvmtl_dispatch *d);
+void lvmtl_shader_destroy(void *shader, int stage);
 void *lvmtl_sampler_create(const struct lvmtl_sampler_desc *d);
 void *lvmtl_blend_create(const struct lvmtl_blend_desc *d);
 void *lvmtl_depth_create(const struct lvmtl_depth_desc *d);

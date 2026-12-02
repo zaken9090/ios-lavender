@@ -92,6 +92,11 @@ mem32(nir_intrinsic_op intrin, uint8_t bytes, uint8_t bit_size, uint32_t align, 
    if (intrin == nir_intrinsic_load_ssbo || intrin == nir_intrinsic_load_ubo)
       return (nir_mem_access_size_align){ .num_components = MAX2(1, MIN2(bytes / 4, 4)), .bit_size = 32,
                                           .align = 4, .shift = nir_mem_access_shift_method_scalar };
+   /* stores: 16-bit data in 32-bit words (stgb has no 16-bit form either); a part of a word, or a word not 4-aligned,
+    * becomes 32-bit atomic and/or on the words around it (may_lower_unaligned_stores_to_atomics) */
+   if (intrin == nir_intrinsic_store_ssbo && bit_size < 32)
+      return (nir_mem_access_size_align){ .num_components = MAX2(1, MIN2(bytes / 4, 4)), .bit_size = 32, .align = 4,
+                                          .shift = nir_mem_access_shift_method_scalar };
    return (nir_mem_access_size_align){ .num_components = MAX2(1, MIN2(bytes / (bit_size / 8), 4)),
                                        .bit_size = bit_size, .align = bit_size / 8,
                                        .shift = nir_mem_access_shift_method_scalar };
@@ -137,6 +142,15 @@ lv_spirv_lower(const uint32_t *words, size_t nwords, gl_shader_stage stage, cons
    NIR_PASS_V(s, nir_lower_system_values);
    NIR_PASS_V(s, nir_remove_dead_variables, nir_var_shader_in | nir_var_shader_out | nir_var_function_temp, NULL);
 
+   if (stage == MESA_SHADER_COMPUTE) {
+      /* kernels: no varyings; threadgroup memory explicit (ldl/stl); workgroup size from Iridium's SpecIds 0-2 */
+      if (!s->info.shared_memory_explicit_layout)
+         NIR_PASS_V(s, nir_lower_vars_to_explicit_types, nir_var_mem_shared, glsl_get_natural_size_align_bytes);
+      NIR_PASS_V(s, nir_lower_explicit_io, nir_var_mem_shared, nir_address_format_32bit_offset);
+      const struct nir_lower_compute_system_values_options cso = { 0 };
+      NIR_PASS_V(s, nir_lower_compute_system_values, &cso);
+      goto mem;
+   }
    unsigned ni = 0, no = 0;
    nir_assign_io_var_locations(s, nir_var_shader_in, &ni, stage);
    nir_assign_io_var_locations(s, nir_var_shader_out, &no, stage);
@@ -150,12 +164,15 @@ lv_spirv_lower(const uint32_t *words, size_t nwords, gl_shader_stage stage, cons
    NIR_PASS_V(s, nir_lower_indirect_derefs, 0, UINT32_MAX);
    NIR_PASS_V(s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, tsize, 0);
 
+mem:
+
    NIR_PASS_V(s, nir_lower_explicit_io, nir_var_mem_push_const, nir_address_format_32bit_offset);
    NIR_PASS_V(s, nir_lower_explicit_io, nir_var_mem_ubo | nir_var_mem_ssbo, nir_address_format_32bit_index_offset);
    NIR_PASS_V(s, nir_lower_explicit_io, nir_var_mem_global, nir_address_format_64bit_global);
    NIR_PASS_V(s, nir_shader_intrinsics_pass, lower_res, nir_metadata_control_flow, NULL);
    NIR_PASS_V(s, nir_shader_intrinsics_pass, widen_io, nir_metadata_control_flow, NULL);
-   const nir_lower_mem_access_bit_sizes_options mo = { .callback = mem32, .modes = nir_var_mem_ssbo | nir_var_mem_ubo };
+   const nir_lower_mem_access_bit_sizes_options mo = { .callback = mem32, .modes = nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_shared,
+                                                      .may_lower_unaligned_stores_to_atomics = true };
    NIR_PASS_V(s, nir_lower_mem_access_bit_sizes, &mo);
    NIR_PASS_V(s, nir_lower_samplers);
    NIR_PASS_V(s, nir_opt_dce);

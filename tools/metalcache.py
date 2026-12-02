@@ -92,7 +92,7 @@ def main():
             spvs.append(open(spv, "rb").read())
             for key, info in infos.items():
                 kind, name = key.split("@", 1)
-                if kind not in "vf":
+                if kind not in "vfk":
                     fails.append(f"{name}: kind {kind} (kernels later)")
                     continue
                 nir = os.path.join(tmp, f"f{len(funcs)}.nir")
@@ -100,7 +100,7 @@ def main():
                 if r.returncode or not os.path.exists(nir):
                     fails.append(f"{name}: spv2ir3: {r.stderr.strip().splitlines()[-1:] if r.stderr else r.returncode}")
                     continue
-                funcs.append((name, 0 if kind == "v" else 1, open(nir, "rb").read(), info, len(spvs) - 1))
+                funcs.append((name, "vfk".index(kind), open(nir, "rb").read(), info, len(spvs) - 1))
     names = [f[0] for f in funcs]
     dups = {n for n in names if names.count(n) > 1}
     if dups:

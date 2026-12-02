@@ -228,7 +228,7 @@ lv_gpu(void)
 #define SYM(f) api.f = dlsym(h, "lvmtl_" #f)
 		SYM(init); SYM(shader_create); SYM(shader_spirv); SYM(sampler_create); SYM(blend_create); SYM(depth_create);
 		SYM(state_destroy); SYM(buffer_create); SYM(texture_create); SYM(texture_iosurface); SYM(texture_upload);
-		SYM(res_destroy); SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush);
+		SYM(res_destroy); SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush); SYM(dispatch);
 #undef SYM
 		if (api.init == NULL || api.flush == NULL || api.draw == NULL || api.shader_spirv == NULL) {
 			fprintf(stderr, "LVMetal: libOSMesa has no lvmtl entry points\n");
@@ -286,12 +286,12 @@ lv_shader(const struct lvmc_rec *rec, NSData *specs)
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
 		unsigned n = (unsigned)(specs.length / sizeof(struct lvmtl_spec));
 		if (n == 0) {
-			s = api.shader_create(rec->stage == 1, cache + rec->nir_off, rec->nir_size);
+			s = api.shader_create((int)rec->stage, cache + rec->nir_off, rec->nir_size);
 		} else if (rec->lib < nlibs && lib_size[rec->lib] != 0) {
 			char name[65];
 			memcpy(name, rec->name, 64);
 			name[64] = 0;
-			s = api.shader_spirv(rec->stage == 1, (const uint32_t *)(cache + lib_off[rec->lib]), lib_size[rec->lib] / 4, name,
+			s = api.shader_spirv((int)rec->stage, (const uint32_t *)(cache + lib_off[rec->lib]), lib_size[rec->lib] / 4, name,
 			    specs.bytes, n);
 		}
 		made[key] = [NSValue valueWithPointer:s];

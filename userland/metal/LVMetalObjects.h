@@ -96,7 +96,29 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @interface LVBlitEncoder : LVObject <MTLBlitCommandEncoder>
 @end
 
-@interface LVComputeEncoder : LVObject <MTLComputeCommandEncoder>
+/* stage 3: a kernel; its gallium shader per threadgroup size (Iridium: SpecIds 0-2) */
+@interface LVComputePipeline : LVState <MTLComputePipelineState> {
+@public
+	const struct lvmc_rec *_rec;
+	NSMutableDictionary *_byBlock;
+	void *_emb[8];
+	NSString *_name;
+	NSData *_specs;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device function:(id<MTLFunction>)f;
+- (void *)lv_shaderForBlock:(MTLSize)b;
+@end
+
+@interface LVComputeEncoder : LVObject <MTLComputeCommandEncoder> {
+@public
+	NSMutableArray *_records;        /* NSData of struct lvmtl_dispatch */
+	NSMutableArray *_keep;
+	id _buf[31];
+	NSUInteger _off[31];
+	id _tex[31], _samp[16];
+	LVComputePipeline *_pipe;
+}
+@property (nonatomic) NSUInteger dispatches;
 @end
 
 @interface LVCommandQueue : LVObject <MTLCommandQueue>

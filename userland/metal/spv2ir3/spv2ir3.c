@@ -49,7 +49,7 @@ main(int argc, char **argv)
    uint32_t *words = malloc(n);
    if (fread(words, 1, n, f) != (size_t)n) return 2;
    fclose(f);
-   gl_shader_stage stage = argv[3][0] == 'v' ? MESA_SHADER_VERTEX : MESA_SHADER_FRAGMENT;
+   gl_shader_stage stage = argv[3][0] == 'v' ? MESA_SHADER_VERTEX : argv[3][0] == 'k' ? MESA_SHADER_COMPUTE : MESA_SHADER_FRAGMENT;
 
    glsl_type_singleton_init_or_ref();
    struct fd_dev_id id = { .gpu_id = 512 };

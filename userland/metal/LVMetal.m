@@ -298,11 +298,36 @@ lv_metal_allowed(void)
 
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f error:(NSError **)error
 {
-	(void)f;
 	if (error != NULL) {
 		*error = nil;
 	}
-	return [[LVState alloc] initWithDevice:(id<MTLDevice>)self];
+	/* stage 3: kernels from the cache (LVComputePipeline) */
+	return [[LVComputePipeline alloc] initWithDevice:(id<MTLDevice>)self function:f];
+}
+
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f options:(MTLPipelineOption)o
+                                                         reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)error
+{
+	(void)o;
+	if (r != NULL) {
+		*r = nil;
+	}
+	return [self newComputePipelineStateWithFunction:f error:error];
+}
+
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o
+                                                           reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)error
+{
+	(void)o;
+	if (r != NULL) {
+		*r = nil;
+	}
+	return [self newComputePipelineStateWithFunction:d.computeFunction error:error];
+}
+
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)f completionHandler:(MTLNewComputePipelineStateCompletionHandler)done
+{
+	done([self newComputePipelineStateWithFunction:f error:NULL], nil);
 }
 
 - (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)f
