@@ -139,6 +139,17 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   with a pipe blit). Now the poster shows a red-to-black gradient: Pride's frame through our GPU, not complete yet
   (no ribbons). Tools: lv_metal_thumb (read-back), uncaught-exception stacks, lv_metal_watch.
 
+- 2026-12-02, compute on a5xx (runs prdl-prdp, cst1-csta): every Pride/MPS dispatch faulted the GPU (SMMU FSR 0x402, FAR
+  0x41a800; reset; after 20 resets the UI stops). Self-tests in lvmtl (lv_metal_cstest=1: one-thread and 32x4x(9x23)
+  kernels: SSBO stores constant/dynamic slot, atomics, image store, texture fetch) all pass; T9 (cstest>=2: the real
+  MPS kernel F11H from the cache with Pride's parameters, R16F output, a render pass before) passes too - until its
+  sampler is ClampToZero (cstest=6): FAR 0x41a800. a5xx compute reads the border colour table from a base freedreno
+  never sets (a4xx has TPL1_TP_CS_BORDER_COLOR_BASE_ADDR; a5xx's register is not in the xml). lvmtl gives kernels a
+  clamp-to-edge twin of border-colour samplers (texels past the edge only differ). Now no reset in a whole Pride run.
+  Also: images at IBO num_ssbos + i (8 SSBO slots), lv_metal_compute=N (dispatch limit, default 0 until proven),
+  debug lv_metal_ir3dbg (bit 31: wait + read back after each dispatch), userland CI keeps Mesa in the actions cache.
+  Still: the Pride card stays black (next: thumbs of the ribbon pass with compute on).
+
 ## Stage 3 next: running the shaders (plan)
 
 - Iridium needs libLLVM at run time (bitcode reader), too big for the phone. So the translation runs on the host:
