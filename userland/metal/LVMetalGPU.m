@@ -175,6 +175,41 @@ lv_watch(int left)
 	});
 }
 
+/*
+ * An uncaught ObjC exception in a Metal process: the reason and the whole call stack, a line a frame (the log
+ * library's own message is cut at 480 bytes). The handler that was there before runs afterwards.
+ */
+static NSUncaughtExceptionHandler *lv_prev_exc;
+
+static void
+lv_exception(NSException *e)
+{
+	fprintf(stderr, "LVMetal: exception %s: %s\n", e.name.UTF8String ?: "?", e.reason.UTF8String ?: "?");
+	unsigned i = 0;
+	for (NSNumber *n in e.callStackReturnAddresses) {
+		uintptr_t a = (uintptr_t)n.unsignedLongLongValue;
+		Dl_info di;
+		if (dladdr((const void *)a, &di) != 0 && di.dli_sname != NULL) {
+			const char *img = di.dli_fname != NULL ? strrchr(di.dli_fname, '/') : NULL;
+			fprintf(stderr, "LVMetal:  %2u %#lx %s+%lu (%s)\n", i, (unsigned long)a, di.dli_sname,
+			    (unsigned long)(a - (uintptr_t)di.dli_saddr), img != NULL ? img + 1 : "?");
+		} else {
+			fprintf(stderr, "LVMetal:  %2u %#lx\n", i, (unsigned long)a);
+		}
+		i++;
+	}
+	if (lv_prev_exc != NULL) {
+		lv_prev_exc(e);
+	}
+}
+
+void
+lv_exception_handler(void)
+{
+	lv_prev_exc = NSGetUncaughtExceptionHandler();
+	NSSetUncaughtExceptionHandler(lv_exception);
+}
+
 const struct lvmtl_api *
 lv_gpu(void)
 {

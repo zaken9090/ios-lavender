@@ -104,6 +104,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 
 @interface LVCommandBuffer : LVObject <MTLCommandBuffer> {
 	NSMutableArray *_passes, *_completed, *_scheduled, *_drawables;
+	NSMutableDictionary *_userDictionary;
 }
 @property (nonatomic, readonly, strong) id<MTLCommandQueue> commandQueue;
 @property (nonatomic, readonly) MTLCommandBufferStatus status;

@@ -369,4 +369,5 @@ lv_metal_make_class(void)
 	fprintf(stderr, "LVMetal: class LVMetalDevice made under _MTLDevice in %s\n", getprogname());
 	/* stage 3: remember the function constants' values (specialization of the shaders, LVMetalGPU.m) */
 	lv_metal_hooks();
+	lv_exception_handler();
 }

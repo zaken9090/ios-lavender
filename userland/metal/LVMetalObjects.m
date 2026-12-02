@@ -94,6 +94,8 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 	id none = nil;
 	[inv setReturnValue:&none];
 }
+
+- (uint64_t)globalTraceObjectID { return (uint64_t)(uintptr_t)self; }
 @end
 
 /* ---- MTLBuffer ---- */
@@ -791,6 +793,16 @@ lv_default_depth(void)
 {
 	(void)t;
 	return [self computeCommandEncoder];
+}
+
+- (NSMutableDictionary *)userDictionary
+{
+	@synchronized (self) {
+		if (_userDictionary == nil) {
+			_userDictionary = [NSMutableDictionary dictionary];
+		}
+		return _userDictionary;
+	}
 }
 
 - (void)addScheduledHandler:(MTLCommandBufferHandler)block { [_scheduled addObject:[block copy]]; }
