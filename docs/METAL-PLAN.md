@@ -101,6 +101,23 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
     LVPipeline/LVSampler/LVDepthState hold CSOs; the render encoder records struct lvmtl_draw per draw (pointer UBO =
     SSBO slot << 32 | offset); commit runs the passes on the GPU and waits.
 
+- 2026-12-02, stage 3 step 2 on the phone (runs mtc-mtk, kernel run-46854109735 = xnu 1229, userland 46859574482):
+  - AegirPoster's sandbox lets lvmtl open the GPU (FD512); the cache loads; shaders are built on the phone in 1-22 ms
+    (aegir_pass_vsh, starfield, star, earth, luna, threshold, post, sprite); commits of 3 passes / 5 draws all run on
+    the GPU (64-95 ms a commit with the wait), no crash.
+  - xnu 1229 (mk_surfbpe.py, boot-arg lv_surf_bpe, default 1): PosterBoard's targets are 1125x2436 'A008' surfaces
+    (1 byte, rows 1152); RedwoodGPU shared only 4-byte surfaces with the GPU. Now 1/2/8-byte ones with 64-byte rows too
+    (mth: no "some targets CPU").
+  - Function constants: hooking MTLFunctionConstantValues' setters (also on MTLFunctionConstantValuesInternal) or the
+    library's specializing calls made AegirPoster spin (mtd, mtg): removed. The functions seen so far have no constant
+    values (no -baseFunctionConstantValues); the cache's defaults are used. Specialization from SPIR-V stays ready.
+  - Not seen yet on screen: the lock screen's poster is "Collections" (the red-blue gradient is that poster, not a
+    fallback); AegirPoster renders the Astronomy ("Planetarium") previews. In the poster gallery every preview is
+    black, also of posters without Metal (Emoji, Colour, Collections): a PosterBoard snapshot problem of its own.
+    AegirPoster sometimes stays busy (20-40 % CPU) without making textures or commits (mtk): open.
+  - Ways to drive it: lv:swipe x y x y 1500 (long press) opens the poster switcher and launches AegirPoster; "+" opens
+    the gallery; tapping a Planetarium card opens its editor (nothing is added without the "Add" button).
+
 ## Stage 3 next: running the shaders (plan)
 
 - Iridium needs libLLVM at run time (bitcode reader), too big for the phone. So the translation runs on the host:
