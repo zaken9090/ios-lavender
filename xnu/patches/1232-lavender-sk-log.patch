@@ -1,0 +1,56 @@
+From cef86906806eb5d5d8b71926f7a301ec151693ca Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 14:45:57 +0000
+Subject: [PATCH] lavender 1232 sklog
+
+---
+ bsd/skywalk/core/skywalk.c       | 2 ++
+ bsd/skywalk/os_skywalk_private.h | 5 +++++
+ 2 files changed, 7 insertions(+)
+
+diff --git a/bsd/skywalk/core/skywalk.c b/bsd/skywalk/core/skywalk.c
+index bdf6a98..723728a 100644
+--- a/bsd/skywalk/core/skywalk.c
++++ b/bsd/skywalk/core/skywalk.c
+@@ -55,6 +55,7 @@ static int __sk_inited = 0;
+ #if (DEVELOPMENT || DEBUG)
+ size_t sk_copy_thres = SK_COPY_THRES;
+ uint64_t sk_verbose;
++int lv_sklog;
+ #endif /* DEVELOPMENT || DEBUG */
+ uint32_t sk_debug;
+ uint64_t sk_features =
+@@ -339,6 +340,7 @@ skywalk_init(void)
+ #if (DEVELOPMENT || DEBUG)
+ 	PE_parse_boot_argn("sk_debug", &sk_debug, sizeof(sk_debug));
+ 	PE_parse_boot_argn("sk_verbose", &sk_verbose, sizeof(sk_verbose));
++	PE_parse_boot_argn("lv_sklog", &lv_sklog, sizeof(lv_sklog));
+ 	(void) PE_parse_boot_argn("sk_opp_defunct", &sk_opp_defunct,
+ 	    sizeof(sk_opp_defunct));
+ 	(void) PE_parse_boot_argn("sk_cksum_tx", &sk_cksum_tx,
+diff --git a/bsd/skywalk/os_skywalk_private.h b/bsd/skywalk/os_skywalk_private.h
+index 388f07e..00e687a 100644
+--- a/bsd/skywalk/os_skywalk_private.h
++++ b/bsd/skywalk/os_skywalk_private.h
+@@ -252,6 +252,7 @@ enum SK_VERB_FLAGS {
+  */
+ 
+ extern uint64_t sk_verbose;
++extern int lv_sklog;    /* lavender: boot-arg lv_sklog=1: the lines go to printf (the USB log) */
+ #define _SK_D(_flag, _fmt, ...) do {                                    \
+ 	if (__improbable(((_flag) && (sk_verbose & (_flag)) == (_flag)) || \
+ 	    (_flag) == SK_VERB_ERROR)) {                                \
+@@ -259,6 +260,10 @@ extern uint64_t sk_verbose;
+ 	        _Pragma("clang diagnostic ignored \"-Wformat-invalid-specifier\"") \
+ 	        _Pragma("clang diagnostic ignored \"-Wformat-extra-args\"") \
+ 	        _Pragma("clang diagnostic ignored \"-Wformat\"") \
++	        if (lv_sklog)                                           \
++	                printf("SK[%u]: %-30s " _fmt "\n",              \
++	                    cpu_number(), __FUNCTION__, ##__VA_ARGS__); \
++	        else                                                    \
+ 	        kprintf("SK[%u]: %-30s " _fmt "\n",                     \
+ 	            cpu_number(), __FUNCTION__, ##__VA_ARGS__);         \
+ 	        _Pragma("clang diagnostic pop")                         \
+-- 
+2.53.0
+
