@@ -41,6 +41,47 @@ sub('''	image->drawn = false;
 	if (image->mirror != 0) {
 		GLint read = 0, draw = 0;
 ''')
+sub('''		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+		if (IOSurfaceLock(surface, 0, NULL) == 0) {
+			IOSurfaceUnlock(surface, 0, NULL);
+		}
+		return;
+	}
+	if (image->shared) {''', '''		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+		if (snap_log && image->width >= 1000) {
+			/* what the surface's memory holds after the copy (the GPU waited for): 8 x 8 samples */
+			static unsigned sampled;
+			unsigned colour = 0, opaque = 0;
+			uint32_t first = 0;
+
+			if (sampled++ < 60) {
+				glFinish();
+				if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) == 0) {
+					const uint8_t *mem = IOSurfaceGetBaseAddress(surface);
+
+					for (int k = 0; k < 64 && mem != NULL; k++) {
+						uint32_t px;
+
+						memcpy(&px, mem + (size_t)(image->height * (2 * (k / 8) + 1) / 16) * row +
+						    (size_t)(image->width * (2 * (k % 8) + 1) / 16) * 4, 4);
+						colour += (px & 0xffffff) != 0;
+						opaque += (px >> 24) != 0;
+						first = first != 0 ? first : px;
+					}
+					IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+				}
+				say("redwood-gl: snap: IOSurface %u after the copy: %u of 64 samples with colour, %u opaque (%08x)\n",
+				    IOSurfaceGetID(surface), colour, opaque, first);
+			}
+		}
+		if (IOSurfaceLock(surface, 0, NULL) == 0) {
+			IOSurfaceUnlock(surface, 0, NULL);
+		}
+		return;
+	}
+	if (image->shared) {''')
 sub('''	if (attached++ < 24) {
 		say("redwood-gl: -attachImage: texture %d is IOSurface %u''', '''	if (attached++ < 24 || snap_log) {
 		say("redwood-gl: -attachImage: texture %d is IOSurface %u''')
