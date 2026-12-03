@@ -1,0 +1,29 @@
+From cdf7e6ffea088b121bdbb7611bceaf5509549806 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 18:59:16 +0000
+Subject: [PATCH] lavender 1246 protclass
+
+---
+ bsd/kern/kern_descrip.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+index 13b08b5..e034320 100644
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -4255,7 +4255,12 @@ dropboth:
+ 			if (VATTR_IS_SUPPORTED(&va, va_dataprotect_class)) {
+ 				*retval = va.va_dataprotect_class;
+ 			} else {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++				/* (mk_protclass.py) no content protection here: the file is unprotected, class D */
++				*retval = 4; /* PROTECTION_CLASS_D */
++#else
+ 				error = ENOTSUP;
++#endif
+ 			}
+ 		}
+ 
+-- 
+2.53.0
+
