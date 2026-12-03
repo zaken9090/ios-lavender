@@ -182,6 +182,11 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   Tried and removed (did not change what is on screen): an IOSurface sublayer per CAMetalLayer showing each presented
   drawable, the lv-gpuw value and a seed bump after the commit, eagl re-copying attached surfaces whose seed moved.
   Kept: boot-arg lv_metal_calog=1 (who makes the surface textures, CAMetalLayer / CAMetalDrawable calls, the layer).
+  VideoToolbox kernel, first steps (local Iridium, not in this repo): loops with several exits (lower-switch,
+  fix-irreducible, unify-loop-exits before structurizecfg), air.pack / air.unpack for unorm rgb10a2, 4x8, 2x16, a
+  pre-pass for branchy static initializers (a switch over FourCCs is not flattened yet). The existing cache rebuilds
+  byte for byte the same. Still open: constant expressions as operands (LLVM value kind 10), texture indices from
+  function constants (to be evaluated per specialization at run time).
   UI driving notes: lv:tap / lv:swipe take panel pixels (1080x2340); lv:power toggles (a second press may sleep the
   panel or open Siri); the editor of the current poster: long press, then tap 540 2165 and 290 1200.
 
