@@ -407,8 +407,8 @@ lv_paper_install(void)
 	if (m != NULL) {
 		IMP orig = method_getImplementation(m);
 		SEL s = method_getName(m);
-		method_setImplementation(m, imp_implementationWithBlock(^id(id cls, long style, id source, id traits, void *result) {
-			id r = ((id (*)(id, SEL, long, id, id, void *))orig)(cls, s, style, source, traits, result);
+		method_setImplementation(m, imp_implementationWithBlock(^id(id cls, long style, id source, void *traits, void *result) {
+			id r = ((id (*)(id, SEL, long, id, void *, void *))orig)(cls, s, style, source, traits, result);
 			char w[128];
 			snprintf(w, sizeof(w), "fake blur style %ld from a %s", style, source != nil ? object_getClassName(source) : "nil");
 			lv_paper_describe(w, r);
@@ -419,9 +419,9 @@ lv_paper_install(void)
 	if (m != NULL) {
 		IMP orig = method_getImplementation(m);
 		SEL s = method_getName(m);
-		method_setImplementation(m, imp_implementationWithBlock(^void(id me, id queue, id completion) {
+		method_setImplementation(m, imp_implementationWithBlock(^void(id me, void *queue, void *completion) {
 			fprintf(stderr, "LVMetal: paper: %s %p takes a snapshot of its scene\n", object_getClassName(me), (__bridge void *)me);
-			((void (*)(id, SEL, id, id))orig)(me, s, queue, completion);
+			((void (*)(id, SEL, void *, void *))orig)(me, s, queue, completion);
 		}));
 	}
 	m = lv_paper_method("PBUIPosterVariantViewController", "needsSnapshot", 0);
