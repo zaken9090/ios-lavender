@@ -71,6 +71,7 @@ jobs:
           python3 userland/gpu/patch_vcwhy.py work/gpu/eagl.c
           python3 userland/gpu/patch_longframe.py work/gpu/eagl.c
           python3 userland/gpu/patch_gpuwrote.py work/gpu/eagl.c
+          python3 userland/gpu/patch_snapwrote.py work/gpu/eagl.c
           python3 userland/gpu/patch_sumwho.py work/gpu/eagl.c
           python3 userland/gpu/patch_sumevery.py work/gpu/eagl.c
           python3 userland/gpu/patch_snaplog.py work/gpu/eagl.c
