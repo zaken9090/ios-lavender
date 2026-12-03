@@ -1,0 +1,33 @@
+From 5cdc7b16dd226a7074baacf6bec4b75a098ff91b Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 16:11:24 +0000
+Subject: [PATCH] lavender 1237 btrxsync2
+
+---
+ iokit/Kernel/arm/LavenderBT.cpp | 5 +----
+ 1 file changed, 1 insertion(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderBT.cpp b/iokit/Kernel/arm/LavenderBT.cpp
+index cc3ae09..82afb40 100644
+--- a/iokit/Kernel/arm/LavenderBT.cpp
++++ b/iokit/Kernel/arm/LavenderBT.cpp
+@@ -192,15 +192,12 @@ bt_rx_poll(void)
+ 		int32_t left = (int32_t)(snap - rx_taken);
+ 		/* (mk_btrxsync.py) the words of the transfer are all in the FIFO now: the count has to fill them */
+ 		int32_t fifo = (int32_t)(rd(uart, U_RXFS) & 0x7F);
+-		if (left <= 4 * (fifo - 1) || left > 4 * fifo) {
++		if (left <= 4 * (fifo - 1)) {
+ 			static uint32_t resyncs;
+ 			int32_t was = left;
+ 			while (left <= 4 * (fifo - 1)) {
+ 				left += 4;
+ 			}
+-			if (left > 4 * fifo) {
+-				left = 4 * fifo;
+-			}
+ 			if (resyncs++ < 10) {
+ 				LOG("rx: count out of step: SNAP %u, taken %u, %d words in the FIFO: %d -> %d bytes", snap, rx_taken, fifo,
+ 				    was, left);
+-- 
+2.53.0
+
