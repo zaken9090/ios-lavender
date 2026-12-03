@@ -1,0 +1,13 @@
+--- a/src/gallium/frontends/osmesa/osmesa.c
++++ b/src/gallium/frontends/osmesa/osmesa.c
+@@ -699,6 +699,10 @@
+    attribs.options.disable_blend_func_extended = false;
+    attribs.options.disable_glsl_line_continuations = false;
+    attribs.options.force_glsl_version = 0;
++   /* lavender: what driconf gives DRI drivers by default (allow_compressed_fallback=true): compressed formats the
++    * GPU does not sample (ASTC on the Adreno 512) are offered and decoded by the state tracker - without it
++    * CoreAnimation got no ASTC and PosterBoard's gallery previews (.atx snapshots) stayed black */
++   attribs.options.allow_compressed_fallback = true;
+ 
+    osmesa_init_st_visual(&attribs.visual,
+                          PIPE_FORMAT_NONE,
