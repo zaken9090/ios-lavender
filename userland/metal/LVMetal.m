@@ -3,7 +3,7 @@
  *
  * The kernel names it on the IOAcceleratorES service (xnu 1226: boot-args lv_metal_plugin=LVMetal,
  * lv_metal_class=LVMetalDevice). Metal then loads this bundle and makes an LVMetalDevice. A device is given only
- * to the processes in boot-arg lv_metal_procs (comma list, default AegirPoster); everywhere else the init
+ * to the processes in boot-arg lv_metal_procs (comma list, default AegirPoster,SpringBoard); everywhere else the init
  * answers nil and the process stays on its GL path as before.
  *
  * Stage 1a (this file): find out what Metal and its users ask of a device. Every message the class does not
@@ -37,7 +37,7 @@ lv_metal_allowed(void)
 	}
 	char args[1024] = "";
 	size_t len = sizeof(args) - 1;
-	strlcpy(lv_procs, "AegirPoster", sizeof(lv_procs));
+	strlcpy(lv_procs, "AegirPoster,SpringBoard", sizeof(lv_procs));
 	if (sysctlbyname("kern.bootargs", args, &len, NULL, 0) == 0) {
 		args[len] = 0;
 		const char *p = strstr(args, "lv_metal_procs=");
