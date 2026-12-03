@@ -191,6 +191,38 @@ lv_ca_log_install(void)
 	lv_ca_log_one("CAMetalLayer", sel_registerName("setDevice:"), 3);
 }
 
+/*
+ * Boot-arg lv_pbdiag=1 (diagnostic, PosterBoard): why the gallery's snapshotters end before they start (black poster
+ * previews; PosterBoard logs "Snapshotter did not start" but not the error): -[PBFPosterSnapshotter _finishWithError:].
+ */
+static void
+lv_pbdiag_install(void)
+{
+	static int done;
+	if (done++ || !lv_bootarg("lv_pbdiag", 0)) {
+		return;
+	}
+	Class c = objc_getClass("PBFPosterSnapshotter");
+	SEL sel = sel_registerName("_finishWithError:");
+	Method m = c != Nil ? class_getInstanceMethod(c, sel) : NULL;
+	if (m == NULL) {
+		fprintf(stderr, "LVMetal: pbdiag: no -[PBFPosterSnapshotter _finishWithError:]\n");
+		return;
+	}
+	IMP orig = method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^void(id me, NSError *err) {
+		static int said;
+		if (said++ < 40) {
+			NSString *d = err != nil ? [NSString stringWithFormat:@"%@ %ld %@ | %@", err.domain, (long)err.code,
+			    err.localizedDescription, err.userInfo] : @"no error";
+			fprintf(stderr, "LVMetal: pbdiag: snapshotter %p finished: %s\n", (__bridge void *)me,
+			    [[d stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String]);
+		}
+		((void (*)(id, SEL, NSError *))orig)(me, sel, err);
+	}));
+	fprintf(stderr, "LVMetal: pbdiag on\n");
+}
+
 @implementation LVMetalDeviceImpl
 
 /* stage 1a: what Metal asks the class before it makes a device */
@@ -557,5 +589,6 @@ lv_metal_make_class(void)
 	/* stage 3: remember the function constants' values (specialization of the shaders, LVMetalGPU.m) */
 	lv_metal_hooks();
 	lv_spec_hooks();
+	lv_pbdiag_install();
 	lv_exception_handler();
 }
