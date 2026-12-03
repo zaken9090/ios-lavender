@@ -220,7 +220,39 @@ lv_pbdiag_install(void)
 		}
 		((void (*)(id, SEL, NSError *))orig)(me, sel, err);
 	}));
-	fprintf(stderr, "LVMetal: pbdiag on\n");
+	/* what PosterBoard's CPU sees of the surface a snapshot is made of */
+	SEL cs = sel_registerName("createSnapshotUsingIOSurface:snapshotScale:imageEncoder:error:");
+	Method cm = class_getClassMethod(c, cs);
+	if (cm != NULL) {
+		IMP corig = method_getImplementation(cm);
+		method_setImplementation(cm, imp_implementationWithBlock(^id(id cls, id surfaceObj, double scale, id enc, NSError **err) {
+			IOSurfaceRef sf = (__bridge IOSurfaceRef)surfaceObj;
+			static int said;
+			if (sf != NULL && said++ < 40) {
+				unsigned colour = 0, opaque = 0;
+				uint32_t first = 0;
+				size_t w = IOSurfaceGetWidth(sf), h = IOSurfaceGetHeight(sf), rb = IOSurfaceGetBytesPerRow(sf);
+				uint32_t seedBefore = IOSurfaceGetSeed(sf);
+				if (IOSurfaceLock(sf, kIOSurfaceLockReadOnly, NULL) == 0) {
+					const uint8_t *mem = IOSurfaceGetBaseAddress(sf);
+					for (int k = 0; k < 64 && mem != NULL && IOSurfaceGetBytesPerElement(sf) == 4; k++) {
+						uint32_t px;
+						memcpy(&px, mem + (h * (2 * (k / 8) + 1) / 16) * rb + (w * (2 * (k % 8) + 1) / 16) * 4, 4);
+						colour += (px & 0xffffff) != 0;
+						opaque += (px >> 24) != 0;
+						first = first != 0 ? first : px;
+					}
+					IOSurfaceUnlock(sf, kIOSurfaceLockReadOnly, NULL);
+				}
+				fprintf(stderr, "LVMetal: pbdiag: snapshot of IOSurface %u (%zux%zu '%.4s', seed %u, class %s): %u of 64 with colour, "
+				    "%u opaque (%08x), scale %.2f\n", IOSurfaceGetID(sf), w, h,
+				    (const char *)&(uint32_t){ __builtin_bswap32(IOSurfaceGetPixelFormat(sf)) }, seedBefore,
+				    object_getClassName(surfaceObj), colour, opaque, first, scale);
+			}
+			return ((id (*)(id, SEL, id, double, id, NSError **))corig)(cls, cs, surfaceObj, scale, enc, err);
+		}));
+	}
+	fprintf(stderr, "LVMetal: pbdiag on (%s)\n", cm != NULL ? "with the snapshot surfaces" : "-");
 }
 
 @implementation LVMetalDeviceImpl
