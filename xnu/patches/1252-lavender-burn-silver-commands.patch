@@ -1,0 +1,141 @@
+From d8466136a00132c0bceea4e8b5cacea7c83a6397 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 23:36:27 +0000
+Subject: [PATCH] lavender 1252 burn
+
+---
+ bsd/dev/sweet_usb.c                  | 18 +++++++++
+ iokit/Kernel/arm/LavenderMetrics.cpp | 14 +++++++
+ osfmk/arm/pmap/pmap_shadow.c         | 57 ++++++++++++++++++++++++++++
+ 3 files changed, 89 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 48028ac..0d1ba31 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -870,6 +870,10 @@ ud_touch(const char *arg, bool swipe)
+ 
+ /* One command per bulk OUT packet. */
+ extern int lv_gold_set_l(uint32_t l);          /* LavenderMetrics.cpp (xnu/src/mk_goldclock.py) */
++#if defined(TOPAZ_MIXED)
++extern int lv_silver_set_l(uint32_t l);        /* (mk_burn.py) */
++extern void lv_burn(uint32_t first, uint32_t count, uint32_t ms);
++#endif
+ 
+ /* lavender: lv:peek HEXADDR [N], lv:pmic HEXADDR [N] (xnu/src/mk_metrics.py) */
+ static const char *
+@@ -1086,6 +1090,20 @@ ud_rx_done(void)
+ 		if (ud_numbers(cmd + 8, &l, 1) != 1 || lv_gold_set_l((uint32_t)l) == -1) {
+ 			printf("LV USB: bad lv:gold (L 16..115)\n");
+ 		}
++#if defined(TOPAZ_MIXED)
++	} else if (strncmp(cmd, "lv:burn ", 8) == 0) {
++		int v[3] = { 0, 0, 0 };         /* lavender (mk_burn.py) */
++		if (ud_numbers(cmd + 8, v, 3) != 3) {
++			printf("LV USB: lv:burn FIRST COUNT MS\n");
++		} else {
++			lv_burn((uint32_t)v[0], (uint32_t)v[1], (uint32_t)v[2]);
++		}
++	} else if (strncmp(cmd, "lv:silver ", 10) == 0) {
++		int l = 0;
++		if (ud_numbers(cmd + 10, &l, 1) != 1 || lv_silver_set_l((uint32_t)l) != 0) {
++			printf("LV USB: bad lv:silver (L 58..96, Silver in use)\n");
++		}
++#endif
+ 	} else if (strncmp(cmd, "lv:hold ", 8) == 0) {
+ 		ud_hold(cmd + 8);
+ 	} else if (strcmp(cmd, "lv:power") == 0) {
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index 075da7c..f4c1162 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -287,6 +287,20 @@ silver_load(unsigned pct[4])
+ 	}
+ }
+ #endif
++static void silver_set(uint32_t l);
++
++/* lavender (mk_burn.py): lv:silver L */
++extern "C" int lv_silver_set_l(uint32_t l);
++extern "C" int
++lv_silver_set_l(uint32_t l)
++{
++	if (ml_get_cpu_count() <= 4 || l < 58 || l > 96) {
++		return -1;
++	}
++	silver_set(l);
++	return 0;
++}
++
+ static void
+ silver_set(uint32_t l)
+ {
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index 19aa0cf..e69bfab 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -1924,4 +1924,61 @@ lvm_startup(void)
+ }
+ STARTUP(THREAD_CALL, STARTUP_RANK_LAST, lvm_startup);
+ 
++#if defined(TOPAZ_MIXED)
++/* lavender (mk_burn.py): lv:burn FIRST COUNT MS - a fixed workload on each CPU, for the energy model */
++static uint32_t lvb_tab[MAX_CPUS][1024] __attribute__((aligned(64)));
++
++static void
++lvb_thread(void *arg, __unused wait_result_t wr)
++{
++	uint32_t cpu = (uint32_t)((uintptr_t)arg & 0xff), ms = (uint32_t)((uintptr_t)arg >> 8);
++	processor_t pr = processor_array[cpu];
++	uint64_t x = 0x9E3779B97F4A7C15ull ^ ((uint64_t)cpu << 32), acc = 0, it = 0, start, end, now, dl;
++
++	thread_bind(pr);
++	thread_block(THREAD_CONTINUE_NULL);
++	nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &dl);
++	start = mach_absolute_time();
++	end = start + dl;
++	uint32_t *t = lvb_tab[cpu];
++	do {
++		for (int i = 0; i < 4096; i++) {
++			x ^= x << 13;
++			x ^= x >> 7;
++			x ^= x << 17;
++			uint32_t *e = &t[(x ^ acc) & 1023];
++			acc += *e;
++			*e = (uint32_t)(acc ^ x);
++		}
++		it += 4096;
++		now = mach_absolute_time();
++	} while (now < end);
++	uint64_t ns;
++	absolutetime_to_nanoseconds(now - start, &ns);
++	printf("LV BURN cpu %u (on %d): %llu k iterations in %llu ms (%llu per us) [%llx]\n", cpu, cpu_number(), it / 1000,
++	    ns / NSEC_PER_MSEC, ns != 0 ? it * 1000 / ns : 0, acc & 0xff);
++	thread_bind(PROCESSOR_NULL);
++}
++
++void lv_burn(uint32_t first, uint32_t count, uint32_t ms);
++void
++lv_burn(uint32_t first, uint32_t count, uint32_t ms)
++{
++	if (ms < 100 || ms > 60000 || first >= MAX_CPUS || count == 0 || first + count > MAX_CPUS) {
++		printf("LV BURN: lv:burn FIRST COUNT MS (MS 100-60000)\n");
++		return;
++	}
++	for (uint32_t c = first; c < first + count; c++) {
++		thread_t th;
++		if (processor_array[c] == PROCESSOR_NULL ||
++		    kernel_thread_start_priority(lvb_thread, (void *)(uintptr_t)(c | ((uintptr_t)ms << 8)), BASEPRI_DEFAULT, &th) !=
++		    KERN_SUCCESS) {
++			printf("LV BURN: cpu %u not started\n", c);
++			continue;
++		}
++		thread_deallocate(th);
++	}
++}
++#endif /* TOPAZ_MIXED */
++
+ #endif /* __ARM_16K_PG__ */
+-- 
+2.53.0
+
