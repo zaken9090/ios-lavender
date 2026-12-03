@@ -721,7 +721,7 @@ lv_specs_from(id cv, id base)
 			int len = 0;
 			for (NSUInteger k = 0; k < out.length / sizeof(*sp); k += 2) {
 				len += snprintf(line + len, sizeof(line) - (size_t)len, " -s %u=%llu", sp[k].id, (unsigned long long)sp[k].bits);
-				if (len > 300) {
+				if (len > 120) {
 					fprintf(stderr, "LVMetal: specs%s\n", line);
 					len = 0;
 				}
