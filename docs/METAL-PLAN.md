@@ -247,6 +247,19 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   colour blue (was orange), switcher cards with their content, gallery as before, home bench 56.5 fps with / 56.6
   without the device in SpringBoard. Open: SiriUICore's orb shaders (siriChipVert: spv2ir3, compositeSphere: Iridium
   "unsupported LLVM value kind 0") are not in the cache - the orb draws nothing.
+- 2026-12-03, SiriUICore's orb shaders (userland 47124598751, kernel run-47127091217, runs sra/srb): all ten
+  functions SpringBoard takes are in the local cache now (62 functions) and its five pipelines compile on the phone
+  (siriChip, sphere, compSphere/compositeSphere, shadowGen/shadow, quadGen/blitNearest).
+  - siriChipVert: [[instance_id]] declared ushort; Iridium gave the 32-bit builtin to 16-bit code (invalid SPIR-V,
+    spv2ir3 refused it). Local Iridium: the value is converted to the parameter's type, as for vertex_id.
+  - compositeSphere reads its colour attachment ([[color(0)]] as an input, programmable blending). freedreno has
+    framebuffer fetch for a6xx only. Local Iridium: an air.render_target parameter of a fragment function becomes a 2D
+    texture with binding index -(4000 + n) whose texel at the fragment (texelFetch at FragCoord) is the value; LVMetal
+    marks that slot in the draw (lvmtl_draw.fbtex) and lvmtl_draw binds a copy of colour buffer n blitted right before
+    the draw (same format: an sRGB target reads back linear). Costs a batch flush per such draw.
+  - xnu 1231: lv:hold KEY MS (a key held by the host); "lv:hold power 1500" calls Siri.
+  - Not seen yet: the live orb. Siri is not switched on on the test phone - the long press shows the "turn Siri on"
+    sheet, whose orb is a picture (no Metal draw in SpringBoard).
 
 ## Stage 3 next: running the shaders (plan)
 
