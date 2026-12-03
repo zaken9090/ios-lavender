@@ -1,0 +1,40 @@
+From 50847b0c97a716a7ab39621a0e0655b6070347fb Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 16:26:29 +0000
+Subject: [PATCH] lavender 1238 btrxsync3
+
+---
+ iokit/Kernel/arm/LavenderBT.cpp | 14 ++++++++------
+ 1 file changed, 8 insertions(+), 6 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderBT.cpp b/iokit/Kernel/arm/LavenderBT.cpp
+index 82afb40..6ebc4f7 100644
+--- a/iokit/Kernel/arm/LavenderBT.cpp
++++ b/iokit/Kernel/arm/LavenderBT.cpp
+@@ -190,15 +190,17 @@ bt_rx_poll(void)
+ 	if ((rd(uart, U_ISR) | rd(uart, 0x10 /* MISR */)) & MISR_RXSTALE) {
+ 		uint32_t snap = rd(uart, U_SNAP);
+ 		int32_t left = (int32_t)(snap - rx_taken);
+-		/* (mk_btrxsync.py) the words of the transfer are all in the FIFO now: the count has to fill them */
++		/*
++		 * (mk_btrxsync3.py) The transfer's words are all in the FIFO now, the last one flushed with SNAP mod 4 bytes
++		 * (0: four). rx_taken can be whole words off (a stale event taken late): a count that does not fit is made
++		 * from the FIFO.
++		 */
+ 		int32_t fifo = (int32_t)(rd(uart, U_RXFS) & 0x7F);
+-		if (left <= 4 * (fifo - 1)) {
++		if (left <= 0 || left > 4 * fifo || ((uint32_t)left & 3) != (snap & 3)) {
+ 			static uint32_t resyncs;
+ 			int32_t was = left;
+-			while (left <= 4 * (fifo - 1)) {
+-				left += 4;
+-			}
+-			if (resyncs++ < 10) {
++			left = fifo > 0 ? 4 * (fifo - 1) + (int32_t)((snap & 3) ? (snap & 3) : 4) : 0;
++			if (was != left && resyncs++ < 10) {
+ 				LOG("rx: count out of step: SNAP %u, taken %u, %d words in the FIFO: %d -> %d bytes", snap, rx_taken, fifo,
+ 				    was, left);
+ 			}
+-- 
+2.53.0
+
