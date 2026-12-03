@@ -85,5 +85,18 @@ sub('''		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
 sub('''	if (attached++ < 24) {
 		say("redwood-gl: -attachImage: texture %d is IOSurface %u''', '''	if (attached++ < 24 || snap_log) {
 		say("redwood-gl: -attachImage: texture %d is IOSurface %u''')
+# (and every compressed upload: its format, size, the GL error after it - ASTC for the gallery and the app switcher)
+sub('''	glCompressedTexImage2D(target, level, internal, width, height, border, size, data);
+	EAGL_LEAVE(e, 0xbe8);''', '''	glCompressedTexImage2D(target, level, internal, width, height, border, size, data);
+	if (snap_log) {
+		static unsigned told;
+		GLenum err = glGetError();
+
+		if (told++ < 80) {
+			say("redwood-gl: snap: glCompressedTexImage2D %#x level %d %d x %d, %d bytes: error %#x\\n", internal, level,
+			    width, height, size, err);
+		}
+	}
+	EAGL_LEAVE(e, 0xbe8);''')
 open(path, 'w', newline='\n').write(s)
 print('ok')
