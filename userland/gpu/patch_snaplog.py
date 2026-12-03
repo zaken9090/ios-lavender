@@ -96,6 +96,38 @@ sub('''	glCompressedTexImage2D(target, level, internal, width, height, border, s
 			say("redwood-gl: snap: glCompressedTexImage2D %#x level %d %d x %d, %d bytes: error %#x\\n", internal, level,
 			    width, height, size, err);
 		}
+		/* the blocks of ASTC 4x4: void-extent LDR / HDR, single-partition colour endpoint modes (HDR ones: 2 3 7 11 14 15
+		 * decode to the error colour, magenta, in an LDR decoder) - the switcher's tinted snapshot cards */
+		if (internal == 0x93b0 && data != NULL && width >= 128 && told <= 80) {
+			const unsigned char *bk = data;
+			unsigned n = (unsigned)size / 16, vl = 0, vh = 0, multi = 0, cem[16] = { 0 };
+			unsigned shown = 0;
+			char col[160] = "";
+
+			for (unsigned i = 0; i < n; i++, bk += 16) {
+				unsigned lo = bk[0] | bk[1] << 8 | bk[2] << 16;
+
+				if ((lo & 0x1ff) == 0x1fc) {
+					if (lo & 0x200) {
+						vh++;
+					} else {
+						vl++;
+						if (shown < 4 && i % 97 == 0) {
+							size_t l = strlen(col);
+							snprintf(col + l, sizeof(col) - l, " %02x%02x%02x%02x", bk[9], bk[11], bk[13], bk[15]);
+							shown++;
+						}
+					}
+				} else if (((lo >> 11) & 3) != 0) {
+					multi++;
+				} else {
+					cem[(lo >> 13) & 15]++;
+				}
+			}
+			say("redwood-gl: snap: astc %d x %d: %u blocks, void ldr %u hdr %u, multi %u, cem0-15 %u %u %u %u %u %u %u %u %u %u %u %u "
+			    "%u %u %u %u, void colours (rgba)%s\\n", width, height, n, vl, vh, multi, cem[0], cem[1], cem[2], cem[3], cem[4],
+			    cem[5], cem[6], cem[7], cem[8], cem[9], cem[10], cem[11], cem[12], cem[13], cem[14], cem[15], col);
+		}
 	}
 	EAGL_LEAVE(e, 0xbe8);''')
 open(path, 'w', newline='\n').write(s)
