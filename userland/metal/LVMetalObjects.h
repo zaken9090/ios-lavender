@@ -32,6 +32,8 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	lvmtl_res *_gpu;                /* stage 3: made at first GPU use; CPU writes uploaded when _dirty */
 	BOOL _dirty, _gpuTried;
 	BOOL _gpuWritten;               /* the GPU drew into it (render target, image): getBytes reads the GPU's copy */
+	BOOL _staged;                   /* an IOSurface the GPU cannot take as it is: a GPU copy, kept in step (lv_gpuRes) */
+	uint32_t _stagedSeed;
 }
 @property (nonatomic, readonly) MTLTextureType textureType;
 @property (nonatomic, readonly) MTLPixelFormat pixelFormat;
@@ -41,6 +43,8 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface
                          plane:(NSUInteger)plane;
 - (void)lv_clear:(MTLClearColor)c;
+- (void)lv_gpuWillWrite;        /* the command buffer being made writes it (a staged copy goes back after the commit) */
++ (void)lv_stagedBack;          /* after the commit's flush: staged copies the GPU wrote back into their surfaces */
 @end
 
 @interface LVState : LVObject <MTLRenderPipelineState, MTLComputePipelineState, MTLSamplerState, MTLDepthStencilState>

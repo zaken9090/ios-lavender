@@ -216,6 +216,20 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 			_gpuTried = YES;
 			if (_iosurface != NULL) {
 				_gpu = g->texture_iosurface(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat);
+				if (_gpu == NULL && _textureType == MTLTextureType2D && IOSurfaceGetPlaneCount(_iosurface) <= 1) {
+					/*
+					 * Rows the GPU cannot take (VideoToolbox's 650-pixel R8 surfaces: 656 bytes, not a multiple of 64):
+					 * a GPU texture of its own, filled from the surface when the surface changed and written back after
+					 * a commit that wrote it (CollectionsPoster crashed on the missing image, run vtk)
+					 */
+					_gpu = g->texture_create((unsigned)_pixelFormat, (unsigned)_textureType, (unsigned)_width, (unsigned)_height,
+					    1, 1, 1, (unsigned)(_usage | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite));
+					_staged = _gpu != NULL;
+					_stagedSeed = IOSurfaceGetSeed(_iosurface) + 1;     /* (filled at the first use) */
+					fprintf(stderr, "LVMetal: IOSurface %u (%lux%lu fmt %lu, %zu bytes a row) staged: %s\n",
+					    IOSurfaceGetID(_iosurface), (unsigned long)_width, (unsigned long)_height, (unsigned long)_pixelFormat,
+					    IOSurfaceGetBytesPerRow(_iosurface), _staged ? "yes" : "no");
+				}
 			} else {
 				_gpu = g->texture_create((unsigned)_pixelFormat, (unsigned)_textureType, (unsigned)_width, (unsigned)_height,
 				    (unsigned)_depth, (unsigned)_arrayLength, 1, (unsigned)_usage);
@@ -226,6 +240,14 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 				    (unsigned long)_height, (unsigned long)_pixelFormat, (unsigned long)_textureType,
 				    _iosurface != NULL ? " (IOSurface)" : "");
 			}
+		}
+		if (_staged && IOSurfaceGetSeed(_iosurface) != _stagedSeed) {
+			if (IOSurfaceLock(_iosurface, kIOSurfaceLockReadOnly, NULL) == 0) {
+				g->texture_upload(_gpu, 0, 0, 0, 0, 0, (unsigned)_width, (unsigned)_height, 1, IOSurfaceGetBaseAddress(_iosurface),
+				    IOSurfaceGetBytesPerRow(_iosurface), IOSurfaceGetBytesPerRow(_iosurface) * _height);
+				IOSurfaceUnlock(_iosurface, kIOSurfaceLockReadOnly, NULL);
+			}
+			_stagedSeed = IOSurfaceGetSeed(_iosurface);
 		}
 		if (_gpu != NULL && _dirty && _mem != NULL) {
 			_dirty = NO;
@@ -240,6 +262,42 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 			}
 		}
 		return _gpu;
+	}
+}
+
+static NSMutableArray *lv_staged_written;
+
+- (void)lv_gpuWillWrite
+{
+	_gpuWritten = YES;
+	if (_staged) {
+		@synchronized ([LVTexture class]) {
+			if (lv_staged_written == nil) {
+				lv_staged_written = [NSMutableArray array];
+			}
+			if (![lv_staged_written containsObject:self]) {
+				[lv_staged_written addObject:self];
+			}
+		}
+	}
+}
+
++ (void)lv_stagedBack
+{
+	NSArray *list = nil;
+	@synchronized ([LVTexture class]) {
+		list = lv_staged_written;
+		lv_staged_written = nil;
+	}
+	const struct lvmtl_api *g = lv_gpu();
+	for (LVTexture *t in list) {
+		if (g == NULL || g->texture_download == NULL || IOSurfaceLock(t->_iosurface, 0, NULL) != 0) {
+			continue;
+		}
+		g->texture_download(t->_gpu, 0, 0, 0, 0, (unsigned)t->_width, (unsigned)t->_height, IOSurfaceGetBaseAddress(t->_iosurface),
+		    IOSurfaceGetBytesPerRow(t->_iosurface));
+		IOSurfaceUnlock(t->_iosurface, 0, NULL);
+		t->_stagedSeed = IOSurfaceGetSeed(t->_iosurface);      /* (what it holds is the GPU copy) */
 	}
 }
 
@@ -965,7 +1023,7 @@ lv_default_depth(void)
 		if (slot & 0x80) {          /* a written texture: an image */
 			slot &= 0x7f;
 			if ([tx isKindOfClass:[LVTexture class]]) {
-				((LVTexture *)tx)->_gpuWritten = YES;
+				[(LVTexture *)tx lv_gpuWillWrite];
 			}
 			if (slot < 8) {
 				d.cs.img[slot] = tr;
@@ -997,6 +1055,17 @@ lv_default_depth(void)
 		}
 		d.cs.samp[slot] = cso != NULL ? cso : lv_default_sampler();
 		d.cs.nsamp = MAX(d.cs.nsamp, slot + 1);
+	}
+	/* a texture or image the kernel uses and nothing bound there: no dispatch (a5xx reads the empty slot: crash) */
+	for (unsigned i = 0; i < d.cs.ntex + d.cs.nimg; i++) {
+		if ((i < d.cs.ntex ? (void *)d.cs.tex[i] : (void *)d.cs.img[i - d.cs.ntex]) == NULL && map != NULL) {
+			static int said;
+			if (said++ < 8) {
+				fprintf(stderr, "LVMetal: %s: %s %u not bound, dispatch skipped\n", _pipe->_name.UTF8String,
+				    i < d.cs.ntex ? "texture" : "image", i < d.cs.ntex ? i : i - d.cs.ntex);
+			}
+			return;
+		}
 	}
 	d.grid[0] = (unsigned)groups.width;
 	d.grid[1] = (unsigned)groups.height;
@@ -1307,6 +1376,7 @@ lv_thumb(id enc, unsigned commit)
 	}
 	if (g != NULL) {
 		g->flush(1);
+		[LVTexture lv_stagedBack];
 	}
 	extern volatile unsigned lv_commits;
 	lv_commits++;
