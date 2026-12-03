@@ -177,6 +177,83 @@ lower_image(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/*
+ * Slot packing (lv_spirv_lower with a map): VideoToolbox's transfer kernel declares 44 textures and 30 samplers, with
+ * Iridium slots up to 74, of which a specialization (its function constants) keeps a few. After the constants have
+ * removed the dead code, the slots still used are numbered again from 0 (textures, samplers, images apart) when one
+ * of them is past the A512's limits; map->tex/samp/img[Iridium slot] = the new slot, 0xff not used. Otherwise the
+ * map is the identity and the shader as before.
+ */
+struct lv_slotmap {
+   uint8_t tex[128], samp[128], img[128];
+};
+
+static void
+lv_pack_slots(nir_shader *s, struct lv_slotmap *m)
+{
+   bool used_t[128] = { 0 }, used_s[128] = { 0 }, used_i[128] = { 0 };
+   bool over = false;
+   nir_foreach_function_impl (impl, s) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_tex) {
+               nir_tex_instr *t = nir_instr_as_tex(instr);
+               if (t->texture_index < 128)
+                  used_t[t->texture_index] = true;
+               over |= t->texture_index >= 16;
+               if (nir_tex_instr_need_sampler(t)) {
+                  if (t->sampler_index < 128)
+                     used_s[t->sampler_index] = true;
+                  over |= t->sampler_index >= 16;
+               }
+            } else if (instr->type == nir_instr_type_intrinsic) {
+               nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+               if (nir_intrinsic_has_image_dim(in) &&
+                   nir_src_is_const(in->src[0])) {
+                  unsigned i = nir_src_as_uint(in->src[0]);
+                  if (i < 128)
+                     used_i[i] = true;
+                  over |= i >= 8;
+               }
+            }
+         }
+      }
+   }
+   unsigned nt = 0, ns = 0, ni = 0;
+   for (unsigned i = 0; i < 128; i++) {
+      m->tex[i] = over ? (used_t[i] ? nt++ : 0xff) : i;
+      m->samp[i] = over ? (used_s[i] ? ns++ : 0xff) : i;
+      m->img[i] = over ? (used_i[i] ? ni++ : 0xff) : i;
+   }
+   if (!over)
+      return;
+   nir_foreach_function_impl (impl, s) {
+      nir_builder b = nir_builder_create(impl);
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_tex) {
+               nir_tex_instr *t = nir_instr_as_tex(instr);
+               if (t->texture_index < 128 && m->tex[t->texture_index] != 0xff)
+                  t->texture_index = m->tex[t->texture_index];
+               if (nir_tex_instr_need_sampler(t) && t->sampler_index < 128 && m->samp[t->sampler_index] != 0xff)
+                  t->sampler_index = m->samp[t->sampler_index];
+            } else if (instr->type == nir_instr_type_intrinsic) {
+               nir_intrinsic_instr *in = nir_instr_as_intrinsic(instr);
+               if (nir_intrinsic_has_image_dim(in) && nir_src_is_const(in->src[0])) {
+                  unsigned i = nir_src_as_uint(in->src[0]);
+                  if (i < 128 && m->img[i] != 0xff) {
+                     b.cursor = nir_before_instr(instr);
+                     nir_src_rewrite(&in->src[0], nir_imm_int(&b, m->img[i]));
+                  }
+               }
+            }
+         }
+      }
+      nir_metadata_preserve(impl, nir_metadata_control_flow);
+   }
+   fprintf(stderr, "lvlower: %u textures, %u samplers, %u images left of the slots (packed)\n", nt, ns, ni);
+}
+
 static int
 tsize(const struct glsl_type *t, bool bindless)
 {
@@ -184,8 +261,9 @@ tsize(const struct glsl_type *t, bool bindless)
 }
 
 static nir_shader *
-lv_spirv_lower(const uint32_t *words, size_t nwords, gl_shader_stage stage, const char *entry,
-               struct nir_spirv_specialization *spec, unsigned nspec, const nir_shader_compiler_options *nir_options)
+lv_spirv_lower_map(const uint32_t *words, size_t nwords, gl_shader_stage stage, const char *entry,
+                   struct nir_spirv_specialization *spec, unsigned nspec, const nir_shader_compiler_options *nir_options,
+                   struct lv_slotmap *map)
 {
    const struct spirv_to_nir_options so = {
       .mediump_16bit_alu = true,
@@ -254,8 +332,28 @@ mem:
    NIR_PASS_V(s, nir_shader_intrinsics_pass, lower_image, nir_metadata_control_flow, NULL);
    s->info.num_images = 8;
    NIR_PASS_V(s, nir_opt_dce);
+   if (map) {
+      /* what the function constants leave (VideoToolbox: most textures are behind constant branches) */
+      bool progress;
+      int rounds = 0;
+      do {
+         progress = false;
+         NIR_PASS(progress, s, nir_copy_prop);
+         NIR_PASS(progress, s, nir_opt_constant_folding);
+         NIR_PASS(progress, s, nir_opt_dead_cf);
+         NIR_PASS(progress, s, nir_opt_dce);
+      } while (progress && ++rounds < 16);
+      lv_pack_slots(s, map);
+   }
    s->info.num_ubos = 16;
    s->info.num_ssbos = LVMTL_SSBO_SLOTS;
    nir_shader_gather_info(s, nir_shader_get_entrypoint(s));
    return s;
+}
+
+static nir_shader *
+lv_spirv_lower(const uint32_t *words, size_t nwords, gl_shader_stage stage, const char *entry,
+               struct nir_spirv_specialization *spec, unsigned nspec, const nir_shader_compiler_options *nir_options)
+{
+   return lv_spirv_lower_map(words, nwords, stage, entry, spec, nspec, nir_options, NULL);
 }

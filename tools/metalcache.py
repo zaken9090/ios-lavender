@@ -12,15 +12,17 @@ usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH lib1.metallib [lib2
   take, and a whole-library translation stops at the first; IRIDIUM_ONLY, a local Iridium patch)
 
 Format (little endian), read by userland/metal/LVMetalGPU.m:
-  header: char[8] "LVMC0002", u32 count, u32 nlibs
+  header: char[8] "LVMC0003", u32 count, u32 nlibs
   16 x {u32 off; u32 size}   the libraries' SPIR-V (for run-time specialization: Metal function constants)
   count x record (RECORD bytes):
     char name[64]; u32 stage (0 vertex, 1 fragment); u32 nir_off; u32 nir_size;
     u8 nbuf, ntex, nsamp, nemb;
     i8 buf[16]            Metal buffer index of pointer slot i of the stage's UBO (constbuf 1)
-    {i8 metal; u8 slot;} tex[16]   (slot | 0x80: a written texture, bound as an image)
-    {i8 metal (-1: embedded); u8 slot; u8 emb; u8 0} samp[16]
-    {u8 s, t, r, mag, min, mip, norm, compare, aniso, border, 0, 0; f32 lodmin, lodmax} emb[8]   (MTL enum values)
+    {i16 metal; u8 slot; u8 0} tex[64]   (slot | 0x80: a written texture, bound as an image; metal <= -2000: the
+                          index is function constant -(metal + 2000), VideoToolbox's [[texture(expr)]])
+    {i16 metal (-1: embedded); u8 slot; u8 emb} samp[64]
+    {u8 s, t, r, mag, min, mip, norm, compare, aniso, border, 0, 0; f32 lodmin, lodmax} emb[32]   (MTL enum values)
+  (slots are Iridium's; LVMetal packs them at run time, see lvmtl_shader_spirv2)
     u32 lib                 its library's SPIR-V (index into the table)
   then the NIR blobs (the constants' defaults) and the SPIR-V modules (4-byte aligned).
 """
@@ -42,7 +44,8 @@ BORDER = {"transparent-black": 0, "opaque-black": 1, "opaque-white": 2}
 HEAD = struct.Struct("<8sII")
 LIBS = 16
 FIXED = struct.Struct("<64sIIIBBBB")
-RECORD = FIXED.size + 16 + 16 * 2 + 16 * 4 + 8 * 20 + 4
+NTEX, NSAMP, NEMB = 64, 64, 32
+RECORD = FIXED.size + 16 + NTEX * 4 + NSAMP * 4 + NEMB * 20 + 4
 
 
 def record(name, stage, off, size, info, lib):
@@ -53,17 +56,19 @@ def record(name, stage, off, size, info, lib):
         elif b["type"] == "texture":
             # written textures (access::write / read_write) are images: slot | 0x80
             img = 0x80 if b.get("texture-access-type") in ("write", "read-write") else 0
-            texs.append((b["index"], b["internal-index"] | img))
+            m = b["index"]
+            m = m - (1 << 32) if m >= (1 << 31) else m  # (Iridium writes a function constant's index as -(2000 + n))
+            texs.append((m, b["internal-index"] | img))
         elif b["type"] == "sampler":
             e = b.get("embedded-sampler-index", 0)  # (SIZE_MAX for a sampler argument)
-            samps.append((b["index"], b["internal-index"], e if 0 <= e < 8 else 0))
+            samps.append((b["index"], b["internal-index"], e if 0 <= e < NEMB else 0))
     embs = info.get("embedded-samplers", [])
-    if len(bufs) > 16 or len(texs) > 16 or len(samps) > 16 or len(embs) > 8:
+    if len(bufs) > 16 or len(texs) > NTEX or len(samps) > NSAMP or len(embs) > NEMB:
         raise SystemExit(f"{name}: too many bindings")
     r = FIXED.pack(name.encode()[:63], stage, off, size, len(bufs), len(texs), len(samps), len(embs))
     r += bytes((x & 0xff) for x in bufs).ljust(16, b"\0")
-    r += b"".join(struct.pack("<bB", m, s) for m, s in texs).ljust(32, b"\0")
-    r += b"".join(struct.pack("<bBBB", m, s, e, 0) for m, s, e in samps).ljust(64, b"\0")
+    r += b"".join(struct.pack("<hBB", m, s, 0) for m, s in texs).ljust(NTEX * 4, b"\0")
+    r += b"".join(struct.pack("<hBB", m, s, e) for m, s, e in samps).ljust(NSAMP * 4, b"\0")
     for e in embs:
         r += struct.pack("<12Bff", ADDR[e["width-address-mode"]], ADDR[e["height-address-mode"]],
                          ADDR[e["depth-address-mode"]], FILT[e["magnification-filter"]],
@@ -124,7 +129,7 @@ def main():
         table += struct.pack("<II", off + len(blobs), len(spvdata))
         blobs += spvdata + b"\0" * (-len(spvdata) % 4)
     table = table.ljust(8 * LIBS, b"\0")
-    open(a.out, "wb").write(HEAD.pack(b"LVMC0002", len(funcs), len(spvs)) + table + recs + blobs)
+    open(a.out, "wb").write(HEAD.pack(b"LVMC0003", len(funcs), len(spvs)) + table + recs + blobs)
     print(f"{a.out}: {len(funcs)} functions, {os.path.getsize(a.out)} bytes; {len(fails)} not translated")
     for f in fails:
         print("  ", f)

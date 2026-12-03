@@ -232,8 +232,8 @@ lvmtl_shader_create(int stage, const void *data, size_t size)
 }
 
 LVMTL_EXPORT void *
-lvmtl_shader_spirv(int stage, const uint32_t *words, size_t nwords, const char *entry,
-                   const struct lvmtl_spec *spec, unsigned nspec)
+lvmtl_shader_spirv2(int stage, const uint32_t *words, size_t nwords, const char *entry,
+                    const struct lvmtl_spec *spec, unsigned nspec, uint8_t *slotmap)
 {
    struct nir_spirv_specialization sp[256];
    void *cso = NULL;
@@ -248,11 +248,21 @@ lvmtl_shader_spirv(int stage, const uint32_t *words, size_t nwords, const char *
    }
    LOCK;
    const nir_shader_compiler_options *o = screen->get_compiler_options(screen, PIPE_SHADER_IR_NIR, pipe_stages[stage]);
-   nir_shader *nir = lv_spirv_lower(words, nwords, gl_stages[stage], entry, sp, nspec, o);
+   struct lv_slotmap map;
+   nir_shader *nir = lv_spirv_lower_map(words, nwords, gl_stages[stage], entry, sp, nspec, o, slotmap ? &map : NULL);
    if (nir)
       cso = make_cso(stage, nir);
+   if (slotmap)
+      memcpy(slotmap, &map, sizeof(map));
    UNLOCK;
    return cso;
+}
+
+LVMTL_EXPORT void *
+lvmtl_shader_spirv(int stage, const uint32_t *words, size_t nwords, const char *entry,
+                   const struct lvmtl_spec *spec, unsigned nspec)
+{
+   return lvmtl_shader_spirv2(stage, words, nwords, entry, spec, nspec, NULL);
 }
 
 LVMTL_EXPORT void

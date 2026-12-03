@@ -464,8 +464,11 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 			if (_rec[st] == NULL) {
 				continue;
 			}
-			_shader[st] = lv_shader(_rec[st], lv_function_specs(st ? d.fragmentFunction : d.vertexFunction));
-			for (unsigned e = 0; e < _rec[st]->nemb && e < 8; e++) {
+			_fspecs[st] = lv_function_specs(st ? d.fragmentFunction : d.vertexFunction);
+			NSData *mp = nil;
+			_shader[st] = lv_shader_map(_rec[st], _fspecs[st], &mp);
+			_map[st] = mp;
+			for (unsigned e = 0; e < _rec[st]->nemb && e < 32; e++) {
 				struct lvmtl_sampler_desc sd = { .s = _rec[st]->emb[e].s, .t = _rec[st]->emb[e].t, .r = _rec[st]->emb[e].r,
 					.mag = _rec[st]->emb[e].mag, .min = _rec[st]->emb[e].min, .mip = _rec[st]->emb[e].mip,
 					.normalized = _rec[st]->emb[e].norm, .compare = _rec[st]->emb[e].compare,
@@ -501,7 +504,7 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 		return;
 	}
 	for (int st = 0; st < 2; st++) {
-		for (int e = 0; e < 8; e++) {
+		for (int e = 0; e < 32; e++) {
 			if (_emb[st][e] != NULL) {
 				g->state_destroy(_emb[st][e], 0);
 			}
@@ -638,8 +641,17 @@ lv_default_depth(void)
 			}
 			sg->ptr[i] = ((uint64_t)j << 32) | (uint32_t)_off[st][m];
 		}
-		for (unsigned i = 0; i < rec->ntex && i < 16; i++) {
-			unsigned m = (uint8_t)rec->tex[i].metal, slot = rec->tex[i].slot;
+		const uint8_t *map = _pipe->_map[st].length >= LVMTL_SLOTMAP_SIZE ? _pipe->_map[st].bytes : NULL;
+		for (unsigned i = 0; i < rec->ntex && i < 64; i++) {
+			int mi = lv_tex_index(rec, i, _pipe->_fspecs[st]);
+			unsigned m = mi >= 0 ? (unsigned)mi : 99, slot = rec->tex[i].slot;
+			if (map != NULL) {      /* (the slots packed after specialization: 0xff not used) */
+				unsigned to = map[(slot & 0x80 ? 256 : 0) + (slot & 0x7f)];
+				if (to == 0xff) {
+					continue;
+				}
+				slot = (slot & 0x80) | to;
+			}
 			id tx = m < 31 ? _tex[st][m] : nil;
 			lvmtl_res *tr = [tx respondsToSelector:@selector(lv_gpuRes)] ? [tx lv_gpuRes] : NULL;
 			if (tx != nil) {
@@ -659,15 +671,18 @@ lv_default_depth(void)
 			sg->tex[slot] = tr;
 			sg->ntex = MAX(sg->ntex, slot + 1);
 		}
-		for (unsigned i = 0; i < rec->nsamp && i < 16; i++) {
+		for (unsigned i = 0; i < rec->nsamp && i < 64; i++) {
 			int m = rec->samp[i].metal;
 			unsigned slot = rec->samp[i].slot;
+			if (map != NULL) {
+				slot = map[128 + (slot & 0x7f)];
+			}
 			if (slot >= LVMTL_MAX_TEX) {
 				continue;
 			}
 			void *cso = NULL;
 			if (m < 0) {
-				cso = _pipe->_emb[st][rec->samp[i].emb & 7];
+				cso = _pipe->_emb[st][rec->samp[i].emb & 31];
 			} else if (m < 16 && [_samp[st][m] isKindOfClass:[LVSampler class]]) {
 				cso = ((LVSampler *)_samp[st][m])->_cso;
 				[_keep addObject:_samp[st][m]];
@@ -781,11 +796,12 @@ lv_default_depth(void)
 	if ((self = [super initWithDevice:device])) {
 		_name = f.name ?: @"-";
 		_byBlock = [NSMutableDictionary dictionary];
+		_mapByBlock = [NSMutableDictionary dictionary];
 		_rec = lv_shader_rec(f.name, 2);
 		_specs = lv_function_specs(f);
 		const struct lvmtl_api *g = lv_gpu();
 		if (g != NULL && _rec != NULL) {
-			for (unsigned e = 0; e < _rec->nemb && e < 8; e++) {
+			for (unsigned e = 0; e < _rec->nemb && e < 32; e++) {
 				struct lvmtl_sampler_desc sd = { .s = _rec->emb[e].s, .t = _rec->emb[e].t, .r = _rec->emb[e].r,
 					.mag = _rec->emb[e].mag, .min = _rec->emb[e].min, .mip = _rec->emb[e].mip,
 					.normalized = _rec->emb[e].norm, .compare = _rec->emb[e].compare,
@@ -819,9 +835,21 @@ lv_default_depth(void)
 		if (_specs != nil) {
 			[sp appendData:_specs];
 		}
-		void *s = lv_shader(_rec, sp);
+		NSData *mp = nil;
+		void *s = lv_shader_map(_rec, sp, &mp);
 		_byBlock[key] = [NSValue valueWithPointer:s];
+		if (mp != nil) {
+			_mapByBlock[key] = mp;
+		}
 		return s;
+	}
+}
+- (NSData *)lv_mapForBlock:(MTLSize)b
+{
+	NSString *key = [NSString stringWithFormat:@"%lu,%lu,%lu", (unsigned long)b.width, (unsigned long)b.height,
+	    (unsigned long)b.depth];
+	@synchronized (self) {
+		return _mapByBlock[key];
 	}
 }
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return (NSUInteger)lv_bootarg("lv_metal_maxthreads", 128); }   /* (512 hung the GPU, run prdl) */
@@ -831,7 +859,7 @@ lv_default_depth(void)
 - (void)dealloc
 {
 	const struct lvmtl_api *g = lv_gpu();
-	for (int e = 0; e < 8 && g != NULL; e++) {
+	for (int e = 0; e < 32 && g != NULL; e++) {
 		if (_emb[e] != NULL) {
 			g->state_destroy(_emb[e], 0);
 		}
@@ -914,8 +942,18 @@ lv_default_depth(void)
 		}
 		d.cs.ptr[i] = ((uint64_t)j << 32) | (uint32_t)_off[m];
 	}
-	for (unsigned i = 0; i < rec->ntex && i < 16; i++) {
-		unsigned m = (uint8_t)rec->tex[i].metal, slot = rec->tex[i].slot;
+	NSData *mapData = [_pipe lv_mapForBlock:block];
+	const uint8_t *map = mapData.length >= LVMTL_SLOTMAP_SIZE ? mapData.bytes : NULL;
+	for (unsigned i = 0; i < rec->ntex && i < 64; i++) {
+		int mi = lv_tex_index(rec, i, _pipe->_specs);
+		unsigned m = mi >= 0 ? (unsigned)mi : 99, slot = rec->tex[i].slot;
+		if (map != NULL) {      /* (the slots packed after specialization: 0xff not used) */
+			unsigned to = map[(slot & 0x80 ? 256 : 0) + (slot & 0x7f)];
+			if (to == 0xff) {
+				continue;
+			}
+			slot = (slot & 0x80) | to;
+		}
 		id tx = m < 31 ? _tex[m] : nil;
 		lvmtl_res *tr = [tx respondsToSelector:@selector(lv_gpuRes)] ? [tx lv_gpuRes] : NULL;
 		if (tx != nil) {
@@ -938,15 +976,18 @@ lv_default_depth(void)
 		d.cs.tex[slot] = tr;
 		d.cs.ntex = MAX(d.cs.ntex, slot + 1);
 	}
-	for (unsigned i = 0; i < rec->nsamp && i < 16; i++) {
+	for (unsigned i = 0; i < rec->nsamp && i < 64; i++) {
 		int m = rec->samp[i].metal;
 		unsigned slot = rec->samp[i].slot;
+		if (map != NULL) {
+			slot = map[128 + (slot & 0x7f)];
+		}
 		if (slot >= LVMTL_MAX_TEX) {
 			continue;
 		}
 		void *cso = NULL;
 		if (m < 0) {
-			cso = _pipe->_emb[rec->samp[i].emb & 7];
+			cso = _pipe->_emb[rec->samp[i].emb & 31];
 		} else if (m < 16 && [_samp[m] isKindOfClass:[LVSampler class]]) {
 			cso = ((LVSampler *)_samp[m])->_cso;
 			[_keep addObject:_samp[m]];

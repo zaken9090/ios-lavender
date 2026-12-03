@@ -64,7 +64,8 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @interface LVPipeline : LVState {
 @public
 	const struct lvmc_rec *_rec[2];  /* vertex, fragment */
-	void *_shader[2], *_blend, *_emb[2][8];
+	void *_shader[2], *_blend, *_emb[2][32];
+	NSData *_map[2], *_fspecs[2];    /* the shaders' slot maps (lv_shader_map) and function constants */
 	NSString *_names;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLRenderPipelineDescriptor *)d;
@@ -101,13 +102,14 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @interface LVComputePipeline : LVState <MTLComputePipelineState> {
 @public
 	const struct lvmc_rec *_rec;
-	NSMutableDictionary *_byBlock;
-	void *_emb[8];
+	NSMutableDictionary *_byBlock, *_mapByBlock;
+	void *_emb[32];
 	NSString *_name;
 	NSData *_specs;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device function:(id<MTLFunction>)f;
 - (void *)lv_shaderForBlock:(MTLSize)b;
+- (NSData *)lv_mapForBlock:(MTLSize)b;   /* the slot map of that shader (nil: identity) */
 @end
 
 @interface LVComputeEncoder : LVObject <MTLComputeCommandEncoder> {

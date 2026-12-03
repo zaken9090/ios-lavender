@@ -9,9 +9,9 @@ struct lvmc_rec {
 	uint32_t stage, nir_off, nir_size;
 	uint8_t nbuf, ntex, nsamp, nemb;
 	int8_t buf[16];
-	struct { int8_t metal; uint8_t slot; } tex[16];
-	struct { int8_t metal; uint8_t slot, emb, pad; } samp[16];
-	struct { uint8_t s, t, r, mag, min, mip, norm, compare, aniso, border, p0, p1; float lod_min, lod_max; } emb[8];
+	struct { int16_t metal; uint8_t slot, pad; } tex[64];      /* metal <= -2000: function constant -(metal + 2000) */
+	struct { int16_t metal; uint8_t slot, emb; } samp[64];
+	struct { uint8_t s, t, r, mag, min, mip, norm, compare, aniso, border, p0, p1; float lod_min, lod_max; } emb[32];
 	uint32_t lib;
 } __attribute__((packed));
 
@@ -19,6 +19,7 @@ struct lvmtl_api {
 	int (*init)(void);
 	void *(*shader_create)(int, const void *, size_t);
 	void *(*shader_spirv)(int, const uint32_t *, size_t, const char *, const struct lvmtl_spec *, unsigned);
+	void *(*shader_spirv2)(int, const uint32_t *, size_t, const char *, const struct lvmtl_spec *, unsigned, uint8_t *);
 	void *(*sampler_create)(const struct lvmtl_sampler_desc *);
 	void *(*blend_create)(const struct lvmtl_blend_desc *);
 	void *(*depth_create)(const struct lvmtl_depth_desc *);
@@ -44,6 +45,10 @@ const struct lvmtl_api *lv_gpu(void);
 const struct lvmc_rec *lv_shader_rec(NSString *name, unsigned stage);
 /* the gallium shader of a function: its constants (lv_function_specs) specialize the SPIR-V; none: the prebuilt NIR */
 void *lv_shader(const struct lvmc_rec *rec, NSData *specs);
+/* the same, and the shader's slot map (LVMTL_SLOTMAP_SIZE bytes: Iridium slot -> gallium slot, 0xff unused) */
+void *lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **map);
+/* a texture argument's Metal index: rec's, or the function constant it names (-1: not bound in this variant) */
+int lv_tex_index(const struct lvmc_rec *rec, unsigned i, NSData *specs);
 /* the function's constant values as struct lvmtl_spec (Iridium SpecIds), recorded by lv_metal_hooks; nil: none */
 NSData *lv_function_specs(id<MTLFunction> f);
 /* hooks on MTLFunctionConstantValues and the library's specializing calls (allowed processes only) */

@@ -95,6 +95,11 @@ void *lvmtl_shader_create(int stage, const void *nir, size_t size);
 /* a shader from SPIR-V with specialization constants (Metal function constants): lvlower.c on the phone */
 void *lvmtl_shader_spirv(int stage, const uint32_t *words, size_t nwords, const char *entry,
                          const struct lvmtl_spec *spec, unsigned nspec);
+/* the same, with the slots the shader still uses after specialization: slotmap[0..127] textures, [128..255]
+ * samplers, [256..383] images, each Iridium slot -> the gallium slot (0xff: not used); identity unless packed */
+#define LVMTL_SLOTMAP_SIZE 384
+void *lvmtl_shader_spirv2(int stage, const uint32_t *words, size_t nwords, const char *entry,
+                          const struct lvmtl_spec *spec, unsigned nspec, uint8_t *slotmap);
 
 /* a compute dispatch (Metal compute encoder): the kernel's stage as for draws, its buffers in one SSBO space */
 struct lvmtl_dispatch {

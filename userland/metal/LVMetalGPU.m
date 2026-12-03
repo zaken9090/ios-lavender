@@ -68,8 +68,8 @@ lv_load_cache(void)
 	}
 	void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
 	close(fd);
-	if (m == MAP_FAILED || memcmp(m, "LVMC0002", 8) != 0) {
-		fprintf(stderr, "LVMetal: shader cache unreadable (want LVMC0002)\n");
+	if (m == MAP_FAILED || memcmp(m, "LVMC0003", 8) != 0) {
+		fprintf(stderr, "LVMetal: shader cache unreadable (want LVMC0003)\n");
 		return;
 	}
 	cache = m;
@@ -228,7 +228,7 @@ lv_gpu(void)
 #define SYM(f) api.f = dlsym(h, "lvmtl_" #f)
 		SYM(init); SYM(shader_create); SYM(shader_spirv); SYM(sampler_create); SYM(blend_create); SYM(depth_create);
 		SYM(state_destroy); SYM(buffer_create); SYM(texture_create); SYM(texture_iosurface); SYM(texture_upload);
-		SYM(res_destroy); SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush); SYM(dispatch); SYM(texture_download); SYM(texture_copy);
+		SYM(res_destroy); SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush); SYM(dispatch); SYM(texture_download); SYM(texture_copy); SYM(shader_spirv2);
 #undef SYM
 		if (api.init == NULL || api.flush == NULL || api.draw == NULL || api.shader_spirv == NULL) {
 			fprintf(stderr, "LVMetal: libOSMesa has no lvmtl entry points\n");
@@ -387,15 +387,39 @@ lv_shader_rec(NSString *name, unsigned stage)
 	return NULL;
 }
 
+int
+lv_tex_index(const struct lvmc_rec *rec, unsigned i, NSData *specs)
+{
+	int m = rec->tex[i].metal;
+	if (m > -2000) {
+		return m;
+	}
+	uint32_t id = 3 + (uint32_t)(-(m + 2000));       /* Iridium: function constant n is SpecId 3 + n */
+	const struct lvmtl_spec *sp = specs.bytes;
+	for (NSUInteger k = 0; k < specs.length / sizeof(*sp); k++) {
+		if (sp[k].id == id) {
+			return (int)(int32_t)sp[k].bits;
+		}
+	}
+	return -1;
+}
+
 void *
 lv_shader(const struct lvmc_rec *rec, NSData *specs)
 {
-	static NSMutableDictionary *made;
+	return lv_shader_map(rec, specs, NULL);
+}
+
+void *
+lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
+{
+	static NSMutableDictionary *made, *maps;
 	static NSLock *lock;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
 		lock = [NSLock new];
 		made = [NSMutableDictionary dictionary];
+		maps = [NSMutableDictionary dictionary];
 	});
 	uint32_t i = (uint32_t)(rec - recs);
 	NSMutableData *key = [NSMutableData dataWithBytes:&i length:4];
@@ -414,12 +438,22 @@ lv_shader(const struct lvmc_rec *rec, NSData *specs)
 			char name[65];
 			memcpy(name, rec->name, 64);
 			name[64] = 0;
-			s = api.shader_spirv((int)rec->stage, (const uint32_t *)(cache + lib_off[rec->lib]), lib_size[rec->lib] / 4, name,
-			    specs.bytes, n);
+			if (api.shader_spirv2 != NULL) {
+				uint8_t map[LVMTL_SLOTMAP_SIZE];
+				s = api.shader_spirv2((int)rec->stage, (const uint32_t *)(cache + lib_off[rec->lib]), lib_size[rec->lib] / 4,
+				    name, specs.bytes, n, map);
+				maps[key] = [NSData dataWithBytes:map length:sizeof(map)];
+			} else {
+				s = api.shader_spirv((int)rec->stage, (const uint32_t *)(cache + lib_off[rec->lib]), lib_size[rec->lib] / 4,
+				    name, specs.bytes, n);
+			}
 		}
 		made[key] = [NSValue valueWithPointer:s];
 		fprintf(stderr, "LVMetal: shader %s (%u constants) -> %p (%.1f ms)\n", rec->name, n / 2, s,
 		    (CFAbsoluteTimeGetCurrent() - t0) * 1e3);
+	}
+	if (mapOut != NULL) {
+		*mapOut = maps[key];
 	}
 	[lock unlock];
 	return s;
