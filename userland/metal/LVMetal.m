@@ -697,8 +697,7 @@ lv_paper_install(void)
 	(void)backed;
 	static int said;
 	if (said++ < 4) {
-		fprintf(stderr, "LVMetal: texture layout %lux%lu fmt %lu in %s
-", (unsigned long)d.width, (unsigned long)d.height,
+		fprintf(stderr, "LVMetal: texture layout %lux%lu fmt %lu in %s\n", (unsigned long)d.width, (unsigned long)d.height,
 		    (unsigned long)d.pixelFormat, getprogname());
 	}
 	return [[LVTextureLayout alloc] initWithDescriptor:d];
