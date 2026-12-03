@@ -1,0 +1,28 @@
+From 710f4ba6d19070dc4cb0bb8b23166563cd02abc8 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 17:37:43 +0000
+Subject: [PATCH] lavender 1242 btrxmark2
+
+---
+ iokit/Kernel/arm/LavenderBT.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderBT.cpp b/iokit/Kernel/arm/LavenderBT.cpp
+index 5941128..ff789d5 100644
+--- a/iokit/Kernel/arm/LavenderBT.cpp
++++ b/iokit/Kernel/arm/LavenderBT.cpp
+@@ -230,7 +230,10 @@ bt_rx_poll(void)
+ 		wr(uart, U_CR, CR_STALE_EN);
+ 		return;
+ 	}
+-	if (words == 0) {
++	static uint32_t idle_polls;
++	if (words != 0 || ((rxfs >> 7) & 7) != 0) {
++		idle_polls = 0;
++	} else if (++idle_polls == 3) {         /* past the stale timeout, nothing to flush: SNAP counts from here */
+ 		rx_mark = rx_taken;
+ 	}
+ 	/* words before the stale event are full */
+-- 
+2.53.0
+
