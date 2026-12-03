@@ -23,6 +23,8 @@
 #include <sys/sysctl.h>
 #include <execinfo.h>
 #include <dlfcn.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <dispatch/dispatch.h>
 
 static char lv_procs[256];
 
@@ -253,6 +255,198 @@ lv_pbdiag_install(void)
 		}));
 	}
 	fprintf(stderr, "LVMetal: pbdiag on (%s)\n", cm != NULL ? "with the snapshot surfaces" : "-");
+}
+
+/*
+ * Boot-arg lv_pbdiag=2 (diagnostic, any process with PaperBoardUI - SpringBoard, also without a Metal device): where
+ * the switcher's wallpaper overlay gets its flat (0.7 0.3 0.7) picture - the poster scene's snapshot, the effect made
+ * of it, the picture a fake blur view is given, the snapshot's file.
+ */
+static void
+lv_paper_describe(const char *what, id img)
+{
+	static int said;
+	if (said++ > 150) {
+		return;
+	}
+	if (img == nil) {
+		fprintf(stderr, "LVMetal: paper: %s: nil\n", what);
+		return;
+	}
+	if (![img respondsToSelector:sel_registerName("CGImage")]) {
+		fprintf(stderr, "LVMetal: paper: %s: a %s\n", what, object_getClassName(img));
+		return;
+	}
+	CGImageRef cg = ((CGImageRef (*)(id, SEL))objc_msgSend)(img, sel_registerName("CGImage"));
+	IOSurfaceRef sf = [img respondsToSelector:sel_registerName("ioSurface")] ?
+	    (__bridge IOSurfaceRef)((id (*)(id, SEL))objc_msgSend)(img, sel_registerName("ioSurface")) : NULL;
+	uint8_t px[8 * 8 * 4];
+	memset(px, 0, sizeof(px));
+	unsigned same = 0;
+	if (cg != NULL) {
+		CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+		CGContextRef ctx = CGBitmapContextCreate(px, 8, 8, 8, 32, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+		if (ctx != NULL) {
+			CGContextDrawImage(ctx, CGRectMake(0, 0, 8, 8), cg);
+			CGContextRelease(ctx);
+		}
+		CGColorSpaceRelease(cs);
+		for (int k = 0; k < 64; k++) {
+			same += memcmp(px + k * 4, px + 36 * 4, 4) == 0;
+		}
+	}
+	fprintf(stderr, "LVMetal: paper: %s: %s %zux%zu%s, rgba %02x%02x%02x%02x in the middle, %u of 64 samples the same%s\n", what,
+	    object_getClassName(img), cg != NULL ? CGImageGetWidth(cg) : 0, cg != NULL ? CGImageGetHeight(cg) : 0,
+	    cg == NULL ? " (no CGImage)" : "", px[36 * 4], px[36 * 4 + 1], px[36 * 4 + 2], px[36 * 4 + 3], same,
+	    sf != NULL ? ", on an IOSurface" : "");
+}
+
+static Method
+lv_paper_method(const char *cls, const char *sel, int classMethod)
+{
+	Class c = objc_getClass(cls);
+	Method m = c == Nil ? NULL : classMethod ? class_getClassMethod(c, sel_registerName(sel)) :
+	    class_getInstanceMethod(c, sel_registerName(sel));
+	fprintf(stderr, "LVMetal: paper: %c[%s %s] %s\n", classMethod ? '+' : '-', cls, sel, m != NULL ? "hooked" : "not there");
+	return m;
+}
+
+/* -(id)sel of cls: its result described */
+static void
+lv_paper_getter(const char *cls, const char *sel)
+{
+	Method m = lv_paper_method(cls, sel, 0);
+	if (m == NULL) {
+		return;
+	}
+	IMP orig = method_getImplementation(m);
+	SEL s = sel_registerName(sel);
+	char *what = NULL;
+	asprintf(&what, "-[%s %s]", cls, sel);
+	method_setImplementation(m, imp_implementationWithBlock(^id(id me) {
+		id r = ((id (*)(id, SEL))orig)(me, s);
+		char *w = NULL;
+		asprintf(&w, "%s of a %s", what, object_getClassName(me));
+		if ([r isKindOfClass:[NSURL class]] || [r isKindOfClass:[NSString class]] || [r isKindOfClass:objc_getClass("UIColor")]) {
+			static int said;
+			if (said++ < 40) {
+				fprintf(stderr, "LVMetal: paper: %s: %s\n", w, [[r description] UTF8String]);
+			}
+		} else {
+			lv_paper_describe(w, r);
+		}
+		free(w);
+		return r;
+	}));
+}
+
+static void
+lv_paper_install(void)
+{
+	static int done;
+	if (done || lv_bootarg("lv_pbdiag", 0) < 2) {
+		return;
+	}
+	if (objc_getClass("PBUIFakeBlurView") == Nil) {
+		/* PaperBoardUI not loaded (yet): look again for a while */
+		static int tries;
+		if (tries++ < 20) {
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{
+				lv_paper_install();
+			});
+		}
+		return;
+	}
+	done = 1;
+	fprintf(stderr, "LVMetal: paper: PaperBoardUI in %s\n", getprogname());
+	Method m = lv_paper_method("UIImage", "pbui_imageFromSceneSnapshot:", 1);
+	if (m != NULL) {
+		IMP orig = method_getImplementation(m);
+		SEL s = method_getName(m);
+		method_setImplementation(m, imp_implementationWithBlock(^id(id cls, id snapshot) {
+			id r = ((id (*)(id, SEL, id))orig)(cls, s, snapshot);
+			IOSurfaceRef sf = [snapshot respondsToSelector:sel_registerName("IOSurface")] ?
+			    (__bridge IOSurfaceRef)((id (*)(id, SEL))objc_msgSend)(snapshot, sel_registerName("IOSurface")) : NULL;
+			uint32_t mid = 0, cc = sf != NULL ? __builtin_bswap32(IOSurfaceGetPixelFormat(sf)) : 0;
+			if (sf != NULL && IOSurfaceLock(sf, kIOSurfaceLockReadOnly, NULL) == 0) {
+				const uint8_t *mem = IOSurfaceGetBaseAddress(sf);
+				if (mem != NULL && IOSurfaceGetBytesPerElement(sf) == 4) {
+					memcpy(&mid, mem + (IOSurfaceGetHeight(sf) / 2) * IOSurfaceGetBytesPerRow(sf) + (IOSurfaceGetWidth(sf) / 2) * 4, 4);
+				}
+				IOSurfaceUnlock(sf, kIOSurfaceLockReadOnly, NULL);
+			}
+			fprintf(stderr, "LVMetal: paper: scene snapshot %s: IOSurface %u '%.4s' %zux%zu, %08x in the middle\n",
+			    object_getClassName(snapshot), sf != NULL ? IOSurfaceGetID(sf) : 0, (const char *)&cc,
+			    sf != NULL ? IOSurfaceGetWidth(sf) : 0, sf != NULL ? IOSurfaceGetHeight(sf) : 0, mid);
+			lv_paper_describe("the picture of the scene snapshot", r);
+			return r;
+		}));
+	}
+	const char *const comp[] = { "PBUIBackdropCompositor", "PBUIMaterialCompositor" };
+	for (unsigned i = 0; i < 2; i++) {
+		m = lv_paper_method(comp[i], "applyEffect:toImage:", 0);
+		if (m == NULL) {
+			continue;
+		}
+		IMP orig = method_getImplementation(m);
+		SEL s = method_getName(m);
+		const char *name = comp[i];
+		method_setImplementation(m, imp_implementationWithBlock(^id(id me, id effect, id image) {
+			long style = [effect respondsToSelector:sel_registerName("style")] ?
+			    ((long (*)(id, SEL))objc_msgSend)(effect, sel_registerName("style")) : -1;
+			char w[96];
+			snprintf(w, sizeof(w), "%s style %ld: in", name, style);
+			lv_paper_describe(w, image);
+			id r = ((id (*)(id, SEL, id, id))orig)(me, s, effect, image);
+			snprintf(w, sizeof(w), "%s style %ld: out", name, style);
+			lv_paper_describe(w, r);
+			return r;
+		}));
+	}
+	m = lv_paper_method("PBUIFakeBlurView", "_imageForStyle:withSource:overrideTraitCollection:result:", 1);
+	if (m != NULL) {
+		IMP orig = method_getImplementation(m);
+		SEL s = method_getName(m);
+		method_setImplementation(m, imp_implementationWithBlock(^id(id cls, long style, id source, id traits, void *result) {
+			id r = ((id (*)(id, SEL, long, id, id, void *))orig)(cls, s, style, source, traits, result);
+			char w[128];
+			snprintf(w, sizeof(w), "fake blur style %ld from a %s", style, source != nil ? object_getClassName(source) : "nil");
+			lv_paper_describe(w, r);
+			return r;
+		}));
+	}
+	m = lv_paper_method("PBUIPosterVariantViewController", "_performSnapshotOnQueue:completion:", 0);
+	if (m != NULL) {
+		IMP orig = method_getImplementation(m);
+		SEL s = method_getName(m);
+		method_setImplementation(m, imp_implementationWithBlock(^void(id me, id queue, id completion) {
+			fprintf(stderr, "LVMetal: paper: %s %p takes a snapshot of its scene\n", object_getClassName(me), (__bridge void *)me);
+			((void (*)(id, SEL, id, id))orig)(me, s, queue, completion);
+		}));
+	}
+	m = lv_paper_method("PBUIPosterVariantViewController", "needsSnapshot", 0);
+	if (m != NULL) {
+		IMP orig = method_getImplementation(m);
+		SEL s = method_getName(m);
+		method_setImplementation(m, imp_implementationWithBlock(^BOOL(id me) {
+			BOOL r = ((BOOL (*)(id, SEL))orig)(me, s);
+			static int said;
+			if (said++ < 12) {
+				fprintf(stderr, "LVMetal: paper: %s %p needsSnapshot -> %d\n", object_getClassName(me), (__bridge void *)me, r);
+			}
+			return r;
+		}));
+	}
+	lv_paper_getter("PBUIPosterVariantViewController", "_snapshotURL");
+	lv_paper_getter("PBUIPosterVariantViewController", "_snapshot");
+	lv_paper_getter("PBUIPosterVariantViewController", "averageColor");
+	lv_paper_getter("PBUIWallpaperView", "snapshotImage");
+	lv_paper_getter("PBUIWallpaperView", "blurredImage");
+	lv_paper_getter("PBUIWallpaperView", "snapshotImageURL");
+	lv_paper_getter("PBUIWallpaperView", "blurredImageURL");
+	lv_paper_getter("PBUIStaticWallpaperView", "snapshotImage");
+	lv_paper_getter("PBUIColorWallpaperView", "snapshotImage");
+	lv_paper_getter("PBUICachedSnapshotEffectProvider", "snapshot");
 }
 
 @implementation LVMetalDeviceImpl
@@ -588,6 +782,7 @@ lv_metal_make_class(void)
 	 * passes the plugin over and the process stays on GL. (An init that answers nil is no way out: QuartzCore
 	 * asked again and again and backboardd stopped drawing, run mt4.)
 	 */
+	lv_paper_install();
 	if (!lv_metal_allowed()) {
 		return;
 	}
