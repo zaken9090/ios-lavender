@@ -64,8 +64,7 @@ State 2026-11-28 15:45 (docs/CORES.md, GPU-PLAN.md): S1 done. Measured for S2: w
 the late frames in Settings stay (4-8 %), so E cores would help the minute after boot (extensions killed
 on check-in timeouts, the wallpaper late) rather than steady scrolling; Gold 2208 MHz halves the late
 frames (S3). Done for S5: xnu 1172 (no contiguous hunt per IOSurface), 1173 (vsync tick from the panel).
-Open for S5: the 4-5 % floor (who is late: application or backboardd), the AegirPoster crash loop
-(needs Metal), the panel-native resolution, widget / wallpaper extensions killed on check-in timeouts
+Open for S5: the 4-5 % floor (who is late: application or backboardd), the panel-native resolution, widget / wallpaper extensions killed on check-in timeouts
 in the busy first minute after boot (Photos widget stays a placeholder: GPU-PLAN 2026-11-28 20:35), the
 GPU stop during boot that nothing notices (bg1: "gpu 100 %, sub 0", no recovery).
 
@@ -122,7 +121,9 @@ PM660 S2 + S3 to 872 mV, array power mux to APC (0x179d0010 = 2, status 0x179d00
 ## P5 - functions
 
 Battery level (done: xnu 1168, PM660 fuel gauge; temperature fix in 1168 after bench ab1), AegirPoster crash loop (lock-screen
-flicker), webbookmarksd crash loop, Bluetooth A2DP (Skywalk nexus), stale keyboard band; purple switcher cards (done 2026-11-28: ASTC hidden from CA,
+flicker; done 2026-12-02 with LVMetal stage 1b - no crash since, checked again 2026-12-03 in runs bu7 / bu8; its Planetarium
+poster stays behind locationd -> fairplayd, METAL-PLAN), webbookmarksd crash loop, Bluetooth A2DP (done 2026-12-03, BT-PLAN),
+stale keyboard band; driverkitd killed once at every boot (sig 9, ReportCrash runs: seen 2026-12-03, not looked at yet); purple switcher cards (done 2026-11-28: ASTC hidden from CA,
 patch_noastc.py).
 
 GPU memory through the SMMU (user, 2026-11-29: "SMMU is the ideal variant"): stock reservations and the
