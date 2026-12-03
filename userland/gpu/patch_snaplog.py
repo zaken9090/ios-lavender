@@ -72,7 +72,7 @@ sub('''		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
 					}
 					IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
 				}
-				say("redwood-gl: snap: IOSurface %u after the copy: %u of 64 samples with colour, %u opaque (%08x)\n",
+				say("redwood-gl: snap: IOSurface %u after the copy: %u of 64 samples with colour, %u opaque (%08x)\\n",
 				    IOSurfaceGetID(surface), colour, opaque, first);
 			}
 		}
