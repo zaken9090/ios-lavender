@@ -1,0 +1,24 @@
+From 48cc30cf00dfa3796a6e8e4529388b4eab044506 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 19:35:29 +0000
+Subject: [PATCH] lavender 1247 nocontainer2
+
+---
+ bsd/kern/topaz_sandbox_container.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/bsd/kern/topaz_sandbox_container.c b/bsd/kern/topaz_sandbox_container.c
+index 015928e..5676a2f 100644
+--- a/bsd/kern/topaz_sandbox_container.c
++++ b/bsd/kern/topaz_sandbox_container.c
+@@ -94,6 +94,7 @@ sweet_sandbox_container_path(user_addr_t arg)
+ 		return 0;                       /* the process is on its way out, or has unmapped its own stack */
+ 	}
+ 
++	error = ENOENT;                 /* (mk_nocontainer2.py) no CFFIXED_USER_HOME: not in a container */
+ 	end = (const char *)(strings + strings_size);
+ 	for (s = end - argslen; s < end; s += len + 1) {
+ 		len = strnlen(s, end - s);
+-- 
+2.53.0
+
