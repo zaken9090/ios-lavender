@@ -69,6 +69,120 @@ lv_block(MTLPixelFormat f, NSUInteger *bw, NSUInteger *bh, NSUInteger *bb)
 	}
 }
 
+/*
+ * ---- the layout of a texture's storage ----
+ * ImageIO asks the default device for it (-newTextureLayoutWithDescriptor:isHeapOrBufferBacked:): an ATX file with
+ * "pre-twiddled" ASTC (PaperBoardUI's poster snapshots, always) holds the blocks in the GPU's own order, written through
+ * -copyFromLinearBytes: and put back through -copyFromTextureMemory: when CoreGraphics has to decode the file on the CPU.
+ * With no layout ImageIO writes the blocks as they are and "puts back" nothing: it decoded an empty buffer, the ASTC
+ * error colour - the switcher's cards under a flat (0.7 0.3 0.7) wallpaper blur.
+ * Ours is the order glCompressedTexImage2D takes: level after level, slice after slice, rows of blocks - and watermark
+ * 0, so the files of a process with no Metal device (blocks as they are, watermark not set) and ours are the same.
+ */
+typedef struct {
+	uint64_t v[2];
+} LVWatermark;
+
+@implementation LVTextureLayout {
+	NSUInteger _w, _h, _slices, _levels, _bw, _bh, _bb;
+}
+- (instancetype)initWithDescriptor:(MTLTextureDescriptor *)d
+{
+	if ((self = [super init])) {
+		_w = d.width > 0 ? d.width : 1;
+		_h = d.height > 0 ? d.height : 1;
+		_slices = (d.arrayLength > 0 ? d.arrayLength : 1) * (d.depth > 0 ? d.depth : 1) *
+		    (d.textureType == MTLTextureTypeCube || d.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+		_levels = d.mipmapLevelCount > 0 ? d.mipmapLevelCount : 1;
+		lv_block(d.pixelFormat, &_bw, &_bh, &_bb);
+	}
+	return self;
+}
+/* blocks in a row and rows of blocks of a level */
+- (void)lv_level:(NSUInteger)level across:(NSUInteger *)across down:(NSUInteger *)down
+{
+	NSUInteger w = _w >> level, h = _h >> level;
+	*across = ((w > 0 ? w : 1) + _bw - 1) / _bw;
+	*down = ((h > 0 ? h : 1) + _bh - 1) / _bh;
+}
+- (NSUInteger)lv_offsetOfLevel:(NSUInteger)level slice:(NSUInteger)slice
+{
+	NSUInteger off = 0, across, down;
+	for (NSUInteger l = 0; l < level; l++) {
+		[self lv_level:l across:&across down:&down];
+		off += across * down * _bb * _slices;
+	}
+	[self lv_level:level across:&across down:&down];
+	return off + slice * across * down * _bb;
+}
+- (NSUInteger)size
+{
+	return [self lv_offsetOfLevel:_levels slice:0];
+}
+- (NSUInteger)alignment
+{
+	return 16;
+}
+- (MTLSize)copyGranularity
+{
+	return MTLSizeMake(_bw, _bh, 1);
+}
+- (LVWatermark)watermark
+{
+	return (LVWatermark){ { 0, 0 } };
+}
+- (void)initializeTextureMemory:(void *)memory
+{
+	(void)memory;
+}
+- (void)finalizeTextureMemory:(void *)memory
+{
+	(void)memory;
+}
+- (void)lv_copy:(BOOL)toTexture memory:(uint8_t *)memory slice:(NSUInteger)slice level:(NSUInteger)level region:(MTLRegion)r
+         linear:(uint8_t *)linear offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr
+{
+	NSUInteger across, down;
+	if (memory == NULL || linear == NULL || level >= _levels || slice >= _slices) {
+		return;
+	}
+	[self lv_level:level across:&across down:&down];
+	NSUInteger x = r.origin.x / _bw, y = r.origin.y / _bh;
+	NSUInteger n = (r.size.width + _bw - 1) / _bw, rows = (r.size.height + _bh - 1) / _bh;
+	if (x >= across || y >= down) {
+		return;
+	}
+	n = n > across - x ? across - x : n;
+	rows = rows > down - y ? down - y : rows;
+	if (bpr == 0) {
+		bpr = n * _bb;
+	}
+	uint8_t *t = memory + [self lv_offsetOfLevel:level slice:slice] + (y * across + x) * _bb;
+	uint8_t *l = linear + offset;
+	for (NSUInteger i = 0; i < rows; i++, t += across * _bb, l += bpr) {
+		if (toTexture) {
+			memcpy(t, l, n * _bb);
+		} else {
+			memcpy(l, t, n * _bb);
+		}
+	}
+}
+- (void)copyFromLinearBytes:(const void *)linear linearOffset:(NSUInteger)offset linearBytesPerRow:(NSUInteger)bpr
+        linearBytesPerImage:(NSUInteger)bpi toTextureMemory:(void *)memory textureSlice:(NSUInteger)slice
+               textureLevel:(NSUInteger)level textureRegion:(MTLRegion)region
+{
+	(void)bpi;
+	[self lv_copy:YES memory:memory slice:slice level:level region:region linear:(uint8_t *)linear offset:offset bytesPerRow:bpr];
+}
+- (void)copyFromTextureMemory:(const void *)memory textureSlice:(NSUInteger)slice textureLevel:(NSUInteger)level
+                textureRegion:(MTLRegion)region toLinearBytes:(void *)linear linearOffset:(NSUInteger)offset
+            linearBytesPerRow:(NSUInteger)bpr linearBytesPerImage:(NSUInteger)bpi
+{
+	(void)bpi;
+	[self lv_copy:NO memory:(uint8_t *)memory slice:slice level:level region:region linear:linear offset:offset bytesPerRow:bpr];
+}
+@end
+
 /* ---- the base: device, label, a log of messages not implemented ---- */
 @implementation LVObject
 - (instancetype)initWithDevice:(id<MTLDevice>)device

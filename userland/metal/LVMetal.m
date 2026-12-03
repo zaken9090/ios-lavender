@@ -691,6 +691,19 @@ lv_paper_install(void)
 	return t;
 }
 
+/* Metal SPI, asked by ImageIO for ATX files with pre-twiddled ASTC (LVTextureLayout) */
+- (id)newTextureLayoutWithDescriptor:(MTLTextureDescriptor *)d isHeapOrBufferBacked:(BOOL)backed
+{
+	(void)backed;
+	static int said;
+	if (said++ < 4) {
+		fprintf(stderr, "LVMetal: texture layout %lux%lu fmt %lu in %s
+", (unsigned long)d.width, (unsigned long)d.height,
+		    (unsigned long)d.pixelFormat, getprogname());
+	}
+	return [[LVTextureLayout alloc] initWithDescriptor:d];
+}
+
 - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)d
 {
 	return [[LVSampler alloc] initWithDevice:(id<MTLDevice>)self descriptor:d];

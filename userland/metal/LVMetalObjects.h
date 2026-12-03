@@ -12,6 +12,11 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 - (instancetype)initWithDevice:(id<MTLDevice>)device;
 @end
 
+/* the layout of a texture's storage (MTLTextureLayout, Metal SPI; ImageIO's ASTC "twiddler") */
+@interface LVTextureLayout : NSObject
+- (instancetype)initWithDescriptor:(MTLTextureDescriptor *)d;
+@end
+
 @interface LVBuffer : LVObject <MTLBuffer, LVGPUResource> {
 @public
 	void *_mem;
