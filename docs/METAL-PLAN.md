@@ -223,6 +223,11 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   "no data", battery), not before; the wallpapers stay black. PosterBoard makes no Metal objects, and the Emoji
   poster (CoreAnimation only) never asks for a device: the black is the snapshot of the poster's scene, which the
   render server takes - next place to look (backboardd's offscreen snapshot path), not LVMetal.
+- 2026-12-03, gallery previews, a step further (runs gle-glh, eagl glsnaplog=1): the render server draws scene
+  snapshots into 1125 x 2436 surfaces PosterBoard and the posters make (each once, as a target) and their memory holds
+  the colours afterwards (the Collections poster's red); none of them is drawn again by the render server, and the
+  gallery's cards come from no IOSurface. Naming them GPU-written (kernel cache freshening for readers) changed
+  nothing: removed. Next: what PosterBoard makes the cards of (CPU images from the snapshots?), with its own log.
   UI driving notes: lv:tap / lv:swipe take panel pixels (1080x2340); lv:power toggles (a second press may sleep the
   panel or open Siri); the editor of the current poster: long press, then tap 540 2165 and 290 1200.
 
