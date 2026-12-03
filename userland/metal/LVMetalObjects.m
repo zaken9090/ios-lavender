@@ -1085,6 +1085,8 @@ lv_default_depth(void)
 - (void)enqueue { _status = MTLCommandBufferStatusEnqueued; }
 - (void)waitUntilScheduled { }
 - (void)waitUntilCompleted { }
+/* (VideoToolbox commits this way: forwarded to nothing, its transfers never ran, run vtf) */
+- (void)commitAndWaitUntilSubmitted { [self commit]; }
 - (NSError *)error { return nil; }
 - (CFTimeInterval)kernelStartTime { return 0; }
 - (CFTimeInterval)kernelEndTime { return 0; }

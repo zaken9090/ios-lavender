@@ -458,11 +458,19 @@ lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
 			    made1, (CFAbsoluteTimeGetCurrent() - t0) * 1e3);
 		});
 		[lock unlock];
-		return NULL;
+		if ([NSThread isMainThread]) {
+			return NULL;
+		}
+		dispatch_sync(slow, ^{ });      /* (off the main thread the caller waits for it: no dispatch lost) */
+		return lv_shader_map(rec, specs, mapOut);
 	}
 	if ([v isKindOfClass:[NSNull class]]) {
 		[lock unlock];
-		return NULL;        /* (still being made) */
+		if ([NSThread isMainThread]) {
+			return NULL;        /* (still being made) */
+		}
+		dispatch_sync(slow, ^{ });
+		return lv_shader_map(rec, specs, mapOut);
 	}
 	if (v == nil) {
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
