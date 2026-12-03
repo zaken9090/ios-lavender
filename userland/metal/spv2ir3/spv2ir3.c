@@ -1,5 +1,5 @@
 /* lavender METAL-PLAN stage 3: offline SPIR-V (Iridium output of a metallib) -> NIR -> ir3 for Adreno 512.
- * usage: spv2ir3 file.spv entry v|f [-p] [-o out.nir] [-s id=value ...]
+ * usage: spv2ir3 file.spv entry v|f|k [-m] [-p] [-o out.nir] [-s id=value ...]
  *   -p prints the final NIR (IR3_SHADER_DEBUG=disasm for the code); -o writes the NIR after our lowering (before
  *   ir3_finalize_nir: nir_serialize); -s sets a specialization constant (value: 64-bit bit pattern, hex or decimal).
  * build: userland/metal/spv2ir3/build.sh (against a configured Mesa 25.0.x build tree)
@@ -25,14 +25,17 @@ main(int argc, char **argv)
    }
    bool print = false;
    const char *out = NULL;
-   struct nir_spirv_specialization spec[128];
+   struct nir_spirv_specialization spec[1024];
    unsigned nspec = 0;
+   int pack = 0;   /* -m: pack the slots as on the phone (lvmtl_shader_spirv2) */
    for (int i = 4; i < argc; i++) {
-      if (!strcmp(argv[i], "-p"))
+      if (!strcmp(argv[i], "-m"))
+         pack = 1;
+      else if (!strcmp(argv[i], "-p"))
          print = true;
       else if (!strcmp(argv[i], "-o") && i + 1 < argc)
          out = argv[++i];
-      else if (!strcmp(argv[i], "-s") && i + 1 < argc && nspec < 128) {
+      else if (!strcmp(argv[i], "-s") && i + 1 < argc && nspec < 1024) {
          char *eq = strchr(argv[++i], '=');
          if (!eq) return 2;
          memset(&spec[nspec], 0, sizeof(spec[nspec]));
@@ -57,7 +60,9 @@ main(int argc, char **argv)
    struct ir3_compiler *c = ir3_compiler_create(NULL, &id, fd_dev_info_raw(&id), &copts);
    if (!c) { fprintf(stderr, "no compiler\n"); return 2; }
 
-   nir_shader *s = lv_spirv_lower(words, n / 4, stage, argv[2], spec, nspec, ir3_get_compiler_options(c));
+   struct lv_slotmap map;
+   nir_shader *s = lv_spirv_lower_map(words, n / 4, stage, argv[2], spec, nspec, ir3_get_compiler_options(c),
+                                      pack ? &map : NULL);
    if (!s) { fprintf(stderr, "FAIL spirv_to_nir\n"); return 1; }
 
    if (out) {

@@ -235,12 +235,12 @@ LVMTL_EXPORT void *
 lvmtl_shader_spirv2(int stage, const uint32_t *words, size_t nwords, const char *entry,
                     const struct lvmtl_spec *spec, unsigned nspec, uint8_t *slotmap)
 {
-   struct nir_spirv_specialization sp[256];
+   struct nir_spirv_specialization sp[1024];   /* (VideoToolbox: 3 + 202 values + 202 defined flags) */
    void *cso = NULL;
    if (stage < 0 || stage > 2)
       return NULL;
-   if (nspec > 256)
-      nspec = 256;
+   if (nspec > 1024)
+      nspec = 1024;
    memset(sp, 0, sizeof(sp));
    for (unsigned i = 0; i < nspec; i++) {
       sp[i].id = spec[i].id;
@@ -265,12 +265,12 @@ LVMTL_EXPORT void *
 lvmtl_spirv_nir(int stage, const uint32_t *words, size_t nwords, const char *entry, const struct lvmtl_spec *spec,
                 unsigned nspec, uint8_t *slotmap, size_t *size)
 {
-   struct nir_spirv_specialization sp[256];
+   struct nir_spirv_specialization sp[1024];   /* (VideoToolbox: 3 + 202 values + 202 defined flags) */
    *size = 0;
    if (stage < 0 || stage > 2)
       return NULL;
-   if (nspec > 256)
-      nspec = 256;
+   if (nspec > 1024)
+      nspec = 1024;
    memset(sp, 0, sizeof(sp));
    for (unsigned i = 0; i < nspec; i++) {
       sp[i].id = spec[i].id;

@@ -446,7 +446,7 @@ lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
 	 */
 	NSString *file = nil;
 	if (v == nil && nspecs != 0 && rec->lib < nlibs && lib_size[rec->lib] > (1u << 20) && api.spirv_nir != NULL) {
-		uint64_t h = 1469598103934665603ull;
+		uint64_t h = 1469598103934665603ull ^ 2;     /* (2: since all constants are passed, not the first 256) */
 		const uint8_t *kb = key.bytes;
 		for (NSUInteger k = 0; k < key.length; k++) {
 			h = (h ^ kb[k]) * 1099511628211ull;
