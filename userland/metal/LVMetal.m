@@ -307,8 +307,29 @@ lv_paper_method(const char *cls, const char *sel, int classMethod)
 	Class c = objc_getClass(cls);
 	Method m = c == Nil ? NULL : classMethod ? class_getClassMethod(c, sel_registerName(sel)) :
 	    class_getInstanceMethod(c, sel_registerName(sel));
-	fprintf(stderr, "LVMetal: paper: %c[%s %s] %s\n", classMethod ? '+' : '-', cls, sel, m != NULL ? "hooked" : "not there");
+	fprintf(stderr, "LVMetal: paper: %c[%s %s] %s\n", classMethod ? '+' : '-', cls, sel, m != NULL ? method_getTypeEncoding(m) : "not there");
 	return m;
+}
+
+/* the method's result and arguments are of these kinds ('?': any); a hook with other ones would retain what is no object */
+static int
+lv_paper_is(Method m, const char *want)
+{
+	if (m == NULL) {
+		return 0;
+	}
+	char t[64];
+	method_getReturnType(m, t, sizeof(t));
+	if (t[0] != want[0] || method_getNumberOfArguments(m) != strlen(want) - 1) {
+		return 0;
+	}
+	for (unsigned i = 1; want[i] != 0; i++) {
+		method_getArgumentType(m, i - 1, t, sizeof(t));
+		if (want[i] != '?' && t[0] != want[i]) {
+			return 0;
+		}
+	}
+	return 1;
 }
 
 /* -(id)sel of cls: its result described */
@@ -316,7 +337,8 @@ static void
 lv_paper_getter(const char *cls, const char *sel)
 {
 	Method m = lv_paper_method(cls, sel, 0);
-	if (m == NULL) {
+	if (m == NULL || method_getTypeEncoding(m)[0] != '@') {
+		/* not a getter of an object (-_snapshot is an action: its "result" retained killed SpringBoard) */
 		return;
 	}
 	IMP orig = method_getImplementation(m);
@@ -360,7 +382,7 @@ lv_paper_install(void)
 	done = 1;
 	fprintf(stderr, "LVMetal: paper: PaperBoardUI in %s\n", getprogname());
 	Method m = lv_paper_method("UIImage", "pbui_imageFromSceneSnapshot:", 1);
-	if (m != NULL) {
+	if (lv_paper_is(m, "@@:@")) {
 		IMP orig = method_getImplementation(m);
 		SEL s = method_getName(m);
 		method_setImplementation(m, imp_implementationWithBlock(^id(id cls, id snapshot) {
@@ -385,7 +407,7 @@ lv_paper_install(void)
 	const char *const comp[] = { "PBUIBackdropCompositor", "PBUIMaterialCompositor" };
 	for (unsigned i = 0; i < 2; i++) {
 		m = lv_paper_method(comp[i], "applyEffect:toImage:", 0);
-		if (m == NULL) {
+		if (!lv_paper_is(m, "@@:@@")) {
 			continue;
 		}
 		IMP orig = method_getImplementation(m);
@@ -404,7 +426,7 @@ lv_paper_install(void)
 		}));
 	}
 	m = lv_paper_method("PBUIFakeBlurView", "_imageForStyle:withSource:overrideTraitCollection:result:", 1);
-	if (m != NULL) {
+	if (lv_paper_is(m, "@@:q@??")) {
 		IMP orig = method_getImplementation(m);
 		SEL s = method_getName(m);
 		method_setImplementation(m, imp_implementationWithBlock(^id(id cls, long style, id source, void *traits, void *result) {
@@ -416,7 +438,7 @@ lv_paper_install(void)
 		}));
 	}
 	m = lv_paper_method("PBUIPosterVariantViewController", "_performSnapshotOnQueue:completion:", 0);
-	if (m != NULL) {
+	if (lv_paper_is(m, "v@:??")) {
 		IMP orig = method_getImplementation(m);
 		SEL s = method_getName(m);
 		method_setImplementation(m, imp_implementationWithBlock(^void(id me, void *queue, void *completion) {
@@ -425,7 +447,7 @@ lv_paper_install(void)
 		}));
 	}
 	m = lv_paper_method("PBUIPosterVariantViewController", "needsSnapshot", 0);
-	if (m != NULL) {
+	if (lv_paper_is(m, "B@:")) {
 		IMP orig = method_getImplementation(m);
 		SEL s = method_getName(m);
 		method_setImplementation(m, imp_implementationWithBlock(^BOOL(id me) {
@@ -438,7 +460,6 @@ lv_paper_install(void)
 		}));
 	}
 	lv_paper_getter("PBUIPosterVariantViewController", "_snapshotURL");
-	lv_paper_getter("PBUIPosterVariantViewController", "_snapshot");
 	lv_paper_getter("PBUIPosterVariantViewController", "averageColor");
 	lv_paper_getter("PBUIWallpaperView", "snapshotImage");
 	lv_paper_getter("PBUIWallpaperView", "blurredImage");
