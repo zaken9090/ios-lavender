@@ -639,6 +639,26 @@ lv_function_specs(id<MTLFunction> f)
 	id cv = [(id)f respondsToSelector:@selector(baseFunctionConstantValues)] ? [(id)f baseFunctionConstantValues] : nil;
 	NSDictionary *d;
 	if (cv == nil) {
+		/* (once: where a function without base values keeps its constants: its class, ivars and selectors) */
+		static int shown;
+		if (shown++ < 1 && [(id)f functionConstantsDictionary].count != 0) {
+			for (Class c = object_getClass(f); c != Nil && c != [NSObject class]; c = class_getSuperclass(c)) {
+				unsigned n = 0;
+				Ivar *iv = class_copyIvarList(c, &n);
+				for (unsigned i = 0; i < n; i++) {
+					fprintf(stderr, "LVMetal: fn %s ivar %s %s\n", class_getName(c), ivar_getName(iv[i]), ivar_getTypeEncoding(iv[i]) ?: "");
+				}
+				free(iv);
+				Method *ms = class_copyMethodList(c, &n);
+				for (unsigned i = 0; i < n; i++) {
+					const char *nm = sel_getName(method_getName(ms[i]));
+					if (strcasestr(nm, "onstant") || strcasestr(nm, "special") || strcasestr(nm, "base")) {
+						fprintf(stderr, "LVMetal: fn %s -%s %s\n", class_getName(c), nm, method_getTypeEncoding(ms[i]) ?: "");
+					}
+				}
+				free(ms);
+			}
+		}
 		return nil;
 	}
 	static int told;
