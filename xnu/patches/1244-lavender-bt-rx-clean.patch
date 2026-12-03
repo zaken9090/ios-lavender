@@ -1,0 +1,47 @@
+From 7a1015e2705633575e7fee936b264779c7bca850 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 17:58:25 +0000
+Subject: [PATCH] lavender 1244 btrxclean
+
+---
+ iokit/Kernel/arm/LavenderBT.cpp | 10 ++--------
+ 1 file changed, 2 insertions(+), 8 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderBT.cpp b/iokit/Kernel/arm/LavenderBT.cpp
+index fab58ed..189f1aa 100644
+--- a/iokit/Kernel/arm/LavenderBT.cpp
++++ b/iokit/Kernel/arm/LavenderBT.cpp
+@@ -178,7 +178,6 @@ rx_push(uint8_t c)
+ 
+ static uint32_t bt_rx_trace;                    /* bt_debug=2 */
+ static uint32_t rx_mark;                        /* rx_taken when the FIFO was last found empty (mk_btrxmark.py) */
+-static uint32_t bt_rearm = 3;                   /* after a batch of words: 1 DMRX written again, 2 stale enabled */
+ 
+ static void
+ bt_rx_poll(void)
+@@ -265,12 +264,8 @@ bt_rx_poll(void)
+ 	}
+ 	if (got) {
+ 		/* msm_handle_rx_dm: re-arm after every batch, not only at stale */
+-		if (bt_rearm & 1) {
+-			wr(uart, U_DMRX, 0xFFFFFF);
+-		}
+-		if (bt_rearm & 2) {
+-			wr(uart, U_CR, CR_STALE_EN);
+-		}
++		wr(uart, U_DMRX, 0xFFFFFF);
++		wr(uart, U_CR, CR_STALE_EN);
+ 	}
+ }
+ 
+@@ -923,7 +918,6 @@ bt_serve(void)
+ 	}
+ 	PE_parse_boot_argn("bt_debug", &bt_debug, sizeof(bt_debug));
+ 	bt_rx_trace = bt_debug >= 2;
+-	PE_parse_boot_argn("bt_rearm", &bt_rearm, sizeof(bt_rearm));
+ 	bt_ready = true;
+ 	static uint8_t pkt[4 + 65536];
+ 	uint32_t have = 0, idle_ms = 0, overruns = 0;
+-- 
+2.53.0
+

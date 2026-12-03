@@ -49,3 +49,20 @@
   (3.2 ms) fixed it. Run bf2: rampatch + NVM loaded at 3.2 Mbit/s, BlueTool init as before, Settings: Bluetooth on, scanning,
   a device found; stray bytes are all 0x00 between packets (215 in ~1 min of scanning), no packet stuck or shifted.
   **Queued (user): headset audio (A2DP) retest** - the link used to drop at 115200 (~11 KB/s, below SBC's ~40 KB/s).
+- 2026-12-03, A2DP with the user's speaker (xnu 1233-1244, kernel run of 1243 tested: bu6). Three causes:
+  1. Skywalk: bluetoothd's "nxprov_create: 1" / "Failed to alloc a nexus provider" (then the NULL channel crash above) was
+     EPERM from `priv_check_cred` - PRIV_SKYWALK_* is now granted by `sweet_sandbox_priv_grant` to a process that carries the
+     matching `com.apple.private.skywalk.*` entitlement (1233). `lv_sklog=1` (1232) sends Skywalk's SK_ERR lines to the USB log.
+  2. UART receive count (1234-1238, 1241-1243; `bt_debug=2` traces the poll, 1235). At a stale event the bytes left are
+     "SNAP - taken", but SNAP counts from the last stale event *or* from the moment the line went idle past the stale timeout
+     with whole words read (no event comes for that), and the transfer's flushed last word (SNAP mod 4 bytes) can have later
+     packets' words behind it in the FIFO. The poll keeps an idle mark (FIFO empty, no part word, three polls) and tries
+     SNAP - taken, then SNAP - (taken - mark), then the FIFO's word count; a count longer than the FIFO's words waits for
+     the words (up to three polls). Before: a pad byte after every packet ("stray byte 0x00"), now and then a byte lost or a
+     packet taken apart (bluetoothd "orphan event", "restarting reason=635"; chip firmware segments with no answer).
+  3. Not a fault: the ringtone preview in Settings (category 'crnp') is routed to the built-in speaker by iOS itself;
+     other sounds ('csav') go to the A2DP port ("output ports: { 128 }", mediaserverd log through OS_ACTIVITY_DT_MODE=YES
+     in its launchd job - local, not kept).
+  Run bu6 (3.2 Mbit/s): firmware loaded, speaker "BTS 5612" connects from Settings, keyboard clicks start the stream
+  ("AVDTP Received START - ACCEPT", "A2DP streaming ... on", 617-byte media packets), 0 stray / stuck / out-of-step lines,
+  no bluetoothd exit. Auto-connect after boot is the speaker's call (it pages the phone when switched on): seen in run bu1.

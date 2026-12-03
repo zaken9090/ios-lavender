@@ -106,7 +106,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1083 wlan-mac-nv | FIX | NV 4678 (works with 1084) |
 | 1084 diag-handshake | FIX | |
 
-## Bluetooth (27)
+## Bluetooth (39)
 
 | Patch | Class | Evidence / note |
 |---|---|---|
@@ -135,6 +135,11 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1110 bt-stale-log | DIAG | first 60 stale events, every bt start |
 | 1111 bt-stuck-regs | DIAG | regs + extra FORCE_STALE at a stuck packet |
 | 1112 bt-rxstale-last | TRY-FAILED, active | IPR 31 \| 0x20; did not help either (user) |
+| 1232 sklog | DIAG | `lv_sklog=1`: Skywalk SK_ERR / SK_D lines to the USB log |
+| 1234 bt-rx-race | TRY-FAILED, active | RXFS read before the stale bit: strays and restarts stayed; harmless order, kept |
+| 1235 bt-rx-trace | DIAG | `bt_debug=2`: every receive poll (SNAP, taken, FIFO words) |
+| 1236 / 1237 bt-rx-sync | TRY-FAILED, replaced | count clamped to / freed from the FIFO's words: lost bytes / read past the FIFO; replaced by 1238 + 1241-1243 |
+| 1239 / 1240 bt-rx-arm | TRY-FAILED, removed (1244) | `bt_rearm`: no DMRX write after a batch - the stale event for the last bytes never came |
 
 ## Other (12)
 
