@@ -200,6 +200,23 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
      to 74; after specialization only a few are left, so lvlower (at run time, after spirv_to_nir with the constants)
      packs the slots still used into 0..15 and LVMetal binds by that table; the cache record grows (format LVMC0003);
   3. then CollectionsPoster with Metal (lv_metal_procs=...,CollectionsPoster) and its transfer results checked by eye.
+- 2026-12-03, VideoToolbox's transfer kernel runs on the GPU (runs vta-vtp; CollectionsPoster, the lock poster):
+  - cache LVMC0003: 64 textures / samplers, 32 embedded samplers, texture indices that are function constants
+    (Iridium writes -(2000 + n), LVMetal takes the value); lvmtl_shader_spirv2 packs the slots the specialization
+    leaves (44 textures / 30 samplers -> 1 texture, 1 image) and returns the map LVMetal binds by;
+  - function constants: the values are read from the values object (-constantValueWithFunctionConstant:; the
+    setter hooks that recorded them had been off, so no function ever got its constants) and, for functions the
+    compiler service specializes, taken at -newSpecializedFunctionWithDescriptor: (lv_metal_spechook); up to 1024
+    specialization constants (this kernel: 3 + 202 values + 202 defined flags; 256 cut half of them);
+  - a big library (3.5 MB of SPIR-V) is specialized on a queue of its own (5-50 s on the phone; the main thread
+    goes on, a dispatch is skipped) and the lowered NIR is kept in the process's temporary directory: the next
+    start loads it in ~10 ms (VideoToolbox transfers once, on the main thread, right after the poster starts);
+  - commitAndWaitUntilSubmitted (VideoToolbox's commit) was missing; IOSurfaces whose rows the GPU cannot take
+    (R8, 650 pixels, 656 bytes a row) get a staged GPU copy, filled from the surface and written back after the
+    commit; a dispatch whose used texture or image is unbound is skipped (it crashed CollectionsPoster in a loop).
+  Result: the transfers write their output (394 of 512 samples, as their input), no GPU fault; the lock screen looks
+  as before (these R8 surfaces are not the visible picture). lv_metal_specdump=1 prints a function's constants
+  for spv2ir3 -m on the host.
   UI driving notes: lv:tap / lv:swipe take panel pixels (1080x2340); lv:power toggles (a second press may sleep the
   panel or open Siri); the editor of the current poster: long press, then tap 540 2165 and 290 1200.
 
