@@ -49,7 +49,7 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   -> MTLAddDevice asserts conformsToProtocol:MTLDeviceSPI (added at run time) -> _MTLDevice's own init must run
   (objc_msgSendSuper; else newDefaultLibraryWithBundle: crashes on a NULL library builder) -> CAMetalLayer wants
   extended-range formats: supportsFamily: answers Apple1-4/Common1-2. Gating: the _MTLDevice subclass exists only in
-  lv_metal_procs (default AegirPoster); a nil init elsewhere made QuartzCore retry forever and backboardd stopped
+  lv_metal_procs (default AegirPoster,SpringBoard); a nil init elsewhere made QuartzCore retry forever and backboardd stopped
   drawing (mt4), so other processes get a plain NSObject class and Metal passes the plugin over (UI on GL as before).
   Now (mt8): AegirPoster gets the device, loads its default library, asks supportsFamily Apple3/Apple6, then dies in
   its renderer as before Metal (nil inserted into an array): _MTLDevice's own newTexture/newBuffer/pipeline answer nil.
@@ -230,6 +230,23 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   nothing: removed. Next: what PosterBoard makes the cards of (CPU images from the snapshots?), with its own log.
   UI driving notes: lv:tap / lv:swipe take panel pixels (1080x2340); lv:power toggles (a second press may sleep the
   panel or open Siri); the editor of the current poster: long press, then tap 540 2165 and 290 1200.
+- 2026-12-03, the switcher's cards tinted purple when ASTC is offered (runs asb-asl; userland 47118276160, kernel
+  run-46871228587): not an ASTC decode or colour format bug. PaperBoardUI keeps the posters' snapshots as ATX with
+  "pre-twiddled" ASTC (+[PBUIPosterVariantViewController snapshotFormat] = defaultATX, always). ImageIO's ASTCTwiddler
+  takes MTLCreateSystemDefaultDevice() and its -newTextureLayoutWithDescriptor:isHeapOrBufferBacked: (MTLTextureLayout:
+  size, alignment, watermark, copyFromLinearBytes..., copyFromTextureMemory...). With no device the writer stores the
+  blocks as they are under the pre-twiddled tag ('astc') and the CPU reader "untwiddles" nothing: it decodes an empty
+  buffer, every block the ASTC error colour ff00ff. The home wallpaper's blur for the switcher's cards
+  (-[SBAppSwitcherPageView _createOrDestroyWallpaperOverlayView], style 14, PBUIBackdropCompositor on the CPU) was made
+  of it: a flat (0.7 0.3 0.7). The GPU path was right all along (the blocks reach glCompressedTexImage2D as written).
+  Fix: LVTextureLayout (LVMetalObjects.m) - the plain order GL takes, watermark 0, so files of processes without a
+  device and ours are the same - and SpringBoard in the default lv_metal_procs (AegirPoster,SpringBoard): Metal has one
+  device list per process, a device "for ImageIO only" does not exist. With a device SpringBoard's VideoToolbox scales
+  the app snapshots on the GPU: MPSImage kernels D2F10H/V, D8F18H/V, F9H/V, U16P3F3H/V added to the local cache
+  (52 functions). Checked: blur input 1370bc (was ff00ff), output 4d7eb3 (was b34db3), the home poster's average
+  colour blue (was orange), switcher cards with their content, gallery as before, home bench 56.5 fps with / 56.6
+  without the device in SpringBoard. Open: SiriUICore's orb shaders (siriChipVert: spv2ir3, compositeSphere: Iridium
+  "unsupported LLVM value kind 0") are not in the cache - the orb draws nothing.
 
 ## Stage 3 next: running the shaders (plan)
 
