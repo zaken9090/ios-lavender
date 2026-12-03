@@ -64,7 +64,7 @@ State 2026-11-28 15:45 (docs/CORES.md, GPU-PLAN.md): S1 done. Measured for S2: w
 the late frames in Settings stay (4-8 %), so E cores would help the minute after boot (extensions killed
 on check-in timeouts, the wallpaper late) rather than steady scrolling; Gold 2208 MHz halves the late
 frames (S3). Done for S5: xnu 1172 (no contiguous hunt per IOSurface), 1173 (vsync tick from the panel).
-Open for S5: the 4-5 % floor (who is late: application or backboardd), the panel-native resolution, widget / wallpaper extensions killed on check-in timeouts
+Open for S5: the 4-5 % floor (who is late: application or backboardd), the panel-native resolution, widget / wallpaper extensions killed on check-in timeouts (done 2026-12-04, xnu 1248-1251: overflow to Silver, MIXED-GRANULE 16; open: live widgets cost ~30 fps animations in the first two minutes)
 in the busy first minute after boot (Photos widget stays a placeholder: GPU-PLAN 2026-11-28 20:35), the
 GPU stop during boot that nothing notices (bg1: "gpu 100 %, sub 0", no recovery).
 

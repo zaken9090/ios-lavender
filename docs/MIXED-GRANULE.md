@@ -419,3 +419,39 @@ frames, verify bad 0. One kernel-mirror verify pass in df1 reported bad 1 (heap 
 (a write in flight longer than the 50 us recheck).
 Rule for more daemons on Silver: only when Gold is short of CPU for work the UI does not wait on; one at a time,
 measured (lv_mix_tset bits).
+
+## 16. Overflow to Silver for every process (2026-12-04, xnu 1248-1251, kernel run-47224404631)
+
+Why: in the first minute after boot the four Gold cores are 100 % busy while Silver idles (sum ~25 %); widget
+extensions (LockScreenPeople, PhotosReliveWidget, ScreenTimeWidget) do not get through dyld in the ~8 s before
+"extension check-in timeout" kills them (2-5 kills a boot).
+
+What (defaults, all boot-args):
+- `lv_mix_auto=1`: every process gets a 4 KiB shadow at exec ("auto"; ~520 made in a boot, ~230 alive, verify bad 0).
+- An auto process never prefers E. Its threads pass the scheduler gate for a 4 KiB CPU (Edge's migration at enqueue,
+  steal, staying there) only in the default / utility / background buckets and only while the P cluster's load
+  average for the thread's bucket is at least `lv_mix_load` (24.8 fixed point, default 256 = one thread queued or
+  running at that bucket or above per Gold core; 0 = never).
+- Never on Silver: processes in `lv_mix_noauto` (default backboardd,SpringBoard: no shadow) and the foreground
+  application (task role; `lv_mix_fg=1` lets it overflow).
+- The seven listed daemons (lv_mix_tasks / lv_mix_tset) are as before. Line `LVMIX auto: N auto shadows made, onto E
+  allowed A, refused R`.
+
+Measured (userland 47124598751):
+| what | no overflow (lv_mix_auto=0) | overflow (default) |
+|---|---|---|
+| kills for check-in timeout, 80 s after boot, three boots | 3 / 2 / 5 (ka) | 0 / 0 / 0 (kg, 1250), 0 / 0 / 0 (kz, 1251) |
+| bench right after boot: slow home, Gold CPU | 56.6 fps, 369 %, 71 C (se0) | 57.7 fps, 267 %, 69 C (sh1) |
+| app-open script 120 s after boot: backboardd late frames | 138 (ao_f0) | 140 (ao_f1, 1248) |
+| Silver load in the boot minute | sum ~25 % | 70-88 % a core |
+
+Tried on the way:
+- Every process listed (`lv_mix_tasks=* lv_mix_tset=0`: utility / background prefer Silver): no kills, slow home
+  59.4 fps at 221 % Gold CPU, 63 C (se1). Not measured further; the candidate for the next step (with an energy model).
+- 1249, "a thread that has waited lv_mix_starve ms for a Gold core is taken by an idle Silver core": 0-1 kill a boot
+  (kb-kd, kf), nothing on top of the load overflow (4-5 thousand takes against 400 thousand placements): removed by 1251.
+- A trap in the measurement: the app-open script run in the first minute shows ~500 late frames (animations at
+  ~30 fps, GPU 54-74 % in those seconds) whenever the widgets are alive and ~140 when they were killed - with or
+  without Silver (ao_h3 133 with one kill, ao_h4 497 with none, same boot-args). It is the work of live widgets in the
+  first minutes, not Silver placement; judge placement by kills and by the script 120 s after boot.
+
