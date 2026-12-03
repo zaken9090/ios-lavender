@@ -1,0 +1,210 @@
+From 38cdeb14ff096b13ea5b7dd774f216ed7d9d20dd Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 21:17:31 +0000
+Subject: [PATCH] lavender 1249 mixstarve
+
+---
+ osfmk/arm/pmap/pmap_shadow.c |   8 ++-
+ osfmk/kern/sched_clutch.c    | 109 +++++++++++++++++++++++++++++++++++
+ osfmk/kern/thread.h          |   3 +
+ 3 files changed, 117 insertions(+), 3 deletions(-)
+
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index 1718916..62e1121 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -1230,7 +1230,8 @@ static struct {
+ 
+ /* (mk_mixauto.py) */
+ uint32_t lv_mix_auto = 1;               /* lv_mix_auto: 1 = a process outside lv_mix_tasks gets a shadow too (overflow only) */
+-uint32_t lv_mix_load = 256;             /* lv_mix_load: P load average (24.8) from which its threads may use E; 0 never */
++uint32_t lv_mix_load = 0;               /* lv_mix_load: P load average (24.8) from which its threads may use E; 0 never (mk_mixstarve.py) */
++uint64_t lv_mix_starve_n, lv_mix_starve_sig;    /* (mk_mixstarve.py) threads taken by E after waiting, signals to idle E CPUs */
+ uint64_t lv_mix_ovf_yes, lv_mix_ovf_no;
+ static uint32_t lvm_auto_n;
+ 
+@@ -1773,8 +1774,9 @@ lvm_uverify(void)
+ 	    bad, first, os_atomic_load(&lvm_pool_n, relaxed));
+ 	if (lv_mix_auto != 0) {
+ 		/* (mk_mixauto.py) */
+-		printf("LVMIX auto: %u auto shadows made, onto E allowed %llu, refused %llu (lv_mix_load %u)\n", lvm_auto_n,
+-		    lv_mix_ovf_yes, lv_mix_ovf_no, lv_mix_load);
++		printf("LVMIX auto: %u auto shadows made, starved threads taken %llu (signals %llu), load overflow allowed %llu, "
++		    "refused %llu (lv_mix_load %u)\n", lvm_auto_n, lv_mix_starve_n, lv_mix_starve_sig, lv_mix_ovf_yes,
++		    lv_mix_ovf_no, lv_mix_load);
+ 	}
+ }
+ #endif /* TOPAZ_MIXED */
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 181a26a..4f2ab53 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -102,8 +102,16 @@ static inline bool
+ lv_mix_blocked(processor_set_t pset, thread_t thread)
+ {
+ 	return lv_mix_pset_4k(pset) && thread->map != kernel_map && !pmap_shadow_thread_ok(thread) &&  /* (mk_mixuser.py) */
++	       !(thread->lv_on_e != 0 && pmap_shadow_thread_auto(thread)) &&                            /* (mk_mixstarve.py) */
+ 	       !lv_mix_overflow(thread);
+ }
++
++/* lavender (mk_mixstarve.py) */
++extern uint64_t lv_mix_starve_n, lv_mix_starve_sig;
++static uint32_t lv_mix_starving;        /* a P run queue holds a thread an idle 4 KiB CPU may take */
++static uint64_t lv_starve_abs;          /* lv_mix_starve in absolute time; 0 = off */
++static uint64_t lv_starve_last;
++static int lv_starve_init;
+ #endif
+ 
+ #if CONFIG_SCHED_CLUTCH
+@@ -3646,12 +3654,97 @@ sched_edge_pset_init(processor_set_t pset)
+ 	bitmap_set(sched_edge_available_pset_bitmask, pset_cluster_id);
+ }
+ 
++#if defined(TOPAZ_MIXED)
++/*
++ * lavender (mk_mixstarve.py): pset (a P cluster) is locked. The top default / utility / background thread of its run
++ * queue, if it belongs to an auto shadowed process and has been runnable for lv_mix_starve.
++ */
++static thread_t
++lv_mix_starved_thread(processor_set_t p, uint64_t now)
++{
++	sched_clutch_root_t root = &p->pset_clutch_root;
++
++	for (int b = TH_BUCKET_SHARE_DF; b < TH_BUCKET_SCHED_MAX; b++) {
++		if (!bitmap_test(root->scr_unbound_runnable_bitmap, b)) {
++			continue;
++		}
++		thread_t th = sched_clutch_thread_unbound_lookup(root, &root->scr_unbound_buckets[b]);
++		if (th != THREAD_NULL && th->map != kernel_map && !SCHED_CLUTCH_THREAD_CLUSTER_BOUND(th) &&
++		    th->last_made_runnable_time < now && now - th->last_made_runnable_time >= lv_starve_abs &&
++		    pmap_shadow_thread_auto(th)) {
++			return th;
++		}
++	}
++	return THREAD_NULL;
++}
++
++/* a P CPU is about to pick its next thread (its pset locked): wake one idle 4 KiB CPU for a starved thread */
++static void
++lv_mix_starve_check(processor_set_t pset)
++{
++	if (__improbable(lv_starve_init == 0)) {
++		uint32_t ms = 4;
++		(void)PE_parse_boot_argn("lv_mix_starve", &ms, sizeof(ms));
++		nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &lv_starve_abs);
++		lv_starve_init = 1;
++	}
++	if (lv_starve_abs == 0 || lv_mix_e_cluster < 0 || lv_mix_pset_4k(pset) || lv_mix_starving != 0 ||
++	    sched_clutch_root_count(&pset->pset_clutch_root) == 0) {
++		return;
++	}
++	uint64_t now = mach_absolute_time();
++	if (now - lv_starve_last < lv_starve_abs / 4) {
++		return;
++	}
++	lv_starve_last = now;
++	processor_set_t e = pset_array[lv_mix_e_cluster];
++	if (e == PROCESSOR_SET_NULL) {
++		return;
++	}
++	uint64_t idle = e->cpu_state_map[PROCESSOR_IDLE] & e->recommended_bitmask;
++	if (idle == 0 || lv_mix_starved_thread(pset, now) == THREAD_NULL) {
++		return;
++	}
++	lv_mix_starving = 1;
++	lv_mix_starve_sig++;
++	machine_signal_idle(processor_array[lsb_first(idle)]);
++}
++
++/* an idle 4 KiB CPU (its pset unlocked) takes the starved thread */
++static thread_t
++lv_mix_starve_steal(uint64_t now)
++{
++	processor_set_t from = pset_array[lv_mix_e_cluster == 0 ? 1 : 0];       /* two clusters: the other one is P */
++	thread_t thread = THREAD_NULL;
++
++	if (lv_starve_abs == 0 || lv_mix_e_cluster < 0 || from == PROCESSOR_SET_NULL) {
++		return THREAD_NULL;
++	}
++	pset_lock(from);
++	lv_mix_starving = 0;
++	if (sched_clutch_root_count(&from->pset_clutch_root) != 0) {
++		thread = lv_mix_starved_thread(from, now);
++	}
++	if (thread != THREAD_NULL) {
++		sched_clutch_thread_remove(&from->pset_clutch_root, thread, now, SCHED_CLUTCH_BUCKET_OPTIONS_SAMEPRI_RR);
++		sched_update_pset_load_average(from, now);
++		thread->lv_on_e = 1;
++		lv_mix_starve_n++;
++	}
++	pset_unlock(from);
++	return thread;
++}
++#endif /* TOPAZ_MIXED */
++
+ static thread_t
+ sched_edge_choose_thread(
+ 	processor_t      processor,
+ 	int              priority,
+ 	__unused ast_t            reason)
+ {
++#if defined(TOPAZ_MIXED)
++	lv_mix_starve_check(processor->processor_set);  /* lavender (mk_mixstarve.py) */
++#endif
+ 	int clutch_pri = sched_clutch_root_priority(sched_clutch_processor_root_clutch(processor));
+ 	run_queue_t bound_runq = sched_clutch_bound_runq(processor);
+ 	boolean_t choose_from_boundq = false;
+@@ -3678,6 +3771,11 @@ sched_edge_choose_thread(
+ static boolean_t
+ sched_edge_processor_queue_empty(processor_t processor)
+ {
++#if defined(TOPAZ_MIXED)
++	if (lv_mix_starving != 0 && lv_mix_pset_4k(processor->processor_set)) {
++		return false;           /* lavender (mk_mixstarve.py): leave idle, go and take the starved thread */
++	}
++#endif
+ 	return (sched_clutch_root_count(sched_clutch_processor_root_clutch(processor)) == 0) &&
+ 	       (sched_clutch_bound_runq(processor)->count == 0);
+ }
+@@ -4154,6 +4252,14 @@ sched_edge_processor_idle(processor_set_t pset)
+ 	/* Each of the operations acquire the lock for the pset they target */
+ 	pset_unlock(pset);
+ 
++#if defined(TOPAZ_MIXED)
++	if (lv_mix_pset_4k(pset)) {
++		thread = lv_mix_starve_steal(ctime);    /* lavender (mk_mixstarve.py) */
++		if (thread != THREAD_NULL) {
++			return thread;
++		}
++	}
++#endif
+ 	/* Find highest priority runnable thread on all non-native clusters */
+ #if defined(TOPAZ_MIXED)
+ 	if (!lv_mix_pset_4k(pset))              /* lavender (mk_mixcore.py): no blind pull onto a 4 KiB CPU */
+@@ -4688,6 +4794,9 @@ sched_edge_choose_processor(processor_set_t pset, processor_t processor, thread_
+ 	/* Bound threads don't call this function */
+ 	assert(thread->bound_processor == PROCESSOR_NULL);
+ 	processor_t chosen_processor = PROCESSOR_NULL;
++#if defined(TOPAZ_MIXED)
++	thread->lv_on_e = 0;            /* lavender (mk_mixstarve.py): made runnable again: it queues for P */
++#endif
+ 
+ 	/*
+ 	 * sched_edge_preferred_pset() returns the preferred pset for a given thread.
+diff --git a/osfmk/kern/thread.h b/osfmk/kern/thread.h
+index 242233a..94b9cb9 100644
+--- a/osfmk/kern/thread.h
++++ b/osfmk/kern/thread.h
+@@ -508,6 +508,9 @@ struct thread {
+ 
+ 	uint64_t                last_run_time;          /* time when thread was switched away from */
+ 	uint64_t                last_made_runnable_time;        /* time when thread was unblocked or preempted */
++#if defined(TOPAZ_MIXED)
++	uint8_t                 lv_on_e;                /* lavender (mk_mixstarve.py): taken by a 4 KiB CPU after waiting for P */
++#endif
+ 	uint64_t                last_basepri_change_time;       /* time when thread was last changed in basepri while runnable */
+ 	uint64_t                same_pri_latency;
+ 	/*
+-- 
+2.53.0
+
