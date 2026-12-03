@@ -714,6 +714,22 @@ lv_specs_from(id cv, id base)
 	static int said;
 	if (said++ < 8) {
 		fprintf(stderr, "LVMetal: %s: %u of %lu constants set\n", [[base name] UTF8String], set, (unsigned long)fc.count);
+		/* boot-arg lv_metal_specdump=1: the values, for spv2ir3 -s id=value on the host */
+		if (lv_bootarg("lv_metal_specdump", 0) && said == 1) {
+			const struct lvmtl_spec *sp = out.bytes;
+			char line[400];
+			int len = 0;
+			for (NSUInteger k = 0; k < out.length / sizeof(*sp); k += 2) {
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " -s %u=%llu", sp[k].id, (unsigned long long)sp[k].bits);
+				if (len > 300) {
+					fprintf(stderr, "LVMetal: specs%s\n", line);
+					len = 0;
+				}
+			}
+			if (len) {
+				fprintf(stderr, "LVMetal: specs%s\n", line);
+			}
+		}
 	}
 	return set != 0 ? out : nil;
 }
