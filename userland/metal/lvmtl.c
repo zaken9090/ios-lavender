@@ -1367,6 +1367,53 @@ lvmtl_cstest(void)
       cs_run(nm, cs_end(&b), big, NULL, NULL, samp, add);
       ok = cs_count(nm, big, add);
    }
+   /*
+    * T19: ASTC decoding (CoreAnimation's ASTC snapshots come out tinted purple, PosterBoard's gallery needs ASTC):
+    * void-extent 4x4 blocks of known colours, fetched and packed as RGBA8 - the decoded value and the channel order.
+    * A void-extent block: bits 0-8 0x1fc, bit 9 LDR, 10-11 set, the extents all ones, RGBA as UNORM16 in bits 64-127.
+    */
+   if (big) {
+      const uint16_t colours[3][4] = { { 0xffff, 0x8000, 0x4000, 0xffff }, { 0xffff, 0xffff, 0xffff, 0xffff },
+                                       { 0xf2f2, 0xf2f2, 0xf7f7, 0xffff } };
+      for (int c = 0; c < 3; c++) {
+         struct pipe_resource ta = ti;
+         ta.format = PIPE_FORMAT_ASTC_4x4;
+         ta.bind = PIPE_BIND_SAMPLER_VIEW;
+         struct pipe_resource *astc = screen->is_format_supported(screen, ta.format, ta.target, 0, 0, ta.bind) ?
+            screen->resource_create(screen, &ta) : NULL;
+         if (!astc) {
+            fprintf(stderr, "lvmtl: cstest T19 ASTC: not supported\n");
+            break;
+         }
+         uint64_t blk[2];
+         blk[0] = 0xfffffffffffffdfcull;
+         blk[1] = (uint64_t)colours[c][0] | (uint64_t)colours[c][1] << 16 | (uint64_t)colours[c][2] << 32 |
+                  (uint64_t)colours[c][3] << 48;
+         struct pipe_box ab;
+         u_box_2d(0, 0, 4, 4, &ab);
+         pctx->texture_subdata(pctx, astc, 0, PIPE_MAP_WRITE, &ab, blk, 16, 16);
+         cs_begin(&b, "lv_t19");
+         nir_tex_instr *tx = nir_tex_instr_create(b.shader, 2);
+         tx->op = nir_texop_txl;
+         tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
+         tx->dest_type = nir_type_float32;
+         tx->coord_components = 2;
+         tx->texture_index = 2;
+         tx->sampler_index = 3;
+         tx->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, nir_imm_vec2(&b, 0.5f, 0.5f));
+         tx->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_float(&b, 0.0f));
+         nir_def_init(&tx->instr, &tx->def, 4, 32);
+         nir_builder_instr_insert(&b, &tx->instr);
+         nir_store_ssbo(&b, nir_pack_unorm_4x8(&b, &tx->def), nir_imm_int(&b, 0), nir_imm_int(&b, 0), .write_mask = 1,
+                        .align_mul = 4);
+         uint32_t want = (uint32_t)(colours[c][0] >> 8) | (uint32_t)(colours[c][1] >> 8) << 8 |
+                         (uint32_t)(colours[c][2] >> 8) << 16 | (uint32_t)(colours[c][3] >> 8) << 24;
+         char nm[64];
+         snprintf(nm, sizeof(nm), "T19 ASTC void-extent colour %d (RGBA8, R low)", c);
+         cs_run(nm, cs_end(&b), ssbo, NULL, astc, samp, want);
+         pipe_resource_reference(&astc, NULL);
+      }
+   }
    free(zero);
    cs_block[0] = 1;
    cs_grid[0] = 1;
