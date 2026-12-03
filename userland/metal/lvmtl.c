@@ -260,6 +260,45 @@ lvmtl_shader_spirv2(int stage, const uint32_t *words, size_t nwords, const char 
    return cso;
 }
 
+/* the specialized, lowered NIR serialized (lvmtl_shader_create takes it): for LVMetal's disk cache of big kernels */
+LVMTL_EXPORT void *
+lvmtl_spirv_nir(int stage, const uint32_t *words, size_t nwords, const char *entry, const struct lvmtl_spec *spec,
+                unsigned nspec, uint8_t *slotmap, size_t *size)
+{
+   struct nir_spirv_specialization sp[256];
+   *size = 0;
+   if (stage < 0 || stage > 2)
+      return NULL;
+   if (nspec > 256)
+      nspec = 256;
+   memset(sp, 0, sizeof(sp));
+   for (unsigned i = 0; i < nspec; i++) {
+      sp[i].id = spec[i].id;
+      sp[i].value.u64 = spec[i].bits;
+   }
+   const nir_shader_compiler_options *o = screen->get_compiler_options(screen, PIPE_SHADER_IR_NIR, pipe_stages[stage]);
+   struct lv_slotmap map;
+   nir_shader *nir = lv_spirv_lower_map(words, nwords, gl_stages[stage], entry, sp, nspec, o, &map);
+   if (!nir)
+      return NULL;
+   if (slotmap)
+      memcpy(slotmap, &map, sizeof(map));
+   struct blob b;
+   blob_init(&b);
+   nir_serialize(&b, nir, false);
+   ralloc_free(nir);
+   void *out = NULL;
+   if (!b.out_of_memory) {
+      out = malloc(b.size);
+      if (out) {
+         memcpy(out, b.data, b.size);
+         *size = b.size;
+      }
+   }
+   blob_finish(&b);
+   return out;
+}
+
 LVMTL_EXPORT void *
 lvmtl_shader_spirv(int stage, const uint32_t *words, size_t nwords, const char *entry,
                    const struct lvmtl_spec *spec, unsigned nspec)

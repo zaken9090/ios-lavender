@@ -20,6 +20,7 @@ struct lvmtl_api {
 	void *(*shader_create)(int, const void *, size_t);
 	void *(*shader_spirv)(int, const uint32_t *, size_t, const char *, const struct lvmtl_spec *, unsigned);
 	void *(*shader_spirv2)(int, const uint32_t *, size_t, const char *, const struct lvmtl_spec *, unsigned, uint8_t *);
+	void *(*spirv_nir)(int, const uint32_t *, size_t, const char *, const struct lvmtl_spec *, unsigned, uint8_t *, size_t *);
 	void *(*sampler_create)(const struct lvmtl_sampler_desc *);
 	void *(*blend_create)(const struct lvmtl_blend_desc *);
 	void *(*depth_create)(const struct lvmtl_depth_desc *);

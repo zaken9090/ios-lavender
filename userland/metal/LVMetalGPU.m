@@ -228,7 +228,7 @@ lv_gpu(void)
 #define SYM(f) api.f = dlsym(h, "lvmtl_" #f)
 		SYM(init); SYM(shader_create); SYM(shader_spirv); SYM(sampler_create); SYM(blend_create); SYM(depth_create);
 		SYM(state_destroy); SYM(buffer_create); SYM(texture_create); SYM(texture_iosurface); SYM(texture_upload);
-		SYM(res_destroy); SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush); SYM(dispatch); SYM(texture_download); SYM(texture_copy); SYM(shader_spirv2);
+		SYM(res_destroy); SYM(pass_begin); SYM(draw); SYM(pass_end); SYM(flush); SYM(dispatch); SYM(texture_download); SYM(texture_copy); SYM(shader_spirv2); SYM(spirv_nir);
 #undef SYM
 		if (api.init == NULL || api.flush == NULL || api.draw == NULL || api.shader_spirv == NULL) {
 			fprintf(stderr, "LVMetal: libOSMesa has no lvmtl entry points\n");
@@ -439,7 +439,41 @@ lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
 		slow = dispatch_queue_create("lvmetal.shaders", DISPATCH_QUEUE_SERIAL);
 	}
 	unsigned nspecs = (unsigned)(specs.length / sizeof(struct lvmtl_spec));
-	if (v == nil && nspecs != 0 && rec->lib < nlibs && lib_size[rec->lib] > (1u << 20) && api.shader_spirv2 != NULL) {
+	/*
+	 * ... and kept on disk (the process's temporary directory, by function and constants): VideoToolbox transfers on
+	 * the main thread right after CollectionsPoster starts, before the background specialization (45 s) is done, so
+	 * only the next start can use it - from the file, at once (runs vtg-vti).
+	 */
+	NSString *file = nil;
+	if (v == nil && nspecs != 0 && rec->lib < nlibs && lib_size[rec->lib] > (1u << 20) && api.spirv_nir != NULL) {
+		uint64_t h = 1469598103934665603ull;
+		const uint8_t *kb = key.bytes;
+		for (NSUInteger k = 0; k < key.length; k++) {
+			h = (h ^ kb[k]) * 1099511628211ull;
+		}
+		for (unsigned k = 0; k < 64 && rec->name[k]; k++) {
+			h = (h ^ (uint8_t)rec->name[k]) * 1099511628211ull;
+		}
+		file = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"lvmtl-%016llx.nir",
+		    (unsigned long long)h]];
+		NSData *disk = [NSData dataWithContentsOfFile:file];
+		if (disk.length > LVMTL_SLOTMAP_SIZE) {
+			CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+			s = api.shader_create((int)rec->stage, (const uint8_t *)disk.bytes + LVMTL_SLOTMAP_SIZE, disk.length - LVMTL_SLOTMAP_SIZE);
+			if (s != NULL) {
+				maps[key] = [disk subdataWithRange:NSMakeRange(0, LVMTL_SLOTMAP_SIZE)];
+				made[key] = [NSValue valueWithPointer:s];
+				fprintf(stderr, "LVMetal: shader %s from %s (%.1f ms)\n", rec->name, file.lastPathComponent.UTF8String,
+				    (CFAbsoluteTimeGetCurrent() - t0) * 1e3);
+				if (mapOut != NULL) {
+					*mapOut = maps[key];
+				}
+				[lock unlock];
+				return s;
+			}
+		}
+	}
+	if (v == nil && nspecs != 0 && rec->lib < nlibs && lib_size[rec->lib] > (1u << 20) && api.spirv_nir != NULL) {
 		made[key] = [NSNull null];
 		NSData *keyCopy = [key copy], *specCopy = [specs copy];
 		dispatch_async(slow, ^{
@@ -448,8 +482,18 @@ lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
 			name[64] = 0;
 			uint8_t map[LVMTL_SLOTMAP_SIZE];
 			CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
-			void *made1 = api.shader_spirv2((int)rec->stage, (const uint32_t *)(cache + lib_off[rec->lib]),
-			    lib_size[rec->lib] / 4, name, specCopy.bytes, nspecs, map);
+			size_t sz = 0;
+			void *nir = api.spirv_nir((int)rec->stage, (const uint32_t *)(cache + lib_off[rec->lib]),
+			    lib_size[rec->lib] / 4, name, specCopy.bytes, nspecs, map, &sz);
+			void *made1 = nir != NULL ? api.shader_create((int)rec->stage, nir, sz) : NULL;
+			if (nir != NULL && made1 != NULL && file != nil) {
+				NSMutableData *disk = [NSMutableData dataWithBytes:map length:sizeof(map)];
+				[disk appendBytes:nir length:sz];
+				BOOL ok = [disk writeToFile:file atomically:YES];
+				fprintf(stderr, "LVMetal: shader %s kept in %s (%zu bytes): %s\n", rec->name, file.lastPathComponent.UTF8String,
+				    sz, ok ? "ok" : "not written");
+			}
+			free(nir);
 			[lock lock];
 			maps[keyCopy] = [NSData dataWithBytes:map length:sizeof(map)];
 			made[keyCopy] = [NSValue valueWithPointer:made1];

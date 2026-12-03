@@ -98,6 +98,9 @@ void *lvmtl_shader_spirv(int stage, const uint32_t *words, size_t nwords, const 
 /* the same, with the slots the shader still uses after specialization: slotmap[0..127] textures, [128..255]
  * samplers, [256..383] images, each Iridium slot -> the gallium slot (0xff: not used); identity unless packed */
 #define LVMTL_SLOTMAP_SIZE 384
+/* the same lowering, serialized (for lvmtl_shader_create); malloc'd, *size bytes */
+void *lvmtl_spirv_nir(int stage, const uint32_t *words, size_t nwords, const char *entry, const struct lvmtl_spec *spec,
+                      unsigned nspec, uint8_t *slotmap, size_t *size);
 void *lvmtl_shader_spirv2(int stage, const uint32_t *words, size_t nwords, const char *entry,
                           const struct lvmtl_spec *spec, unsigned nspec, uint8_t *slotmap);
 
