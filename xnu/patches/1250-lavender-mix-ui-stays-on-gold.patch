@@ -1,0 +1,103 @@
+From 15098eaff4d8237b0f3f1af9a7cc85af918c61a4 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 21:39:31 +0000
+Subject: [PATCH] lavender 1250 mixui
+
+---
+ osfmk/arm/pmap/pmap_shadow.c | 22 +++++++++++++++++++++-
+ osfmk/kern/sched_clutch.c    | 19 +++++++++++++++++--
+ 2 files changed, 38 insertions(+), 3 deletions(-)
+
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index 62e1121..9513c94 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -1234,6 +1234,25 @@ uint32_t lv_mix_load = 0;               /* lv_mix_load: P load average (24.8) fr
+ uint64_t lv_mix_starve_n, lv_mix_starve_sig;    /* (mk_mixstarve.py) threads taken by E after waiting, signals to idle E CPUs */
+ uint64_t lv_mix_ovf_yes, lv_mix_ovf_no;
+ static uint32_t lvm_auto_n;
++static char lvm_noauto[128] = "backboardd,SpringBoard";    /* lv_mix_noauto (mk_mixui.py): never an auto shadow */
++
++static bool
++lvm_task_noauto(const char *name, unsigned len)
++{
++	const char *p = lvm_noauto;
++
++	while (name != NULL && len != 0 && *p != 0) {
++		const char *q = p;
++		while (*q != 0 && *q != ',') {
++			q++;
++		}
++		if ((size_t)(q - p) == len && strncmp(p, name, len) == 0) {
++			return true;
++		}
++		p = (*q != 0) ? q + 1 : q;
++	}
++	return false;
++}
+ 
+ static uint64_t lvm_tset = 0x7F;        /* lv_mix_tset: bit i = the i-th name of lv_mix_tasks (0 = all); mk_mixdefault.py: the first 7 */
+ 
+@@ -1286,7 +1305,7 @@ pmap_shadow_exec(pmap_t pmap, const char *name, unsigned len)
+ 		return;
+ 	}
+ 	bool listed = lvm_task_listed(name, len);
+-	if (!listed && lv_mix_auto == 0) {
++	if (!listed && (lv_mix_auto == 0 || lvm_task_noauto(name, len))) {
+ 		return;
+ 	}
+ 	pmap_paddr_t root = lvm_take_wait();
+@@ -1871,6 +1890,7 @@ lvm_startup(void)
+ 		(void)PE_parse_boot_argn("lv_mix_tset", &lvm_tset, sizeof(lvm_tset));
+ 		(void)PE_parse_boot_argn("lv_mix_auto", &lv_mix_auto, sizeof(lv_mix_auto));   /* (mk_mixauto.py) */
+ 		(void)PE_parse_boot_argn("lv_mix_load", &lv_mix_load, sizeof(lv_mix_load));
++		(void)PE_parse_boot_arg_str("lv_mix_noauto", lvm_noauto, sizeof(lvm_noauto));  /* (mk_mixui.py) */
+ 		if (lv_mix_e != 0) {
+ 			lvm_nslots = 16384;     /* user slots stay by table address (lv_mix_slots overrides) */
+ 			lvm_pool_target = 512;
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 4f2ab53..7f10e7b 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -80,13 +80,28 @@ extern bool pmap_shadow_thread_auto(thread_t th);
+ extern uint32_t lv_mix_load;
+ extern uint64_t lv_mix_ovf_yes, lv_mix_ovf_no;
+ 
++/* lavender (mk_mixui.py): a thread of the foreground application stays on P (lv_mix_fg=1: may overflow too) */
++static int lv_mix_fg = -1;
++
++static inline bool
++lv_mix_fg_thread(thread_t thread)
++{
++	if (__improbable(lv_mix_fg < 0)) {
++		uint32_t v = 0;
++		(void)PE_parse_boot_argn("lv_mix_fg", &v, sizeof(v));
++		lv_mix_fg = (int)v;
++	}
++	task_t task = get_threadtask(thread);
++	return lv_mix_fg == 0 && task != TASK_NULL && task->effective_policy.tep_role == TASK_FOREGROUND_APPLICATION;
++}
++
+ static inline bool
+ lv_mix_overflow(thread_t thread)
+ {
+ 	sched_bucket_t b = thread->th_sched_bucket;
+ 
+ 	if (lv_mix_load == 0 || lv_mix_e_cluster < 0 || b < TH_BUCKET_SHARE_DF || b >= TH_BUCKET_SCHED_MAX ||
+-	    !pmap_shadow_thread_auto(thread)) {
++	    !pmap_shadow_thread_auto(thread) || lv_mix_fg_thread(thread)) {
+ 		return false;
+ 	}
+ 	processor_set_t p = pset_array[lv_mix_e_cluster == 0 ? 1 : 0];  /* two clusters: the other one is P */
+@@ -3671,7 +3686,7 @@ lv_mix_starved_thread(processor_set_t p, uint64_t now)
+ 		thread_t th = sched_clutch_thread_unbound_lookup(root, &root->scr_unbound_buckets[b]);
+ 		if (th != THREAD_NULL && th->map != kernel_map && !SCHED_CLUTCH_THREAD_CLUSTER_BOUND(th) &&
+ 		    th->last_made_runnable_time < now && now - th->last_made_runnable_time >= lv_starve_abs &&
+-		    pmap_shadow_thread_auto(th)) {
++		    pmap_shadow_thread_auto(th) && !lv_mix_fg_thread(th)) {
+ 			return th;
+ 		}
+ 	}
+-- 
+2.53.0
+
