@@ -1,0 +1,31 @@
+From f20b042f50ea74b8afc4d967e4ad8fbf65c97568 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 18:28:41 +0000
+Subject: [PATCH] lavender 1245 crashmem
+
+---
+ bsd/kern/kern_exit.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index 45881f9..d8dda07 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1935,6 +1935,14 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+ 				printf("CRASH %s reason ns %u code 0x%llx: %s\n", p->p_comm,
+ 				    p->p_exit_reason->osr_namespace, p->p_exit_reason->osr_code,
+ 				    desc != NULL ? desc : "(none)");
++				if (p->p_exit_reason->osr_namespace == OS_REASON_JETSAM) {
++					/* (mk_crashmem.py) */
++					int limit_mb = 0;
++					task_get_phys_footprint_limit(proc_task(p), &limit_mb);
++					printf("CRASH %s memory: footprint %llu KB, limit %d MB
++", p->p_comm,
++					    get_task_phys_footprint(proc_task(p)) >> 10, limit_mb);
++				}
+ 			}
+ 		}
+ #endif
+-- 
+2.53.0
+
