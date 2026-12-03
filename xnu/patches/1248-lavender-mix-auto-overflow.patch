@@ -1,0 +1,162 @@
+From 8e2588d4e72fa5452512ab21b42ccac37a1eea6a Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 20:23:14 +0000
+Subject: [PATCH] lavender 1248 mixauto
+
+---
+ osfmk/arm/pmap/pmap_shadow.c | 42 +++++++++++++++++++++++++++++++++---
+ osfmk/kern/sched_clutch.c    | 30 +++++++++++++++++++++++++-
+ 2 files changed, 68 insertions(+), 4 deletions(-)
+
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index 183be30..1718916 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -1207,6 +1207,7 @@ struct lvm_ush {
+ 	pmap_paddr_t root;              /* 4 KiB L0 */
+ 	struct lvm_ush *next;
+ 	uint32_t broken;                /* no memory / a looping fault: its threads leave E */
++	uint32_t autosh;                /* (mk_mixauto.py) not in lv_mix_tasks: on E only as overflow */
+ 	uint32_t fills;
+ 	char name[24];
+ };
+@@ -1227,6 +1228,12 @@ static struct {
+ 	uint32_t n;
+ } lvm_uf[MAX_CPUS];
+ 
++/* (mk_mixauto.py) */
++uint32_t lv_mix_auto = 1;               /* lv_mix_auto: 1 = a process outside lv_mix_tasks gets a shadow too (overflow only) */
++uint32_t lv_mix_load = 256;             /* lv_mix_load: P load average (24.8) from which its threads may use E; 0 never */
++uint64_t lv_mix_ovf_yes, lv_mix_ovf_no;
++static uint32_t lvm_auto_n;
++
+ static uint64_t lvm_tset = 0x7F;        /* lv_mix_tset: bit i = the i-th name of lv_mix_tasks (0 = all); mk_mixdefault.py: the first 7 */
+ 
+ static bool
+@@ -1274,7 +1281,11 @@ void
+ pmap_shadow_exec(pmap_t pmap, const char *name, unsigned len)
+ {
+ 	if (lvm_mode < 2 || lv_mix_e == 0 || pmap == PMAP_NULL || pmap == kernel_pmap || lvm_root == NULL ||
+-	    pmap->lv_sh != NULL || !lvm_task_listed(name, len)) {
++	    pmap->lv_sh != NULL) {
++		return;
++	}
++	bool listed = lvm_task_listed(name, len);
++	if (!listed && lv_mix_auto == 0) {
+ 		return;
+ 	}
+ 	pmap_paddr_t root = lvm_take_wait();
+@@ -1285,6 +1296,7 @@ pmap_shadow_exec(pmap_t pmap, const char *name, unsigned len)
+ 	struct lvm_ush *sh = kalloc_type(struct lvm_ush, Z_WAITOK | Z_ZERO);
+ 	sh->pmap = pmap;
+ 	sh->root = root;
++	sh->autosh = !listed;           /* (mk_mixauto.py) */
+ 	unsigned n = len < sizeof(sh->name) - 1 ? len : (unsigned)sizeof(sh->name) - 1;
+ 	memcpy(sh->name, name, n);
+ 	sh->name[n] = 0;
+@@ -1293,10 +1305,13 @@ pmap_shadow_exec(pmap_t pmap, const char *name, unsigned len)
+ 	lvm_ush_list = sh;
+ 	lvm_ush_n++;
+ 	uint32_t total = ++lvm_ush_total;
++	if (!listed) {
++		lvm_auto_n++;
++	}
+ 	lvm_unlock(&lvm_ush_lock, s);
+ 	os_atomic_store(&lv_mix_ush_ever, 1, seq_cst);
+ 	os_atomic_store(&pmap->lv_sh, sh, release);
+-	if (total <= 32) {
++	if (total <= 32 && listed) {
+ 		printf("LVMIX user: %s has a 4 KiB shadow (root 0x%llx), may run on E\n", sh->name, (uint64_t)root);
+ 	}
+ }
+@@ -1315,7 +1330,21 @@ pmap_shadow_thread_ok(thread_t th)
+ 		return false;
+ 	}
+ 	struct lvm_ush *sh = os_atomic_load(&map->pmap->lv_sh, relaxed);
+-	return sh != NULL && sh->broken == 0;
++	return sh != NULL && sh->broken == 0 && sh->autosh == 0;
++}
++
++/* (mk_mixauto.py) the thread's process has a shadow made for overflow only */
++bool pmap_shadow_thread_auto(thread_t th);
++bool
++pmap_shadow_thread_auto(thread_t th)
++{
++	vm_map_t map = th->map;
++
++	if (map == kernel_map || map == VM_MAP_NULL || map->pmap == PMAP_NULL) {
++		return false;
++	}
++	struct lvm_ush *sh = os_atomic_load(&map->pmap->lv_sh, relaxed);
++	return sh != NULL && sh->broken == 0 && sh->autosh != 0;
+ }
+ 
+ /* pmap_switch_user_ttb on a 4 KiB CPU: the shadow root, 0 = none */
+@@ -1742,6 +1771,11 @@ lvm_uverify(void)
+ 	    os_atomic_load(&lvm_ufix, relaxed), os_atomic_load(&lvm_ucleared, relaxed), os_atomic_load(&lvm_ufreed, relaxed),
+ 	    os_atomic_load(&lvm_ubroken, relaxed), os_atomic_load(&lvm_uloop, relaxed), os_atomic_load(&lvm_unoslot, relaxed),
+ 	    bad, first, os_atomic_load(&lvm_pool_n, relaxed));
++	if (lv_mix_auto != 0) {
++		/* (mk_mixauto.py) */
++		printf("LVMIX auto: %u auto shadows made, onto E allowed %llu, refused %llu (lv_mix_load %u)\n", lvm_auto_n,
++		    lv_mix_ovf_yes, lv_mix_ovf_no, lv_mix_load);
++	}
+ }
+ #endif /* TOPAZ_MIXED */
+ 
+@@ -1833,6 +1867,8 @@ lvm_startup(void)
+ 		(void)PE_parse_boot_argn("lv_mix_epref", &lv_mix_epref, sizeof(lv_mix_epref));
+ 		(void)PE_parse_boot_arg_str("lv_mix_tasks", lvm_tasks, sizeof(lvm_tasks));
+ 		(void)PE_parse_boot_argn("lv_mix_tset", &lvm_tset, sizeof(lvm_tset));
++		(void)PE_parse_boot_argn("lv_mix_auto", &lv_mix_auto, sizeof(lv_mix_auto));   /* (mk_mixauto.py) */
++		(void)PE_parse_boot_argn("lv_mix_load", &lv_mix_load, sizeof(lv_mix_load));
+ 		if (lv_mix_e != 0) {
+ 			lvm_nslots = 16384;     /* user slots stay by table address (lv_mix_slots overrides) */
+ 			lvm_pool_target = 512;
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 9d66b33..181a26a 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -71,10 +71,38 @@ lv_mix_pset_4k(processor_set_t pset)
+ 	       ((lv_mix_4k_psets >> pset->pset_cluster_id) & 1) != 0;
+ }
+ 
++/*
++ * lavender (mk_mixauto.py): a thread of a process outside lv_mix_tasks (an "auto" shadow) may use a 4 KiB CPU only as
++ * overflow: default / utility / background bucket, and the P cluster's load average for that bucket (threads queued
++ * or running at it or above, per CPU, 24.8) at lv_mix_load or more.
++ */
++extern bool pmap_shadow_thread_auto(thread_t th);
++extern uint32_t lv_mix_load;
++extern uint64_t lv_mix_ovf_yes, lv_mix_ovf_no;
++
++static inline bool
++lv_mix_overflow(thread_t thread)
++{
++	sched_bucket_t b = thread->th_sched_bucket;
++
++	if (lv_mix_load == 0 || lv_mix_e_cluster < 0 || b < TH_BUCKET_SHARE_DF || b >= TH_BUCKET_SCHED_MAX ||
++	    !pmap_shadow_thread_auto(thread)) {
++		return false;
++	}
++	processor_set_t p = pset_array[lv_mix_e_cluster == 0 ? 1 : 0];  /* two clusters: the other one is P */
++	if (p == PROCESSOR_SET_NULL || os_atomic_load(&p->pset_load_average[b], relaxed) < lv_mix_load) {
++		lv_mix_ovf_no++;
++		return false;
++	}
++	lv_mix_ovf_yes++;
++	return true;
++}
++
+ static inline bool
+ lv_mix_blocked(processor_set_t pset, thread_t thread)
+ {
+-	return lv_mix_pset_4k(pset) && thread->map != kernel_map && !pmap_shadow_thread_ok(thread);  /* (mk_mixuser.py) */
++	return lv_mix_pset_4k(pset) && thread->map != kernel_map && !pmap_shadow_thread_ok(thread) &&  /* (mk_mixuser.py) */
++	       !lv_mix_overflow(thread);
+ }
+ #endif
+ 
+-- 
+2.53.0
+
