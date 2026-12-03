@@ -217,6 +217,12 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   Result: the transfers write their output (394 of 512 samples, as their input), no GPU fault; the lock screen looks
   as before (these R8 surfaces are not the visible picture). lv_metal_specdump=1 prints a function's constants
   for spv2ir3 -m on the host.
+- 2026-12-03, Pride with its constants (run pra): MPS kernels now get theirs (1 each), Pride runs as before, no GPU
+  fault. Gallery of posters (runs gla-gld): with a Metal device in PosterBoard (lv_metal_procs=~Poster: every
+  process whose name has "Poster"; boot-args stop at 608 bytes) the previews show their widgets (Planetarium's
+  "no data", battery), not before; the wallpapers stay black. PosterBoard makes no Metal objects, and the Emoji
+  poster (CoreAnimation only) never asks for a device: the black is the snapshot of the poster's scene, which the
+  render server takes - next place to look (backboardd's offscreen snapshot path), not LVMetal.
   UI driving notes: lv:tap / lv:swipe take panel pixels (1080x2340); lv:power toggles (a second press may sleep the
   panel or open Siri); the editor of the current poster: long press, then tap 540 2165 and 290 1200.
 
