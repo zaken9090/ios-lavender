@@ -53,6 +53,8 @@ int lv_tex_index(const struct lvmc_rec *rec, unsigned i, NSData *specs);
 NSData *lv_function_specs(id<MTLFunction> f);
 /* hooks on MTLFunctionConstantValues and the library's specializing calls (allowed processes only) */
 void lv_metal_hooks(void);
+/* the constants of functions specialized by the compiler service (see LVMetalGPU.m) */
+void lv_spec_hooks(void);
 /* uncaught ObjC exceptions: reason and the whole stack to stderr (allowed processes only) */
 void lv_exception_handler(void);
 int lv_bootarg(const char *name, int def);

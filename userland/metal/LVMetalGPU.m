@@ -633,9 +633,95 @@ lv_metal_hooks(void)
 	}
 }
 
+/* the constants a values object sets, for the constants `base` declares, as struct lvmtl_spec pairs (nil: none set) */
+static NSData *
+lv_specs_from(id cv, id base)
+{
+	SEL get = sel_registerName("constantValueWithFunctionConstant:");
+	if (cv == nil || base == nil || ![cv respondsToSelector:get]) {
+		return nil;
+	}
+	NSDictionary *fc = [base respondsToSelector:@selector(functionConstantsDictionary)] ? [base functionConstantsDictionary] : nil;
+	NSMutableData *out = [NSMutableData data];
+	unsigned set = 0;
+	for (MTLFunctionConstant *c in fc.allValues) {
+		const void *p = ((const void *(*)(id, SEL, id))objc_msgSend)(cv, get, c);
+		if (p == NULL) {
+			continue;
+		}
+		struct lvmtl_spec sp[2];
+		memset(sp, 0, sizeof(sp));
+		sp[0].id = (uint32_t)(3 + c.index);
+		unsigned sz = lv_type_size(c.type);
+		memcpy(&sp[0].bits, p, sz != 0 && sz <= 8 ? sz : 4);
+		sp[1].id = (uint32_t)(3 + 65536 + c.index);
+		sp[1].bits = 1;
+		[out appendBytes:sp length:sizeof(sp)];
+		set++;
+	}
+	static int said;
+	if (said++ < 8) {
+		fprintf(stderr, "LVMetal: %s: %u of %lu constants set\n", [[base name] UTF8String], set, (unsigned long)fc.count);
+	}
+	return set != 0 ? out : nil;
+}
+
+static char kSpecs;     /* a specialized function's constants (struct lvmtl_spec pairs), from lv_spec_hooks */
+
+/*
+ * A function specialized through -[_MTLFunctionInternal newSpecializedFunctionWithDescriptor:...] (VideoToolbox's
+ * transfer kernel; the compiler service does it) declares no constants and has no base values: the values are taken
+ * from the descriptor there, against the base function, and kept on the result. Boot-arg lv_metal_spechook=0: off.
+ */
+void
+lv_spec_hooks(void)
+{
+	static int done;
+	if (done++ || !lv_bootarg("lv_metal_spechook", 1)) {
+		return;
+	}
+	Class c = objc_getClass("_MTLFunctionInternal");
+	SEL s1 = sel_registerName("newSpecializedFunctionWithDescriptor:destinationArchive:functionCache:error:");
+	SEL s2 = sel_registerName("newSpecializedFunctionWithDescriptor:destinationArchive:functionCache:sync:completionHandler:");
+	Method m1 = c != Nil ? class_getInstanceMethod(c, s1) : NULL;
+	Method m2 = c != Nil ? class_getInstanceMethod(c, s2) : NULL;
+	if (m1 != NULL) {
+		IMP o1 = method_getImplementation(m1);
+		method_setImplementation(m1, imp_implementationWithBlock(^id(id me, id desc, id arch, id cache, NSError **err) {
+			id r = ((id (*)(id, SEL, id, id, id, NSError **))o1)(me, s1, desc, arch, cache, err);
+			NSData *sp = r != nil ? lv_specs_from([desc valueForKey:@"constantValues"], me) : nil;
+			if (sp != nil) {
+				objc_setAssociatedObject(r, &kSpecs, sp, OBJC_ASSOCIATION_RETAIN);
+			}
+			return r;
+		}));
+	}
+	if (m2 != NULL) {
+		IMP o2 = method_getImplementation(m2);
+		method_setImplementation(m2, imp_implementationWithBlock(^void(id me, id desc, id arch, id cache, BOOL sync, id handler) {
+			NSData *sp = lv_specs_from([desc valueForKey:@"constantValues"], me);
+			void (^h)(id, NSError *) = handler;
+			void (^wrapped)(id, NSError *) = ^(id fn, NSError *e) {
+				if (fn != nil && sp != nil) {
+					objc_setAssociatedObject(fn, &kSpecs, sp, OBJC_ASSOCIATION_RETAIN);
+				}
+				if (h != nil) {
+					h(fn, e);
+				}
+			};
+			((void (*)(id, SEL, id, id, id, BOOL, id))o2)(me, s2, desc, arch, cache, sync, wrapped);
+		}));
+	}
+	fprintf(stderr, "LVMetal: specialization hooks %s %s\n", m1 != NULL ? "sync" : "-", m2 != NULL ? "async" : "-");
+}
+
 NSData *
 lv_function_specs(id<MTLFunction> f)
 {
+	NSData *kept = objc_getAssociatedObject(f, &kSpecs);
+	if (kept != nil) {
+		return kept;
+	}
 	id cv = [(id)f respondsToSelector:@selector(baseFunctionConstantValues)] ? [(id)f baseFunctionConstantValues] : nil;
 	NSDictionary *d;
 	if (cv == nil) {
