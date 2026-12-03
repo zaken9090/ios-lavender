@@ -1,0 +1,16 @@
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_format.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_format.c
+@@ -340,6 +340,13 @@
+ enum a5xx_tex_fmt
+ fd5_pipe2tex(enum pipe_format format)
+ {
++   /*
++    * lavender: no ASTC from the hardware. On the Adreno 512 it decoded CoreAnimation's ASTC snapshots tinted purple
++    * and void-extent blocks to zero (lvmtl self-test T19); without it Mesa's state tracker offers ASTC all the same
++    * and decodes it to RGBA8 itself (st_astc_format_fallback), which PosterBoard's gallery (.atx snapshots) needs.
++    */
++   if (util_format_is_compressed(format) && util_format_description(format)->layout == UTIL_FORMAT_LAYOUT_ASTC)
++      return TFMT5_NONE;
+    if (!formats[format].present)
+       return TFMT5_NONE;
+    return formats[format].tex;
