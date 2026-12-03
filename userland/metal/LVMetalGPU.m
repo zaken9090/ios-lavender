@@ -642,8 +642,7 @@ lv_function_specs(id<MTLFunction> f)
 		/* (once: where a function without base values keeps its constants: its class, ivars and selectors) */
 		static int shown;
 		if (shown++ < 2) {
-			fprintf(stderr, "LVMetal: fn %s: class %s, %lu constants declared
-", [[(id)f name] UTF8String], object_getClassName(f),
+			fprintf(stderr, "LVMetal: fn %s: class %s, %lu constants declared\n", [[(id)f name] UTF8String], object_getClassName(f),
 			    (unsigned long)[(id)f functionConstantsDictionary].count);
 			for (Class c = object_getClass(f); c != Nil && c != [NSObject class]; c = class_getSuperclass(c)) {
 				unsigned n = 0;
