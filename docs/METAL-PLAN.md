@@ -187,6 +187,19 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   pre-pass for branchy static initializers (a switch over FourCCs is not flattened yet). The existing cache rebuilds
   byte for byte the same. Still open: constant expressions as operands (LLVM value kind 10), texture indices from
   function constants (to be evaluated per specialization at run time).
+  2026-12-03 later: VTMTSComputeFunction now translates to SPIR-V (3.5 MB) and compiles with spv2ir3, with these
+  local Iridium changes: a branchy static initializer is called at the start of the kernel and inlined (structurized
+  with it), integer types of odd widths (i2 from a narrowed switch) live in 32 bits sign-extended, reads through a
+  null / inttoptr address (paths the function constants rule out) are undefined values, a load through a select of
+  two constant-buffer pointers is a select of two loads, float -> bool conversion, fmin3 / fmax3 / fmedian3.
+  What is left before CollectionsPoster's transfers can run (plan):
+  1. texture indices from function constants: each such index in the AIR is `defined(FC n) ? FC n : -1` (FC n's
+     global is named ..._MTL_FC_INIT_<n>_...): Iridium writes "function-constant": n into the binding, the cache
+     keeps it, LVMetal takes the index from the pipeline's constant values;
+  2. bindings past the cache's and the A512's limits: 44 textures and 30 samplers (26 embedded) with Iridium slots up
+     to 74; after specialization only a few are left, so lvlower (at run time, after spirv_to_nir with the constants)
+     packs the slots still used into 0..15 and LVMetal binds by that table; the cache record grows (format LVMC0003);
+  3. then CollectionsPoster with Metal (lv_metal_procs=...,CollectionsPoster) and its transfer results checked by eye.
   UI driving notes: lv:tap / lv:swipe take panel pixels (1080x2340); lv:power toggles (a second press may sleep the
   panel or open Siri); the editor of the current poster: long press, then tap 540 2165 and 290 1200.
 
