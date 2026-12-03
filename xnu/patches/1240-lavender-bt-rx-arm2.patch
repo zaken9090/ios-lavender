@@ -1,0 +1,44 @@
+From 1c8a706bd8044ae8e22eff42c4424fe69db76403 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 17:13:04 +0000
+Subject: [PATCH] lavender 1240 btrxarm2
+
+---
+ iokit/Kernel/arm/LavenderBT.cpp | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderBT.cpp b/iokit/Kernel/arm/LavenderBT.cpp
+index 45753db..932a2cd 100644
+--- a/iokit/Kernel/arm/LavenderBT.cpp
++++ b/iokit/Kernel/arm/LavenderBT.cpp
+@@ -177,7 +177,7 @@ rx_push(uint8_t c)
+ }
+ 
+ static uint32_t bt_rx_trace;                    /* bt_debug=2 */
+-static uint32_t bt_rearm;                       /* bt_rearm=1: DMRX written again after every batch of words */
++static uint32_t bt_rearm = 3;                   /* after a batch of words: 1 DMRX written again, 2 stale enabled */
+ 
+ static void
+ bt_rx_poll(void)
+@@ -237,10 +237,14 @@ bt_rx_poll(void)
+ 		rx_taken += 4;
+ 		got = true;
+ 	}
+-	if (got && bt_rearm) {
+-		/* msm_handle_rx_dm: re-arm after every batch, not only at stale; (mk_btrxarm.py) loses the count */
+-		wr(uart, U_DMRX, 0xFFFFFF);
+-		wr(uart, U_CR, CR_STALE_EN);
++	if (got) {
++		/* msm_handle_rx_dm: re-arm after every batch, not only at stale */
++		if (bt_rearm & 1) {
++			wr(uart, U_DMRX, 0xFFFFFF);
++		}
++		if (bt_rearm & 2) {
++			wr(uart, U_CR, CR_STALE_EN);
++		}
+ 	}
+ }
+ 
+-- 
+2.53.0
+
