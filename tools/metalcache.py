@@ -70,11 +70,12 @@ def record(name, stage, off, size, info, lib):
     r += b"".join(struct.pack("<hBB", m, s, 0) for m, s in texs).ljust(NTEX * 4, b"\0")
     r += b"".join(struct.pack("<hBB", m, s, e) for m, s, e in samps).ljust(NSAMP * 4, b"\0")
     for e in embs:
-        r += struct.pack("<12Bff", ADDR[e["width-address-mode"]], ADDR[e["height-address-mode"]],
-                         ADDR[e["depth-address-mode"]], FILT[e["magnification-filter"]],
-                         FILT[e["minification-filter"]], MIP[e["mipmap-filter"]],
-                         int(e["uses-normalized-coordinates"]), CMP[e["compare-function"]],
-                         int(e["anisotropy-level"]), BORDER[e["border-color"]], 0, 0,
+        # ("undefined": a coordinate the sampler is never used with, VideoToolbox's 2D samplers' depth)
+        r += struct.pack("<12Bff", ADDR.get(e["width-address-mode"], 0), ADDR.get(e["height-address-mode"], 0),
+                         ADDR.get(e["depth-address-mode"], 0), FILT.get(e["magnification-filter"], 0),
+                         FILT.get(e["minification-filter"], 0), MIP.get(e["mipmap-filter"], 0),
+                         int(e["uses-normalized-coordinates"]), CMP.get(e["compare-function"], 0),
+                         int(e["anisotropy-level"]), BORDER.get(e["border-color"], 0), 0, 0,
                          float(e["lod-min"]), float(e["lod-max"]))
     r = r.ljust(RECORD - 4, b"\0") + struct.pack("<I", lib)
     assert len(r) == RECORD
