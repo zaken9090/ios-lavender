@@ -1,0 +1,45 @@
+From 7771440c49733a8b3fe534c5cf25d215c8f6bfd8 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 14:59:25 +0000
+Subject: [PATCH] lavender 1233 skpriv
+
+---
+ bsd/kern/sweet_amfi.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/bsd/kern/sweet_amfi.c b/bsd/kern/sweet_amfi.c
+index 3f3198d..30d830e 100644
+--- a/bsd/kern/sweet_amfi.c
++++ b/bsd/kern/sweet_amfi.c
+@@ -446,6 +446,28 @@ sweet_sandbox_priv_grant(kauth_cred_t cred __unused, int priv)
+ 	if (priv == PRIV_WORK_INTERVAL) {
+ 		return 0;
+ 	}
++	/* lavender (mk_skpriv.py): Skywalk's privileges belong to the holders of its entitlements */
++	static const struct {
++		int priv;
++		const char *entitlement;
++	} sk[] = {
++		{ PRIV_SKYWALK_REGISTER_USER_PIPE, "com.apple.private.skywalk.register-user-pipe" },
++		{ PRIV_SKYWALK_REGISTER_KERNEL_PIPE, "com.apple.private.skywalk.register-kernel-pipe" },
++		{ PRIV_SKYWALK_REGISTER_NET_IF, "com.apple.private.skywalk.register-net-if" },
++		{ PRIV_SKYWALK_REGISTER_FLOW_SWITCH, "com.apple.private.skywalk.register-flow-switch" },
++		{ PRIV_SKYWALK_LOW_LATENCY_CHANNEL, "com.apple.private.skywalk.low-latency-channel" },
++		{ PRIV_SKYWALK_OBSERVE_ALL, "com.apple.private.skywalk.observe-all" },
++		{ PRIV_SKYWALK_OBSERVE_STATS, "com.apple.private.skywalk.observe-stats" },
++	};
++	for (unsigned i = 0; i < sizeof(sk) / sizeof(sk[0]); i++) {
++		if (priv == sk[i].priv) {
++			const void *ent = sweet_proc_entitlements(current_proc());
++			if (ent != NULL && sweet_entitlements_bool(ent, sk[i].entitlement)) {
++				return 0;
++			}
++			break;
++		}
++	}
+ 	char name[20];
+ 	proc_selfname(name, sizeof(name));
+ 	for (int i = 0; i < sweet_priv_logged_count; i++) {
+-- 
+2.53.0
+
