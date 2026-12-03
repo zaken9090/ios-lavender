@@ -712,6 +712,50 @@ rasterizer(const struct lvmtl_draw *d)
    return rast_cache[key];
 }
 
+/*
+ * The attachment a fragment function reads: a copy of colour buffer n as it is before this draw (the blit ends the
+ * batch that draws to it; one draw of that kind per frame in SiriUICore's orb). Same format, so an sRGB target reads
+ * back linear, as Metal's [[color(n)]] does.
+ */
+static lvmtl_res fb_copy[LVMTL_MAX_COLOR];
+
+static lvmtl_res *
+fb_copy_of(unsigned n)
+{
+   struct pipe_surface *cb = n < fb.nr_cbufs ? fb.cbufs[n] : NULL;
+   if (!cb)
+      return NULL;
+   lvmtl_res *c = &fb_copy[n];
+   unsigned w = u_minify(cb->texture->width0, cb->u.tex.level), h = u_minify(cb->texture->height0, cb->u.tex.level);
+   if (!c->pr || c->pr->format != cb->format || c->pr->width0 != w || c->pr->height0 != h) {
+      pipe_sampler_view_reference(&c->view, NULL);
+      pipe_resource_reference(&c->pr, NULL);
+      struct pipe_resource t = { 0 };
+      t.format = cb->format;
+      t.target = PIPE_TEXTURE_2D;
+      t.width0 = w;
+      t.height0 = h;
+      t.depth0 = t.array_size = 1;
+      t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET;
+      c->pr = screen->resource_create(screen, &t);
+      if (!c->pr)
+         return NULL;
+   }
+   struct pipe_blit_info b;
+   memset(&b, 0, sizeof(b));
+   b.dst.resource = c->pr;
+   b.dst.format = c->pr->format;
+   u_box_3d(0, 0, 0, w, h, 1, &b.dst.box);
+   b.src.resource = cb->texture;
+   b.src.level = cb->u.tex.level;
+   b.src.format = cb->format;
+   u_box_3d(0, 0, cb->u.tex.first_layer, w, h, 1, &b.src.box);
+   b.mask = PIPE_MASK_RGBA;
+   b.filter = PIPE_TEX_FILTER_NEAREST;
+   pctx->blit(pctx, &b);
+   return c;
+}
+
 static void
 bind_stage(enum pipe_shader_type st, const struct lvmtl_stage *s)
 {
@@ -754,6 +798,14 @@ lvmtl_draw(const struct lvmtl_draw *d)
    if (!d->vs.shader || !d->fs.shader || d->prim > 4)
       return;
    LOCK;
+   struct lvmtl_stage fs = d->fs;
+   for (unsigned n = 0; n < LVMTL_MAX_COLOR; n++) {
+      unsigned slot = d->fbtex[n];
+      if (slot && slot <= LVMTL_MAX_TEX) {
+         fs.tex[slot - 1] = fb_copy_of(n);
+         fs.ntex = MAX2(fs.ntex, slot);
+      }
+   }
    pctx->bind_vs_state(pctx, d->vs.shader);
    pctx->bind_fs_state(pctx, d->fs.shader);
    pctx->bind_blend_state(pctx, d->blend);
@@ -792,7 +844,7 @@ lvmtl_draw(const struct lvmtl_draw *d)
    pctx->set_shader_buffers(pctx, PIPE_SHADER_FRAGMENT, 0, d->nssbo, sb, 0);
    pctx->set_shader_buffers(pctx, PIPE_SHADER_VERTEX, 0, d->nssbo, sb, 0);
    bind_stage(PIPE_SHADER_VERTEX, &d->vs);
-   bind_stage(PIPE_SHADER_FRAGMENT, &d->fs);
+   bind_stage(PIPE_SHADER_FRAGMENT, &fs);
    u_upload_unmap(pctx->const_uploader);
 
    struct pipe_draw_info info = { 0 };

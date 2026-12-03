@@ -19,7 +19,8 @@ Format (little endian), read by userland/metal/LVMetalGPU.m:
     u8 nbuf, ntex, nsamp, nemb;
     i8 buf[16]            Metal buffer index of pointer slot i of the stage's UBO (constbuf 1)
     {i16 metal; u8 slot; u8 0} tex[64]   (slot | 0x80: a written texture, bound as an image; metal <= -2000: the
-                          index is function constant -(metal + 2000), VideoToolbox's [[texture(expr)]])
+                          index is function constant -(metal + 2000), VideoToolbox's [[texture(expr)]];
+                          -(4000 + n): colour attachment n read by the fragment function, [[color(n)]] as an input)
     {i16 metal (-1: embedded); u8 slot; u8 emb} samp[64]
     {u8 s, t, r, mag, min, mip, norm, compare, aniso, border, 0, 0; f32 lodmin, lodmax} emb[32]   (MTL enum values)
   (slots are Iridium's; LVMetal packs them at run time, see lvmtl_shader_spirv2)

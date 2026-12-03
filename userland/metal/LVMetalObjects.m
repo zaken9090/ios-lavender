@@ -824,6 +824,13 @@ lv_default_depth(void)
 				}
 				slot = (slot & 0x80) | to;
 			}
+			if (mi <= -4000) {      /* the colour attachment the function reads: lvmtl_draw binds its copy */
+				unsigned n = (unsigned)(-(mi + 4000));
+				if (st == 1 && n < LVMTL_MAX_COLOR && !(slot & 0x80) && slot < LVMTL_MAX_TEX) {
+					d.fbtex[n] = slot + 1;
+				}
+				continue;
+			}
 			id tx = m < 31 ? _tex[st][m] : nil;
 			lvmtl_res *tr = [tx respondsToSelector:@selector(lv_gpuRes)] ? [tx lv_gpuRes] : NULL;
 			if (tx != nil) {

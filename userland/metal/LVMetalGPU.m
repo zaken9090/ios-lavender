@@ -391,7 +391,7 @@ int
 lv_tex_index(const struct lvmc_rec *rec, unsigned i, NSData *specs)
 {
 	int m = rec->tex[i].metal;
-	if (m > -2000) {
+	if (m > -2000 || m <= -4000) {   /* (-(4000 + n): colour attachment n, the caller's) */
 		return m;
 	}
 	uint32_t id = 3 + (uint32_t)(-(m + 2000));       /* Iridium: function constant n is SpecId 3 + n */

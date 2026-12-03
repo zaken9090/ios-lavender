@@ -74,6 +74,9 @@ struct lvmtl_draw {
 	unsigned index_size, index_offset;
 	unsigned start, count, instances, base_instance;
 	int base_vertex;
+	/* fbtex[n] = 1 + the fragment stage's texture slot that reads colour attachment n ([[color(n)]] as an input:
+	 * no framebuffer fetch on a5xx, the slot gets a copy of the attachment made right before the draw); 0: none */
+	uint8_t fbtex[LVMTL_MAX_COLOR];
 };
 
 /* specialization constant (SPIR-V SpecId; value as its bit pattern) */
