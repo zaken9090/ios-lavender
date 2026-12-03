@@ -414,7 +414,12 @@ lv_pbdiag_install(void)
 
 - (BOOL)respondsToSelector:(SEL)sel
 {
-	BOOL r = [super respondsToSelector:sel];
+	/*
+	 * _MTLDevice has -targetDeviceInfo, but only a real driver fills it: MTLPipelineLibraryBuilder::newLibraryWithFile
+	 * asks for it when the device answers and read NULL + 0x10 (SpringBoard's Siri orb, -[SUICOrbView
+	 * _loadMetalPipelines], run asc); without it Metal takes its own path.
+	 */
+	BOOL r = sel != sel_registerName("targetDeviceInfo") && [super respondsToSelector:sel];
 	fprintf(stderr, "LVMetal: -respondsToSelector:%s -> %d\n", sel_getName(sel), r);
 	return r;
 }
