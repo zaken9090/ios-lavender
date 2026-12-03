@@ -1,0 +1,52 @@
+From d397f0d19ca71ae880a69507f75bd4355dd35d93 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 17:47:38 +0000
+Subject: [PATCH] lavender 1243 btrxwait
+
+---
+ iokit/Kernel/arm/LavenderBT.cpp | 24 +++++++++++++++++++-----
+ 1 file changed, 19 insertions(+), 5 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderBT.cpp b/iokit/Kernel/arm/LavenderBT.cpp
+index ff789d5..fab58ed 100644
+--- a/iokit/Kernel/arm/LavenderBT.cpp
++++ b/iokit/Kernel/arm/LavenderBT.cpp
+@@ -199,16 +199,30 @@ bt_rx_poll(void)
+ 		 */
+ 		int32_t fifo = (int32_t)(rd(uart, U_RXFS) & 0x7F);
+ #define BT_FITS(l) ((l) >= 0 && (l) <= 4 * fifo && ((uint32_t)(l) & 3) == (snap & 3))
++		static uint32_t rx_waits;
++		if (left > 4 * fifo && ((uint32_t)left & 3) == (snap & 3) && rx_waits < 3) {
++			/* (mk_btrxwait.py) words still on their way into the FIFO: the full ones now, the event stays */
++			rx_waits++;
++			for (; fifo > 0; fifo--) {
++				uint32_t w = rd(uart, U_RF);
++				for (int i = 0; i < 4; i++) {
++					rx_push((uint8_t)(w >> (8 * i)));
++				}
++				rx_taken += 4;
++			}
++			return;
++		}
++		rx_waits = 0;
+ 		if (!BT_FITS(left)) {
+-			static uint32_t resyncs;
+ 			int32_t was = left;
+ 			left = (int32_t)(snap - (rx_taken - rx_mark));
+ 			if (!BT_FITS(left)) {
++				static uint32_t resyncs;
+ 				left = fifo > 0 ? 4 * (fifo - 1) + (int32_t)((snap & 3) ? (snap & 3) : 4) : 0;
+-			}
+-			if (was != left && resyncs++ < 10) {
+-				LOG("rx: count out of step: SNAP %u, taken %u (idle at %u), %d words in the FIFO: %d -> %d bytes", snap,
+-				    rx_taken, rx_mark, fifo, was, left);
++				if (resyncs++ < 10) {
++					LOG("rx: count out of step: SNAP %u, taken %u (idle at %u), %d words in the FIFO: %d -> %d bytes",
++					    snap, rx_taken, rx_mark, fifo, was, left);
++				}
+ 			}
+ 		}
+ #undef BT_FITS
+-- 
+2.53.0
+
