@@ -649,10 +649,41 @@ lv_function_specs(id<MTLFunction> f)
 	@synchronized (cv) {
 		d = [objc_getAssociatedObject(cv, &kVals) copy];
 	}
-	if (d.count == 0) {
-		return nil;
-	}
 	NSDictionary *fc = [(id)f respondsToSelector:@selector(functionConstantsDictionary)] ? [f functionConstantsDictionary] : nil;
+	if (d.count == 0) {
+		/*
+		 * The values straight from the constant values object, one per constant the function declares
+		 * (-constantValueWithFunctionConstant: of MTLFunctionConstantValuesInternal: a pointer to the value, NULL if
+		 * not set). The setter hooks that filled kVals are off (they looped, runs mtd/mtg), so before this no
+		 * function ever got its constants (VideoToolbox's transfer kernel: everything a constant picks was cut).
+		 */
+		SEL get = sel_registerName("constantValueWithFunctionConstant:");
+		if (![cv respondsToSelector:get]) {
+			return nil;
+		}
+		NSMutableData *out = [NSMutableData data];
+		unsigned set = 0;
+		for (MTLFunctionConstant *c in fc.allValues) {
+			const void *p = ((const void *(*)(id, SEL, id))objc_msgSend)(cv, get, c);
+			if (p == NULL) {
+				continue;
+			}
+			struct lvmtl_spec sp[2];
+			memset(sp, 0, sizeof(sp));
+			sp[0].id = (uint32_t)(3 + c.index);
+			unsigned sz = lv_type_size(c.type);
+			memcpy(&sp[0].bits, p, sz != 0 && sz <= 8 ? sz : 4);
+			sp[1].id = (uint32_t)(3 + 65536 + c.index);
+			sp[1].bits = 1;
+			[out appendBytes:sp length:sizeof(sp)];
+			set++;
+		}
+		static int said;
+		if (said++ < 8) {
+			fprintf(stderr, "LVMetal: %s: %u of %lu constants set\n", [[(id)f name] UTF8String], set, (unsigned long)fc.count);
+		}
+		return set != 0 ? out : nil;
+	}
 	NSMutableData *out = [NSMutableData data];
 	NSArray *keys = [d.allKeys sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
 		return [[a description] compare:[b description]];
