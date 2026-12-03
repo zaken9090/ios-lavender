@@ -123,7 +123,9 @@ PM660 S2 + S3 to 872 mV, array power mux to APC (0x179d0010 = 2, status 0x179d00
 Battery level (done: xnu 1168, PM660 fuel gauge; temperature fix in 1168 after bench ab1), AegirPoster crash loop (lock-screen
 flicker; done 2026-12-02 with LVMetal stage 1b - no crash since, checked again 2026-12-03 in runs bu7 / bu8; its Planetarium
 poster stays behind locationd -> fairplayd, METAL-PLAN), webbookmarksd crash loop, Bluetooth A2DP (done 2026-12-03, BT-PLAN),
-stale keyboard band; driverkitd killed once at every boot (sig 9, ReportCrash runs: seen 2026-12-03, not looked at yet); purple switcher cards (done 2026-11-28: ASTC hidden from CA,
+stale keyboard band; driverkitd killed once at every boot (done 2026-12-03, xnu 1246: jetsam, 7 MB against Apple's 6 MB daemon limit - NSData
+"mapped if safe" read files into memory because F_GETPROTECTIONCLASS failed on our HFS root; now class D, run dk3: no kill,
+idle 2-4 % CPU, kernel run-47179987065); purple switcher cards (done 2026-11-28: ASTC hidden from CA,
 patch_noastc.py).
 
 GPU memory through the SMMU (user, 2026-11-29: "SMMU is the ideal variant"): stock reservations and the
