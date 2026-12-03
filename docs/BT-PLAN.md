@@ -66,3 +66,5 @@
   Run bu6 (3.2 Mbit/s): firmware loaded, speaker "BTS 5612" connects from Settings, keyboard clicks start the stream
   ("AVDTP Received START - ACCEPT", "A2DP streaming ... on", 617-byte media packets), 0 stray / stuck / out-of-step lines,
   no bluetoothd exit. Auto-connect after boot is the speaker's call (it pages the phone when switched on): seen in run bu1.
+  Run bu7 (xnu 1244, kernel run-47168482831): same result, and the user heard the keyboard clicks in the speaker.
+  Open: auto-connect check (speaker switched off and on with the phone up) - bu6 / bu7 had no Connection Request from it.
