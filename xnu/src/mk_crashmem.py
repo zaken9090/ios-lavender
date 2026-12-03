@@ -18,7 +18,7 @@ s = s.replace(old, '''				    desc != NULL ? desc : "(none)");
 					/* (mk_crashmem.py) */
 					int limit_mb = 0;
 					task_get_phys_footprint_limit(proc_task(p), &limit_mb);
-					printf("CRASH %s memory: footprint %llu KB, limit %d MB\n", p->p_comm,
+					printf("CRASH %s memory: footprint %llu KB, limit %d MB\\n", p->p_comm,
 					    get_task_phys_footprint(proc_task(p)) >> 10, limit_mb);
 				}
 			}
