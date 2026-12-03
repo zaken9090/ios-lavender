@@ -837,6 +837,9 @@ lv_default_depth(void)
 		}
 		NSData *mp = nil;
 		void *s = lv_shader_map(_rec, sp, &mp);
+		if (s == NULL) {
+			return NULL;    /* (not made yet, or not at all: asked again next time) */
+		}
 		_byBlock[key] = [NSValue valueWithPointer:s];
 		if (mp != nil) {
 			_mapByBlock[key] = mp;

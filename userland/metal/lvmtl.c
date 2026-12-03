@@ -246,10 +246,12 @@ lvmtl_shader_spirv2(int stage, const uint32_t *words, size_t nwords, const char 
       sp[i].id = spec[i].id;
       sp[i].value.u64 = spec[i].bits;
    }
-   LOCK;
+   /* (the translation needs no context: only the driver's part holds the lock, so a big kernel does not stop the
+    *  process's other GPU work for seconds) */
    const nir_shader_compiler_options *o = screen->get_compiler_options(screen, PIPE_SHADER_IR_NIR, pipe_stages[stage]);
    struct lv_slotmap map;
    nir_shader *nir = lv_spirv_lower_map(words, nwords, gl_stages[stage], entry, sp, nspec, o, slotmap ? &map : NULL);
+   LOCK;
    if (nir)
       cso = make_cso(stage, nir);
    if (slotmap)

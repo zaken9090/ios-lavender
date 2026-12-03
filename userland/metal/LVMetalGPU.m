@@ -428,7 +428,42 @@ lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
 	}
 	[lock lock];
 	NSValue *v = made[key];
-	void *s = v.pointerValue;
+	void *s = [v isKindOfClass:[NSValue class]] ? v.pointerValue : NULL;
+	/*
+	 * A big library (VideoToolbox's transfer kernel, 3.5 MB of SPIR-V) takes seconds to specialize: it is made on a
+	 * queue of its own while the caller goes on without it (a dispatch is skipped), else the extension is killed for
+	 * not checking in (CollectionsPoster, run vta). made[key] is NSNull until then.
+	 */
+	static dispatch_queue_t slow;
+	if (slow == nil) {
+		slow = dispatch_queue_create("lvmetal.shaders", DISPATCH_QUEUE_SERIAL);
+	}
+	unsigned nspecs = (unsigned)(specs.length / sizeof(struct lvmtl_spec));
+	if (v == nil && nspecs != 0 && rec->lib < nlibs && lib_size[rec->lib] > (1u << 20) && api.shader_spirv2 != NULL) {
+		made[key] = [NSNull null];
+		NSData *keyCopy = [key copy], *specCopy = [specs copy];
+		dispatch_async(slow, ^{
+			char name[65];
+			memcpy(name, rec->name, 64);
+			name[64] = 0;
+			uint8_t map[LVMTL_SLOTMAP_SIZE];
+			CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+			void *made1 = api.shader_spirv2((int)rec->stage, (const uint32_t *)(cache + lib_off[rec->lib]),
+			    lib_size[rec->lib] / 4, name, specCopy.bytes, nspecs, map);
+			[lock lock];
+			maps[keyCopy] = [NSData dataWithBytes:map length:sizeof(map)];
+			made[keyCopy] = [NSValue valueWithPointer:made1];
+			[lock unlock];
+			fprintf(stderr, "LVMetal: shader %s (%u constants, in the background) -> %p (%.1f ms)\n", rec->name, nspecs / 2,
+			    made1, (CFAbsoluteTimeGetCurrent() - t0) * 1e3);
+		});
+		[lock unlock];
+		return NULL;
+	}
+	if ([v isKindOfClass:[NSNull class]]) {
+		[lock unlock];
+		return NULL;        /* (still being made) */
+	}
 	if (v == nil) {
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
 		unsigned n = (unsigned)(specs.length / sizeof(struct lvmtl_spec));

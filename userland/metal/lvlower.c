@@ -286,6 +286,18 @@ lv_spirv_lower_map(const uint32_t *words, size_t nwords, gl_shader_stage stage, 
    NIR_PASS_V(s, nir_copy_prop);
    NIR_PASS_V(s, nir_opt_deref);
    nir_remove_non_entrypoints(s);
+   if (map) {
+      /* the constants first: VideoToolbox's kernel is mostly variants its constants rule out (3.5 MB of SPIR-V) */
+      bool progress;
+      int rounds = 0;
+      do {
+         progress = false;
+         NIR_PASS(progress, s, nir_copy_prop);
+         NIR_PASS(progress, s, nir_opt_constant_folding);
+         NIR_PASS(progress, s, nir_opt_dead_cf);
+         NIR_PASS(progress, s, nir_opt_dce);
+      } while (progress && ++rounds < 16);
+   }
    NIR_PASS_V(s, nir_lower_variable_initializers, ~0);
    NIR_PASS_V(s, nir_split_var_copies);
    NIR_PASS_V(s, nir_split_per_member_structs);
