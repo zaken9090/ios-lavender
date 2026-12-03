@@ -50,7 +50,7 @@ sub('''		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
 	}
 	if (image->shared) {''', '''		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
-		if (snap_log && image->width >= 1000) {
+		if (snap_log && image->width >= 1000 && !lv_pool_surface(surface)) {
 			/* what the surface's memory holds after the copy (the GPU waited for): 8 x 8 samples */
 			static unsigned sampled;
 			unsigned colour = 0, opaque = 0;
