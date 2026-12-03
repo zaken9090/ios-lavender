@@ -1,0 +1,61 @@
+From 2f7eb457edf9646bb14618a12ed9bea8a50060dd Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Thu, 3 Dec 2026 14:28:20 +0000
+Subject: [PATCH] lavender 1231 keyhold
+
+---
+ bsd/dev/sweet_usb.c | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index e202f78..48028ac 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -663,6 +663,35 @@ ud_press(int key)
+ 	sweet_hid_key(key, 0);
+ }
+ 
++/* lv:hold KEY MS: that key held for MS milliseconds (50-5000) */
++static void
++ud_hold(const char *arg)
++{
++	static const char *const names[] = { "power", "volup", "voldown", "home" };
++	int key = -1;
++	unsigned ms = 0;
++
++	for (int i = 0; i < 4; i++) {
++		size_t n = strlen(names[i]);
++		if (strncmp(arg, names[i], n) == 0 && arg[n] == ' ') {
++			key = i;
++			arg += n + 1;
++			break;
++		}
++	}
++	while (*arg >= '0' && *arg <= '9' && ms < 100000) {
++		ms = ms * 10 + (unsigned)(*arg++ - '0');
++	}
++	if (key < 0 || ms < 50 || ms > 5000) {
++		printf("LV USB: lv:hold power|volup|voldown|home MS (50-5000)\n");
++		return;
++	}
++	printf("LV USB: key %d held for %u ms by the host\n", key, ms);
++	sweet_hid_key(key, 1);
++	ud_sleep_ms(ms);
++	sweet_hid_key(key, 0);
++}
++
+ /*
+  * lavender: PM660 RTC (DT qcom,pm660_rtc_rw@6000): a running count of seconds.
+  * 0x6040..43 write data, 0x6046 bit 7 enable, 0x6048..4b read data (little endian).
+@@ -1057,6 +1086,8 @@ ud_rx_done(void)
+ 		if (ud_numbers(cmd + 8, &l, 1) != 1 || lv_gold_set_l((uint32_t)l) == -1) {
+ 			printf("LV USB: bad lv:gold (L 16..115)\n");
+ 		}
++	} else if (strncmp(cmd, "lv:hold ", 8) == 0) {
++		ud_hold(cmd + 8);
+ 	} else if (strcmp(cmd, "lv:power") == 0) {
+ 		ud_press(0);
+ 	} else if (strcmp(cmd, "lv:volup") == 0) {
+-- 
+2.53.0
+
