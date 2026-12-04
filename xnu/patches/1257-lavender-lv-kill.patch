@@ -1,0 +1,51 @@
+From 4f5b59e2ed7385c60574dc43c73ad1c8351b32aa Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Fri, 4 Dec 2026 04:46:07 +0000
+Subject: [PATCH] lavender 1257 lvkill
+
+---
+ bsd/dev/sweet_usb.c | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 342958e..23179b6 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -33,6 +33,23 @@ extern void thread_set_thread_name(struct thread *th, const char *name);       /
+ #include <kern/locks.h>
+ #include <kern/cpu_number.h>
+ #include <sys/msgbuf.h>
++#include <sys/proc_internal.h>             /* lavender (mk_lvkill.py) */
++#include <sys/signalvar.h>
++
++/* lavender (mk_lvkill.py): lv:kill NAME - SIGKILL to every process of that name (diagnostics) */
++static int
++lv_kill_one(proc_t p, void *arg)
++{
++	const char *name = arg;
++	char comm[MAXCOMLEN + 1];
++
++	proc_name(proc_pid(p), comm, sizeof(comm));
++	if (proc_pid(p) > 1 && strncmp(comm, name, MAXCOMLEN) == 0) {
++		psignal(p, SIGKILL);
++		printf("LV USB: lv:kill %s: pid %d\n", name, proc_pid(p));
++	}
++	return PROC_RETURNED;
++}
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+@@ -1104,6 +1121,10 @@ ud_rx_done(void)
+ 			printf("LV USB: bad lv:silver (L 58..96, Silver in use)\n");
+ 		}
+ #endif
++	} else if (strncmp(cmd, "lv:kill ", 8) == 0 && cmd[8] != 0) {
++		char name[MAXCOMLEN + 1];
++		strlcpy(name, cmd + 8, sizeof(name));
++		proc_iterate(PROC_ALLPROCLIST, lv_kill_one, name, NULL, NULL);     /* (mk_lvkill.py) */
+ 	} else if (strncmp(cmd, "lv:hold ", 8) == 0) {
+ 		ud_hold(cmd + 8);
+ 	} else if (strcmp(cmd, "lv:power") == 0) {
+-- 
+2.53.0
+
