@@ -27,9 +27,7 @@ def sub(old, new):
     s = s.replace(old, new)
 
 
-sub('''static int scan_last = -1;
-static unsigned scan_copies, scan_none;''', '''static int scan_last = -1;
-static unsigned scan_copies, scan_none;
+sub('''static unsigned scan_copies, scan_none;''', '''static unsigned scan_copies, scan_none;
 static int scan_excl = 1;               /* lavender: boot-arg glscanx=0 - patch_scanexcl.py off */
 static struct {
 	uint32_t display;                       /* a display surface of CoreAnimation's ... */
