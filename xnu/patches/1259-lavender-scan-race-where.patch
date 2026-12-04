@@ -1,0 +1,70 @@
+From 570f15801b84e858a5b59efc0e4fb9861a1f5a99 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Fri, 4 Dec 2026 17:04:43 +0000
+Subject: [PATCH] lavender 1259 scanrace2
+
+---
+ iokit/Kernel/arm/RedwoodGPU.cpp       | 16 ++++++++++++----
+ iokit/Kernel/arm/SweetFramebuffer.cpp |  5 +++++
+ 2 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index dc0ff06..f4f8dfe 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -375,7 +375,8 @@ gpuWait(uint32_t fence, uint64_t milliseconds)
+ 
+ /* lavender (mk_scanrace.py): boot-arg lv_scanrace=0 - no count of submissions naming a surface on display */
+ static TUNABLE(uint32_t, gScanRace, "lv_scanrace", 1);
+-static uint32_t gScanRaced;
++static uint32_t gScanRaced, gScanOnPanel;
++extern uint64_t sweet_fb_scan_now, sweet_fb_scan_prev;  /* SweetFramebuffer.cpp (mk_scanrace2.py) */
+ 
+ /* the display waits for the GPU to be done drawing a surface before it shows it */
+ bool
+@@ -1323,9 +1324,16 @@ RedwoodGPUUserClient::submit(struct msm_gem_submit * request)
+ 				SweetSurface * rs = b->surface;
+ 				if (gScanRace && rs->gpuPool && rs->width >= 1000 && rs->height >= 2000 && rs->state != NULL) {
+ 					int64_t use = *(volatile int64_t *)((uint8_t *)rs->state->getBytesNoCopy() + 0x18);
+-					if (use > 0 && (++gScanRaced <= 20 || (gScanRaced % 200) == 0)) {
+-						IOLog("LV SCANRACE %u: submission %u names surface %u (%ux%u) held %lld times by the display\n",
+-						    gScanRaced, request->fence, rs->id, rs->width, rs->height, use);
++					uint64_t lo = rs->scanoutPhys + rs->offset, hi = lo + (uint64_t)rs->height * rs->bytesPerRow;
++					int where = rs->scanoutPhys == 0 ? 0 : (sweet_fb_scan_now >= lo && sweet_fb_scan_now < hi) ? 2 :
++					    (sweet_fb_scan_prev >= lo && sweet_fb_scan_prev < hi) ? 1 : 0;
++					if (use > 0) {
++						gScanOnPanel += where != 0;
++					}
++					if (use > 0 && (++gScanRaced <= 40 || (gScanRaced % 200) == 0)) {
++						static const char * const wheres[] = { "queued", "just replaced", "on the panel" };
++						IOLog("LV SCANRACE %u: submission %u names surface %u (%ux%u) held %lld times by the display, %s (%u on the panel so far)\n",
++						    gScanRaced, request->fence, rs->id, rs->width, rs->height, use, wheres[where], gScanOnPanel);
+ 					}
+ 				}
+ 			}
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index ce9c9f8..d97979f 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -94,6 +94,7 @@ sweet_hold_set(SweetSurface **set, bool on)
+ }
+ class AppleCLCD;
+ static AppleCLCD *sweet_cons_fb;
++uint64_t sweet_fb_scan_now, sweet_fb_scan_prev;        /* lavender (mk_scanrace2.py): VIG0's fetch address, last and before */
+ static void sweet_cons_show(void);
+ class OSDictionary;
+ static void sweet_bl_log(const char *who, OSDictionary *d);
+@@ -1299,6 +1300,10 @@ AppleCLCD::scanFrom(uint64_t pa, uint32_t stride)
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ 	fCtl0[0x18 / 4] = 0x20001;      /* flush VIG0 + CTL: latched at the next vsync */
+ 	__asm__ volatile("dsb sy" ::: "memory");
++	if (pa != fScanPhys) {
++		sweet_fb_scan_prev = fScanPhys;         /* lavender: mk_scanrace2.py */
++	}
++	sweet_fb_scan_now = pa;
+ 	fScanPhys = pa;
+ 	fScanStride = stride;
+ }
+-- 
+2.53.0
+
