@@ -25,7 +25,14 @@ poster's red gradient is the layer itself (trace: the display painted black, the
 where an iPhone shows the gradient. Those stay as before (as the picture) until a trace says what they are:
 with gltrace_place a listed no-program draw now also writes "gl-at:     no program: function N, numbers: ..."
 and for vcm "gl-at:     vcm: box ... : over a copy / as the picture".
-Boot-args: glvcopy=0 as before for all, glvcopy=2 the copy for all. glcensus=1 counts the copied ones as "drawn
+2026-12-04 (kx93-kx99): understood. The lock screen's full-screen vcm layer is the MASK of the toning (red where
+opaque at the top, clear at the bottom); what it tones is what is behind - the wallpaper. Drawn as the picture,
+its mask's colour was shown: the "red-black poster" while the wallpaper was not loaded yet, a red veil over it
+after. And a partial redraw of the status bar (a vcm layer boxed to 64x32 .. 544x256) took the copy where the
+full frames took the picture: the black / navy boxes around the network indicator, the battery, the clock.
+With the copy for every vcm draw (kx99) the lock screen is the wallpaper toned, the clock vibrant, no boxes -
+as on an iPhone; before the wallpaper is loaded it is black, as is the home screen then.
+Boot-args: the copy for all is the default; glvcopy=1 only for small boxes (the first try), glvcopy=0 as the picture for all. glcensus=1 counts the copied ones as "drawn
 with our program for a colour matrix over what is behind".
 
 usage: python patch_vibrantcopy.py EAGL_C   (after patch_memo.py; run by .github/workflows/userland.yml)
@@ -48,7 +55,7 @@ VCOPY = r'''/*
  * into a texture of ours (on unit 7), read at gl_FragCoord; the arithmetic of vibrant_fragment.
  */
 #define VCOPY_UNIT      7
-static int vcopy_on = 1;                /* boot-arg glvcopy=0 */
+static int vcopy_on = 2;                /* boot-arg glvcopy=0 / glvcopy=1 */
 static struct eagl *vcopy_e;
 static GLuint vcopy_program, vcopy_tex;
 static GLint vcopy_matrix, vcopy_colours, vcopy_behind, vcopy_origin;
@@ -132,7 +139,7 @@ vcopy_begin(struct eagl *e, GLint enabled[4])
 		 * Only a layer boxed to a small part of the target (the scissor: a tab-bar icon, 70 x 70). The lock
 		 * screen's vcm layers cover the whole screen, and what is behind them is black there (the poster's
 		 * gradient is the layer itself): the matrix of black is black, where an iPhone shows the gradient.
-		 * Until that is understood (glvcopy=2: copy for all), those are drawn as before - as the picture.
+		 * (glvcopy=1 only: the default is the copy for all - see this patch's notes of 2026-12-04.)
 		 */
 		return false;
 	}
@@ -226,7 +233,7 @@ sub('''		e->vblur_bound = false;
 	if (e->blended) {''')
 sub('''		fetch_offered = strstr(arguments, "glfetch=0") == NULL;
 ''', '''		fetch_offered = strstr(arguments, "glfetch=0") == NULL;
-		vcopy_on = strstr(arguments, "glvcopy=0") != NULL ? 0 : strstr(arguments, "glvcopy=2") != NULL ? 2 : 1;   /* lavender: patch_vibrantcopy.py */
+		vcopy_on = strstr(arguments, "glvcopy=0") != NULL ? 0 : strstr(arguments, "glvcopy=1") != NULL ? 1 : 2;   /* lavender: patch_vibrantcopy.py */
 ''')
 # gltrace_place: of a listed draw with no program, CoreAnimation's function and its numbers (what vcm is given)
 sub('''	if (e->program == 0) {

@@ -970,6 +970,13 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   stays as before - with the copy it turned black. Runs vc4/vc5 (userland 46325187226): tab icons grey and
   visible, lock screen red gradient with a light vibrant clock (box 202,261-921,674 through the copy).
   glvcopy=0: old behaviour; glvcopy=2: every vcm through a copy (diagnostic).
+  **2026-12-04 update (kx93-kx99, user reports of black/navy boxes and the red-black poster):** the full-screen
+  lock-screen vcm layer is the MASK of the toning (opaque red at the top, clear at the bottom); what it tones is
+  the wallpaper behind it. Drawn as the picture, the mask's own colour was shown: the red-black "poster" before
+  the wallpaper is loaded and a red veil over it after; partial status-bar redraws (box 64x32 to 544x256) took
+  the copy and gave black / navy boxes. Now every vcm draw goes through the copy (default; glvcopy=1 small boxes
+  only, glvcopy=0 picture for all): run kx99 - wallpaper toned, vibrant clock, no boxes in lock/notif/CC/home.
+  Before the wallpaper is loaded the lock screen is black (the remaining bug: the wallpaper loads late).
 - 2026-11-30, **micro-freezes when apps open/close (user report)**: app-open script (Phone, Safari, Settings,
   Photos, 3 rounds; steps-ao*/st*/as1) gives 15-25 gaps of 100-400 ms per run in EVERY configuration: default
   (16K, UBWC, memo) 0.9 % late, without UBWC 1.3 %, without memo 3.9 %, 4K eight cores 3.1 % - none of the

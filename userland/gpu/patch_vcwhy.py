@@ -24,7 +24,7 @@ def sub(old, new, count=1):
     s = s.replace(old, new)
 
 
-sub('''static int vcopy_on = 1;                /* boot-arg glvcopy=0 */''', '''static int vcopy_on = 1;                /* boot-arg glvcopy=0 */
+sub('''static int vcopy_on = 2;                /* boot-arg glvcopy=0 / glvcopy=1 */''', '''static int vcopy_on = 2;                /* boot-arg glvcopy=0 / glvcopy=1 */
 static int vcwhy_on;                    /* lavender: boot-arg glvcwhy=1 (patch_vcwhy.py, diagnostic) */
 static unsigned vcwhy_said;''')
 sub('''	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)draw);
@@ -43,8 +43,8 @@ sub('''	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)draw);
 		}
 	}
 	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, e->writer);''')
-sub('''		vcopy_on = strstr(arguments, "glvcopy=0") != NULL ? 0 : strstr(arguments, "glvcopy=2") != NULL ? 2 : 1;   /* lavender: patch_vibrantcopy.py */''',
-    '''		vcopy_on = strstr(arguments, "glvcopy=0") != NULL ? 0 : strstr(arguments, "glvcopy=2") != NULL ? 2 : 1;   /* lavender: patch_vibrantcopy.py */
+sub('''		vcopy_on = strstr(arguments, "glvcopy=0") != NULL ? 0 : strstr(arguments, "glvcopy=1") != NULL ? 1 : 2;   /* lavender: patch_vibrantcopy.py */''',
+    '''		vcopy_on = strstr(arguments, "glvcopy=0") != NULL ? 0 : strstr(arguments, "glvcopy=1") != NULL ? 1 : 2;   /* lavender: patch_vibrantcopy.py */
 		vcwhy_on = strstr(arguments, "glvcwhy=1") != NULL;     /* lavender: patch_vcwhy.py */''')
 open(path, 'w', newline=chr(10)).write(s)
 print('ok')
