@@ -1,0 +1,233 @@
+From e9005105617bd3d6f2bda8cc4e364543e6afbb57 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Fri, 4 Dec 2026 00:30:21 +0000
+Subject: [PATCH] lavender 1254 mixtrim
+
+---
+ osfmk/arm/pmap/pmap_shadow.c | 130 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 128 insertions(+), 2 deletions(-)
+
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index 76cadea..0205c8b 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -1222,6 +1222,12 @@ static char lvm_tasks[640] = "dasd,biomed,coreduetd,contextstored,duetexpertd,an
+ static struct lvm_ush *lvm_ush_list;
+ static uint32_t lvm_ush_n, lvm_ush_total;
+ static uint64_t lvm_ufills, lvm_ufix, lvm_ubroken, lvm_unoslot, lvm_ufreed, lvm_ucleared, lvm_uloop;
++/* (mk_mixtrim.py) */
++static uint32_t lvm_uslices;                    /* user slices in use */
++static uint32_t lvm_uslices_max = 4096;         /* lv_mix_uslices: trim above this (16 MB); 0 = never */
++static uint32_t lvm_ureserve = 64;              /* lv_mix_ureserve: pool tables a user fill leaves for the kernel mirror */
++static uint32_t lvm_ugen;                       /* odd while a trim runs */
++static uint64_t lvm_trims, lvm_trim_freed;
+ static LCK_SPIN_DECLARE(lvm_ush_lock, &lvm_grp);
+ static struct {
+ 	vm_offset_t va;
+@@ -1412,7 +1418,11 @@ lvm_ufill_once(pmap_t pmap, struct lvm_ush *sh, vm_map_address_t va)
+ 	int ret = 0;
+ 	pmap_paddr_t spa = 0;
+ 	bool fixed = false, bbm = false;
++	uint32_t gen = os_atomic_load(&lvm_ugen, acquire);     /* (mk_mixtrim.py) */
+ 
++	if (gen & 1) {
++		return -3;              /* a trim runs: try again */
++	}
+ 	pmap_lock(pmap, PMAP_LOCK_SHARED);
+ 	tt_entry_t l1e = lvm_rd(&pmap->tte[(va >> 36) & (LVM_P_N - 1)]);
+ 	if (!LVM_IS_TABLE(l1e)) {
+@@ -1428,8 +1438,8 @@ lvm_ufill_once(pmap_t pmap, struct lvm_ush *sh, vm_map_address_t va)
+ 	uint32_t i = (uint32_t)((va >> 14) & (LVM_P_N - 1));
+ 	struct lvm_tbl *t = lvm_find(tbl);
+ 	if (t == NULL || os_atomic_load(&t->slice[k], relaxed) == 0) {
+-		if ((spa = lvm_take()) == 0) {
+-			ret = -1;
++		if (os_atomic_load(&lvm_pool_n, relaxed) <= lvm_ureserve || (spa = lvm_take()) == 0) {
++			ret = -1;               /* (mk_mixtrim.py) the reserve is the kernel mirror's */
+ 			goto out;
+ 		}
+ 	}
+@@ -1460,6 +1470,9 @@ lvm_ufill_once(pmap_t pmap, struct lvm_ush *sh, vm_map_address_t va)
+ 		os_atomic_store(&t->slice[k], (uint32_t)(spa >> 12), release);
+ 		spa = 0;
+ 		t->va = va & ~(LVM_L2_SIZE - 1);
++		if (t->user) {
++			os_atomic_inc(&lvm_uslices, relaxed);   /* (mk_mixtrim.py) */
++		}
+ 	} else {
+ 		/* the slice exists: the 4 leaves of va as the primary has them (a missed write would loop the fault) */
+ 		tt_entry_t *m = lvm_kva((pmap_paddr_t)t->slice[k] << 12) + (i % LVM_PER_SLICE) * 4;
+@@ -1481,6 +1494,11 @@ lvm_ufill_once(pmap_t pmap, struct lvm_ush *sh, vm_map_address_t va)
+ 	}
+ 
+ 	s = lvm_lock(&lvm_upper_lock);
++	if (os_atomic_load(&lvm_ugen, relaxed) != gen) {
++		lvm_unlock(&lvm_upper_lock, s);         /* (mk_mixtrim.py) the slice may be gone: start again */
++		ret = -3;
++		goto out;
++	}
+ 	tt_entry_t *m2 = lvm_u_l2(sh, va, true);
+ 	if (m2 == NULL) {
+ 		lvm_unlock(&lvm_upper_lock, s);
+@@ -1544,8 +1562,17 @@ pmap_shadow_ufill(pmap_t pmap, vm_map_address_t va)
+ 		}
+ 		goto broken;
+ 	}
++	uint32_t again = 0;
+ 	for (uint32_t a = 0; a < 3; a++) {
+ 		int r = lvm_ufill_once(pmap, sh, va);
++		if (r == -3 && again++ < 64) {
++			a--;                    /* (mk_mixtrim.py) a trim ran meanwhile */
++			if (get_preemption_level() == 0 && ml_get_interrupts_enabled()) {
++				assert_wait_timeout((event_t)&lvm_ugen, THREAD_UNINT, 200, NSEC_PER_USEC);
++				(void)thread_block(THREAD_CONTINUE_NULL);
++			}
++			continue;
++		}
+ 		if (r >= 0) {
+ 			if (c >= 0 && c < MAX_CPUS) {
+ 				if (r == 1 && lvm_uf[c].va == pg) {
+@@ -1570,6 +1597,12 @@ pmap_shadow_ufill(pmap_t pmap, vm_map_address_t va)
+ 			return true;            /* moved to a 16 KiB CPU meanwhile: retry the access there */
+ 		}
+ 	}
++	if (!sh->broken) {
++		sh->broken = 2;         /* (mk_mixtrim.py) no pool: whole again after the next trim */
++		os_atomic_inc(&lvm_ubroken, relaxed);
++	}
++	ast_on(AST_PREEMPT | AST_URGENT);
++	return false;
+ broken:
+ 	if (!sh->broken) {
+ 		sh->broken = 1;
+@@ -1647,6 +1680,7 @@ pmap_shadow_utable_freed(vm_offset_t tbl)
+ 		lvm_put(pa[j]);
+ 	}
+ 	os_atomic_add(&lvm_ufreed, n, relaxed);
++	os_atomic_sub(&lvm_uslices, n, relaxed);        /* (mk_mixtrim.py) */
+ }
+ 
+ /* pmap_destroy after its ASID flush: the shadow's own tables back to the pool */
+@@ -1690,6 +1724,86 @@ pmap_shadow_pmap_destroy(pmap_t pmap)
+ 	kfree_type(struct lvm_ush, sh);
+ }
+ 
++/*
++ * (mk_mixtrim.py) mirror thread: every user slice back to the pool. Links first (no Silver walk can reach a slice
++ * after the flush), then the slices under their stripe locks, all inside the upper lock so no fill links meanwhile;
++ * the generation is odd for the whole time.
++ */
++static pmap_paddr_t *lvm_trim_buf;
++static uint32_t lvm_trim_cap;
++
++static void
++lvm_utrim(void)
++{
++	uint32_t n = 0, want = os_atomic_load(&lvm_uslices, relaxed) + 256;
++
++	if (lvm_trim_cap < want) {
++		pmap_paddr_t *b = kalloc_data(want * sizeof(pmap_paddr_t), Z_WAITOK);
++		if (b == NULL) {
++			return;
++		}
++		if (lvm_trim_buf != NULL) {
++			kfree_data(lvm_trim_buf, lvm_trim_cap * sizeof(pmap_paddr_t));
++		}
++		lvm_trim_buf = b;
++		lvm_trim_cap = want;
++	}
++	boolean_t s = lvm_lock(&lvm_upper_lock);
++	os_atomic_inc(&lvm_ugen, release);              /* odd */
++	boolean_t s2 = lvm_lock(&lvm_ush_lock);
++	for (struct lvm_ush *sh = lvm_ush_list; sh != NULL; sh = sh->next) {
++		tt_entry_t *l0 = lvm_kva(sh->root);
++		for (uint32_t a = 0; a < 256; a++) {
++			tt_entry_t v0 = lvm_rd(&l0[a]);
++			if ((v0 & ARM_TTE_VALID) == 0) {
++				continue;
++			}
++			tt_entry_t *l1 = lvm_kva(v0 & ARM_TTE_TABLE_MASK);
++			for (uint32_t b = 0; b < 512; b++) {
++				tt_entry_t v1 = lvm_rd(&l1[b]);
++				if (v1 & ARM_TTE_VALID) {
++					bzero(lvm_kva(v1 & ARM_TTE_TABLE_MASK), LVM_T4K);
++				}
++			}
++		}
++	}
++	lvm_unlock(&lvm_ush_lock, s2);
++	__builtin_arm_dsb(DSB_ISH);
++	flush_mmu_tlb();
++	for (uint32_t h = 0; h < lvm_nslots && n < lvm_trim_cap; h++) {
++		struct lvm_tbl *t = &lvm_tbls[h];
++		if (os_atomic_load(&t->key, relaxed) == 0 || !t->user) {
++			continue;
++		}
++		lck_spin_t *l = lvm_stripe_of((vm_offset_t)t->key);
++		lck_spin_lock(l);
++		for (uint32_t k = 0; k < LVM_SLICES && n < lvm_trim_cap; k++) {
++			if (t->slice[k] != 0) {
++				lvm_trim_buf[n++] = (pmap_paddr_t)t->slice[k] << 12;
++				t->slice[k] = 0;
++			}
++		}
++		lck_spin_unlock(l);
++	}
++	os_atomic_sub(&lvm_uslices, n, relaxed);
++	for (struct lvm_ush *sh = lvm_ush_list; sh != NULL; sh = sh->next) {
++		if (sh->broken == 2) {
++			sh->broken = 0;
++		}
++	}
++	os_atomic_inc(&lvm_ugen, release);              /* even */
++	lvm_unlock(&lvm_upper_lock, s);
++	thread_wakeup((event_t)&lvm_ugen);
++	__builtin_arm_dsb(DSB_ISH);
++	flush_mmu_tlb();
++	for (uint32_t j = 0; j < n; j++) {
++		bzero(lvm_kva(lvm_trim_buf[j]), LVM_T4K);
++		lvm_put(lvm_trim_buf[j]);
++	}
++	lvm_trims++;
++	lvm_trim_freed += n;
++}
++
+ /* user slices against their primary leaves; shadow links against the primary L2 entries */
+ static uint64_t
+ lvm_ucheck(uint64_t *slots, uint64_t *slices, uint64_t *links, uint64_t *first)
+@@ -1790,6 +1904,8 @@ lvm_uverify(void)
+ 	    os_atomic_load(&lvm_ufix, relaxed), os_atomic_load(&lvm_ucleared, relaxed), os_atomic_load(&lvm_ufreed, relaxed),
+ 	    os_atomic_load(&lvm_ubroken, relaxed), os_atomic_load(&lvm_uloop, relaxed), os_atomic_load(&lvm_unoslot, relaxed),
+ 	    bad, first, os_atomic_load(&lvm_pool_n, relaxed));
++	printf("LVMIX trim: %llu trims, slices freed %llu, user slices now %u (budget %u), pages %u of %u\n", lvm_trims,
++	    lvm_trim_freed, os_atomic_load(&lvm_uslices, relaxed), lvm_uslices_max, lvm_npages, lvm_max_pages);
+ 	if (lv_mix_auto != 0) {
+ 		/* (mk_mixauto.py) */
+ 		printf("LVMIX auto: %u auto shadows made, onto E allowed %llu, refused %llu (lv_mix_load %u)\n", lvm_auto_n,
+@@ -1840,6 +1956,14 @@ lvm_thread(__unused void *arg, __unused wait_result_t wr)
+ 	for (;;) {
+ 		assert_wait_timeout((event_t)&lvm_resync, THREAD_UNINT, 1, NSEC_PER_SEC);
+ 		(void)thread_block(THREAD_CONTINUE_NULL);
++#if defined(TOPAZ_MIXED)
++		if (os_atomic_load(&lv_mix_ush_ever, relaxed) != 0 &&
++		    ((lvm_uslices_max != 0 && os_atomic_load(&lvm_uslices, relaxed) > lvm_uslices_max) ||
++		    (os_atomic_load(&lvm_pool_n, relaxed) <= lvm_ureserve + LVM_SLICES && lvm_npages >= lvm_max_pages))) {
++			lvm_utrim();                    /* lavender (mk_mixtrim.py) */
++			pmap_shadow_request_resync();   /* a kernel update missed for want of tables is repaired now */
++		}
++#endif
+ 		lvm_refill(lvm_pool_target);
+ 		if (os_atomic_xchg(&lvm_resync, 0, relaxed) != 0) {
+ 			lvm_pass();
+@@ -1889,6 +2013,8 @@ lvm_startup(void)
+ 		(void)PE_parse_boot_argn("lv_mix_auto", &lv_mix_auto, sizeof(lv_mix_auto));   /* (mk_mixauto.py) */
+ 		(void)PE_parse_boot_argn("lv_mix_load", &lv_mix_load, sizeof(lv_mix_load));
+ 		(void)PE_parse_boot_arg_str("lv_mix_noauto", lvm_noauto, sizeof(lvm_noauto));  /* (mk_mixui.py) */
++		(void)PE_parse_boot_argn("lv_mix_uslices", &lvm_uslices_max, sizeof(lvm_uslices_max));   /* (mk_mixtrim.py) */
++		(void)PE_parse_boot_argn("lv_mix_ureserve", &lvm_ureserve, sizeof(lvm_ureserve));
+ 		if (lv_mix_e != 0) {
+ 			lvm_nslots = 16384;     /* user slots stay by table address (lv_mix_slots overrides) */
+ 			lvm_pool_target = 512;
+-- 
+2.53.0
+
