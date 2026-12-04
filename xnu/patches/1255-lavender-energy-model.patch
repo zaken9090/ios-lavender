@@ -1,0 +1,185 @@
+From 59ee41f31ed59ebdf77e731040d6f2d362ec53d5 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Fri, 4 Dec 2026 00:49:35 +0000
+Subject: [PATCH] lavender 1255 energy
+
+---
+ iokit/Kernel/arm/LavenderMetrics.cpp | 14 +++++
+ osfmk/arm/pmap/pmap_shadow.c         |  7 +++
+ osfmk/kern/sched_clutch.c            | 82 +++++++++++++++++++++++++++-
+ 3 files changed, 102 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index f4c1162..0f0e3e8 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -288,6 +288,9 @@ silver_load(unsigned pct[4])
+ }
+ #endif
+ static void silver_set(uint32_t l);
++extern "C" {
++uint32_t lv_silver_l_now = 91;                  /* lavender (mk_energy.py): the Silver PLL L, for the energy model */
++}
+ 
+ /* lavender (mk_burn.py): lv:silver L */
+ extern "C" int lv_silver_set_l(uint32_t l);
+@@ -298,6 +301,7 @@ lv_silver_set_l(uint32_t l)
+ 		return -1;
+ 	}
+ 	silver_set(l);
++	lv_silver_l_now = l;            /* (mk_energy.py) */
+ 	return 0;
+ }
+ 
+@@ -433,6 +437,15 @@ static volatile uint64_t cd_touch_abs;          /* mach time of the last touch r
+ static volatile uint32_t cd_cur;                /* the L now */
+ static volatile uint32_t gold_cap = GOLD_L_MAX; /* the thermal guard's limit */
+ static volatile bool cd_running;
++
++/* lavender (mk_energy.py): the Gold PLL L now, for the scheduler's energy model */
++extern "C" uint32_t lv_gold_l_now(void);
++extern "C" uint32_t
++lv_gold_l_now(void)
++{
++	uint32_t c = cd_cur;
++	return c != 0 ? c : (gold_want != 0 ? gold_want : 91);
++}
+ static IOLock *cd_lock;
+ static int cd_event;
+ static bool quiet;                              /* lv_metrics=0: no lines, the guard still runs */
+@@ -1077,6 +1090,7 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
+ #endif
+ 		if (silver_l != 0) {
+ 			silver_set(silver_l);
++			lv_silver_l_now = silver_l;     /* (mk_energy.py) */
+ 		}
+ 	}
+ #endif
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index 0205c8b..fe0a2fa 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -1906,6 +1906,13 @@ lvm_uverify(void)
+ 	    bad, first, os_atomic_load(&lvm_pool_n, relaxed));
+ 	printf("LVMIX trim: %llu trims, slices freed %llu, user slices now %u (budget %u), pages %u of %u\n", lvm_trims,
+ 	    lvm_trim_freed, os_atomic_load(&lvm_uslices, relaxed), lvm_uslices_max, lvm_npages, lvm_max_pages);
++	{
++		/* (mk_energy.py) */
++		extern uint64_t lv_em_yes, lv_em_nofit, lv_em_busy, lv_em_dear;
++		extern uint32_t lv_em, lv_em_ipc;
++		printf("LVMIX em: to E %llu, no fit %llu, E busy %llu, dearer %llu (lv_em %u, ipc %u)\n", lv_em_yes, lv_em_nofit,
++		    lv_em_busy, lv_em_dear, lv_em, lv_em_ipc);
++	}
+ 	if (lv_mix_auto != 0) {
+ 		/* (mk_mixauto.py) */
+ 		printf("LVMIX auto: %u auto shadows made, onto E allowed %llu, refused %llu (lv_mix_load %u)\n", lvm_auto_n,
+diff --git a/osfmk/kern/sched_clutch.c b/osfmk/kern/sched_clutch.c
+index 46a91ab..f7ce447 100644
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -95,6 +95,83 @@ lv_mix_fg_thread(thread_t thread)
+ 	return lv_mix_fg == 0 && task != TASK_NULL && task->effective_policy.tep_role == TASK_FOREGROUND_APPLICATION;
+ }
+ 
++/* lavender (mk_energy.py): the energy model (see xnu/src/mk_energy.py for the numbers) */
++extern uint32_t lv_gold_l_now(void);
++extern uint32_t lv_silver_l_now;
++uint64_t lv_em_yes, lv_em_nofit, lv_em_busy, lv_em_dear;
++uint32_t lv_em = 1, lv_em_ipc = 130;
++static uint32_t lv_em_fit = 80, lv_em_eload = 192, lv_em_margin = 100;
++static uint64_t lv_em_sec;              /* one second in absolute time; 0 = not read yet */
++
++static const uint16_t lv_em_gmhz[] = { 1113, 1401, 1747, 1958, 2150, 2208 };
++static const uint16_t lv_em_gmw[] = { 177, 210, 326, 443, 581, 581 };
++static const uint16_t lv_em_smhz[] = { 1114, 1402, 1747 };
++static const uint16_t lv_em_smw[] = { 98, 135, 161 };
++
++/* power of a busy core at mhz, linear between the measured steps */
++static uint32_t
++lv_em_power(const uint16_t *mhz, const uint16_t *mw, unsigned n, uint32_t f)
++{
++	if (f <= mhz[0]) {
++		return (uint32_t)mw[0] * f / mhz[0];
++	}
++	for (unsigned i = 1; i < n; i++) {
++		if (f <= mhz[i]) {
++			return mw[i - 1] + (uint32_t)(mw[i] - mw[i - 1]) * (f - mhz[i - 1]) / (uint32_t)(mhz[i] - mhz[i - 1]);
++		}
++	}
++	return (uint32_t)mw[n - 1] * f / mhz[n - 1];
++}
++
++static bool
++lv_em_prefers_e(thread_t thread)
++{
++	sched_bucket_t b = thread->th_sched_bucket;
++
++	if (__improbable(lv_em_sec == 0)) {
++		(void)PE_parse_boot_argn("lv_em", &lv_em, sizeof(lv_em));
++		(void)PE_parse_boot_argn("lv_em_ipc", &lv_em_ipc, sizeof(lv_em_ipc));
++		(void)PE_parse_boot_argn("lv_em_fit", &lv_em_fit, sizeof(lv_em_fit));
++		(void)PE_parse_boot_argn("lv_em_eload", &lv_em_eload, sizeof(lv_em_eload));
++		(void)PE_parse_boot_argn("lv_em_margin", &lv_em_margin, sizeof(lv_em_margin));
++		uint64_t sec;
++		nanoseconds_to_absolutetime(NSEC_PER_SEC, &sec);
++		lv_em_sec = sec;
++	}
++	if (lv_em == 0 || lv_mix_e_cluster < 0 || thread->map == kernel_map || thread->sched_pri >= BASEPRI_DEFAULT) {
++		return false;
++	}
++	if (b != TH_BUCKET_SHARE_UT && b != TH_BUCKET_SHARE_BG && !(lv_em >= 2 && b == TH_BUCKET_SHARE_DF)) {
++		return false;
++	}
++	if (!pmap_shadow_thread_auto(thread) || lv_mix_fg_thread(thread)) {
++		return false;
++	}
++	uint32_t gmhz = lv_gold_l_now() * 192 / 10, smhz = lv_silver_l_now * 192 / 10;
++	uint64_t capg = (uint64_t)gmhz * lv_em_ipc / 100, caps = smhz;
++	uint64_t share = (uint64_t)thread->sched_usage * 3000 / (8 * lv_em_sec);        /* per mille of the time */
++	if (share > 1000) {
++		share = 1000;
++	}
++	if (share * capg > (uint64_t)lv_em_fit * 10 * caps) {
++		lv_em_nofit++;
++		return false;
++	}
++	processor_set_t e = pset_array[lv_mix_e_cluster];
++	if (e == PROCESSOR_SET_NULL || os_atomic_load(&e->pset_load_average[b], relaxed) >= lv_em_eload) {
++		lv_em_busy++;
++		return false;
++	}
++	uint64_t eg = (uint64_t)lv_em_power(lv_em_gmhz, lv_em_gmw, 6, gmhz) * 4096 / (capg ? capg : 1);
++	uint64_t es = (uint64_t)lv_em_power(lv_em_smhz, lv_em_smw, 3, smhz) * 4096 / (caps ? caps : 1);
++	if (es * 100 > eg * lv_em_margin) {
++		lv_em_dear++;
++		return false;
++	}
++	lv_em_yes++;
++	return true;
++}
++
+ static inline bool
+ lv_mix_overflow(thread_t thread)
+ {
+@@ -117,7 +194,7 @@ static inline bool
+ lv_mix_blocked(processor_set_t pset, thread_t thread)
+ {
+ 	return lv_mix_pset_4k(pset) && thread->map != kernel_map && !pmap_shadow_thread_ok(thread) &&  /* (mk_mixuser.py) */
+-	       !lv_mix_overflow(thread);
++	       !lv_mix_overflow(thread) && !lv_em_prefers_e(thread);      /* (mk_energy.py) */
+ }
+ #endif
+ 
+@@ -1335,6 +1412,9 @@ sched_edge_thread_preferred_cluster(thread_t thread)
+ 		 * with every priority on E the home screen right after boot lost 10 %) */
+ 		return (uint32_t)lv_mix_e_cluster;
+ 	}
++	if (__improbable(lv_mix_e_cluster >= 0) && lv_em_prefers_e(thread)) {
++		return (uint32_t)lv_mix_e_cluster;      /* lavender (mk_energy.py): cheaper there and it fits */
++	}
+ #endif
+ 	sched_clutch_t clutch = sched_clutch_for_thread(thread);
+ 	sched_bucket_t sched_bucket = thread->th_sched_bucket;
+-- 
+2.53.0
+
