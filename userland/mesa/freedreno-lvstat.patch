@@ -1,5 +1,61 @@
+diff --git a/src/gallium/drivers/freedreno/freedreno_blitter.c b/src/gallium/drivers/freedreno/freedreno_blitter.c
+index 38d6dd1..cacf3b8 100644
+--- a/src/gallium/drivers/freedreno/freedreno_blitter.c
++++ b/src/gallium/drivers/freedreno/freedreno_blitter.c
+@@ -14,6 +14,14 @@
+ #include "freedreno_fence.h"
+ #include "freedreno_resource.h"
+ 
++#include <stdio.h>
++#include <stdlib.h>
++
++/* lavender (freedreno-lvstat.patch): blits by path - the hardware 2D blitter, the 3D fallback
++ * (u_blitter: a textured quad, counted by the GPU as pixels drawn) and copy_region on the 3D engine -
++ * count and pixels each, printed with the fd-lv lines (freedreno_gmem.c). */
++uint64_t lv_blit[6];
++
+ /* generic blit using u_blitter.. slightly modified version of util_blitter_blit
+  * which also handles PIPE_BUFFER:
+  */
+@@ -343,8 +351,27 @@ fd_blit(struct pipe_context *pctx, const struct pipe_blit_info *blit_info)
+    if (info.render_condition_enable && !fd_render_condition_check(pctx))
+       return true;
+ 
+-   if (ctx->blit && ctx->blit(ctx, &info))
++   uint64_t lv_px = (uint64_t)abs(info.dst.box.width) * abs(info.dst.box.height);
++   if (ctx->blit && ctx->blit(ctx, &info)) {
++      lv_blit[0]++, lv_blit[1] += lv_px;
+       return true;
++   }
++   lv_blit[2]++, lv_blit[3] += lv_px;
++   {
++      static int lv_said;
++      struct fd_resource *s = fd_resource(info.src.resource), *d = fd_resource(info.dst.resource);
++      if (lv_said < 12 && getenv("FD_LV_STAT")) {
++         lv_said++;
++         fprintf(stderr, "fd-lv: 3d blit %dx%d -> %dx%d: %s -> %s, tile %u/%u ubwc %u/%u, res %ux%u/%ux%u samples %u/%u, "
++                 "filter %u scissor %u swizzle %u blend %u mask %x\n",
++                 info.src.box.width, info.src.box.height, info.dst.box.width, info.dst.box.height,
++                 util_format_short_name(info.src.format), util_format_short_name(info.dst.format),
++                 s->layout.tile_mode, d->layout.tile_mode, s->layout.ubwc, d->layout.ubwc,
++                 info.src.resource->width0, info.src.resource->height0, info.dst.resource->width0, info.dst.resource->height0,
++                 info.src.resource->nr_samples, info.dst.resource->nr_samples,
++                 info.filter, info.scissor_enable, info.swizzle_enable, info.alpha_blend, info.mask);
++      }
++   }
+ 
+    if (info.mask & PIPE_MASK_S) {
+       fd_blit_stencil_fallback(ctx, &info);
+@@ -385,6 +412,7 @@ fd_blitter_pipe_copy_region(struct fd_context *ctx, struct pipe_resource *dst,
+       pctx->flush(pctx, NULL, 0);
+    }
+ 
++   lv_blit[4]++, lv_blit[5] += (uint64_t)src_box->width * src_box->height;
+    /* TODO we could invalidate if dst box covers dst level fully. */
+    fd_blitter_pipe_begin(ctx, false);
+    util_blitter_copy_texture(ctx->blitter, dst, dst_level, dstx, dsty, dstz,
 diff --git a/src/gallium/drivers/freedreno/freedreno_gmem.c b/src/gallium/drivers/freedreno/freedreno_gmem.c
-index f7fa597..33e0491 100644
+index f7fa597..86a9ae0 100644
 --- a/src/gallium/drivers/freedreno/freedreno_gmem.c
 +++ b/src/gallium/drivers/freedreno/freedreno_gmem.c
 @@ -16,6 +16,9 @@
@@ -12,7 +68,7 @@ index f7fa597..33e0491 100644
  #include "u_tracepoints.h"
  
  #include "freedreno_context.h"
-@@ -693,6 +696,55 @@ flush_ring(struct fd_batch *batch)
+@@ -693,6 +696,62 @@ flush_ring(struct fd_batch *batch)
     }
  }
  
@@ -60,6 +116,13 @@ index f7fa597..33e0491 100644
 +              (unsigned long long)(s[3] - s0[3]), (unsigned long long)(s[4] - s0[4]), (unsigned long long)(s[5] - s0[5]),
 +              (unsigned long long)(s[6] - s0[6]), (unsigned long long)(s[7] - s0[7]));
 +      memcpy(s0, s, sizeof(s));
++      extern uint64_t lv_blit[6];
++      static uint64_t b0[6];
++      fprintf(stderr, "fd-lv: 2 s: blits 2d %llu (%llu Mpx) 3d %llu (%llu Mpx) copy %llu (%llu Mpx)\n",
++              (unsigned long long)(lv_blit[0] - b0[0]), (unsigned long long)((lv_blit[1] - b0[1]) >> 20),
++              (unsigned long long)(lv_blit[2] - b0[2]), (unsigned long long)((lv_blit[3] - b0[3]) >> 20),
++              (unsigned long long)(lv_blit[4] - b0[4]), (unsigned long long)((lv_blit[5] - b0[5]) >> 20));
++      memcpy(b0, lv_blit, sizeof(b0));
 +      n[0] = n[1] = draws[0] = draws[1] = bytes[0] = bytes[1] = 0;
 +      last_ns = now;
 +   }
@@ -68,7 +131,7 @@ index f7fa597..33e0491 100644
  void
  fd_gmem_render_tiles(struct fd_batch *batch)
  {
-@@ -701,6 +753,7 @@ fd_gmem_render_tiles(struct fd_batch *batch)
+@@ -701,6 +760,7 @@ fd_gmem_render_tiles(struct fd_batch *batch)
     bool sysmem = false;
  
     ctx->submit_count++;
