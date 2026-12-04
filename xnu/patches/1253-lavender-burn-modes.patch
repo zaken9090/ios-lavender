@@ -1,0 +1,154 @@
+From 29ad9dc51ec9b6978614f60ec947ac0f55c03596 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Fri, 4 Dec 2026 00:23:13 +0000
+Subject: [PATCH] lavender 1253 burn2
+
+---
+ bsd/dev/sweet_usb.c          | 10 ++---
+ osfmk/arm/pmap/pmap_shadow.c | 73 ++++++++++++++++++++++++++++--------
+ 2 files changed, 62 insertions(+), 21 deletions(-)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 0d1ba31..342958e 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -872,7 +872,7 @@ ud_touch(const char *arg, bool swipe)
+ extern int lv_gold_set_l(uint32_t l);          /* LavenderMetrics.cpp (xnu/src/mk_goldclock.py) */
+ #if defined(TOPAZ_MIXED)
+ extern int lv_silver_set_l(uint32_t l);        /* (mk_burn.py) */
+-extern void lv_burn(uint32_t first, uint32_t count, uint32_t ms);
++extern void lv_burn(uint32_t first, uint32_t count, uint32_t ms, uint32_t mode);
+ #endif
+ 
+ /* lavender: lv:peek HEXADDR [N], lv:pmic HEXADDR [N] (xnu/src/mk_metrics.py) */
+@@ -1092,11 +1092,11 @@ ud_rx_done(void)
+ 		}
+ #if defined(TOPAZ_MIXED)
+ 	} else if (strncmp(cmd, "lv:burn ", 8) == 0) {
+-		int v[3] = { 0, 0, 0 };         /* lavender (mk_burn.py) */
+-		if (ud_numbers(cmd + 8, v, 3) != 3) {
+-			printf("LV USB: lv:burn FIRST COUNT MS\n");
++		int v[4] = { 0, 0, 0, 0 };      /* lavender (mk_burn.py, mk_burn2.py: MODE) */
++		if (ud_numbers(cmd + 8, v, 4) < 3) {
++			printf("LV USB: lv:burn FIRST COUNT MS [MODE]\n");
+ 		} else {
+-			lv_burn((uint32_t)v[0], (uint32_t)v[1], (uint32_t)v[2]);
++			lv_burn((uint32_t)v[0], (uint32_t)v[1], (uint32_t)v[2], (uint32_t)v[3]);
+ 		}
+ 	} else if (strncmp(cmd, "lv:silver ", 10) == 0) {
+ 		int l = 0;
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index e69bfab..76cadea 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -1927,11 +1927,14 @@ STARTUP(THREAD_CALL, STARTUP_RANK_LAST, lvm_startup);
+ #if defined(TOPAZ_MIXED)
+ /* lavender (mk_burn.py): lv:burn FIRST COUNT MS - a fixed workload on each CPU, for the energy model */
+ static uint32_t lvb_tab[MAX_CPUS][1024] __attribute__((aligned(64)));
++#define LVB_WALK        (512 * 1024 / 8)        /* (mk_burn2.py) entries of the mode 2 walk, per CPU */
++static uint64_t *lvb_walk[MAX_CPUS];
+ 
+ static void
+ lvb_thread(void *arg, __unused wait_result_t wr)
+ {
+-	uint32_t cpu = (uint32_t)((uintptr_t)arg & 0xff), ms = (uint32_t)((uintptr_t)arg >> 8);
++	uint32_t cpu = (uint32_t)((uintptr_t)arg & 0xff), mode = (uint32_t)(((uintptr_t)arg >> 8) & 0xf),
++	    ms = (uint32_t)((uintptr_t)arg >> 12);
+ 	processor_t pr = processor_array[cpu];
+ 	uint64_t x = 0x9E3779B97F4A7C15ull ^ ((uint64_t)cpu << 32), acc = 0, it = 0, start, end, now, dl;
+ 
+@@ -1941,38 +1944,76 @@ lvb_thread(void *arg, __unused wait_result_t wr)
+ 	start = mach_absolute_time();
+ 	end = start + dl;
+ 	uint32_t *t = lvb_tab[cpu];
++	uint64_t y = x * 3, z = x * 5, w = x * 7, p = 0;
++	uint64_t *walk = lvb_walk[cpu];
+ 	do {
+-		for (int i = 0; i < 4096; i++) {
+-			x ^= x << 13;
+-			x ^= x >> 7;
+-			x ^= x << 17;
+-			uint32_t *e = &t[(x ^ acc) & 1023];
+-			acc += *e;
+-			*e = (uint32_t)(acc ^ x);
++		if (mode == 1) {
++			/* (mk_burn2.py) four independent streams */
++			for (int i = 0; i < 4096; i++) {
++				x ^= x << 13; x ^= x >> 7; x ^= x << 17;
++				y ^= y << 13; y ^= y >> 7; y ^= y << 17;
++				z ^= z << 13; z ^= z >> 7; z ^= z << 17;
++				w ^= w << 13; w ^= w >> 7; w ^= w << 17;
++				acc += (x * 0x9E3779B1u) ^ (y * 0x85EBCA77u) ^ (z * 0xC2B2AE3Du) ^ (w * 0x27D4EB2Fu);
++			}
++		} else if (mode == 2 && walk != NULL) {
++			/* (mk_burn2.py) a dependent walk over 512 KiB */
++			for (int i = 0; i < 4096; i++) {
++				p = walk[p];
++			}
++			acc += p;
++		} else {
++			for (int i = 0; i < 4096; i++) {
++				x ^= x << 13;
++				x ^= x >> 7;
++				x ^= x << 17;
++				uint32_t *e = &t[(x ^ acc) & 1023];
++				acc += *e;
++				*e = (uint32_t)(acc ^ x);
++			}
+ 		}
+ 		it += 4096;
+ 		now = mach_absolute_time();
+ 	} while (now < end);
+ 	uint64_t ns;
+ 	absolutetime_to_nanoseconds(now - start, &ns);
+-	printf("LV BURN cpu %u (on %d): %llu k iterations in %llu ms (%llu per us) [%llx]\n", cpu, cpu_number(), it / 1000,
+-	    ns / NSEC_PER_MSEC, ns != 0 ? it * 1000 / ns : 0, acc & 0xff);
++	printf("LV BURN cpu %u (on %d): %llu k iterations in %llu ms (%llu per us) [%llx] mode %u\n", cpu, cpu_number(),
++	    it / 1000, ns / NSEC_PER_MSEC, ns != 0 ? it * 1000 / ns : 0, acc & 0xff, mode);
+ 	thread_bind(PROCESSOR_NULL);
+ }
+ 
+-void lv_burn(uint32_t first, uint32_t count, uint32_t ms);
++void lv_burn(uint32_t first, uint32_t count, uint32_t ms, uint32_t mode);
+ void
+-lv_burn(uint32_t first, uint32_t count, uint32_t ms)
++lv_burn(uint32_t first, uint32_t count, uint32_t ms, uint32_t mode)
+ {
+-	if (ms < 100 || ms > 60000 || first >= MAX_CPUS || count == 0 || first + count > MAX_CPUS) {
+-		printf("LV BURN: lv:burn FIRST COUNT MS (MS 100-60000)\n");
++	if (ms < 100 || ms > 60000 || first >= MAX_CPUS || count == 0 || first + count > MAX_CPUS || mode > 2) {
++		printf("LV BURN: lv:burn FIRST COUNT MS [MODE 0-2] (MS 100-60000)\n");
+ 		return;
+ 	}
+ 	for (uint32_t c = first; c < first + count; c++) {
+ 		thread_t th;
++		if (mode == 2 && lvb_walk[c] == NULL) {
++			/* (mk_burn2.py) a random cycle over the table: each entry the index of the next */
++			uint64_t *wk = kalloc_data(LVB_WALK * sizeof(uint64_t), Z_WAITOK);
++			if (wk == NULL) {
++				printf("LV BURN: no memory for the walk\n");
++				return;
++			}
++			for (uint64_t i = 0; i < LVB_WALK; i++) {
++				wk[i] = i;
++			}
++			uint64_t r = 0x2545F4914F6CDD1Dull ^ c;
++			for (uint64_t i = LVB_WALK - 1; i > 0; i--) {       /* Sattolo: one cycle through every entry */
++				r ^= r << 13; r ^= r >> 7; r ^= r << 17;
++				uint64_t j = r % i, v = wk[i];
++				wk[i] = wk[j];
++				wk[j] = v;
++			}
++			lvb_walk[c] = wk;
++		}
+ 		if (processor_array[c] == PROCESSOR_NULL ||
+-		    kernel_thread_start_priority(lvb_thread, (void *)(uintptr_t)(c | ((uintptr_t)ms << 8)), BASEPRI_DEFAULT, &th) !=
+-		    KERN_SUCCESS) {
++		    kernel_thread_start_priority(lvb_thread, (void *)(uintptr_t)(c | ((uintptr_t)mode << 8) | ((uintptr_t)ms << 12)),
++		    BASEPRI_DEFAULT, &th) != KERN_SUCCESS) {
+ 			printf("LV BURN: cpu %u not started\n", c);
+ 			continue;
+ 		}
+-- 
+2.53.0
+
