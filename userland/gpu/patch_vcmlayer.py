@@ -30,8 +30,8 @@ def sub(old, new):
 sub('''static int vcopy_on = 1;                /* boot-arg glvcopy=0 */''',
     '''static int vcopy_on = 1;                /* boot-arg glvcopy=0 */
 static int vcopy_by_layer = 1;          /* lavender: boot-arg glvcmsize=0 - by the scissor alone (patch_vcmlayer.py) */''')
-sub('''		vcopy_on = strstr(arguments, "glvcopy=0") != NULL ? 0 : strstr(arguments, "glvcopy=2") != NULL ? 2 : 1;''',
-    '''		vcopy_on = strstr(arguments, "glvcopy=0") != NULL ? 0 : strstr(arguments, "glvcopy=2") != NULL ? 2 : 1;
+sub('''		fetch_offered = strstr(arguments, "glfetch=0") == NULL;''',
+    '''		fetch_offered = strstr(arguments, "glfetch=0") == NULL;
 		vcopy_by_layer = strstr(arguments, "glvcmsize=0") == NULL;     /* lavender: patch_vcmlayer.py */''')
 sub('''	if (x1 <= x0 || y1 <= y0) {
 		return false;                   /* (nothing of it is drawn anyway) */
