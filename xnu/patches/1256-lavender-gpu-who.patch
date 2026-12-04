@@ -1,0 +1,104 @@
+From 4e8d95dca23451edbbaffaaa818d003c0c8d2971 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Fri, 4 Dec 2026 01:51:47 +0000
+Subject: [PATCH] lavender 1256 gpuwho
+
+---
+ iokit/Kernel/arm/RedwoodGPU.cpp | 67 +++++++++++++++++++++++++++++++++
+ 1 file changed, 67 insertions(+)
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index 8f57a46..5a29f60 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -196,6 +196,65 @@ static struct {
+ 	uint64_t making;                        /* ... and the time it took to make the others */
+ } gGPUStat;
+ 
++/* lavender (mk_gpuwho.py): submissions and command words by process, under gGPULock */
++#define LV_WHO 16
++static struct {
++	char name[20];
++	uint32_t subs;
++	uint64_t words;
++} lv_who[LV_WHO];
++
++static void
++lv_who_add(uint32_t words)
++{
++	char name[20];
++	unsigned i;
++
++	proc_selfname(name, sizeof(name));
++	for (i = 0; i < LV_WHO && lv_who[i].subs != 0; i++) {
++		if (strncmp(lv_who[i].name, name, sizeof(name)) == 0) {
++			break;
++		}
++	}
++	if (i == LV_WHO) {
++		i = LV_WHO - 1;                 /* full: the last slot takes the rest */
++		strlcpy(lv_who[i].name, "(other)", sizeof(lv_who[i].name));
++	} else if (lv_who[i].subs == 0) {
++		strlcpy(lv_who[i].name, name, sizeof(lv_who[i].name));
++	}
++	lv_who[i].subs++;
++	lv_who[i].words += words;
++}
++
++static void
++lv_who_say(void)
++{
++	char line[400];
++	size_t at = 0;
++	bool used[LV_WHO] = { false };
++
++	for (int k = 0; k < 8; k++) {
++		int best = -1;
++		for (int i = 0; i < LV_WHO; i++) {
++			if (lv_who[i].subs != 0 && !used[i] && (best < 0 || lv_who[i].words > lv_who[best].words)) {
++				best = i;
++			}
++		}
++		if (best < 0) {
++			break;
++		}
++		used[best] = true;
++		int n = snprintf(line + at, sizeof(line) - at, "%s%s %u/%llu", k ? ", " : "", lv_who[best].name, lv_who[best].subs,
++		    lv_who[best].words / 1000);
++		if (n < 0 || (size_t)n >= sizeof(line) - at) {
++			break;
++		}
++		at += (size_t)n;
++	}
++	IOLog("RedwoodGPU who: %s\n", line);
++	bzero(lv_who, sizeof(lv_who));
++}
++
+ /*
+  * lavender (mk_gpuhang1.py): the GPU stopped answering: report it, then reset it and go on as Linux
+  * a5xx_recover() does (boot-arg gpu_recover=0: stay stopped; at most 20 a boot). With the lock held.
+@@ -1267,6 +1326,13 @@ RedwoodGPUUserClient::submit(struct msm_gem_submit * request)
+ 	/* every five seconds in which something was submitted: how much, and what it cost here */
+ 	gGPUStat.submissions++;
+ 	gGPUStat.commands += count;
++	{
++		uint32_t all = 0;               /* (mk_gpuwho.py) */
++		for (uint32_t i = 0; i < count; i++) {
++			all += words[i];
++		}
++		lv_who_add(all);
++	}
+ 	if (gGPUStat.since == 0) {
+ 		gGPUStat.since = began;
+ 	}
+@@ -1297,6 +1363,7 @@ RedwoodGPUUserClient::submit(struct msm_gem_submit * request)
+ 		IOLog("RedwoodGPU: surfaces named %u (pool %u), pushed %u (%llu KB), skipped %u\n", gGPUStat.lv_named,
+ 		    gGPUStat.lv_pool, gGPUStat.lv_pushed, gGPUStat.lv_pushed_bytes >> 10, gGPUStat.lv_skipped);
+ 		bzero(&gGPUStat, sizeof(gGPUStat));
++		lv_who_say();                   /* (mk_gpuwho.py) */
+ 	}
+ 	IOLockUnlock(gGPULock);
+ 	ret = request->fence != 0 ? kIOReturnSuccess : kIOReturnTimeout;
+-- 
+2.53.0
+
