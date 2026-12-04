@@ -13,6 +13,13 @@ Now the size that counts is the layer's own texture (unit 0): only a layer whose
 of the viewport (a tab-bar icon's group, 70 x 70) goes over a copy; a screen-sized layer is the picture,
 boxed or not, as in its full frames.
 
+kx93 (2026-12-04, black box in lock0, traced): the status bar's backdrop is a 727 x 413 texture (CoreAnimation
+renders what is behind into it first), under a quarter of the viewport; CoreAnimation fills the 64x32 box
+opaque black (program 3, blend off) and then draws that texture with vcm. Over a copy of what is behind,
+the box got the matrix of the black fill. So a layer whose texture is more than 16 times its box (the box
+is a part of a bigger layer: a backdrop or the poster) is the picture too; a tab-bar icon's texture is
+about its box.
+
 usage: python patch_vcmlayer.py EAGL_C   (after patch_vibrantcopy.py; run by .github/workflows/userland.yml)
 """
 import sys
@@ -46,7 +53,8 @@ sub('''	if (x1 <= x0 || y1 <= y0) {
 		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &lw);
 		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &lh);
 		glActiveTexture(GL_TEXTURE0 + e->unit);
-		if ((int64_t)lw * lh * 4 > (int64_t)view[2] * view[3]) {
+		if ((int64_t)lw * lh * 4 > (int64_t)view[2] * view[3] ||
+		    (int64_t)lw * lh > (int64_t)16 * (x1 - x0) * (y1 - y0)) {
 			return false;
 		}
 	}''')
