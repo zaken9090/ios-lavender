@@ -1,3 +1,125 @@
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+index a7ba587..a1a0803 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+@@ -24,6 +24,100 @@
+ #include "fd5_program.h"
+ #include "fd5_zsa.h"
+ 
++#include <stdio.h>
++#include <stdlib.h>
++#include "util/os_time.h"
++
++/*
++ * lavender (freedreno-lvstat.patch, env FD_LV_STAT=1): what the GPU really drew per batch. Around each
++ * sysmem batch with draws the GPU writes RB "pixels passed" and TP "L1 line requests" (the counters the
++ * kernel selected for its LVG line, RBBM_PERFCTR_RB_1 / TP_1) into a ring of slots; every 2 s the
++ * finished slots are summed per kind of target - shared (IOSurface) or own, full screen or smaller -
++ * next to the area the batch's scissors cover: a line "fd-lv: gpu ..." on stderr.
++ */
++#define LV_SLOTS 4096
++static struct fd_bo *lv_bo;
++static uint64_t lv_next, lv_done, lv_ns;
++static struct { uint8_t kind; uint32_t draws; uint64_t area; } lv_meta[LV_SLOTS];
++static uint64_t lv_sum[4][5];           /* per kind: batches, draws, scissor px, GPU pixels, TP requests */
++static __thread int64_t lv_cur = -1;
++
++static void
++lv_harvest(void)
++{
++   static const char *name[4] = { "own small", "own full", "shared small", "shared full" };
++   volatile uint64_t *v = fd_bo_map(lv_bo);
++
++   while (lv_done + 64 < lv_next) {
++      unsigned i = lv_done++ % LV_SLOTS;
++      uint64_t px = v[i * 4 + 2] - v[i * 4 + 0], tp = v[i * 4 + 3] - v[i * 4 + 1];
++      if (v[i * 4 + 2] < v[i * 4 + 0] || px > (1ull << 32))
++         continue;
++      uint64_t *k = lv_sum[lv_meta[i].kind];
++      k[0]++, k[1] += lv_meta[i].draws, k[2] += lv_meta[i].area, k[3] += px, k[4] += tp;
++   }
++   uint64_t now = os_time_get_nano();
++   if (lv_ns == 0)
++      lv_ns = now;
++   if (now - lv_ns < 2000000000ull)
++      return;
++   lv_ns = now;
++   for (int k = 0; k < 4; k++) {
++      if (lv_sum[k][0] == 0)
++         continue;
++      fprintf(stderr, "fd-lv: gpu %s: %llu batches %llu draws, scissor %llu Mpx, gpu %llu Mpx (x%.2f), tp %llu M\n",
++              name[k], (unsigned long long)lv_sum[k][0], (unsigned long long)lv_sum[k][1],
++              (unsigned long long)(lv_sum[k][2] >> 20), (unsigned long long)(lv_sum[k][3] >> 20),
++              lv_sum[k][2] ? (double)lv_sum[k][3] / lv_sum[k][2] : 0.0, (unsigned long long)(lv_sum[k][4] >> 20));
++   }
++   memset(lv_sum, 0, sizeof(lv_sum));
++}
++
++static void
++lv_gpu_begin(struct fd_batch *batch, struct fd_ringbuffer *ring) assert_dt
++{
++   static int on = -1;
++   struct pipe_framebuffer_state *pfb = &batch->framebuffer;
++
++   lv_cur = -1;
++   if (on < 0)
++      on = getenv("FD_LV_STAT") != NULL;
++   if (!on || batch->nondraw || pfb->nr_cbufs == 0 || !pfb->cbufs[0])
++      return;
++   if (!lv_bo)
++      lv_bo = fd_bo_new(batch->ctx->screen->dev, LV_SLOTS * 32, 0, "lvstat");
++   lv_harvest();
++   lv_cur = lv_next++ % LV_SLOTS;
++   const struct pipe_scissor_state *sc = &batch->max_scissor;
++   uint64_t w = sc->maxx > sc->minx ? sc->maxx - sc->minx : 0, h = sc->maxy > sc->miny ? sc->maxy - sc->miny : 0;
++   lv_meta[lv_cur].kind = (fd_resource(pfb->cbufs[0]->texture)->b.is_shared ? 2 : 0) +
++                          (pfb->width >= 1000 && pfb->height >= 2000 ? 1 : 0);
++   lv_meta[lv_cur].draws = batch->num_draws;
++   lv_meta[lv_cur].area = w * h;
++   OUT_WFI5(ring);
++   OUT_PKT7(ring, CP_REG_TO_MEM, 3);
++   OUT_RING(ring, CP_REG_TO_MEM_0_64B | CP_REG_TO_MEM_0_REG(0x442));      /* RBBM_PERFCTR_RB_1: pixels passed */
++   OUT_RELOC(ring, lv_bo, lv_cur * 32 + 0, 0, 0);
++   OUT_PKT7(ring, CP_REG_TO_MEM, 3);
++   OUT_RING(ring, CP_REG_TO_MEM_0_64B | CP_REG_TO_MEM_0_REG(0x41a));      /* RBBM_PERFCTR_TP_1: L1 line requests */
++   OUT_RELOC(ring, lv_bo, lv_cur * 32 + 8, 0, 0);
++}
++
++static void
++lv_gpu_end(struct fd_ringbuffer *ring)
++{
++   if (lv_cur < 0)
++      return;
++   OUT_WFI5(ring);
++   OUT_PKT7(ring, CP_REG_TO_MEM, 3);
++   OUT_RING(ring, CP_REG_TO_MEM_0_64B | CP_REG_TO_MEM_0_REG(0x442));
++   OUT_RELOC(ring, lv_bo, lv_cur * 32 + 16, 0, 0);
++   OUT_PKT7(ring, CP_REG_TO_MEM, 3);
++   OUT_RING(ring, CP_REG_TO_MEM_0_64B | CP_REG_TO_MEM_0_REG(0x41a));
++   OUT_RELOC(ring, lv_bo, lv_cur * 32 + 24, 0, 0);
++   lv_cur = -1;
++}
++
+ static void
+ emit_mrt(struct fd_ringbuffer *ring, unsigned nr_bufs,
+          struct pipe_surface **bufs, const struct fd_gmem_stateobj *gmem)
+@@ -760,6 +854,7 @@ fd5_emit_sysmem_prep(struct fd_batch *batch) assert_dt
+    emit_zs(ring, pfb->zsbuf, NULL);
+    emit_mrt(ring, pfb->nr_cbufs, pfb->cbufs, NULL);
+    emit_msaa(ring, pfb->samples);
++   lv_gpu_begin(batch, ring);
+ }
+ 
+ static void
+@@ -767,6 +862,8 @@ fd5_emit_sysmem_fini(struct fd_batch *batch)
+ {
+    struct fd_ringbuffer *ring = batch->gmem;
+ 
++   lv_gpu_end(ring);
++
+    OUT_PKT7(ring, CP_SKIP_IB2_ENABLE_GLOBAL, 1);
+    OUT_RING(ring, 0x0);
+ 
 diff --git a/src/gallium/drivers/freedreno/freedreno_blitter.c b/src/gallium/drivers/freedreno/freedreno_blitter.c
 index 38d6dd1..cacf3b8 100644
 --- a/src/gallium/drivers/freedreno/freedreno_blitter.c
