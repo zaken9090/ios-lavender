@@ -92,7 +92,7 @@ scan_tri_copy(struct eagl *e, struct image *image)
 	stencil = glIsEnabled(0x0b90);                          /* GL_STENCIL_TEST */
 	cull = glIsEnabled(0x0b44);                             /* GL_CULL_FACE */
 	dither = glIsEnabled(0x0bd0);                           /* GL_DITHER */
-	glActiveTexture(GL_TEXTURE0 + 7);
+	glActiveTexture(0x84c0 + 7);                    /* GL_TEXTURE0 */
 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
 	glBindTexture(GL_TEXTURE_2D, image->texture);
 	glDisable(GL_SCISSOR_TEST);
