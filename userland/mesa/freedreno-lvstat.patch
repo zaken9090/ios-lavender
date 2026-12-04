@@ -1,8 +1,8 @@
 diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
-index a7ba587..a1a0803 100644
+index a7ba587..3d0d52f 100644
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
-@@ -24,6 +24,100 @@
+@@ -24,6 +24,129 @@
  #include "fd5_program.h"
  #include "fd5_zsa.h"
  
@@ -20,7 +20,10 @@ index a7ba587..a1a0803 100644
 +#define LV_SLOTS 4096
 +static struct fd_bo *lv_bo;
 +static uint64_t lv_next, lv_done, lv_ns;
-+static struct { uint8_t kind; uint32_t draws; uint64_t area; } lv_meta[LV_SLOTS];
++static struct { uint8_t kind; uint16_t w, h; uint32_t draws; uint64_t area; } lv_meta[LV_SLOTS];
++/* own small targets by size: w, h, batches, draws, scissor px, GPU pixels */
++#define LV_SIZES 64
++static uint64_t lv_size[LV_SIZES][6];
 +static uint64_t lv_sum[4][5];           /* per kind: batches, draws, scissor px, GPU pixels, TP requests */
 +static __thread int64_t lv_cur = -1;
 +
@@ -37,6 +40,16 @@ index a7ba587..a1a0803 100644
 +         continue;
 +      uint64_t *k = lv_sum[lv_meta[i].kind];
 +      k[0]++, k[1] += lv_meta[i].draws, k[2] += lv_meta[i].area, k[3] += px, k[4] += tp;
++      if (lv_meta[i].kind == 0) {
++         unsigned h = (lv_meta[i].w * 31u + lv_meta[i].h) % LV_SIZES, n;
++         for (n = 0; n < LV_SIZES; n++, h = (h + 1) % LV_SIZES)
++            if (lv_size[h][2] == 0 || (lv_size[h][0] == lv_meta[i].w && lv_size[h][1] == lv_meta[i].h))
++               break;
++         if (n < LV_SIZES) {
++            uint64_t *z = lv_size[h];
++            z[0] = lv_meta[i].w, z[1] = lv_meta[i].h, z[2]++, z[3] += lv_meta[i].draws, z[4] += lv_meta[i].area, z[5] += px;
++         }
++      }
 +   }
 +   uint64_t now = os_time_get_nano();
 +   if (lv_ns == 0)
@@ -53,6 +66,20 @@ index a7ba587..a1a0803 100644
 +              lv_sum[k][2] ? (double)lv_sum[k][3] / lv_sum[k][2] : 0.0, (unsigned long long)(lv_sum[k][4] >> 20));
 +   }
 +   memset(lv_sum, 0, sizeof(lv_sum));
++   for (int t = 0; t < 8; t++) {               /* the 8 own small sizes with the most GPU pixels */
++      int best = -1;
++      for (int j = 0; j < LV_SIZES; j++)
++         if (lv_size[j][2] && (best < 0 || lv_size[j][5] > lv_size[best][5]))
++            best = j;
++      if (best < 0 || lv_size[best][5] < (1u << 20))
++         break;
++      uint64_t *z = lv_size[best];
++      fprintf(stderr, "fd-lv: gpu size %llux%llu: %llu batches %llu draws, scissor %llu Mpx, gpu %llu Mpx\n",
++              (unsigned long long)z[0], (unsigned long long)z[1], (unsigned long long)z[2], (unsigned long long)z[3],
++              (unsigned long long)(z[4] >> 20), (unsigned long long)(z[5] >> 20));
++      z[5] = 0, z[2] = 0;                       /* printed: out of the ranking */
++   }
++   memset(lv_size, 0, sizeof(lv_size));
 +}
 +
 +static void
@@ -75,6 +102,8 @@ index a7ba587..a1a0803 100644
 +   lv_meta[lv_cur].kind = (fd_resource(pfb->cbufs[0]->texture)->b.is_shared ? 2 : 0) +
 +                          (pfb->width >= 1000 && pfb->height >= 2000 ? 1 : 0);
 +   lv_meta[lv_cur].draws = batch->num_draws;
++   lv_meta[lv_cur].w = pfb->width;
++   lv_meta[lv_cur].h = pfb->height;
 +   lv_meta[lv_cur].area = w * h;
 +   OUT_WFI5(ring);
 +   OUT_PKT7(ring, CP_REG_TO_MEM, 3);
@@ -103,7 +132,7 @@ index a7ba587..a1a0803 100644
  static void
  emit_mrt(struct fd_ringbuffer *ring, unsigned nr_bufs,
           struct pipe_surface **bufs, const struct fd_gmem_stateobj *gmem)
-@@ -760,6 +854,7 @@ fd5_emit_sysmem_prep(struct fd_batch *batch) assert_dt
+@@ -760,6 +883,7 @@ fd5_emit_sysmem_prep(struct fd_batch *batch) assert_dt
     emit_zs(ring, pfb->zsbuf, NULL);
     emit_mrt(ring, pfb->nr_cbufs, pfb->cbufs, NULL);
     emit_msaa(ring, pfb->samples);
@@ -111,7 +140,7 @@ index a7ba587..a1a0803 100644
  }
  
  static void
-@@ -767,6 +862,8 @@ fd5_emit_sysmem_fini(struct fd_batch *batch)
+@@ -767,6 +891,8 @@ fd5_emit_sysmem_fini(struct fd_batch *batch)
  {
     struct fd_ringbuffer *ring = batch->gmem;
  
