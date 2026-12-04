@@ -162,6 +162,10 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1249 mix-starved-to-silver | REMOVED by 1251 | "waited lv_mix_starve ms" take by an idle Silver core: nothing on top of the load overflow |
 | 1250 mix-ui-stays-on-gold | FIX | backboardd, SpringBoard (lv_mix_noauto) and the foreground application (lv_mix_fg) never overflow |
 | 1251 mix-overflow-default | FIX | lv_mix_load 256 by default; removes 1249's path |
+| 1252 burn | DIAG | lv:burn FIRST COUNT MS (bound kernel threads) and lv:silver L: energy-model measurements (tools/emodel.py) |
+| 1253 burn-modes | DIAG | lv:burn MODE 0 chain / 1 four streams / 2 512 KiB pointer walk |
+| 1254 mix-trim | FIX | user shadow slices under a budget (lv_mix_uslices 4096, lv_mix_ureserve 64): trim all and refill on demand (pool ran out with every process on Silver) |
+| 1255 energy | FIX | energy model: small utility / background threads prefer Silver when they fit, Silver has room and it is cheaper (lv_em=1; bench current -8 %) |
 | 1211 stall-watchdog | DIAG | `lv_stall=N` (default 0): CPU records + log tail to pstore RAM, restart into fastboot; silent panics too. Found the 1212 cause |
 | 1214 mix-user (phase D) | TRY-FAILED, inactive | `lv_mix_e=1`: daemons on Silver through 4 KiB user shadows; correct (verify bad 0) but slow home -10 % (ab series); mechanism alone free (an1/an2). Default 0 |
 

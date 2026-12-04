@@ -455,3 +455,55 @@ Tried on the way:
   without Silver (ao_h3 133 with one kill, ao_h4 497 with none, same boot-args). It is the work of live widgets in the
   first minutes, not Silver placement; judge placement by kills and by the script 120 s after boot.
 
+## 17. Shadow memory budget and an energy model (2026-12-04, xnu 1252-1255, kernel run-47238882182)
+
+"Every background thread prefers Silver" (`lv_mix_tasks=* lv_mix_tset=0`, xb) against the overflow (xa), 1251:
+| what | xa (overflow) | xb (all background prefers Silver) |
+|---|---|---|
+| kills, three boots | 0 / 0 / 0 | 0 / 0 / 0 |
+| first bench, late frames in smooth seconds | 5.6 / 7.6 % | 3.6 / 5.3 % |
+| battery current in the bench | 491 / 563 mA | 574 / 602 mA |
+| Silver load | 38-76 % | 89-107 % |
+| app-open 120 s after boot, backboardd late | 168 | 133 |
+| shadow pool | fine | ran out (pool 0, verify bad 1 missing 1) |
+xb is a little smoother and costs ~60 mA more; it also showed that user shadow slices (1248) had no upper bound
+(~48 MB at the peak).
+
+1254 - budget: user slices are counted (`lv_mix_uslices`, default 4096 = 16 MB) and a fill never takes the last
+`lv_mix_ureserve` (64) pool pages. Over the budget, or with the pool at its reserve and the pool at its page cap, the
+mirror thread trims: under the upper lock (a generation counter makes racing fills retry) it clears every shadow L2,
+flushes the TLB, frees all user slices and asks for a resync; they fill again on demand. Line `LVMIX trim: N trims,
+slices freed F, user slices now U (budget B), pages P of C`. Phone (run-47238882182): 11 trims in a bench boot,
+759 slices after, verify bad 0, kills 0 in six boots.
+
+1252-1253 - measurements: `lv:burn FIRST COUNT MS [MODE]` runs bound kernel threads, `lv:silver L` sets the Silver
+PLL; tools/emodel.py turns the battery current against idle (signed: with the charger at its limit extra load is
+less charge, 1:1) into power per busy core. Four cores, mode 0:
+| Gold MHz | 1113 | 1401 | 1747 | 1958 | 2150 |
+|---|---|---|---|---|---|
+| mW a core | 177 | 210 | 326 | 443 | 581 |
+
+| Silver MHz | 1114 | 1402 | 1747 |
+|---|---|---|---|
+| mW a core | 98 | 135 | 161 |
+Work per clock on these loops is ~1.0-1.08 Gold / Silver (latency-bound; the pointer walk is DDR-bound on both), so
+the model takes 1.3 (`lv_em_ipc=130`; the DT says 1.6 for real code). Work per mJ: Silver ~1200, Gold ~700 at the low
+clocks, ~400 at the top.
+
+1255 - the model (sched_clutch.c `lv_em_prefers_e`, all boot-args): a utility / background thread (`lv_em=2` adds
+default) of an auto process, not boosted, not foreground, prefers Silver when its CPU share times the Gold capacity
+fits in `lv_em_fit` % (80) of a Silver core, the E cluster's load average for its bucket is below `lv_em_eload`
+(192) and energy per unit of work on Silver is at most `lv_em_margin` % (100) of Gold's at the clocks now. The 1248
+overflow stays for the rest. Line `LVMIX em: to E Y, no fit F, E busy B, dearer D`.
+
+Measured, same kernel, `lv_em=1` (ea) against `lv_em=0` (e0), userland 47124598751:
+| what | ea | e0 |
+|---|---|---|
+| kills, three boots | 0 / 0 / 0 | 0 / 0 / 0 |
+| bench current, average (two boots) | 401 / 451 mA | 449 / 478 mA |
+| Gold load sum in the bench | 154 / 169 % | 168 / 181 % |
+| bench late frames, smooth seconds | 4.7-5.1 % | 4.1-5.1 % |
+| app-open 120 s after boot, backboardd late | 136 | 173 |
+Counters in a bench boot: to E ~100 thousand, E busy ~550 thousand, no fit 0, dearer 0 - the E room test decides;
+Silver at 1747 MHz is always cheaper than Gold at 2208. Default: `lv_em=1`.
+
