@@ -35,7 +35,7 @@ target_to_surface(struct eagl *e, struct image *image)
 static void
 seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 {
-	static unsigned frames, seen, said;
+	static unsigned frames, seen, said, most;
 	static uint64_t since;
 	const uint8_t *mem;
 	size_t row;
@@ -47,26 +47,29 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 	}
 	mem = IOSurfaceGetBaseAddress(surface);
 	row = IOSurfaceGetBytesPerRow(surface);
-	for (int x = 200; x < width - 100 && mem != NULL; x += 6) {
+	for (int x = 200; x < width - 100 && mem != NULL; x += 3) {
 		int y0 = (int)(-186.25 + (x + 185.5) * 1.877 + 0.5);
 
 		for (int up = 0; up < 2; up++) {
-			int y = up ? height - 1 - y0 : y0;
-			const uint8_t *p, *a, *b;
 			bool bad = false;
 
-			if (y < 8 || y >= height - 8) {
-				continue;
-			}
 			points += up == 0;
-			p = mem + (size_t)y * row + (size_t)x * 4;
-			a = p - 4 * row;
-			b = p + 4 * row;
-			for (int c = 0; c < 3; c++) {
-				int da = p[c] - a[c], db = p[c] - b[c], ab = a[c] - b[c];
+			for (int d = -4; d <= 4 && !bad; d++) {     /* (the seam may be a pixel or three off the line worked out) */
+				int y = (up ? height - 1 - y0 : y0) + d;
+				const uint8_t *p, *a, *b;
 
-				if ((da > 12 || da < -12) && (db > 12 || db < -12) && ab <= 6 && ab >= -6) {
-					bad = true;
+				if (y < 10 || y >= height - 10) {
+					continue;
+				}
+				p = mem + (size_t)y * row + (size_t)x * 4;
+				a = p - 8 * row;
+				b = p + 8 * row;
+				for (int c = 0; c < 3; c++) {
+					int da = p[c] - a[c], db = p[c] - b[c], ab = a[c] - b[c];
+
+					if ((da > 10 || da < -10) && (db > 10 || db < -10) && (da > 0) == (db > 0) && ab <= 6 && ab >= -6) {
+						bad = true;
+					}
 				}
 			}
 			off[up] += bad;
@@ -74,7 +77,8 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 	}
 	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
 	frames++;
-	if (off[0] >= 6 || off[1] >= 6) {
+	most = off[0] > most ? off[0] : off[1] > most ? off[1] : most;
+	if (off[0] >= 4 || off[1] >= 4) {
 		seen++;
 		if (said++ < 200) {
 			say("redwood-gl: seam: frame %u, surface %u: %u of %u points off the diagonal (%u upside down)''' + NL + r'''",
@@ -83,10 +87,10 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 	}
 	if (now_us() - since >= 10000000) {
 		if (since != 0) {
-			say("redwood-gl: seam: %u of %u frames in 10 s with a dotted diagonal''' + NL + r'''", seen, frames);
+			say("redwood-gl: seam: %u of %u frames in 10 s with a dotted diagonal; most points off in one: %u''' + NL + r'''", seen, frames, most);
 		}
 		since = now_us();
-		frames = seen = 0;
+		frames = seen = most = 0;
 	}
 }
 
