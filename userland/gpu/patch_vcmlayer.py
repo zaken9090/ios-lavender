@@ -19,6 +19,9 @@ opaque black (program 3, blend off) and then draws that texture with vcm. Over a
 the box got the matrix of the black fill. So a layer whose texture is more than 16 times its box (the box
 is a part of a bigger layer: a backdrop or the poster) is the picture too; a tab-bar icon's texture is
 about its box.
+kx95: the same with a box of 544,0 to 1088,256 (the black half of the status bar around the network
+indicator, user report): 717 x 413 is only twice that box. So the texture's own size decides first: more
+than 1/16 of the viewport (the backdrops, 650-730 x 413) is the picture; a tab-bar icon (70 x 70) is far below.
 
 usage: python patch_vcmlayer.py EAGL_C   (after patch_vibrantcopy.py; run by .github/workflows/userland.yml)
 """
@@ -53,7 +56,7 @@ sub('''	if (x1 <= x0 || y1 <= y0) {
 		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &lw);
 		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &lh);
 		glActiveTexture(GL_TEXTURE0 + e->unit);
-		if ((int64_t)lw * lh * 4 > (int64_t)view[2] * view[3] ||
+		if ((int64_t)lw * lh * 16 > (int64_t)view[2] * view[3] ||
 		    (int64_t)lw * lh > (int64_t)16 * (x1 - x0) * (y1 - y0)) {
 			return false;
 		}
