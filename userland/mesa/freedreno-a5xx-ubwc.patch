@@ -20,6 +20,9 @@ OFF by default. Environment of the GL process (e.g. glenv=), each read once at s
                        anyway; a restore of UBWC into GMEM always goes sysmem (never observed).
   FD_A5XX_UBWC_MAXPIX=N  with the above: targets of more than N pixels stay uncompressed
                        (default 0: no limit).
+  FD_A5XX_UBWC_BLEND=1 with the above: keep blending into UBWC targets. Default 0: a target is
+                       uncompressed before its first blended draw (freedreno_draw.c): blended
+                       BYPASS draws read 16x4 blocks still being compressed (dotted diagonals).
   FD_A5XX_UBWC_SKIP=LO-HI  diagnostics: targets of LO..HI pixels stay uncompressed.
   FD_A5XX_UBWC_LOG=1   diagnostics: a line (fd-lv: ubwc WxH) for each new size compressed.
   FD_A5XX_TPL1_UBWC=1  OR 0x10 into Mesa's TPL1_MODE_CNTL writes (3D 0x544 -> 0x554, 2D blitter
@@ -379,7 +382,7 @@ index a7ba587..7275de5 100644
     OUT_RELOC(ring, rsc->bo, offset, 0, 0); /* RB_BLIT_DST_LO/HI */
     OUT_RING(ring, A5XX_RB_BLIT_DST_PITCH(pitch));
 diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
-index 02ebf9f..5914882 100644
+index 02ebf9f..049cac4 100644
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 @@ -6,6 +6,9 @@
@@ -392,7 +395,7 @@ index 02ebf9f..5914882 100644
  #include "fd5_resource.h"
  
  static void
-@@ -32,3 +35,127 @@ fd5_setup_slices(struct fd_resource *rsc)
+@@ -32,3 +35,129 @@ fd5_setup_slices(struct fd_resource *rsc)
  
     return rsc->layout.size;
  }
@@ -516,6 +519,8 @@ index 02ebf9f..5914882 100644
 +   }
 +   fd5_ubwc_log = debug_get_bool_option("FD_A5XX_UBWC_LOG", false);
 +   screen->a5xx_ubwc_gmem = debug_get_bool_option("FD_A5XX_UBWC_GMEM", false);
++   screen->a5xx_ubwc_blend = debug_get_bool_option("FD_A5XX_UBWC_BLEND", false);
++   screen->a5xx_ubwc_log_blend = fd5_ubwc_log;
 +   screen->a5xx_ubwc_ok = fd5_ubwc_ok;
 +   if (!screen->tile_mode)
 +      screen->tile_mode = fd5_ubwc_tile_mode;
@@ -657,6 +662,44 @@ index b4ea5b3..13acaca 100644
     uint32_t texconst6, texconst7, texconst8, texconst9, texconst10, texconst11;
     uint32_t offset;
  };
+diff --git a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers/freedreno/freedreno_draw.c
+index b352d12..7ab2583 100644
+--- a/src/gallium/drivers/freedreno/freedreno_draw.c
++++ b/src/gallium/drivers/freedreno/freedreno_draw.c
+@@ -342,6 +342,33 @@ fd_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
+       return;
+    }
+ 
++   /* lavender (freedreno-a5xx-ubwc.patch): no blending into an a5xx UBWC colour buffer.
++    * In sysmem (BYPASS) a blended draw reads the destination through the colour cache;
++    * where one primitive writes part of a 16x4 compressed block the next one is still
++    * compressing (the shared edge of a quad's two triangles), the read gets the block as it
++    * was and the write puts that back: a dotted line of old pixels along the diagonal of
++    * big quads, ~10 % of the frames while the picture moves (home side swipes, 2026-12-05;
++    * gone with FD_A5XX_UBWC=0). The blob blends in GMEM and only resolves whole blocks.
++    * A target is uncompressed before its first blended draw; FD_A5XX_UBWC_BLEND=1: as before.
++    */
++   if (unlikely(ctx->screen->a5xx_ubwc_ok) && !ctx->screen->a5xx_ubwc_blend && !ctx->in_blit &&
++       ctx->blend) {
++      const struct pipe_framebuffer_state *pfb = &ctx->framebuffer;
++
++      for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
++         unsigned rt = ctx->blend->independent_blend_enable ? i : 0;
++
++         if (pfb->cbufs[i] && pfb->cbufs[i]->texture &&
++             fd_resource(pfb->cbufs[i]->texture)->layout.ubwc &&
++             ctx->blend->rt[rt].blend_enable) {
++            fd_resource_uncompress(ctx, fd_resource(pfb->cbufs[i]->texture), true);
++            if (ctx->screen->a5xx_ubwc_log_blend)
++               fprintf(stderr, "fd-lv: ubwc off for blending: %ux%u\n",
++                       pfb->cbufs[i]->texture->width0, pfb->cbufs[i]->texture->height0);
++         }
++      }
++   }
++
+    struct fd_batch *batch = fd_context_batch(ctx);
+ 
+    batch_draw_tracking(batch, info, indirect);
 diff --git a/src/gallium/drivers/freedreno/freedreno_gmem.c b/src/gallium/drivers/freedreno/freedreno_gmem.c
 index f7fa597..f60a1e1 100644
 --- a/src/gallium/drivers/freedreno/freedreno_gmem.c
@@ -813,10 +856,10 @@ index 4a1dc73..8d8990b 100644
         drm_find_modifier(DRM_FORMAT_MOD_QCOM_TILED3, modifiers, count))
        return TILED;
 diff --git a/src/gallium/drivers/freedreno/freedreno_screen.h b/src/gallium/drivers/freedreno/freedreno_screen.h
-index bdd446b..c29dacf 100644
+index bdd446b..57c6a0c 100644
 --- a/src/gallium/drivers/freedreno/freedreno_screen.h
 +++ b/src/gallium/drivers/freedreno/freedreno_screen.h
-@@ -132,6 +132,18 @@ struct fd_screen {
+@@ -132,6 +132,23 @@ struct fd_screen {
     bool (*is_format_supported)(struct pipe_screen *pscreen,
                                 enum pipe_format fmt, uint64_t modifier);
  
@@ -831,6 +874,11 @@ index bdd446b..c29dacf 100644
 +   bool (*a5xx_ubwc_ok)(const struct pipe_resource *tmpl);
 +   bool a5xx_ubwc_gmem;
 +   bool a5xx_tpl1_ubwc;
++   /* lavender: FD_A5XX_UBWC_BLEND=1 keeps blending into UBWC (freedreno_draw.c);
++    * FD_A5XX_UBWC_LOG=1 also logs each target taken off UBWC for blending
++    */
++   bool a5xx_ubwc_blend;
++   bool a5xx_ubwc_log_blend;
 +
     /* indirect-branch emit: */
     void (*emit_ib)(struct fd_ringbuffer *ring, struct fd_ringbuffer *target);
