@@ -13,8 +13,8 @@ FD_A5XX_UBWC_UPLOAD=0). Not while util_blitter runs (its own upload blit into th
 uncompressing there recursed into the blitter and hung backboardd). FD_A5XX_UBWC_UPLOAD_RT=1: keep it compressed.
 
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gallium/drivers/freedreno/freedreno_resource.c
---- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 04:33:51.537058805 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 04:33:51.566789964 +0000
+--- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 07:27:47.669864515 +0000
++++ mu/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 07:27:47.685852509 +0000
 @@ -1038,8 +1038,24 @@
      * fallback of a blit maps its resources; the tiled staging path below then
      * still reads it with a GPU blit).
@@ -42,8 +42,8 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gall
     if ((usage & PIPE_MAP_DIRECTLY) && rsc->layout.tile_mode) {
        DBG("CANNOT MAP DIRECTLY!\n");
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gallium/drivers/freedreno/freedreno_resource.h
---- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 04:33:51.547828074 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 04:33:51.567921287 +0000
+--- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 07:27:47.675515395 +0000
++++ mu/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 07:27:47.688812711 +0000
 @@ -140,6 +140,9 @@
      */
     bool needs_ubwc_clear : 1;
@@ -55,9 +55,9 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gall
     struct fdl_lrz_layout lrz_layout;
     bool lrz_valid : 1;
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium/drivers/freedreno/freedreno_state.c
---- mu.orig/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 04:33:51.558815192 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 07:11:01.638882399 +0000
-@@ -286,6 +286,31 @@
+--- mu.orig/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 07:27:47.680953909 +0000
++++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 07:27:58.929541640 +0000
+@@ -286,6 +286,28 @@
     if (util_framebuffer_state_equal(cso, framebuffer))
        return;
  
@@ -78,9 +78,6 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium
 +
 +         if (psurf && psurf->texture && fd_resource(psurf->texture)->layout.ubwc &&
 +             fd_resource(psurf->texture)->lv_uploads) {
-+            if (ctx->screen->a5xx_ubwc_log)
-+               fprintf(stderr, "fd-lv: ubwc off: uploaded %ux%u drawn into\n",
-+                       psurf->texture->width0, psurf->texture->height0);
 +            fd_resource_uncompress(ctx, fd_resource(psurf->texture), true);
 +         }
 +      }

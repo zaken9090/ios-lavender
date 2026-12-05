@@ -337,3 +337,17 @@ run-46264080521, eight cores, same bench as series abE (docs/CORES.md):
 - Tour ubt1 (all apps, switcher, App Library, 2 rounds): colours and blur right, no hangs, GPU pool peak 81 MB
   (as before).
 - No gain from FD_A5XX_TPL1_UBWC=1 (ub4: 30.6 / 42.0) or FD_A5XX_UBWC_GMEM=1 (ub5: 30.4 / 41.3): both stay off.
+
+## 11. Dotted diagonal on home swipes (2026-12-05)
+
+While the home screen moved, a dotted line ran along the diagonal of the wallpaper quad now and then
+(user report; eagl glseam=1/2 counts the points off the diagonal in the frames). It went with
+FD_A5XX_UBWC=0 and with FD_A5XX_UBWC_UPLOAD=0, not with: the blob's CCU offset for BYPASS, a size limit on
+compressed targets (any limit that kept the 1125x2436 ones compressed still had it), no blending into
+compressed targets, blits drawn as two triangles with a colour-cache write-back in between.
+Cause: a texture the CPU uploads compressed (freedreno-a5xx-ubwcupload.patch, the wallpaper canvases
+1125x2436 among them) that CoreAnimation then draws into in sysmem. Fix (same patch, freedreno_state.c): such a
+texture goes uncompressed when it is bound as a colour buffer (not inside util_blitter, whose own upload blit
+draws into it; doing it there recursed into the blitter and hung backboardd, run seamrt1).
+Run seamrt2 (25 small drags, app opens): at most 8 points off in a frame during the drags, as the clean
+UPLOAD=0 run seamshot8 (the seam runs: 14-23); no frame held on the panel with the line.
