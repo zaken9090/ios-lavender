@@ -6,9 +6,14 @@ MHz: 28.5 fps vs ~44 at 1804.8), and uploaded images (wallpaper parts, icons) ar
 Only for an image of 128x128 or more, while it has been uploaded fewer than 4 times (glyphs, gradients the CPU
 refills every frame go linear as before: a staging blit each time cost batches - 4000 a second, run ls1).
 
+Such a texture that is then drawn into (bound as a colour buffer) goes uncompressed first
+(freedreno_state.c): drawn into in sysmem, it showed a dotted line along the diagonal of the quads
+drawn into it now and then - the home screen's wallpaper while it moved (2026-12-05; gone with
+FD_A5XX_UBWC_UPLOAD=0). FD_A5XX_UBWC_UPLOAD_RT=1: keep it compressed.
+
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gallium/drivers/freedreno/freedreno_resource.c
---- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-01 04:22:03.048194449 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-01 05:49:28.795970464 +0000
+--- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 04:33:51.537058805 +0000
++++ mu/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 04:33:51.566789964 +0000
 @@ -1038,8 +1038,24 @@
      * fallback of a blit maps its resources; the tiled staging path below then
      * still reads it with a GPU blit).
@@ -36,8 +41,8 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gall
     if ((usage & PIPE_MAP_DIRECTLY) && rsc->layout.tile_mode) {
        DBG("CANNOT MAP DIRECTLY!\n");
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gallium/drivers/freedreno/freedreno_resource.h
---- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-01 04:22:03.046988594 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-01 05:49:28.795288707 +0000
+--- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 04:33:51.547828074 +0000
++++ mu/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 04:33:51.567921287 +0000
 @@ -140,6 +140,9 @@
      */
     bool needs_ubwc_clear : 1;
@@ -48,3 +53,37 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gall
     /* LRZ */
     struct fdl_lrz_layout lrz_layout;
     bool lrz_valid : 1;
+diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium/drivers/freedreno/freedreno_state.c
+--- mu.orig/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 04:33:51.558815192 +0000
++++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 04:34:17.401551299 +0000
+@@ -286,6 +286,30 @@
+    if (util_framebuffer_state_equal(cso, framebuffer))
+       return;
+ 
++   /* lavender (freedreno-a5xx-ubwcupload.patch): an a5xx UBWC texture the CPU uploaded into
++    * (kept compressed by the staging blit above) that is then drawn into goes uncompressed
++    * first. Drawn into in sysmem, such textures showed a dotted line along the diagonal of the
++    * quads drawn into them now and then (the home screen's wallpaper while it moved,
++    * 2026-12-05: gone with FD_A5XX_UBWC_UPLOAD=0; render targets only drawn, and textures only
++    * uploaded, are fine). FD_A5XX_UBWC_UPLOAD_RT=1: keep them compressed.
++    */
++   static int lv_upload_rt = -1;
++   if (lv_upload_rt < 0)
++      lv_upload_rt = debug_get_bool_option("FD_A5XX_UBWC_UPLOAD_RT", false);
++   if (!lv_upload_rt && is_a5xx(ctx->screen) && !ctx->in_blit && !ctx->in_shadow) {
++      for (unsigned i = 0; i < framebuffer->nr_cbufs; i++) {
++         struct pipe_surface *psurf = framebuffer->cbufs[i];
++
++         if (psurf && psurf->texture && fd_resource(psurf->texture)->layout.ubwc &&
++             fd_resource(psurf->texture)->lv_uploads) {
++            if (ctx->screen->a5xx_ubwc_log)
++               fprintf(stderr, "fd-lv: ubwc off: uploaded %ux%u drawn into\n",
++                       psurf->texture->width0, psurf->texture->height0);
++            fd_resource_uncompress(ctx, fd_resource(psurf->texture), true);
++         }
++      }
++   }
++
+    /* Do this *after* checking that the framebuffer state is actually
+     * changing.  In the fd_blitter_clear() path, we get a pfb update
+     * to restore the current pfb state, which should not trigger us
