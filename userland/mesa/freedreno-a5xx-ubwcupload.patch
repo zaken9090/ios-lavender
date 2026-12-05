@@ -9,7 +9,8 @@ refills every frame go linear as before: a staging blit each time cost batches -
 Such a texture that is then drawn into (bound as a colour buffer) goes uncompressed first
 (freedreno_state.c): drawn into in sysmem, it showed a dotted line along the diagonal of the quads
 drawn into it now and then - the home screen's wallpaper while it moved (2026-12-05; gone with
-FD_A5XX_UBWC_UPLOAD=0). FD_A5XX_UBWC_UPLOAD_RT=1: keep it compressed.
+FD_A5XX_UBWC_UPLOAD=0). Not while util_blitter runs (its own upload blit into the texture;
+uncompressing there recursed into the blitter and hung backboardd). FD_A5XX_UBWC_UPLOAD_RT=1: keep it compressed.
 
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gallium/drivers/freedreno/freedreno_resource.c
 --- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 04:33:51.537058805 +0000
@@ -55,8 +56,8 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gall
     bool lrz_valid : 1;
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium/drivers/freedreno/freedreno_state.c
 --- mu.orig/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 04:33:51.558815192 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 04:34:17.401551299 +0000
-@@ -286,6 +286,30 @@
++++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 07:11:01.638882399 +0000
+@@ -286,6 +286,31 @@
     if (util_framebuffer_state_equal(cso, framebuffer))
        return;
  
@@ -70,7 +71,8 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium
 +   static int lv_upload_rt = -1;
 +   if (lv_upload_rt < 0)
 +      lv_upload_rt = debug_get_bool_option("FD_A5XX_UBWC_UPLOAD_RT", false);
-+   if (!lv_upload_rt && is_a5xx(ctx->screen) && !ctx->in_blit && !ctx->in_shadow) {
++   if (!lv_upload_rt && is_a5xx(ctx->screen) && !ctx->in_blit && !ctx->in_shadow &&
++       !(ctx->blitter && ctx->blitter->running)) {
 +      for (unsigned i = 0; i < framebuffer->nr_cbufs; i++) {
 +         struct pipe_surface *psurf = framebuffer->cbufs[i];
 +
