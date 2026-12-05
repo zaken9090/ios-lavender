@@ -33,7 +33,7 @@ patch(b, '''	const unsigned capacity = (fDesign * percent + 50u) / 100u;
 		if (now != last) {
 			uint64_t ns = 0;
 			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
-			IOLog("SWEET BATTERY: now external=%d charging=%d full=%d %u%% %s at %llu s\n", external, charging, full,
+			IOLog("SWEET BATTERY: now external=%d charging=%d full=%d %u%% %s at %llu s\\n", external, charging, full,
 			    percent, measured ? "measured" : "FALLBACK", ns / 1000000000ull);
 			last = now;
 		}
@@ -45,7 +45,7 @@ patch(b, '''	bool full = external && state == 5;
 	{
 		static unsigned last_state = ~0u;       /* lavender (mk_battlog.py) */
 		if (state != last_state) {
-			IOLog("SWEET BATTERY: charger status %u (was %u), usb %d\n", state, last_state, external);
+			IOLog("SWEET BATTERY: charger status %u (was %u), usb %d\\n", state, last_state, external);
 			last_state = state;
 		}
 	}''')
