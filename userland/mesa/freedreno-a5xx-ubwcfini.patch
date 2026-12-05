@@ -1,0 +1,36 @@
+lavender: the end of a BYPASS (sysmem) pass on a5xx as the vendor blob ends it (docs/UBWC-A5XX.md 5) - test for the
+dotted diagonal in UBWC targets drawn into in sysmem (section 11). FD_A5XX_FINI=0 (default): Mesa's (colour and depth
+cache flush events only); 1: + CACHE_FLUSH_TS, UCHE invalidate, WFI, CACHE_FLUSH_TS (the blob); 2: + WFI;
+3: + CACHE_FLUSH_TS; 4: + CACHE_FLUSH_TS, WFI. Applies after freedreno-a5xx-ubwc.patch.
+
+diff -ruN a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c	2026-12-05 10:00:06.716318942 +0000
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c	2026-12-05 10:00:06.718148893 +0000
+@@ -811,6 +811,27 @@
+ 
+    fd5_event_write(batch, ring, PC_CCU_FLUSH_COLOR_TS, true);
+    fd5_event_write(batch, ring, PC_CCU_FLUSH_DEPTH_TS, true);
++
++   /* lavender (freedreno-a5xx-ubwcfini.patch): the end of a BYPASS pass (test, FD_A5XX_FINI) */
++   static int lv_fini = -1;
++   if (lv_fini < 0)
++      lv_fini = debug_get_num_option("FD_A5XX_FINI", 0);
++   if (lv_fini == 1) {
++      /* as the blob: CACHE_FLUSH_TS, UCHE invalidate, WFI, CACHE_FLUSH_TS */
++      fd5_event_write(batch, ring, CACHE_FLUSH_TS, true);
++      fd5_cache_flush(batch, ring);
++      fd5_event_write(batch, ring, CACHE_FLUSH_TS, true);
++   } else if (lv_fini == 2) {
++      /* only wait for the colour cache's write-back */
++      fd_reset_wfi(batch);
++      fd_wfi(batch, ring);
++   } else if (lv_fini == 3) {
++      fd5_event_write(batch, ring, CACHE_FLUSH_TS, true);
++   } else if (lv_fini == 4) {
++      fd5_event_write(batch, ring, CACHE_FLUSH_TS, true);
++      fd_reset_wfi(batch);
++      fd_wfi(batch, ring);
++   }
+ }
+ 
+ void
