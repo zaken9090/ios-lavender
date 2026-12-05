@@ -3,13 +3,23 @@ home swipes). CoreAnimation filters a backdrop in place (a quad into a texture t
 for pixel, after a texture barrier); in sysmem the blocks on the quad's diagonal, which both triangles reach,
 are written back compressed by the first triangle while the second still reads them: the texture unit decodes
 garbage there. A UBWC colour buffer that a draw also has as one of its fragment textures goes linear for good
-before that draw (fd_draw_vbo); everything else stays compressed. FD_A5XX_UBWC_LOOP=0: off; =2: a line for
+before that draw (fd_draw_vbo; a texture the fragment program reads, not one merely left bound); everything
+else stays compressed. FD_A5XX_UBWC_LOOP=0: off; =2: a line for
 each. Applies after freedreno-a5xx-ubwc.patch.
 
 diff -ruN a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers/freedreno/freedreno_draw.c
---- a/src/gallium/drivers/freedreno/freedreno_draw.c	2026-12-05 11:13:03.870722612 +0000
-+++ b/src/gallium/drivers/freedreno/freedreno_draw.c	2026-12-05 11:13:03.872551690 +0000
-@@ -292,6 +292,44 @@
+--- a/src/gallium/drivers/freedreno/freedreno_draw.c	2026-12-05 11:31:47.198183144 +0000
++++ b/src/gallium/drivers/freedreno/freedreno_draw.c	2026-12-05 11:31:47.200145419 +0000
+@@ -24,6 +24,8 @@
+ #include "freedreno_state.h"
+ #include "freedreno_util.h"
+ 
++#include "ir3/ir3_gallium.h"    /* lavender (freedreno-a5xx-ubwcloop.patch) */
++
+ static bool
+ batch_references_resource(struct fd_batch *batch, struct pipe_resource *prsc)
+    assert_dt
+@@ -292,6 +294,50 @@
     }
  }
  
@@ -33,6 +43,10 @@ diff -ruN a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers
 +
 +   struct pipe_framebuffer_state *pfb = &ctx->framebuffer;
 +   struct fd_texture_stateobj *tex = &ctx->tex[PIPE_SHADER_FRAGMENT];
++   struct ir3_shader *fs = ctx->prog.fs ? ir3_get_shader(ctx->prog.fs) : NULL;
++
++   if (!fs || !fs->nir)
++      return;
 +
 +   for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
 +      struct pipe_surface *psurf = pfb->cbufs[i];
@@ -40,7 +54,9 @@ diff -ruN a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers
 +      if (!psurf || !psurf->texture || !fd_resource(psurf->texture)->layout.ubwc)
 +         continue;
 +      for (unsigned j = 0; j < tex->num_textures; j++) {
-+         if (tex->textures[j] && tex->textures[j]->texture == psurf->texture) {
++         /* (a view left bound by an earlier program that this one does not read is no read) */
++         if (tex->textures[j] && tex->textures[j]->texture == psurf->texture &&
++             j < 128 && BITSET_TEST(fs->nir->info.textures_used, j)) {
 +            if (lv_loop > 1)
 +               fprintf(stderr, "lavender: ubwc: %ux%u read by a draw into itself, linear now\n",
 +                       psurf->texture->width0, psurf->texture->height0);
@@ -54,7 +70,7 @@ diff -ruN a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers
  static void
  fd_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
              unsigned drawid_offset,
-@@ -342,6 +380,8 @@
+@@ -342,6 +388,8 @@
        return;
     }
  
