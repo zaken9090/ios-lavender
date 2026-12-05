@@ -18,6 +18,8 @@ OFF by default. Environment of the GL process (e.g. glenv=), each read once at s
                        flags as the blob (RB_BLIT_FLAG_DST, RB_RESOLVE_CNTL_3 = 0xf). Default:
                        such batches are drawn in sysmem (BYPASS), as FD_MESA_DEBUG=sysmem does
                        anyway; a restore of UBWC into GMEM always goes sysmem (never observed).
+  FD_A5XX_UBWC_MAXPIX=N  with the above: targets of more than N pixels stay uncompressed
+                       (default 0: no limit).
   FD_A5XX_TPL1_UBWC=1  OR 0x10 into Mesa's TPL1_MODE_CNTL writes (3D 0x544 -> 0x554, 2D blitter
                        0x344 -> 0x354): bit 4, the blob sets it, purpose unproven (doc 7).
                        Independent of FD_A5XX_UBWC. Left off by default.
@@ -375,7 +377,7 @@ index a7ba587..7275de5 100644
     OUT_RELOC(ring, rsc->bo, offset, 0, 0); /* RB_BLIT_DST_LO/HI */
     OUT_RING(ring, A5XX_RB_BLIT_DST_PITCH(pitch));
 diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
-index 02ebf9f..bf84863 100644
+index 02ebf9f..03e52d8 100644
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 @@ -6,6 +6,9 @@
@@ -388,7 +390,7 @@ index 02ebf9f..bf84863 100644
  #include "fd5_resource.h"
  
  static void
-@@ -32,3 +35,94 @@ fd5_setup_slices(struct fd_resource *rsc)
+@@ -32,3 +35,98 @@ fd5_setup_slices(struct fd_resource *rsc)
  
     return rsc->layout.size;
  }
@@ -400,6 +402,7 @@ index 02ebf9f..bf84863 100644
 + * RGBA8-class colour. Depth stays uncompressed (the blob compresses D24S8 too, not done).
 + */
 +static bool fd5_ubwc_swap; /* FD_A5XX_UBWC_SWAP (default 1): also BGRA8 & co. (see below) */
++static uint64_t fd5_ubwc_maxpix; /* FD_A5XX_UBWC_MAXPIX (default 0: no limit): larger targets stay uncompressed */
 +
 +/* the format class the captures show: RB5_R8G8B8A8_UNORM / TFMT5_8_8_8_8_UNORM
 + * (UNORM and sRGB, any component order) - also what a view of a UBWC resource
@@ -454,6 +457,8 @@ index 02ebf9f..bf84863 100644
 +    */
 +   if (fd5_pipe2swap(tmpl->format) != WZYX && !fd5_ubwc_swap)
 +      return false;
++   if (fd5_ubwc_maxpix != 0 && (uint64_t)tmpl->width0 * tmpl->height0 > fd5_ubwc_maxpix)
++      return false;
 +   return true;
 +}
 +
@@ -478,6 +483,7 @@ index 02ebf9f..bf84863 100644
 +      return;
 +
 +   fd5_ubwc_swap = debug_get_bool_option("FD_A5XX_UBWC_SWAP", true);
++   fd5_ubwc_maxpix = debug_get_num_option("FD_A5XX_UBWC_MAXPIX", 0);
 +   screen->a5xx_ubwc_gmem = debug_get_bool_option("FD_A5XX_UBWC_GMEM", false);
 +   screen->a5xx_ubwc_ok = fd5_ubwc_ok;
 +   if (!screen->tile_mode)
