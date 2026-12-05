@@ -340,21 +340,41 @@ run-46264080521, eight cores, same bench as series abE (docs/CORES.md):
 
 ## 11. Dotted diagonal on home swipes (2026-12-05)
 
-While the home screen moved, a dotted line ran along the diagonal of the wallpaper quad now and then
-(user report; eagl glseam=1/2 counts the points off the diagonal in the frames). It went with
-FD_A5XX_UBWC=0 and with FD_A5XX_UBWC_UPLOAD=0, not with: the blob's CCU offset for BYPASS, a size limit on
-compressed targets (any limit that kept the 1125x2436 ones compressed still had it), no blending into
-compressed targets, blits drawn as two triangles with a colour-cache write-back in between.
-Cause: a texture the CPU uploads compressed (freedreno-a5xx-ubwcupload.patch, the wallpaper canvases
-1125x2436 among them) that CoreAnimation then draws into in sysmem. Fix (same patch, freedreno_state.c): such a
-texture goes uncompressed when it is bound as a colour buffer (not inside util_blitter, whose own upload blit
-draws into it; doing it there recursed into the blitter and hung backboardd, run seamrt1).
-Run seamrt2 (25 small drags, app opens): at most 8 points off in a frame during the drags, as the clean
-UPLOAD=0 run seamshot8 (the seam runs: 14-23); no frame held on the panel with the line.
-Cost: slow home swipes 54.1-54.3 -> 41.5-42.9 fps, fast 57 -> 52 (runs ubbase1-2 = userland 47454977665 vs ubfin1-2 =
-47494218095; with FD_A5XX_UBWC_UPLOAD_RT=1 on the same build 50.8-53.0, ubrt1-2): the canvases are the IOSurface
-copies eagl refills (surface_to_texture) and CoreAnimation draws into, sampled every frame, and most of the gain of
-compressed uploads was theirs. Compressing them again after the draw (a UBWC shadow when next sampled) crashed
-backboardd at the first one (SIGBUS in the next refill, runs seamrc/seamrc2) and was removed. Open: why a draw into
-an uploaded UBWC texture breaks the blocks on its quads' diagonals (blocks only partly covered by one triangle are
-read back and merged; that read seems to go wrong after the 3D blitter's upload); fixed, the 12 fps come back.
+While the home screen moved, a dotted line ran from the top left corner of the screen to the bottom right one
+now and then (user report, slow video). It went with FD_A5XX_UBWC=0.
+
+Cause. CoreAnimation has no framebuffer fetch on this GPU, so its programs that need what is behind them (blend
+modes, a backdrop filtered in place) bind the texture they draw into as one of their textures and read it texel
+for pixel: a quad (two triangles) into the target, the target on a unit with nearest filtering. Trace seamtr3:
+during a swipe the wallpaper behind the widgets is blurred at a quarter of the screen (1125x2436 -> 1082x1226 ->
+288x615 -> 284x611), program 94 then filters the 284x611 texture in place, and program 30 lays it over the whole
+screen, 4 times larger. In sysmem, with the target UBWC, the blocks on the quad's diagonal - the ones both
+triangles reach - are written back compressed by the first triangle while the texture unit still holds their
+old flags in its cache: it decodes garbage there for the second triangle. Those texels, magnified 4x with linear
+filtering, were the soft dots (8x4 to 16x8 pixels) along the screen's diagonal. Linear targets are read right:
+each pixel reads only its own texel, which is not written yet.
+Such draws are many (run lq: 12908 in 200 s; targets 1125x300, 480x640, 1082x1226, 284x611, 288x615, strips
+7x-9x x 1794, and now and then the 1125x2436 canvas itself on the lock screen), all of them quads.
+
+Fix: freedreno-a5xx-ubwcloop.patch (fd_draw_vbo). A quad into a UBWC colour buffer that its fragment program
+reads (a texture the program uses - shader_info.textures_used - not one merely left bound by an earlier
+program) is drawn as two draws of one triangle, with the texture barrier of freedreno-texbarrier.patch before
+each (colour cache written back, caches dropped, nothing leaves the batch). Any other draw of that kind takes
+the target off UBWC for good first (none seen). FD_A5XX_UBWC_LOOP=0: off, 3: linear always, 2: a line for each.
+
+Results (kernel run-47397565323, 25 small drags with glseam=2, then bench.py slow / fast home):
+
+| userland | rule | frames held with the line | slow home | fast home |
+|---|---|---|---|---|
+| 47454977665 | none (the line) | 25-26 | 54.1-54.3 | 56.9-57.1 |
+| 47494218095 | uploaded + drawn into goes linear (first fix, removed) | 0 | 41.5-42.9 | 52.0 |
+| 47514954024 | target read by its own draw goes linear | 0 | 48.0-49.4 | 52.4-55.9 |
+| 47518062618 | such a quad as two draws with barriers (kept) | 0 | 53.2 | 56.7 |
+
+The first fix (freedreno-a5xx-ubwcupload.patch: an uploaded texture bound as a colour buffer goes linear) hid
+the line by taking every offscreen target of CoreAnimation off UBWC (eagl uploads zeros into a fresh texture,
+so all of them counted as uploaded), the canvases included: -12 fps. Going linear only for targets that are
+read by their own draw still lost the canvas, which the lock screen reads once, for the rest of the session.
+Not the cause, tried on the way (LEFTOVERS.md): the blob's CCU offset and end of a BYPASS pass, size limits,
+no blending into compressed targets, blits as two draws, one SP core, RB_MRT_BUF_INFO 0x1000. The detector
+(eagl glseam) looked along the wallpaper quad's diagonal and met the screen's only near the middle.
