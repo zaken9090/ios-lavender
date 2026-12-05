@@ -24,10 +24,11 @@ def sub(old, new):
 
 sub('''static int scan_tri = 1;                /* lavender: boot-arg glscantri=0 - patch_scantri.py off */''',
     '''static int scan_tri = 1;                /* lavender: boot-arg glscantri=0 - patch_scantri.py off */
-static int seam_check;                  /* lavender: boot-arg glseam=1 (patch_seamcheck.py, diagnostic) */''')
+static int seam_check;                  /* lavender: boot-arg glseam=1 (patch_seamcheck.py, diagnostic) */
+static uint64_t seam_freeze_until;      /* glseam=2: the panel keeps a frame with the seam for 3 s (for a screenshot) */''')
 sub('''		scan_tri = strstr(arguments, "glscantri=0") == NULL;    /* lavender: patch_scantri.py */''',
     '''		scan_tri = strstr(arguments, "glscantri=0") == NULL;    /* lavender: patch_scantri.py */
-		seam_check = strstr(arguments, "glseam=1") != NULL;     /* lavender: patch_seamcheck.py */''')
+		seam_check = strstr(arguments, "glseam=1") != NULL ? 1 : strstr(arguments, "glseam=2") != NULL ? 2 : 0;     /* lavender: patch_seamcheck.py */''')
 
 sub('''static void
 target_to_surface(struct eagl *e, struct image *image)
@@ -43,6 +44,7 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 	unsigned off[2] = { 0, 0 }, points = 0;
 	static unsigned dumps;
 	int at_x[8], at_y[8], ats = 0;
+	unsigned band = 0;
 
 	glFinish();
 	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) != 0) {
@@ -73,6 +75,9 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 					if ((da > 10 || da < -10) && (db > 10 || db < -10) && (da > 0) == (db > 0) && ab <= 6 && ab >= -6) {
 						bad = true;
 					}
+				}
+				if (bad && up == 0 && x >= 430 && x <= 540) {
+					band++;
 				}
 				if (bad && up == 0 && ats < 8) {
 					at_x[ats] = x;
@@ -114,6 +119,10 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 		}
 	}
 	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+	if (seam_check == 2 && band >= 5 && now_us() >= seam_freeze_until + 2000000) {
+		seam_freeze_until = now_us() + 3000000;
+		say("redwood-gl: seam: frame %u held on the panel for 3 s (%u points off at x 430..540)''' + NL + r'''", e->frames + 1, band);
+	}
 	frames++;
 	most = off[0] > most ? off[0] : off[1] > most ? off[1] : most;
 	if (off[0] >= 4 || off[1] >= 4) {
@@ -134,7 +143,10 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 
 static void
 target_to_surface(struct eagl *e, struct image *image)
-{''')
+{
+	if (seam_freeze_until != 0 && now_us() < seam_freeze_until && image->width >= 1000) {
+		return;                         /* lavender (patch_seamcheck.py, glseam=2): the frame with the seam stays shown */
+	}''')
 
 sub('''		if (scan_detach) {
 			/* lavender (patch_scandetach.py): nothing of ours names the surface after its copy */''',
