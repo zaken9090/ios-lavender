@@ -362,7 +362,8 @@ program) is drawn as two draws of one triangle, with the texture barrier of free
 each (colour cache written back, caches dropped, nothing leaves the batch). Any other draw of that kind takes
 the target off UBWC for good first (none seen). FD_A5XX_UBWC_LOOP=0: off, 3: linear always, 2: a line for each.
 
-Results (kernel run-47397565323, 25 small drags with glseam=2, then bench.py slow / fast home):
+Results (kernel run-47397565323, 25 small drags with the detector below holding each frame with the line, then
+bench.py slow / fast home):
 
 | userland | rule | frames held with the line | slow home | fast home |
 |---|---|---|---|---|
@@ -376,5 +377,9 @@ the line by taking every offscreen target of CoreAnimation off UBWC (eagl upload
 so all of them counted as uploaded), the canvases included: -12 fps. Going linear only for targets that are
 read by their own draw still lost the canvas, which the lock screen reads once, for the rest of the session.
 Not the cause, tried on the way (LEFTOVERS.md): the blob's CCU offset and end of a BYPASS pass, size limits,
-no blending into compressed targets, blits as two draws, one SP core, RB_MRT_BUF_INFO 0x1000. The detector
-(eagl glseam) looked along the wallpaper quad's diagonal and met the screen's only near the middle.
+no blending into compressed targets, blits as two draws, one SP core, RB_MRT_BUF_INFO 0x1000; and, before UBWC
+was known to be it, the copy of a frame to its scanout surface (one triangle, detach, surfaces another display
+surface names) and a present lock in the kernel. The detector (eagl patch_seamcheck.py, glseam=1/2: read each
+shown frame along the wallpaper quad's diagonal, hold a frame with the line 3 s) met the screen's diagonal only
+near the middle; removed with those tries (2026-12-05: with all of them off, 0 frames with the line and the same
+fps: slow home 59.2 / 58.2 in the seconds the GPU is busy against 57.7 / 58.8).
