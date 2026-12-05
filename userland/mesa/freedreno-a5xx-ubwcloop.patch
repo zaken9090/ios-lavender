@@ -1,15 +1,17 @@
 lavender: a5xx UBWC and draws that read their own colour buffer (docs/UBWC-A5XX.md 11, the dotted diagonal on
-home swipes). CoreAnimation filters a backdrop in place (a quad into a texture that the same draw reads, texel
-for pixel, after a texture barrier); in sysmem the blocks on the quad's diagonal, which both triangles reach,
-are written back compressed by the first triangle while the second still reads them: the texture unit decodes
-garbage there. A UBWC colour buffer that a draw also has as one of its fragment textures goes linear for good
-before that draw (fd_draw_vbo; a texture the fragment program reads, not one merely left bound); everything
-else stays compressed. FD_A5XX_UBWC_LOOP=0: off; =2: a line for
-each. Applies after freedreno-a5xx-ubwc.patch.
+home swipes). CoreAnimation has no framebuffer fetch on this GPU: its programs that need what is behind (blend
+modes, a backdrop filtered in place) bind the target as a texture and read it texel for pixel. In sysmem, from
+a UBWC target, the blocks on a quad's diagonal - which both triangles reach - are written back compressed by
+the first triangle while the texture unit still holds their old flags: it decodes garbage there for the
+second. fd_draw_vbo: a quad (6 corners) into a UBWC colour buffer that its fragment program reads (a texture
+the program uses, not one merely left bound) is drawn as two draws of one triangle, with the texture barrier
+of freedreno-texbarrier.patch before each (colour cache written back, caches dropped; the batch goes on); any
+other such draw takes the buffer off UBWC for good first. Everything else stays compressed.
+FD_A5XX_UBWC_LOOP=0: off; 3: linear always; 2: as the default, with a line for each.
 
 diff -ruN a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers/freedreno/freedreno_draw.c
---- a/src/gallium/drivers/freedreno/freedreno_draw.c	2026-12-05 11:31:47.198183144 +0000
-+++ b/src/gallium/drivers/freedreno/freedreno_draw.c	2026-12-05 11:31:47.200145419 +0000
+--- a/src/gallium/drivers/freedreno/freedreno_draw.c	2026-12-05 12:08:14.246535947 +0000
++++ b/src/gallium/drivers/freedreno/freedreno_draw.c	2026-12-05 12:08:14.248286695 +0000
 @@ -24,6 +24,8 @@
  #include "freedreno_state.h"
  #include "freedreno_util.h"
@@ -19,19 +21,24 @@ diff -ruN a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers
  static bool
  batch_references_resource(struct fd_batch *batch, struct pipe_resource *prsc)
     assert_dt
-@@ -292,6 +294,50 @@
+@@ -292,6 +294,63 @@
     }
  }
  
-+/* lavender (freedreno-a5xx-ubwcloop.patch): a draw that reads the colour buffer it draws into (a texture
-+ * barrier user: CoreAnimation's in-place filters, libtopaz-gl's emulated framebuffer fetch) cannot read a
-+ * UBWC buffer on a5xx: a block the draw has partly written is not what the texture unit decodes from memory,
-+ * and the texels it takes from such a block are garbage (docs/UBWC-A5XX.md 11: the dotted diagonal - the
-+ * blocks both triangles of a quad reach). Such a buffer goes linear for good, before the draw.
-+ * FD_A5XX_UBWC_LOOP=0: left compressed (the garbage is back); =2: a line for each.
++/* lavender (freedreno-a5xx-ubwcloop.patch): a draw that reads the colour buffer it draws into. CoreAnimation
++ * has no framebuffer fetch here, so its programs that need what is behind (blend modes, in-place filters)
++ * read the target as a texture, texel for pixel. From a UBWC buffer in sysmem that goes wrong in the blocks
++ * two triangles of the draw reach: the first writes the block back compressed, and the texture unit, with
++ * the block's old flags still in its cache, decodes garbage for the second (docs/UBWC-A5XX.md 11: the dotted
++ * diagonal of quads). Returns true for a quad (6 corners): the caller draws its two triangles apart, with
++ * the caches written back and dropped before each (the texture barrier). Any other such draw: the buffer
++ * goes linear for good first.
++ * FD_A5XX_UBWC_LOOP=0: nothing (the garbage is back); 3: linear always; 2: as 1, and a line for each.
 + */
-+static void
-+a5xx_ubwc_feedback(struct fd_context *ctx) assert_dt
++static bool
++a5xx_ubwc_feedback(struct fd_context *ctx, const struct pipe_draw_info *info,
++                   const struct pipe_draw_indirect_info *indirect,
++                   const struct pipe_draw_start_count_bias *draws, unsigned num_draws) assert_dt
 +{
 +   static int lv_loop = -1;
 +
@@ -39,14 +46,17 @@ diff -ruN a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers
 +      lv_loop = debug_get_num_option("FD_A5XX_UBWC_LOOP", 1);
 +   if (!lv_loop || !is_a5xx(ctx->screen) || ctx->in_blit || ctx->in_shadow ||
 +       (ctx->blitter && ctx->blitter->running))
-+      return;
++      return false;
 +
 +   struct pipe_framebuffer_state *pfb = &ctx->framebuffer;
 +   struct fd_texture_stateobj *tex = &ctx->tex[PIPE_SHADER_FRAGMENT];
 +   struct ir3_shader *fs = ctx->prog.fs ? ir3_get_shader(ctx->prog.fs) : NULL;
++   bool quad = lv_loop != 3 && FD_DBG(SYSMEM) && info->mode == MESA_PRIM_TRIANGLES && !indirect &&
++               num_draws == 1 && draws[0].count == 6 && !ctx->streamout.num_targets;
++   bool split = false;
 +
 +   if (!fs || !fs->nir)
-+      return;
++      return false;
 +
 +   for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
 +      struct pipe_surface *psurf = pfb->cbufs[i];
@@ -57,25 +67,54 @@ diff -ruN a/src/gallium/drivers/freedreno/freedreno_draw.c b/src/gallium/drivers
 +         /* (a view left bound by an earlier program that this one does not read is no read) */
 +         if (tex->textures[j] && tex->textures[j]->texture == psurf->texture &&
 +             j < 128 && BITSET_TEST(fs->nir->info.textures_used, j)) {
-+            if (lv_loop > 1)
-+               fprintf(stderr, "lavender: ubwc: %ux%u read by a draw into itself, linear now\n",
-+                       psurf->texture->width0, psurf->texture->height0);
-+            fd_resource_uncompress(ctx, fd_resource(psurf->texture), true);
++            if (lv_loop == 2)
++               fprintf(stderr, "lavender: ubwc: %ux%u read by a draw into itself (%u corners): %s\n",
++                       psurf->texture->width0, psurf->texture->height0,
++                       num_draws == 1 ? draws[0].count : 0, quad ? "two draws" : "linear now");
++            if (quad)
++               split = true;
++            else
++               fd_resource_uncompress(ctx, fd_resource(psurf->texture), true);
 +            break;
 +         }
 +      }
 +   }
++   return split;
 +}
 +
  static void
  fd_draw_vbo(struct pipe_context *pctx, const struct pipe_draw_info *info,
              unsigned drawid_offset,
-@@ -342,6 +388,8 @@
+@@ -342,6 +401,9 @@
        return;
     }
  
-+   a5xx_ubwc_feedback(ctx);     /* lavender (freedreno-a5xx-ubwcloop.patch) */
++   /* lavender (freedreno-a5xx-ubwcloop.patch) */
++   bool lv_loop_quad = a5xx_ubwc_feedback(ctx, info, indirect, draws, num_draws);
 +
     struct fd_batch *batch = fd_context_batch(ctx);
  
     batch_draw_tracking(batch, info, indirect);
+@@ -376,7 +438,21 @@
+ 
+    batch->cost += ctx->draw_cost;
+ 
+-   ctx->draw_vbos(ctx, info, drawid_offset, indirect, draws, num_draws, index_offset);
++   if (unlikely(lv_loop_quad)) {
++      /* lavender (freedreno-a5xx-ubwcloop.patch): the quad's triangles apart; before each, what was drawn
++       * so far is in memory and no cache holds the old (fd5_texture_barrier: nothing leaves the batch)
++       */
++      struct pipe_draw_start_count_bias half = draws[0];
++
++      half.count = 3;
++      pctx->texture_barrier(pctx, 0);
++      ctx->draw_vbos(ctx, info, drawid_offset, indirect, &half, 1, index_offset);
++      pctx->texture_barrier(pctx, 0);
++      half.start += 3;
++      ctx->draw_vbos(ctx, info, drawid_offset, indirect, &half, 1, index_offset);
++   } else {
++      ctx->draw_vbos(ctx, info, drawid_offset, indirect, draws, num_draws, index_offset);
++   }
+ 
+    if (unlikely(ctx->stats_users > 0))
+       update_draw_stats(ctx, info, draws, num_draws);

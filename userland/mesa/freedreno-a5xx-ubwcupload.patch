@@ -6,11 +6,8 @@ MHz: 28.5 fps vs ~44 at 1804.8), and uploaded images (wallpaper parts, icons) ar
 Only for an image of 128x128 or more, while it has been uploaded fewer than 4 times (glyphs, gradients the CPU
 refills every frame go linear as before: a staging blit each time cost batches - 4000 a second, run ls1).
 
-Such a texture that is then drawn into (bound as a colour buffer) goes uncompressed first
-(freedreno_state.c): drawn into in sysmem, it showed a dotted line along the diagonal of the quads
-drawn into it now and then - the home screen's wallpaper while it moved (2026-12-05; gone with
-FD_A5XX_UBWC_UPLOAD=0). Not while util_blitter runs (its own upload blit into the texture;
-uncompressing there recursed into the blitter and hung backboardd). FD_A5XX_UBWC_UPLOAD_RT=1: keep it compressed.
+Such a texture may be drawn into as any other compressed one (the dotted diagonal of 2026-12-05 was not theirs:
+freedreno-a5xx-ubwcloop.patch, docs/UBWC-A5XX.md 11).
 
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gallium/drivers/freedreno/freedreno_resource.c
 --- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 07:27:47.669864515 +0000
@@ -54,35 +51,3 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gall
     /* LRZ */
     struct fdl_lrz_layout lrz_layout;
     bool lrz_valid : 1;
-diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium/drivers/freedreno/freedreno_state.c
---- mu.orig/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 07:27:47.680953909 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 07:27:58.929541640 +0000
-@@ -286,6 +286,28 @@
-    if (util_framebuffer_state_equal(cso, framebuffer))
-       return;
- 
-+   /* lavender (freedreno-a5xx-ubwcupload.patch): an a5xx UBWC texture the CPU uploaded into
-+    * (kept compressed by the staging blit above) that is then drawn into goes uncompressed
-+    * first. Drawn into in sysmem, such textures showed a dotted line along the diagonal of the
-+    * quads drawn into them now and then (the home screen's wallpaper while it moved,
-+    * 2026-12-05: gone with FD_A5XX_UBWC_UPLOAD=0; render targets only drawn, and textures only
-+    * uploaded, are fine). FD_A5XX_UBWC_UPLOAD_RT=1: keep them compressed.
-+    */
-+   static int lv_upload_rt = -1;
-+   if (lv_upload_rt < 0)
-+      lv_upload_rt = debug_get_bool_option("FD_A5XX_UBWC_UPLOAD_RT", false);
-+   if (!lv_upload_rt && is_a5xx(ctx->screen) && !ctx->in_blit && !ctx->in_shadow &&
-+       !(ctx->blitter && ctx->blitter->running)) {
-+      for (unsigned i = 0; i < framebuffer->nr_cbufs; i++) {
-+         struct pipe_surface *psurf = framebuffer->cbufs[i];
-+
-+         if (psurf && psurf->texture && fd_resource(psurf->texture)->layout.ubwc &&
-+             fd_resource(psurf->texture)->lv_uploads) {
-+            fd_resource_uncompress(ctx, fd_resource(psurf->texture), true);
-+         }
-+      }
-+   }
-+
-    /* Do this *after* checking that the framebuffer state is actually
-     * changing.  In the fd_blitter_clear() path, we get a pfb update
-     * to restore the current pfb state, which should not trigger us
