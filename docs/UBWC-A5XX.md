@@ -351,3 +351,10 @@ texture goes uncompressed when it is bound as a colour buffer (not inside util_b
 draws into it; doing it there recursed into the blitter and hung backboardd, run seamrt1).
 Run seamrt2 (25 small drags, app opens): at most 8 points off in a frame during the drags, as the clean
 UPLOAD=0 run seamshot8 (the seam runs: 14-23); no frame held on the panel with the line.
+Cost: slow home swipes 54.1-54.3 -> 41.5-42.9 fps, fast 57 -> 52 (runs ubbase1-2 = userland 47454977665 vs ubfin1-2 =
+47494218095; with FD_A5XX_UBWC_UPLOAD_RT=1 on the same build 50.8-53.0, ubrt1-2): the canvases are the IOSurface
+copies eagl refills (surface_to_texture) and CoreAnimation draws into, sampled every frame, and most of the gain of
+compressed uploads was theirs. Compressing them again after the draw (a UBWC shadow when next sampled) crashed
+backboardd at the first one (SIGBUS in the next refill, runs seamrc/seamrc2) and was removed. Open: why a draw into
+an uploaded UBWC texture breaks the blocks on its quads' diagonals (blocks only partly covered by one triangle are
+read back and merged; that read seems to go wrong after the 3D blitter's upload); fixed, the 12 fps come back.

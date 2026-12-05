@@ -9,39 +9,13 @@ refills every frame go linear as before: a staging blit each time cost batches -
 Such a texture that is then drawn into (bound as a colour buffer) goes uncompressed first
 (freedreno_state.c): drawn into in sysmem, it showed a dotted line along the diagonal of the quads
 drawn into it now and then - the home screen's wallpaper while it moved (2026-12-05; gone with
-FD_A5XX_UBWC_UPLOAD=0), and is compressed again (a blit into a UBWC shadow) when it is next bound
-for sampling while not a colour buffer (freedreno_texture.c): kept linear, the canvases sampled every frame
-cost 54 -> 42 fps on the home screen (runs ubrt, ubfin). Neither while util_blitter runs (its own upload blit into the texture;
+FD_A5XX_UBWC_UPLOAD=0). Not while util_blitter runs (its own upload blit into the texture;
 uncompressing there recursed into the blitter and hung backboardd). FD_A5XX_UBWC_UPLOAD_RT=1: keep it compressed.
 
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gallium/drivers/freedreno/freedreno_resource.c
 --- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 07:27:47.669864515 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 09:17:06.656921444 +0000
-@@ -583,6 +583,23 @@
-    assert(success);
- }
- 
-+/* lavender (freedreno-a5xx-ubwcupload.patch): an uploaded a5xx texture that went linear to be
-+ * drawn into (freedreno_state.c) is compressed again (a blit into a UBWC shadow) once it is
-+ * sampled again: linear, the wallpaper canvases sampled every frame cost a fifth of the home
-+ * screen's fps (runs ubfin vs ubrt, 2026-12-05).
-+ */
-+void
-+fd_resource_lv_recompress(struct fd_context *ctx, struct fd_resource *rsc)
-+{
-+   tc_assert_driver_thread(ctx->tc);
-+
-+   rsc->lv_rt_linear = false;
-+   static unsigned lv_n;
-+   if (lv_n++ < 60)
-+      fprintf(stderr, "fd-lv: rt recompress %ux%u\n", rsc->b.b.width0, rsc->b.b.height0);
-+   fd_try_shadow_resource(ctx, rsc, 0, NULL, DRM_FORMAT_MOD_QCOM_COMPRESSED);
-+}
-+
- /**
-  * Debug helper to hexdump a resource.
-  */
-@@ -1038,8 +1055,24 @@
++++ mu/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 07:27:47.685852509 +0000
+@@ -1038,8 +1038,24 @@
      * fallback of a blit maps its resources; the tiled staging path below then
      * still reads it with a GPU blit).
      */
@@ -69,33 +43,21 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gall
        DBG("CANNOT MAP DIRECTLY!\n");
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gallium/drivers/freedreno/freedreno_resource.h
 --- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 07:27:47.675515395 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 09:16:52.438304527 +0000
-@@ -140,6 +140,12 @@
++++ mu/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 07:27:47.688812711 +0000
+@@ -140,6 +140,9 @@
      */
     bool needs_ubwc_clear : 1;
  
 +   /* lavender (freedreno-a5xx-ubwcupload.patch): CPU uploads into this a5xx UBWC texture so far */
 +   uint8_t lv_uploads;
-+   /* ... made linear to be drawn into (freedreno_state.c); compressed again when sampled */
-+   bool lv_rt_linear;
-+   uint8_t lv_rt_draws;   /* times made linear for that */
 +
     /* LRZ */
     struct fdl_lrz_layout lrz_layout;
     bool lrz_valid : 1;
-@@ -339,6 +345,8 @@
- void fd_resource_uncompress(struct fd_context *ctx,
-                             struct fd_resource *rsc,
-                             bool linear) assert_dt;
-+void fd_resource_lv_recompress(struct fd_context *ctx,
-+                               struct fd_resource *rsc) assert_dt;
- void fd_resource_dump(struct fd_resource *rsc, const char *name);
- 
- bool fd_render_condition_check(struct pipe_context *pctx) assert_dt;
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium/drivers/freedreno/freedreno_state.c
 --- mu.orig/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 07:27:47.680953909 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 09:17:06.657147612 +0000
-@@ -286,6 +286,35 @@
++++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 07:27:58.929541640 +0000
+@@ -286,6 +286,28 @@
     if (util_framebuffer_state_equal(cso, framebuffer))
        return;
  
@@ -116,14 +78,7 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium
 +
 +         if (psurf && psurf->texture && fd_resource(psurf->texture)->layout.ubwc &&
 +             fd_resource(psurf->texture)->lv_uploads) {
-+            struct fd_resource *lrsc = fd_resource(psurf->texture);
-+            fd_resource_uncompress(ctx, lrsc, true);
-+            /* compressed again once (freedreno_texture.c); drawn into again, it stays linear */
-+            lrsc->lv_rt_linear = ++lrsc->lv_rt_draws < 2;
-+            static unsigned lv_n;
-+            if (lv_n++ < 60)
-+               fprintf(stderr, "fd-lv: rt linear %ux%u (%u)\n", psurf->texture->width0,
-+                       psurf->texture->height0, lrsc->lv_rt_draws);
++            fd_resource_uncompress(ctx, fd_resource(psurf->texture), true);
 +         }
 +      }
 +   }
@@ -131,40 +86,3 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium
     /* Do this *after* checking that the framebuffer state is actually
      * changing.  In the fd_blitter_clear() path, we get a pfb update
      * to restore the current pfb state, which should not trigger us
-diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_texture.c mu/src/gallium/drivers/freedreno/freedreno_texture.c
---- mu.orig/src/gallium/drivers/freedreno/freedreno_texture.c	2026-12-05 08:05:58.354106294 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_texture.c	2026-12-05 08:05:58.359412776 +0000
-@@ -7,6 +7,7 @@
-  */
- 
- #include "pipe/p_state.h"
-+#include "util/u_blitter.h"
- #include "util/u_inlines.h"
- #include "util/u_memory.h"
- #include "util/u_string.h"
-@@ -62,6 +63,25 @@
-    struct fd_texture_stateobj *tex = &ctx->tex[shader];
-    unsigned i;
- 
-+   /* lavender (freedreno-a5xx-ubwcupload.patch): an uploaded texture made linear to be drawn
-+    * into (freedreno_state.c) is compressed again when it is sampled and is not a colour buffer
-+    * now (not inside util_blitter, which binds views of its own).
-+    */
-+   if (views && is_a5xx(ctx->screen) && !ctx->in_blit && !ctx->in_shadow &&
-+       !(ctx->blitter && ctx->blitter->running)) {
-+      for (i = 0; i < nr; i++) {
-+         struct pipe_resource *prsc = views[i] ? views[i]->texture : NULL;
-+
-+         if (!prsc || prsc->target == PIPE_BUFFER || !fd_resource(prsc)->lv_rt_linear)
-+            continue;
-+         bool cbuf = false;
-+         for (unsigned c = 0; c < ctx->framebuffer.nr_cbufs; c++)
-+            cbuf |= ctx->framebuffer.cbufs[c] && ctx->framebuffer.cbufs[c]->texture == prsc;
-+         if (!cbuf)
-+            fd_resource_lv_recompress(ctx, fd_resource(prsc));
-+      }
-+   }
-+
-    for (i = 0; i < nr; i++) {
-       struct pipe_sampler_view *view = views ? views[i] : NULL;
-       unsigned p = i + start;
