@@ -20,6 +20,8 @@ OFF by default. Environment of the GL process (e.g. glenv=), each read once at s
                        anyway; a restore of UBWC into GMEM always goes sysmem (never observed).
   FD_A5XX_UBWC_MAXPIX=N  with the above: targets of more than N pixels stay uncompressed
                        (default 0: no limit).
+  FD_A5XX_UBWC_SKIP=LO-HI  diagnostics: targets of LO..HI pixels stay uncompressed.
+  FD_A5XX_UBWC_LOG=1   diagnostics: a line (fd-lv: ubwc WxH) for each new size compressed.
   FD_A5XX_TPL1_UBWC=1  OR 0x10 into Mesa's TPL1_MODE_CNTL writes (3D 0x544 -> 0x554, 2D blitter
                        0x344 -> 0x354): bit 4, the blob sets it, purpose unproven (doc 7).
                        Independent of FD_A5XX_UBWC. Left off by default.
@@ -377,7 +379,7 @@ index a7ba587..7275de5 100644
     OUT_RELOC(ring, rsc->bo, offset, 0, 0); /* RB_BLIT_DST_LO/HI */
     OUT_RING(ring, A5XX_RB_BLIT_DST_PITCH(pitch));
 diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
-index 02ebf9f..03e52d8 100644
+index 02ebf9f..5914882 100644
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 @@ -6,6 +6,9 @@
@@ -390,7 +392,7 @@ index 02ebf9f..03e52d8 100644
  #include "fd5_resource.h"
  
  static void
-@@ -32,3 +35,98 @@ fd5_setup_slices(struct fd_resource *rsc)
+@@ -32,3 +35,127 @@ fd5_setup_slices(struct fd_resource *rsc)
  
     return rsc->layout.size;
  }
@@ -403,6 +405,8 @@ index 02ebf9f..03e52d8 100644
 + */
 +static bool fd5_ubwc_swap; /* FD_A5XX_UBWC_SWAP (default 1): also BGRA8 & co. (see below) */
 +static uint64_t fd5_ubwc_maxpix; /* FD_A5XX_UBWC_MAXPIX (default 0: no limit): larger targets stay uncompressed */
++static unsigned long long fd5_ubwc_skip_lo, fd5_ubwc_skip_hi; /* FD_A5XX_UBWC_SKIP=LO-HI (pixels): uncompressed */
++static bool fd5_ubwc_log; /* FD_A5XX_UBWC_LOG=1: a line for each new size compressed */
 +
 +/* the format class the captures show: RB5_R8G8B8A8_UNORM / TFMT5_8_8_8_8_UNORM
 + * (UNORM and sRGB, any component order) - also what a view of a UBWC resource
@@ -459,6 +463,26 @@ index 02ebf9f..03e52d8 100644
 +      return false;
 +   if (fd5_ubwc_maxpix != 0 && (uint64_t)tmpl->width0 * tmpl->height0 > fd5_ubwc_maxpix)
 +      return false;
++   {
++      unsigned long long px = (unsigned long long)tmpl->width0 * tmpl->height0;
++
++      if (fd5_ubwc_skip_hi != 0 && px >= fd5_ubwc_skip_lo && px <= fd5_ubwc_skip_hi)
++         return false;
++   }
++   if (fd5_ubwc_log) {
++      static uint32_t seen[128];
++      static unsigned nseen;
++      uint32_t key = (tmpl->width0 << 16) | (tmpl->height0 & 0xffff);
++      bool known = false;
++
++      for (unsigned i = 0; i < nseen; i++)
++         known = known || seen[i] == key;
++      if (!known && nseen < 128) {
++         seen[nseen++] = key;
++         fprintf(stderr, "fd-lv: ubwc %ux%u %s bind %#x\n", tmpl->width0, tmpl->height0,
++                 util_format_short_name(tmpl->format), tmpl->bind);
++      }
++   }
 +   return true;
 +}
 +
@@ -484,6 +508,13 @@ index 02ebf9f..03e52d8 100644
 +
 +   fd5_ubwc_swap = debug_get_bool_option("FD_A5XX_UBWC_SWAP", true);
 +   fd5_ubwc_maxpix = debug_get_num_option("FD_A5XX_UBWC_MAXPIX", 0);
++   {
++      const char *skip = debug_get_option("FD_A5XX_UBWC_SKIP", NULL);
++
++      if (skip == NULL || sscanf(skip, "%llu-%llu", &fd5_ubwc_skip_lo, &fd5_ubwc_skip_hi) != 2)
++         fd5_ubwc_skip_lo = fd5_ubwc_skip_hi = 0;
++   }
++   fd5_ubwc_log = debug_get_bool_option("FD_A5XX_UBWC_LOG", false);
 +   screen->a5xx_ubwc_gmem = debug_get_bool_option("FD_A5XX_UBWC_GMEM", false);
 +   screen->a5xx_ubwc_ok = fd5_ubwc_ok;
 +   if (!screen->tile_mode)
