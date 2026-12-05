@@ -1258,6 +1258,9 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
      group drawn into a 1082x1226 texture of CoreAnimation's own (a clear and two blended 1.27 Mpx layers) and laid
      over the canvas, 2.22 and 1.53 Mpx more - then a 1125x300 strip, the widget, the dock and the blur chain. The
      frame cache (glmemo=2) left out the canvas draws of that start but still made the group every frame, for a
-     picture the cache already holds: what glmemolazy (patch_memo.py) puts off.
+     picture the cache already holds. A try to put those draws off (glmemolazy, userland 47527795520) never fired on
+     the phone (put off 0): the group is drawn with CoreAnimation's functions through eagl's own programs (program
+     0), which the cache cannot record. Removed; the fps gaps between its boots (slow home 46-48 vs 54-56) were
+     boot to boot - tpreq per frame ~1.4x on those boots with the same instructions run (see the heavy GPU mode).
   4. The bench's "Mpx/frame" is the cache's count of what CoreAnimation asked for, before anything is left out -
      not what the GPU drew.

@@ -99,22 +99,6 @@ left out; every offscreen draw and every state call runs as it would. The line g
     skipping off for good (a line says so).
 Memory with glmemo=2: + uniform values, 256 records, a 2 MB arena for vertex/index copies.
 
-Put off (boot-arg glmemolazy=0: off; 2026-12-05). The cached start of a home-screen frame holds a group of the
-wallpaper that CoreAnimation draws into a texture of its own first (1082x1226: a clear and two blended
-pictures, ~3.9 Mpx) and lays over the canvas - an entry left out. The texture is cleared and used for
-something else later in the frame, so that group was drawn for nobody. Now, while the frame matches the cache,
-a draw or clear into such a texture (made here with glTexImage2D, not an IOSurface's; a program of
-CoreAnimation's, client arrays, no depth/stencil test, not reading what it draws into) is recorded like a
-canvas entry, with the texture it goes into, and not made:
-  - if the frame stops matching (or anything else draws the records), all records are drawn in the order they
-    came, each into its texture (through a framebuffer of ours);
-  - at entry P the canvas records go, the others wait: when one of their textures is cleared whole (the clear
-    really made: eagl puts clears off and drops one a blur reads through), made anew or deleted, what was put
-    off for it before that is dropped unless a record that stays samples it in between (memo_prune());
-  - a draw that is made and samples such a texture, any other write into it, a copy or read from it, a call
-    this does not follow, and the frame's end draw all that is still waiting first.
-The line gets "; put off N (M Mpx), never drawn N (M Mpx), drawn late N".
-
 mkeagl.py emits EAGL_HOOK_<name>(context, args) / EAGL_HOOK_OTHER(context, offset) in the generated entries;
 the macros are defined here, right before eagl_gen.h's table is included.
 
@@ -137,7 +121,6 @@ def sub(old, new):
 sub('''static unsigned dup_calls[5], dup_same[5];  /* lavender: program, unit, bind, matrix, attrib (patch_dups.py) */
 ''', '''static unsigned dup_calls[5], dup_same[5];  /* lavender: program, unit, bind, matrix, attrib (patch_dups.py) */
 static int memo_on = 2;                 /* lavender: skip the cached start of display frames; boot-arg glmemo=1: measure only, 0: off (patch_memo.py) */
-static int memo_lazy = 1;               /* ... and put off what that start draws into CoreAnimation's own textures; boot-arg glmemolazy=0: off */
 struct memo;
 enum {                                  /* (patch_memo.py) the state followed, a hash of the last call each */
 	MEMO_BLENDFUNC, MEMO_BLENDEQ, MEMO_BLENDCOLOR, MEMO_COLORMASK, MEMO_VIEWPORT, MEMO_SCISSOR, MEMO_DEPTHFUNC,
@@ -165,14 +148,11 @@ static void memo_uniform(struct eagl *e, GLint location, const void *values, siz
 static void memo_attrib_norm(struct eagl *e, GLuint index, GLboolean normalized);
 enum { MEMO_W_NONE, MEMO_W_DRAW, MEMO_W_UPLOAD, MEMO_W_IOSURFACE, MEMO_W_PARAM, MEMO_W_PROGRAM, MEMO_W_DELETE, MEMO_W_POOL, MEMO_W_CAUSES };
 static void memo_tex_writing(struct eagl *e, GLuint texture, int cause);
-static void memo_cleared(struct eagl *e, GLuint texture);
-static GLuint memo_clear_whole(struct eagl *e);
 ''')
 sub('''	unsigned plain_said;
 };
 ''', '''	unsigned plain_said;
 	struct memo *memo;              /* lavender: glmemo=1 (patch_memo.py) */
-	GLuint unclear_whole;           /* the glClear put off clears all of this texture (0: not so, or not known) */
 };
 ''')
 
@@ -202,9 +182,7 @@ struct memo_tex {
 	uint64_t ctid;                  /* what it holds (0: not known yet) */
 	GLuint name;                    /* the name (canvas_map()ed) */
 	uint32_t wframe;                /* the frame (memo->frame + 1) it was last drawn into in, offscreen, ... */
-	uint32_t pend;                  /* (glmemo=2) the stamp (memo_now()) with which a record left out samples it */
-	uint32_t lazy;                  /* ... and with which records put off are to be drawn into it */
-	uint32_t lframe;                /* the frame (memo->frame + 1) in which a draw into it was put off */
+	uint32_t pend;                  /* (glmemo=2) the frame in which a record left out samples it */
 	uint16_t par[8];                /* its parameters: mag, min, wrap s, wrap t, base, max level, anisotropy, last other */
 	uint16_t w, h;                  /* level 0's size */
 	GLenum ifmt, fmt, type;         /* ... and how glTexImage2D made it (ifmt 0: not known - no copy-on-write) */
@@ -224,15 +202,9 @@ struct memo_uval {
 	uint8_t data[];
 };
 
-/*
- * (glmemo=2) a canvas draw or clear left out, to be drawn later if the frame stops matching the cache; or
- * (glmemolazy) one into a texture of CoreAnimation's own (`into`), put off until someone looks at that texture
- */
+/* (glmemo=2) a canvas draw or clear left out, to be drawn later if the frame stops matching the cache */
 struct memo_rec {
 	bool clear;
-	bool whole;                     /* ... of all of what it goes into */
-	GLuint into;                    /* 0: the canvas */
-	uint32_t px;
 	GLbitfield mask;
 	GLuint program;
 	uint64_t pgen;
@@ -300,11 +272,6 @@ struct memo {
 	bool disabled, cache_valid, cap_pending, skipping;
 	struct memo_rec *recs;
 	unsigned nrecs;
-	unsigned nlazy;                 /* ... of which put off (into != 0) */
-	uint32_t stamp;                 /* memo_now() */
-	GLuint clear_whole;             /* memo_clear(): the clear just told of is of all of this texture (and is to be made) */
-	unsigned sk_lazy, sk_lazy_never, sk_lazy_late;
-	uint64_t sk_lazy_px, sk_lazy_never_px;
 	uint8_t *arena;
 	size_t arena_used;
 	uint64_t sk_area;
@@ -324,9 +291,6 @@ struct memo {
 	} cow[MEMO_SIDES];
 	unsigned ncow;
 };
-
-/* what marks a texture or program as read (pend) or drawn into (lazy) by the records waiting now */
-#define memo_now(m_)    ((m_)->stamp + 1u)
 
 static inline uint64_t
 memo_mix(uint64_t h, uint64_t v)
@@ -797,13 +761,12 @@ memo_alloc(struct memo *m, size_t n, uint32_t *off)
 	return m->arena + at;
 }
 
-/* a canvas entry left out (into 0), or a draw into a texture put off: what it needs to be drawn later. false: no room */
+/* a canvas entry left out: what it needs to be drawn later. false: no room */
 static bool
 memo_record(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum mode, GLsizei count, GLenum type,
-    const void *indices, unsigned lo, unsigned hi, GLuint into, bool whole, uint64_t px)
+    const void *indices, unsigned lo, unsigned hi)
 {
 	struct memo_rec *r;
-	struct memo_tex *it;
 	uint8_t *at;
 
 	if (m->recs == NULL || m->nrecs == MEMO_CHAIN) {
@@ -812,9 +775,6 @@ memo_record(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum 
 	r = &m->recs[m->nrecs];
 	memset(r, 0, sizeof(*r));
 	r->clear = clear;
-	r->whole = whole;
-	r->into = into;
-	r->px = px > 0xffffffffu ? 0xffffffffu : (uint32_t)px;
 	r->mask = mask;
 	r->caps = m->caps;
 	memcpy(r->cap_other, m->cap_other, sizeof(r->cap_other));
@@ -827,7 +787,7 @@ memo_record(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum 
 		r->program = p;
 		r->pgen = m->pgen[p];
 		r->uset = m->uset[p];
-		m->ppend[p] = memo_now(m);
+		m->ppend[p] = m->frame + 1;
 		for (unsigned l = 0; l < MEMO_LOCATIONS; l++) {
 			if (r->uset >> l & 1) {
 				need += sizeof(struct memo_uval) + ((m->uval[p][l]->bytes + 7u) & ~7u);
@@ -861,7 +821,7 @@ memo_record(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum 
 			if (e->bound[u] != 0 && (t = memo_tex(m, e->bound[u])) != NULL) {
 				r->content[u] = memo_ctid(m, t);
 				memcpy(r->par[u], t->par, sizeof(r->par[u]));
-				t->pend = memo_now(m);          /* (a write into it from here on draws the records first) */
+				t->pend = m->frame + 1;         /* (a write into it from here on draws the records first) */
 			}
 		}
 		r->attr_on = m->attr_on;
@@ -907,15 +867,6 @@ memo_record(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum 
 				}
 			}
 		}
-	}
-	if (into != 0) {
-		if ((it = memo_tex(m, into)) != NULL) {
-			it->lazy = memo_now(m);
-			it->lframe = m->frame + 1;
-		}
-		m->nlazy++;
-		m->sk_lazy++;
-		m->sk_lazy_px += px;
 	}
 	m->nrecs++;
 	return true;
@@ -1089,10 +1040,8 @@ memo_replay_one(struct eagl *e, struct memo *m, const struct memo_rec *r)
 			if (r->bound[u] != 0 && t == NULL) {
 				good = false;
 			} else if (t != NULL) {
-				if ((t->lframe != m->frame + 1 && memo_ctid(m, t) != r->content[u]) ||
-				    memcmp(t->par + 4, r->par[u] + 4, 4 * sizeof(uint16_t)) != 0) {
-					good = false;   /* (an assertion: memo_writing() draws the records before any of that;
-							 * a texture with draws put off holds what the records before this one made) */
+				if (memo_ctid(m, t) != r->content[u] || memcmp(t->par + 4, r->par[u] + 4, 4 * sizeof(uint16_t)) != 0) {
+					good = false;   /* (an assertion: memo_writing() draws the records before any of that) */
 				}
 				repar = memcmp(t->par, r->par[u], 4 * sizeof(uint16_t)) != 0;
 			}
@@ -1195,15 +1144,14 @@ memo_replay_one(struct eagl *e, struct memo *m, const struct memo_rec *r)
 	return good;
 }
 
-/* the records waiting, in the order they came, each into what it was for: the display's texture (skip_dst) or its own */
+/* the records of this frame, in order, into the display's texture (skip_dst) */
 static void
 memo_replay(struct eagl *e, struct memo *m)
 {
 	GLint read = 0, draw = 0;
 	GLsizei tw, th;
-	bool display, rebind, saved = false;
+	bool display, rebind;
 	unsigned bad = 0;
-	GLuint held = 0;                /* what our framebuffer is bound with (0: CoreAnimation's own is bound) */
 
 	if (m->nrecs == 0) {
 		m->arena_used = 0;
@@ -1211,32 +1159,21 @@ memo_replay(struct eagl *e, struct memo *m)
 	}
 	clear_now(e);
 	memo_target(m, e, &display, &tw, &th);
-	rebind = !display || canvas_map(e->colour) != m->skip_dst;      /* (the frame went on elsewhere) */
-	for (unsigned i = 0; i < m->nrecs; i++) {
-		const struct memo_rec *r = &m->recs[i];
-		GLuint want = r->into != 0 ? r->into : rebind ? m->skip_dst : 0;
-
-		if (want != held) {
-			if (!saved) {
-				glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-				glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
-				saved = true;
-			}
-			if (want == 0) {
-				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
-			} else {
-				/* (a texture through a framebuffer of ours) */
-				if (e->writer == 0) {
-					glGenFramebuffers(1, &e->writer);
-				}
-				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, e->writer);
-				(glFramebufferTexture2D)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, want, 0);
-			}
-			held = want;
+	rebind = !display || canvas_map(e->colour) != m->skip_dst;
+	if (rebind) {
+		/* (the frame ended elsewhere: the display's texture through a framebuffer of ours) */
+		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+		if (e->writer == 0) {
+			glGenFramebuffers(1, &e->writer);
 		}
-		bad += !memo_replay_one(e, m, r);
+		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, e->writer);
+		(glFramebufferTexture2D)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m->skip_dst, 0);
 	}
-	if (saved) {
+	for (unsigned i = 0; i < m->nrecs; i++) {
+		bad += !memo_replay_one(e, m, &m->recs[i]);
+	}
+	if (rebind) {
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
 	}
@@ -1245,10 +1182,9 @@ memo_replay(struct eagl *e, struct memo *m)
 		m->sk_unreplayable += bad;
 		m->pause = MEMO_PAUSE;
 	}
-	m->nrecs = m->nlazy = 0;
+	m->nrecs = 0;
 	m->arena_used = 0;
 	memo_release_sides(m);
-	m->stamp++;                     /* (nothing waits: no texture or program is marked) */
 }
 
 /*
@@ -1270,30 +1206,6 @@ memo_early(struct eagl *e, struct memo *m, int cause)
 	m->skipping = false;
 	glActiveTexture((GLenum)unit);
 	(glBindTexture)(GL_TEXTURE_2D, (GLuint)bound);  /* (the library's name: no canvas_map) */
-}
-
-/*
- * (glmemolazy) what was put off is looked at after all, or written over: all records are drawn now. Inside
- * the cached start that is an early replay; after it only the put-off ones wait ("drawn late").
- */
-static void
-memo_needed(struct eagl *e, struct memo *m, int cause)
-{
-	GLint bound = 0, unit = 0;
-
-	if (m->nrecs == 0) {
-		return;
-	}
-	m->sk_lazy_late += m->nlazy;
-	if (m->skipping) {
-		memo_early(e, m, cause);
-		return;
-	}
-	glGetIntegerv(0x84e0, &unit);
-	glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
-	memo_replay(e, m);
-	glActiveTexture((GLenum)unit);
-	(glBindTexture)(GL_TEXTURE_2D, (GLuint)bound);
 }
 
 /* a side texture of this size and kind, free; 0: none, and no room for one */
@@ -1391,17 +1303,12 @@ memo_cow(struct eagl *e, struct memo *m, struct memo_tex *t, int cause)
 static void
 memo_writing(struct eagl *e, struct memo *m, struct memo_tex *t, int cause)
 {
-	if (t == NULL || m->nrecs == 0) {
-		return;
-	}
-	if (t->lazy == memo_now(m)) {
-		memo_needed(e, m, cause);       /* (glmemolazy: draws into it wait - they come first; no copy of it can be made) */
-	} else if (t->pend == memo_now(m)) {
+	if (t != NULL && m->skipping && m->nrecs != 0 && t->pend == m->frame + 1) {
 		if (cause == MEMO_W_DRAW || cause == MEMO_W_UPLOAD || cause == MEMO_W_DELETE) {
 			cause = memo_cow(e, m, t, cause);
 		}
-		if (cause != 0 || t->pend == memo_now(m)) {
-			memo_needed(e, m, cause);
+		if (cause != 0 || t->pend == m->frame + 1) {
+			memo_early(e, m, cause);
 		}
 	}
 }
@@ -1412,7 +1319,7 @@ memo_tex_writing(struct eagl *e, GLuint texture, int cause)
 {
 	struct memo *m = e != NULL ? e->memo : NULL;
 
-	if (m != NULL && m->nrecs != 0) {
+	if (m != NULL && m->skipping && m->nrecs != 0) {
 		memo_writing(e, m, memo_tex(m, texture), cause);
 	}
 }
@@ -1420,145 +1327,8 @@ memo_tex_writing(struct eagl *e, GLuint texture, int cause)
 static void
 memo_program_writing(struct eagl *e, struct memo *m, GLuint program)
 {
-	if (program < MEMO_PROGRAMS && m->nrecs != 0 && m->ppend[program] == memo_now(m)) {
-		memo_needed(e, m, MEMO_W_PROGRAM);
-	}
-}
-
-/*
- * (glmemolazy) records put off that nobody can see any more are dropped: those into a texture ahead of a clear
- * of all of it - a record's, or one made now, after all the records (`gone`) - unless a record that stays
- * samples the texture in between. Those left are stamped anew.
- */
-static void
-memo_prune(struct memo *m, GLuint gone)
-{
-	struct {
-		GLuint name;
-		bool dead;
-	} st[32];
-	unsigned ns = 0, kept = 0;
-	uint8_t drop[MEMO_CHAIN];
-	bool full = false;
-
-	if (gone != 0) {
-		st[0].name = gone;
-		st[0].dead = true;
-		ns = 1;
-	}
-	for (unsigned i = m->nrecs; i-- > 0;) {
-		const struct memo_rec *r = &m->recs[i];
-		unsigned k;
-
-		drop[i] = 0;
-		if (r->into != 0 && !full) {
-			for (k = 0; k < ns && st[k].name != r->into; k++) {
-			}
-			if (k < ns && st[k].dead) {
-				drop[i] = 1;            /* (cleared before anyone looked) */
-				continue;
-			}
-			if (r->clear && r->whole) {
-				if (k == ns && ns == 32) {
-					full = true;    /* (too many textures: the rest stay) */
-				} else {
-					if (k == ns) {
-						st[ns++].name = r->into;
-					}
-					st[k].dead = true;
-				}
-			}
-		}
-		for (unsigned u = 0; u < 8 && !r->clear; u++) {
-			for (k = 0; k < ns; k++) {
-				if (st[k].name == r->bound[u]) {
-					st[k].dead = false;     /* (a record that stays reads it here) */
-				}
-			}
-		}
-	}
-	m->stamp++;
-	m->nlazy = 0;
-	for (unsigned i = 0; i < m->nrecs; i++) {
-		struct memo_rec *r = &m->recs[i];
-		struct memo_tex *t;
-
-		if (drop[i]) {
-			m->sk_lazy_never++;
-			m->sk_lazy_never_px += r->px;
-			continue;
-		}
-		if (r->into != 0) {
-			if ((t = memo_tex(m, r->into)) != NULL) {
-				t->lazy = memo_now(m);
-			}
-			m->nlazy++;
-		}
-		if (!r->clear) {
-			if (r->program < MEMO_PROGRAMS) {
-				m->ppend[r->program] = memo_now(m);
-			}
-			for (unsigned u = 0; u < 8; u++) {
-				/* (one copied aside for it already needs no more watching) */
-				if (r->bound[u] != 0 && (t = memo_tex(m, r->bound[u])) != NULL &&
-				    memo_cow_find(m, t->name, r->content[u]) == 0) {
-					t->pend = memo_now(m);
-				}
-			}
-		}
-		if (kept != i) {
-			m->recs[kept] = *r;
-		}
-		kept++;
-	}
-	m->nrecs = kept;
-	if (kept == 0) {
-		m->arena_used = 0;
-		memo_release_sides(m);
-	}
-}
-
-/*
- * (glmemolazy) clear_now(): the clear put off, of all of `texture`, is about to be made. Every record came
- * before it: memo_draw() and memo_clear() have a clear that waits made before they put anything off.
- */
-static void
-memo_cleared(struct eagl *e, GLuint texture)
-{
-	struct memo *m = e != NULL ? e->memo : NULL;
-	struct memo_tex *t;
-
-	if (m == NULL || m->nlazy == 0 || (t = memo_tex(m, texture)) == NULL || t->lazy != memo_now(m)) {
-		return;
-	}
-	memo_prune(m, texture);
-	if (m->nrecs != 0 && (t->lazy == memo_now(m) || t->pend == memo_now(m))) {
-		/* (a record that stays reads it: all that waits is drawn first, then the clear is made) */
-		GLbitfield unclear = e->unclear;
-
-		e->unclear = 0;
-		memo_needed(e, m, MEMO_W_DRAW);
-		e->unclear = unclear;
-	}
-}
-
-/* (glmemolazy) my_glClear(): is the clear memo_clear() was just told of one of a whole texture, to be made? */
-static GLuint
-memo_clear_whole(struct eagl *e)
-{
-	struct memo *m = e != NULL ? e->memo : NULL;
-
-	return m != NULL ? m->clear_whole : 0;
-}
-
-/* (glmemolazy) something reads pixels, or a call this does not follow is made: nothing may wait */
-static void
-memo_reads(struct eagl *e)
-{
-	struct memo *m = e != NULL ? e->memo : NULL;
-
-	if (m != NULL && m->nlazy != 0) {
-		memo_needed(e, m, MEMO_W_DRAW);
+	if (program < MEMO_PROGRAMS && m->skipping && m->nrecs != 0 && m->ppend[program] == m->frame + 1) {
+		memo_early(e, m, MEMO_W_PROGRAM);
 	}
 }
 static void
@@ -1649,20 +1419,9 @@ memo_decide(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum 
 			if (m->cmask != 15) {
 				glColorMask(m->cmask & 1, m->cmask >> 1 & 1, m->cmask >> 2 & 1, m->cmask >> 3 & 1);
 			}
-			{
-				unsigned kept = 0;      /* (the canvas records go; glmemolazy: those put off wait) */
-
-				for (unsigned i = 0; i < m->nrecs; i++) {
-					if (m->recs[i].into != 0) {
-						if (kept != i) {
-							m->recs[kept] = m->recs[i];
-						}
-						kept++;
-					}
-				}
-				m->nrecs = kept;
-			}
-			memo_prune(m, 0);               /* (stamps anew; with none left: the arena and the side textures free) */
+			m->nrecs = 0;
+			m->arena_used = 0;
+			memo_release_sides(m);
 			m->skipping = false;
 			m->sk_frames++;
 			m->sk_entries += m->cache_p;
@@ -1671,7 +1430,7 @@ memo_decide(struct eagl *e, struct memo *m, bool clear, GLbitfield mask, GLenum 
 			}
 			return true;
 		}
-		if (memo_record(e, m, clear, mask, mode, count, type, indices, lo, hi, 0, false, 0)) {
+		if (memo_record(e, m, clear, mask, mode, count, type, indices, lo, hi)) {
 			return true;
 		}
 		m->sk_fallback++;               /* (no room: what is recorded is drawn, and this one) */
@@ -1693,10 +1452,9 @@ memo_next(struct memo *m, unsigned l)
 	const struct memo_entry *done = m->entry[m->cur ^ 1];      /* (the frame just ended; memo_present() swapped) */
 	unsigned n = m->recorded[m->cur ^ 1], p;
 
-	m->nrecs = m->nlazy = 0;
+	m->nrecs = 0;
 	m->arena_used = 0;
 	memo_release_sides(m);
-	m->stamp++;
 	m->cap_p = 0;
 	m->skipping = false;
 	if (m->disabled) {
@@ -1737,8 +1495,7 @@ memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, 
 {
 	struct memo *m = memo_get(e);
 	struct memo_tex *t;
-	struct group_texture *g = NULL;
-	bool unknown = false, display, lazy;
+	bool unknown = false, display;
 	GLsizei tw, th;
 	GLuint target;
 	unsigned lo = 0, hi = 0;
@@ -1821,23 +1578,7 @@ memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, 
 		h = memo_unique(m);
 	}
 	t = target != 0 ? memo_tex(m, target) : NULL;
-	/* (glmemolazy) inside the cached start, into a texture of CoreAnimation's own: put off, if it can be drawn later */
-	lazy = memo_lazy && memo_on == 2 && m->skipping && !m->disabled && !display && t != NULL && t->ifmt != 0 && !unknown &&
-	    !eagl_tracing && !(m->caps & (3u << 2)) && image_of(e, target) == NULL && memo_replayable(m, e, type, indices);
-	for (unsigned u = 0; u < 8 && lazy; u++) {
-		lazy = e->bound[u] != target;   /* (one that reads what it draws into is made at once) */
-	}
-	if (lazy && (g = group_of(e, target)) != NULL && g->state == GROUP_VIBRANT) {
-		lazy = false;
-	}
-	if (lazy && e->unclear != 0) {
-		/* (a clear that waits comes before this draw: made now, as the draw path would; it may draw all that waits) */
-		clear_now(e);
-		lazy = m->skipping;
-	}
-	if (!lazy) {
-		memo_writing(e, m, t, MEMO_W_DRAW);
-	}
+	memo_writing(e, m, t, MEMO_W_DRAW);
 	if (t != NULL) {
 		t->ctid = memo_mix(memo_ctid(m, t), h);
 	}
@@ -1846,29 +1587,11 @@ memo_draw(struct eagl *e, GLenum mode, GLint first, GLsizei count, GLenum type, 
 
 		area = memo_area(m, e, mode, first, count, type, indices, tw, th);
 		memo_entry(m, h, area, !(m->caps & MEMO_CAP_BLEND) && m->cmask == 15 && area >= (uint64_t)tw * (uint64_t)th, ok);
-		if (memo_on == 2 && memo_decide(e, m, false, 0, mode, count, type, indices, lo, hi, tw, th, ok)) {
-			return true;
+		if (memo_on == 2) {
+			return memo_decide(e, m, false, 0, mode, count, type, indices, lo, hi, tw, th, ok);
 		}
 	} else if (target != 0) {
 		memo_wrote(m, t);
-		if (lazy) {
-			area = memo_area(m, e, mode, first, count, type, indices, tw, th);
-			if (memo_record(e, m, false, 0, mode, count, type, indices, lo, hi, target, false, area)) {
-				if (g != NULL) {
-					g->state = GROUP_NONE;  /* (as group_draw_begin() leaves what a plain draw goes into) */
-				}
-				return true;
-			}
-			m->sk_fallback++;               /* (no room: what waits is drawn, and this one) */
-			memo_needed(e, m, MEMO_W_POOL);
-		}
-	}
-	for (unsigned u = 0; u < 8 && m->nlazy != 0; u++) {
-		struct memo_tex *from = e->bound[u] != 0 ? memo_tex(m, e->bound[u]) : NULL;
-
-		if (from != NULL && from->lazy == memo_now(m)) {
-			memo_needed(e, m, MEMO_W_DRAW);         /* (made now, and it may sample what was put off) */
-		}
 	}
 	return false;
 }
@@ -1879,7 +1602,7 @@ memo_clear(struct eagl *e, GLbitfield mask)
 {
 	struct memo *m = memo_get(e);
 	struct memo_tex *t;
-	bool unknown = false, display, whole, lazy;
+	bool unknown = false, display, whole;
 	GLsizei tw, th;
 	GLuint target;
 	uint64_t h, area;
@@ -1888,7 +1611,6 @@ memo_clear(struct eagl *e, GLbitfield mask)
 	if (m == NULL) {
 		return false;
 	}
-	m->clear_whole = 0;
 	if (m->cap_pending) {
 		memo_capture_flush(e, m);
 	}
@@ -1908,21 +1630,7 @@ memo_clear(struct eagl *e, GLbitfield mask)
 	area = x1 > x0 && y1 > y0 ? (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0) : 0;
 	whole = (mask & GL_COLOR_BUFFER_BIT) && m->cmask == 15 && tw > 0 && th > 0 && area == (uint64_t)tw * (uint64_t)th;
 	t = memo_tex(m, target);
-	/* (glmemolazy) as for a draw; one made now of all of a texture with draws put off drops them when it is made */
-	lazy = memo_lazy && memo_on == 2 && m->skipping && !m->disabled && !display && t != NULL && t->ifmt != 0 && !unknown &&
-	    !eagl_tracing && mask == GL_COLOR_BUFFER_BIT && image_of(e, target) == NULL && m->recs != NULL &&
-	    (!(m->caps & MEMO_CAP_SCISSOR) || (m->raw_known >> MEMO_SCISSOR & 1));
-	if (lazy && e->unclear != 0) {
-		clear_now(e);                   /* (the clear before this one: my_glClear() would make it next) */
-		lazy = m->skipping;
-	}
-	if (!lazy) {
-		if (whole && !display && t != NULL && m->nlazy != 0 && t->lazy == memo_now(m) && t->pend != memo_now(m)) {
-			m->clear_whole = target;        /* (my_glClear() keeps it with the clear put off: memo_cleared()) */
-		} else {
-			memo_writing(e, m, t, MEMO_W_DRAW);
-		}
-	}
+	memo_writing(e, m, t, MEMO_W_DRAW);
 	if (t != NULL) {
 		t->ctid = whole ? memo_mix(0xc1ea4edu, h) : memo_mix(memo_ctid(m, t), h);
 	}
@@ -1935,13 +1643,6 @@ memo_clear(struct eagl *e, GLbitfield mask)
 		}
 	} else {
 		memo_wrote(m, t);
-		if (lazy) {
-			if (memo_record(e, m, true, mask, 0, 0, 0, NULL, 0, 0, target, whole, area)) {
-				return true;
-			}
-			m->sk_fallback++;
-			memo_needed(e, m, MEMO_W_POOL);
-		}
 	}
 	return false;
 }
@@ -1977,10 +1678,6 @@ memo_present(struct eagl *e)
 		m->sk_mismatch++;
 		memo_replay(e, m);
 		m->skipping = false;
-	} else if (m->nrecs != 0) {
-		/* (glmemolazy) what was put off and not cleared since: the next frame may look at it */
-		m->sk_lazy_late += m->nlazy;
-		memo_replay(e, m);
 	}
 	{
 		unsigned n = m->entries < MEMO_CHAIN ? m->entries : MEMO_CHAIN, before = m->recorded[m->cur ^ 1], stale = 0;
@@ -2022,18 +1719,16 @@ memo_present(struct eagl *e)
 	if (now - m->said >= 1000000) {
 		if (m->said != 0 && m->frames != 0) {
 			double f = (double)m->frames;
-			char skip[640] = "";
+			char skip[512] = "";
 
 			if (memo_on == 2) {
 				snprintf(skip, sizeof(skip), "; skip %u frames, %u entries (%.2f Mpx), captures %u, cow %u (%.2f Mpx), mismatches %u, "
 				    "early replays %u (draw %u upload %u iosurface %u param %u program %u delete %u pool-full %u), %u records replayed, "
-				    "unreplayable %u, fallbacks %u, invalidations %u%s; put off %u (%.2f Mpx), never drawn %u (%.2f Mpx), drawn late %u",
-				    m->sk_frames, m->sk_entries, (double)m->sk_area / 1e6,
+				    "unreplayable %u, fallbacks %u, invalidations %u%s", m->sk_frames, m->sk_entries, (double)m->sk_area / 1e6,
 				    m->sk_captures, m->sk_cow, (double)m->sk_cow_px / 1e6, m->sk_mismatch, m->sk_early, m->sk_cause[MEMO_W_DRAW],
 				    m->sk_cause[MEMO_W_UPLOAD], m->sk_cause[MEMO_W_IOSURFACE], m->sk_cause[MEMO_W_PARAM], m->sk_cause[MEMO_W_PROGRAM],
 				    m->sk_cause[MEMO_W_DELETE], m->sk_cause[MEMO_W_POOL], m->sk_replayed, m->sk_unreplayable, m->sk_fallback, m->sk_invalid,
-				    m->disabled ? " (off)" : m->pause != 0 ? " (paused)" : "", m->sk_lazy, (double)m->sk_lazy_px / 1e6,
-				    m->sk_lazy_never, (double)m->sk_lazy_never_px / 1e6, m->sk_lazy_late);
+				    m->disabled ? " (off)" : m->pause != 0 ? " (paused)" : "");
 			}
 			say("redwood-gl: memo: %u display frames, canvas %.1f entries/frame (%.2f Mpx), common prefix %.1f entries "
 			    "(%.2f Mpx), L>=8 in %u, L min %u max %u, base-free %u; stale-ref %u draws in %u frames; unknown %u draws, "
@@ -2050,8 +1745,6 @@ memo_present(struct eagl *e)
 		m->sk_frames = m->sk_entries = m->sk_captures = m->sk_mismatch = m->sk_replayed = 0;
 		m->sk_unreplayable = m->sk_fallback = m->sk_invalid = m->sk_early = m->sk_cow = 0;
 		m->sk_cow_px = 0;
-		m->sk_lazy = m->sk_lazy_never = m->sk_lazy_late = 0;
-		m->sk_lazy_px = m->sk_lazy_never_px = 0;
 		memset(m->sk_cause, 0, sizeof(m->sk_cause));
 		m->sk_area = 0;
 	}
@@ -2067,9 +1760,6 @@ memo_other(struct eagl *e, unsigned offset)
 	if (m != NULL) {
 		m->untracked++;
 		m->last_other = offset;
-		if (m->nlazy != 0) {
-			memo_needed(e, m, MEMO_W_DRAW);         /* (glmemolazy: whatever it does, nothing waits) */
-		}
 	}
 }
 
@@ -2334,9 +2024,6 @@ memo_teximage(struct eagl *e, GLenum target, GLint level, GLint internal, GLsize
 	if (m == NULL || (t = memo_bound(m, e, target, 0x970)) == NULL) {
 		return;
 	}
-	if (level == 0 && m->nlazy != 0 && t->lazy == memo_now(m)) {
-		memo_prune(m, t->name);      /* (glmemolazy: made anew - what was put off for it is never seen) */
-	}
 	memo_writing(e, m, t, MEMO_W_UPLOAD);
 	h = memo_mix(memo_mix(0xf2e5u, ((uint64_t)(uint32_t)width << 32) | (uint32_t)height),
 	    ((uint64_t)(uint32_t)internal << 32) ^ ((uint64_t)format << 16) ^ type);
@@ -2410,9 +2097,6 @@ memo_copy(struct eagl *e, GLenum target, GLint level, bool whole, GLint x0, GLin
 	}
 	memo_writing(e, m, t, MEMO_W_UPLOAD);
 	from = e->framebuffer != 0 && e->colour != 0 ? memo_tex(m, e->colour) : NULL;
-	if (from != NULL && m->nlazy != 0 && from->lazy == memo_now(m)) {
-		memo_needed(e, m, MEMO_W_DRAW);         /* (glmemolazy: draws into what is copied from wait) */
-	}
 	memo_sampled(m, from);
 	h = memo_mix(memo_mix(whole ? 0xc0b1u : 0xc0b2u, (uint64_t)level), ((uint64_t)(uint32_t)x0 << 32) | (uint32_t)y0);
 	h = memo_mix(memo_mix(h, ((uint64_t)(uint32_t)x << 32) | (uint32_t)y), ((uint64_t)(uint32_t)width << 32) | (uint32_t)height);
@@ -2447,9 +2131,6 @@ memo_tex_delete(struct eagl *e, GLuint texture)
 	struct memo_tex *t;
 
 	if (m != NULL && texture != 0 && (t = memo_tex(m, texture)) != NULL) {
-		if (m->nlazy != 0 && t->lazy == memo_now(m)) {
-			memo_prune(m, t->name);      /* (glmemolazy) */
-		}
 		memo_writing(e, m, t, MEMO_W_DELETE);
 		memset(t, 0, sizeof(*t));
 		t->used = 2;
@@ -2506,35 +2187,10 @@ sub('''	EAGL_ENTER(e, 0x58);
 ''')
 sub('''	if (e->colour != 0) {
 		/* what is about to be cleared may be what the next draw reads: see reads_what_it_writes() */
-		e->unclear = mask;
 ''', '''	if (memo_skip) {
 		/* (patch_memo.py: in the cached prefix of a display frame - not made) */
 	} else if (e->colour != 0) {
 		/* what is about to be cleared may be what the next draw reads: see reads_what_it_writes() */
-		e->unclear = mask;
-		e->unclear_whole = memo_on ? memo_clear_whole(e) : 0;       /* (glmemolazy) */
-''')
-sub('''	if (e->unclear == 0) {
-		return;
-	}
-	boxed = glIsEnabled(GL_SCISSOR_TEST);
-''', '''	if (e->unclear == 0) {
-		return;
-	}
-	if (e->unclear_whole != 0) {
-		/* lavender (patch_memo.py, glmemolazy): all of a texture is cleared - draws put off for it are never seen */
-		GLuint whole = e->unclear_whole;
-
-		e->unclear_whole = 0;
-		memo_cleared(e, whole);
-	}
-	boxed = glIsEnabled(GL_SCISSOR_TEST);
-''')
-sub('''	if (e->unclear != 0 && reads_what_it_writes(e)) {
-		e->unclear = 0;
-''', '''	if (e->unclear != 0 && reads_what_it_writes(e)) {
-		e->unclear = 0;
-		e->unclear_whole = 0;           /* lavender (patch_memo.py): the clear is not made */
 ''')
 sub('''	e->matrix = value;
 	glUniformMatrix4fv(location, count, transpose, value);
@@ -2787,7 +2443,7 @@ sub('''#undef glBindTexture                    /* lavender: patch_canvas.py */
 #define EAGL_HOOK_glClientWaitSync(...)         ((void)0)
 #define EAGL_HOOK_glWaitSync(...)               ((void)0)
 #define EAGL_HOOK_glDeleteShader(...)           ((void)0)
-#define EAGL_HOOK_glReadPixels(e_, ...)         do { if (memo_on) memo_reads((e_)); } while (0)      /* (glmemolazy) */
+#define EAGL_HOOK_glReadPixels(...)             ((void)0)
 #define EAGL_HOOK_glDeleteBuffers(...)          ((void)0)
 #define EAGL_HOOK_glLabelObject(...)            ((void)0)       /* (glLabelObjectEXT: a name for a debugger) */
 #define EAGL_HOOK_glObjectLabel(...)            ((void)0)
@@ -2800,7 +2456,6 @@ sub('''#undef glBindTexture                    /* lavender: patch_canvas.py */
 sub('''		pace_lines = strstr(arguments, "glpace=1") != NULL;     /* lavender: patch_pace.py */
 ''', '''		pace_lines = strstr(arguments, "glpace=1") != NULL;     /* lavender: patch_pace.py */
 		memo_on = strstr(arguments, "glmemo=0") != NULL ? 0 : strstr(arguments, "glmemo=1") != NULL ? 1 : 2;     /* lavender: patch_memo.py */
-		memo_lazy = strstr(arguments, "glmemolazy=0") == NULL;
 		if (memo_on) {
 			say("redwood-gl: glmemo=%d: draw signatures and the display frames' common start, a line a second (%s)''' + NL + '''",
 			    memo_on, memo_on == 2 ? "the cached start of display frames is not drawn" : "nothing changes");
