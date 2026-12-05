@@ -40,6 +40,8 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 	const uint8_t *mem;
 	size_t row;
 	unsigned off[2] = { 0, 0 }, points = 0;
+	static unsigned dumps;
+	int at_x[8], at_y[8], ats = 0;
 
 	glFinish();
 	if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) != 0) {
@@ -71,8 +73,30 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 						bad = true;
 					}
 				}
+				if (bad && up == 0 && ats < 8) {
+					at_x[ats] = x;
+					at_y[ats++] = y;
+				}
 			}
 			off[up] += bad;
+		}
+	}
+	if (off[0] >= 15 && dumps < 6 && mem != NULL) {
+		/* what is there: 20 rows of the column through each of the first points off (from y - 10), and 20
+		 * columns of the row (from x - 10); a UBWC block is 16 x 4 pixels */
+		dumps++;
+		for (int i = 0; i < ats; i++) {
+			char col[20 * 7 + 1], line[20 * 7 + 1];
+
+			for (int k = 0; k < 20; k++) {
+				const uint8_t *c = mem + (size_t)(at_y[i] - 10 + k) * row + (size_t)at_x[i] * 4;
+				const uint8_t *r = mem + (size_t)at_y[i] * row + (size_t)(at_x[i] - 10 + k) * 4;
+
+				snprintf(col + 7 * k, 8, "%02x%02x%02x ", c[0], c[1], c[2]);
+				snprintf(line + 7 * k, 8, "%02x%02x%02x ", r[0], r[1], r[2]);
+			}
+			say("redwood-gl: seam pixels: frame %u, %d,%d: column %s''' + NL + r'''", e->frames + 1, at_x[i], at_y[i], col);
+			say("redwood-gl: seam pixels: frame %u, %d,%d: row    %s''' + NL + r'''", e->frames + 1, at_x[i], at_y[i], line);
 		}
 	}
 	IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
