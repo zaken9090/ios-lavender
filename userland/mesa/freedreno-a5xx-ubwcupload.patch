@@ -16,8 +16,8 @@ uncompressing there recursed into the blitter and hung backboardd). FD_A5XX_UBWC
 
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gallium/drivers/freedreno/freedreno_resource.c
 --- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 07:27:47.669864515 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 08:05:58.358508332 +0000
-@@ -583,6 +583,20 @@
++++ mu/src/gallium/drivers/freedreno/freedreno_resource.c	2026-12-05 09:17:06.656921444 +0000
+@@ -583,6 +583,23 @@
     assert(success);
  }
  
@@ -32,13 +32,16 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gall
 +   tc_assert_driver_thread(ctx->tc);
 +
 +   rsc->lv_rt_linear = false;
++   static unsigned lv_n;
++   if (lv_n++ < 60)
++      fprintf(stderr, "fd-lv: rt recompress %ux%u\n", rsc->b.b.width0, rsc->b.b.height0);
 +   fd_try_shadow_resource(ctx, rsc, 0, NULL, DRM_FORMAT_MOD_QCOM_COMPRESSED);
 +}
 +
  /**
   * Debug helper to hexdump a resource.
   */
-@@ -1038,8 +1052,24 @@
+@@ -1038,8 +1055,24 @@
      * fallback of a blit maps its resources; the tiled staging path below then
      * still reads it with a GPU blit).
      */
@@ -66,8 +69,8 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.c mu/src/gall
        DBG("CANNOT MAP DIRECTLY!\n");
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gallium/drivers/freedreno/freedreno_resource.h
 --- mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 07:27:47.675515395 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 08:05:58.358007576 +0000
-@@ -140,6 +140,11 @@
++++ mu/src/gallium/drivers/freedreno/freedreno_resource.h	2026-12-05 09:16:52.438304527 +0000
+@@ -140,6 +140,12 @@
      */
     bool needs_ubwc_clear : 1;
  
@@ -75,11 +78,12 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gall
 +   uint8_t lv_uploads;
 +   /* ... made linear to be drawn into (freedreno_state.c); compressed again when sampled */
 +   bool lv_rt_linear;
++   uint8_t lv_rt_draws;   /* times made linear for that */
 +
     /* LRZ */
     struct fdl_lrz_layout lrz_layout;
     bool lrz_valid : 1;
-@@ -339,6 +344,8 @@
+@@ -339,6 +345,8 @@
  void fd_resource_uncompress(struct fd_context *ctx,
                              struct fd_resource *rsc,
                              bool linear) assert_dt;
@@ -90,8 +94,8 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_resource.h mu/src/gall
  bool fd_render_condition_check(struct pipe_context *pctx) assert_dt;
 diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium/drivers/freedreno/freedreno_state.c
 --- mu.orig/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 07:27:47.680953909 +0000
-+++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 08:05:58.358790807 +0000
-@@ -286,6 +286,29 @@
++++ mu/src/gallium/drivers/freedreno/freedreno_state.c	2026-12-05 09:17:06.657147612 +0000
+@@ -286,6 +286,35 @@
     if (util_framebuffer_state_equal(cso, framebuffer))
        return;
  
@@ -112,8 +116,14 @@ diff -ruN mu.orig/src/gallium/drivers/freedreno/freedreno_state.c mu/src/gallium
 +
 +         if (psurf && psurf->texture && fd_resource(psurf->texture)->layout.ubwc &&
 +             fd_resource(psurf->texture)->lv_uploads) {
-+            fd_resource_uncompress(ctx, fd_resource(psurf->texture), true);
-+            fd_resource(psurf->texture)->lv_rt_linear = true;
++            struct fd_resource *lrsc = fd_resource(psurf->texture);
++            fd_resource_uncompress(ctx, lrsc, true);
++            /* compressed again once (freedreno_texture.c); drawn into again, it stays linear */
++            lrsc->lv_rt_linear = ++lrsc->lv_rt_draws < 2;
++            static unsigned lv_n;
++            if (lv_n++ < 60)
++               fprintf(stderr, "fd-lv: rt linear %ux%u (%u)\n", psurf->texture->width0,
++                       psurf->texture->height0, lrsc->lv_rt_draws);
 +         }
 +      }
 +   }
