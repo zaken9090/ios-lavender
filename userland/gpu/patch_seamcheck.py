@@ -36,6 +36,7 @@ static void
 seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 {
 	static unsigned frames, seen, said, most;
+	static unsigned with_bars, bar_copies;  /* the status bar's signal bars (944..986, 80) in the copy */
 	static uint64_t since;
 	const uint8_t *mem;
 	size_t row;
@@ -81,6 +82,19 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 			off[up] += bad;
 		}
 	}
+	if (mem != NULL && width >= 1000) {
+		const uint8_t *bg = mem + (size_t)80 * row + (size_t)1000 * 4;
+		unsigned lit = 0;
+
+		for (int bx = 944; bx <= 986; bx += 14) {
+			const uint8_t *q = mem + (size_t)80 * row + (size_t)bx * 4;
+			int d = (q[0] + q[1] + q[2]) - (bg[0] + bg[1] + bg[2]);
+
+			lit += d > 60 || d < -60;
+		}
+		bar_copies++;
+		with_bars += lit >= 2;
+	}
 	if (off[0] >= 15 && dumps < 6 && mem != NULL) {
 		/* what is there: 20 rows of the column through each of the first points off (from y - 10), and 20
 		 * columns of the row (from x - 10); a UBWC block is 16 x 4 pixels */
@@ -111,10 +125,10 @@ seam_look(struct eagl *e, IOSurfaceRef surface, int width, int height)
 	}
 	if (now_us() - since >= 10000000) {
 		if (since != 0) {
-			say("redwood-gl: seam: %u of %u frames in 10 s with a dotted diagonal; most points off in one: %u''' + NL + r'''", seen, frames, most);
+			say("redwood-gl: seam: %u of %u frames in 10 s with a dotted diagonal; most points off in one: %u; signal bars in %u of %u copies''' + NL + r'''", seen, frames, most, with_bars, bar_copies);
 		}
 		since = now_us();
-		frames = seen = most = 0;
+		frames = seen = most = with_bars = bar_copies = 0;
 	}
 }
 
