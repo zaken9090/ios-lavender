@@ -4,8 +4,17 @@ cache flush events only); 1: + CACHE_FLUSH_TS, UCHE invalidate, WFI, CACHE_FLUSH
 3: + CACHE_FLUSH_TS; 4: + CACHE_FLUSH_TS, WFI. Applies after freedreno-a5xx-ubwc.patch.
 
 diff -ruN a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
---- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c	2026-12-05 10:00:06.716318942 +0000
-+++ b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c	2026-12-05 10:00:06.718148893 +0000
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c	2026-12-05 10:11:39.271418122 +0000
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c	2026-12-05 10:11:39.273215023 +0000
+@@ -800,7 +800,7 @@
+ }
+ 
+ static void
+-fd5_emit_sysmem_fini(struct fd_batch *batch)
++fd5_emit_sysmem_fini(struct fd_batch *batch) assert_dt
+ {
+    struct fd_ringbuffer *ring = batch->gmem;
+ 
 @@ -811,6 +811,27 @@
  
     fd5_event_write(batch, ring, PC_CCU_FLUSH_COLOR_TS, true);
