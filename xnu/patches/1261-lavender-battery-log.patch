@@ -1,0 +1,59 @@
+From 69767a05e37b48f70bfe97668f6d0a1cffe70ffe Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Sat, 5 Dec 2026 00:05:27 +0000
+Subject: [PATCH] lavender 1261 battlog
+
+---
+ iokit/Kernel/arm/SweetBattery.cpp | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
+index cdb231d..05093ab 100644
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -7,6 +7,7 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <device/device_types.h> /* io_buf_ptr_t for private OSKext headers */
+ #include <IOKit/IOLib.h>
++#include <kern/clock.h>              /* lavender (mk_battlog.py) */
+ #include <IOKit/IOWorkLoop.h>
+ #include <IOKit/IOTimerEventSource.h>
+ #include <IOKit/pwr_mgt/IOPMPowerSource.h>
+@@ -116,6 +117,19 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
+ {
+ 	/* Use consistent mAh units (DT nominal=5020). powerd computes C*100/M. */
+ 	const unsigned capacity = (fDesign * percent + 50u) / 100u;
++	{
++		/* lavender (mk_battlog.py): one line each time what iOS is told changes */
++		static unsigned last = ~0u;
++		unsigned now = (external ? 1u : 0u) | (charging ? 2u : 0u) | (full ? 4u : 0u) | (measured ? 8u : 0u) | (percent << 4);
++		if (now != last) {
++			uint64_t ns = 0;
++			absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++			IOLog("SWEET BATTERY: now external=%d charging=%d full=%d %u%% %s at %llu s
++", external, charging, full,
++			    percent, measured ? "measured" : "FALLBACK", ns / 1000000000ull);
++			last = now;
++		}
++	}
+ 	setBatteryInstalled(true);
+ 	setCurrentCapacity(capacity);
+ 	setMaxCapacity(fDesign);
+@@ -405,6 +419,14 @@ SweetBattery::pollLavender(void)
+ 	}
+ 	bool full = external && state == 5;
+ 	bool charging = external && state <= 4;
++	{
++		static unsigned last_state = ~0u;       /* lavender (mk_battlog.py) */
++		if (state != last_state) {
++			IOLog("SWEET BATTERY: charger status %u (was %u), usb %d
++", state, last_state, external);
++			last_state = state;
++		}
++	}
+ 	fTenths = ((kelvin4 + 2) / 4 - 273) * 10;
+ 	fDesign = 4000;
+ 	/* IOPMPowerSource: positive = into the battery */
+-- 
+2.53.0
+
