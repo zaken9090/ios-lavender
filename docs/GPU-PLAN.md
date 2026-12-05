@@ -1245,3 +1245,19 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   x 900-1000, y 55-100), only in the first frame after the screen wakes (gone 1 s later), ~1 boot in 5. Not the vcm
   copy (glvcwhy silent), not the 1224/1225 cache paths (a wider unlock clean, 1228, did not remove it), no surface
   changed without its seed (glsumwho). Next step when picked up: a GL trace of that first frame after wake.
+- 2026-12-05, where the home-swipe time goes (userland 47518062618 / 47525462198, kernels run-47397565323 /
+  run-47525462047, no gllog), nothing changed by it:
+  1. CPU placement does not move fps. Seconds with the GPU busy at 647 MHz, two boots each: default 57.7 / 58.8 fps
+     (late frames 13.1 / 10.0 %), every background task on Silver (lv_mix_tasks=* lv_mix_tset=0) 58.4 / 57.6 (11.5 /
+     11.8 %), lv_em=2 58.5 / 57.2 (10.1 / 14.3 %). The default stays. The bench's 55-56 average is its first seconds
+     after the unlock; steady swipes are 57-59 with the GPU 83-89 % busy.
+  2. backboardd's ~130 % of a core is flat (sweetprof during the swipes): Mesa 29 %, QuartzCore 21 % (the layer
+     tree), kernel 15 %, libtopaz-gl 11 % - no single function to remove. duetexpertd (+ coreduetd, biomed) holds
+     ~80 % of a core even two minutes after boot: an idle-power item, not fps.
+  3. One home frame (gltrace, widget page): the wallpaper's start - a full-screen gradient 2.74 Mpx, 1.26 Mpx, a
+     group drawn into a 1082x1226 texture of CoreAnimation's own (a clear and two blended 1.27 Mpx layers) and laid
+     over the canvas, 2.22 and 1.53 Mpx more - then a 1125x300 strip, the widget, the dock and the blur chain. The
+     frame cache (glmemo=2) left out the canvas draws of that start but still made the group every frame, for a
+     picture the cache already holds: what glmemolazy (patch_memo.py) puts off.
+  4. The bench's "Mpx/frame" is the cache's count of what CoreAnimation asked for, before anything is left out -
+     not what the GPU drew.
