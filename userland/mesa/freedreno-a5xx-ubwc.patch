@@ -383,7 +383,7 @@ index a7ba587..7275de5 100644
     OUT_RELOC(ring, rsc->bo, offset, 0, 0); /* RB_BLIT_DST_LO/HI */
     OUT_RING(ring, A5XX_RB_BLIT_DST_PITCH(pitch));
 diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
-index 02ebf9f..d53d7a6 100644
+index 02ebf9f..ee5277b 100644
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
 @@ -6,6 +6,9 @@
@@ -396,7 +396,7 @@ index 02ebf9f..d53d7a6 100644
  #include "fd5_resource.h"
  
  static void
-@@ -32,3 +35,128 @@ fd5_setup_slices(struct fd_resource *rsc)
+@@ -32,3 +35,129 @@ fd5_setup_slices(struct fd_resource *rsc)
  
     return rsc->layout.size;
  }
@@ -521,6 +521,7 @@ index 02ebf9f..d53d7a6 100644
 +   fd5_ubwc_log = debug_get_bool_option("FD_A5XX_UBWC_LOG", false);
 +   screen->a5xx_ubwc_gmem = debug_get_bool_option("FD_A5XX_UBWC_GMEM", false);
 +   screen->a5xx_ubwc_quad = debug_get_bool_option("FD_A5XX_UBWC_QUAD", false);
++   screen->a5xx_ubwc_log = fd5_ubwc_log;
 +   screen->a5xx_ubwc_ok = fd5_ubwc_ok;
 +   if (!screen->tile_mode)
 +      screen->tile_mode = fd5_ubwc_tile_mode;
@@ -663,7 +664,7 @@ index b4ea5b3..13acaca 100644
     uint32_t offset;
  };
 diff --git a/src/gallium/drivers/freedreno/freedreno_blitter.c b/src/gallium/drivers/freedreno/freedreno_blitter.c
-index 38d6dd1..5bfa038 100644
+index 38d6dd1..65b1b9d 100644
 --- a/src/gallium/drivers/freedreno/freedreno_blitter.c
 +++ b/src/gallium/drivers/freedreno/freedreno_blitter.c
 @@ -7,6 +7,8 @@
@@ -675,7 +676,7 @@ index 38d6dd1..5bfa038 100644
  #include "util/u_surface.h"
  
  #include "freedreno_blitter.h"
-@@ -14,6 +16,100 @@
+@@ -14,6 +16,107 @@
  #include "freedreno_fence.h"
  #include "freedreno_resource.h"
  
@@ -768,6 +769,13 @@ index 38d6dd1..5bfa038 100644
 +   pipe->set_vertex_buffers(pipe, 1, &vb);
 +   pipe->bind_vs_state(pipe, get_vs(blitter));
 +
++   if (ctx->screen->a5xx_ubwc_log) {
++      static unsigned logged;
++
++      if (logged++ < 300)
++         fprintf(stderr, "fd-lv: ubwc blit in two: %ux%u rect %d,%d-%d,%d type %d\n",
++                 pfb->width, pfb->height, x1, y1, x2, y2, (int)type);
++   }
 +   util_draw_arrays(pipe, MESA_PRIM_TRIANGLES, 0, 3);
 +   pipe->texture_barrier(pipe, PIPE_TEXTURE_BARRIER_FRAMEBUFFER);
 +   util_draw_arrays(pipe, MESA_PRIM_TRIANGLES, 3, 3);
@@ -966,10 +974,10 @@ index 4a1dc73..8d8990b 100644
         drm_find_modifier(DRM_FORMAT_MOD_QCOM_TILED3, modifiers, count))
        return TILED;
 diff --git a/src/gallium/drivers/freedreno/freedreno_screen.h b/src/gallium/drivers/freedreno/freedreno_screen.h
-index bdd446b..e981350 100644
+index bdd446b..522df83 100644
 --- a/src/gallium/drivers/freedreno/freedreno_screen.h
 +++ b/src/gallium/drivers/freedreno/freedreno_screen.h
-@@ -132,6 +132,22 @@ struct fd_screen {
+@@ -132,6 +132,23 @@ struct fd_screen {
     bool (*is_format_supported)(struct pipe_screen *pscreen,
                                 enum pipe_format fmt, uint64_t modifier);
  
@@ -988,6 +996,7 @@ index bdd446b..e981350 100644
 +    * before (freedreno_blitter.c fd_blitter_draw_rectangle_ubwc)
 +    */
 +   bool a5xx_ubwc_quad;
++   bool a5xx_ubwc_log;  /* FD_A5XX_UBWC_LOG=1 (diagnostics) */
 +
     /* indirect-branch emit: */
     void (*emit_ib)(struct fd_ringbuffer *ring, struct fd_ringbuffer *target);
