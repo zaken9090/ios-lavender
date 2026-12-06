@@ -290,6 +290,7 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 | 2026-12-01 | userland patch_gputime (glgputime=1, GL_TIME_ELAPSED per pass) | queries run but every result is 0 ns (fd5 time-elapsed: the counter it reads does not tick here); QUERY_RESULT_AVAILABLE never true with the threaded context | removed; per-pass GPU time still unknown |
 | 2026-12-01 | xnu 1218 perfcntl (RBBM_PERFCTR_CNTL 0x464 = 1 after the GPU init; the init wrote 0x500) + patch_gputime per display frame | timer queries still 0 ns (gt7); frame boundary in eagl still per flush | both removed; per-pass GPU time needs Mesa query debugging (fd_acc_query with the threaded context) |
 | 2026-12-06 | xnu 1266 cpuidle (lv_cpuidle, lv:idle): idle through PSCI CPU_SUSPEND core retention (power_state 2) instead of WFI | all 8 cores suspended, 0 refusals; on battery, screen off, A/B in one boot: 400 / 398 mA against 382 / 384 with WFI, cpu 8 -> 18 % | removed (power-collapse states would need GIC/timer restore and a broadcast timer) |
+| 2026-12-06 | xnu 1270 wlanidleps (lv_wlan_idleps): station power save on the created, not started vdev, as ath10k forces it | scans unchanged (21-23 networks); on battery, screen off, panel asleep: 866 / 875 mW on, 867 / 874 mW off (one off run 971 = outlier); Wi-Fi unjoined still ~116 mW (865 vs 749 with wifi=0) | removed |
 
 ## New open items (2026-11-27 night: cores and clocks, docs/HARDWARE.md "CPU clocks, voltages, sensors")
 
