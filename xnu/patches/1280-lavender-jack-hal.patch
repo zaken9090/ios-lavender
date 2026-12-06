@@ -1,15 +1,15 @@
-From cc8303a0789e34320b24df69d2b7bc9aeabc8a48 Mon Sep 17 00:00:00 2001
+From b3dce21896fb40d90e577f9e75a4dcd714c5eba9 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 6 Dec 2026 15:56:48 +0000
+Date: Sun, 6 Dec 2026 16:08:56 +0000
 Subject: [PATCH] lavender 1280 jack hal
 
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 89 ++++++++++++++++++++++++++-
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 91 ++++++++++++++++++++++++++-
  iokit/Kernel/arm/TopazAudio.cpp       | 17 +++++
- 2 files changed, 105 insertions(+), 1 deletion(-)
+ 2 files changed, 106 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index b31a3c3..503407e 100644
+index b31a3c3..3970b0f 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
 @@ -15,6 +15,10 @@ extern "C" void thread_set_thread_name(struct thread *th, const char *name);   /
@@ -152,8 +152,12 @@ index b31a3c3..503407e 100644
  	return true;
  }
  
-@@ -867,6 +952,8 @@ lv_ioaudio2_publish(void)
- 		uint32_t out = 0;
+@@ -864,9 +949,11 @@ lv_ioaudio2_publish(void)
+ 	uint32_t codec = 1;
+ 	(void)PE_parse_boot_argn("lv_codec", &codec, sizeof(codec));
+ 	if (res != NULL && codec) {
+-		uint32_t out = 0;
++		uint32_t out = 1;
  		(void)PE_parse_boot_argn("lv_codec_out", &out, sizeof(out));
  		(void)PE_parse_boot_argn("lv_jack_fake", &a2_jack, sizeof(a2_jack));
 +		a2_jack_fake = a2_jack != 0;

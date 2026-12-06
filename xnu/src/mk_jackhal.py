@@ -5,6 +5,7 @@ removed. LavenderIOAudio2 keeps the notification port the HAL registers (IOConne
 docs/IOAUDIO2-ABI.md section 4), republishes the "Codec" properties with the new jack value and sends the HAL a
 'cval' notification for control 4 (the 'jack' control); the Codec output route follows (headphones / earpiece).
 lv_jack_fake (mk_codecout.py) still forces the jack in and then wins over the detector.
+lv_codec_out defaults to 1 from here (the Codec output: Receiver + headphones); lv_jack_sim=N flips the jack every N s (test).
 
 usage: python mk_jackhal.py XNU_TREE   (after mk_codecplay.py)
 """
@@ -142,6 +143,10 @@ sub('''		(void)PE_parse_boot_argn("lv_jack_fake", &a2_jack, sizeof(a2_jack));'''
     '''		(void)PE_parse_boot_argn("lv_jack_fake", &a2_jack, sizeof(a2_jack));
 		a2_jack_fake = a2_jack != 0;
 		a2_jack = a2_jack != 0;''')
+# the Codec output (Receiver + headphones) is on by default now; lv_codec_out=0 leaves "Codec" input only
+sub('''		uint32_t out = 0;
+		(void)PE_parse_boot_argn("lv_codec_out", &out, sizeof(out));''', '''		uint32_t out = 1;
+		(void)PE_parse_boot_argn("lv_codec_out", &out, sizeof(out));''')
 open(pb, 'w', newline='\n').write(s)
 
 # ---- TopazAudio: the poller tells IOAudio2
