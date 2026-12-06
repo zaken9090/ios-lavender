@@ -164,3 +164,14 @@ path exists, so each kernel piece has been proven before iOS touches it.
   re-armed with the known state. Boot-args lv_jack (default 1), lv_hph=1/2 (headphone tone at the first / every
   plug-in, RX1 mono -> RDAC2 -> HPHL+HPHR DACs -> HPH PAs, lv_hph_vol default -10 dB). Run jk1 without a plug:
   armed (F147 b5, F010 0, F159 10 = no plug), no events, no flapping. Needs one plug-in by the user (MANUAL-CHECKS 8).
+- **A11 started (xnu 1278, kernel run-47666636116, boot-arg lv_codec_out=1, default 0 until it plays):** "Codec"
+  as a duplex device. VirtualAudio (Device_Codec_Aspen) builds the codec's ports from HAL properties: Receiver =
+  'mute' output element 3 exists (4 = codec speaker, 5 = HAC), Wired Headphones = 'jack' output exists (wired mic
+  = 'jack' input). Added: output stream ID 2 (2 ch, 'rspk'), control 3 mute element 3, control 4 jack (read only,
+  lv_jack_fake=1 for now), output volume on elements 0..3 (IDs 1/5/6/7, -64..+6 dB). The headphones route
+  needs a HW volume ('vdb#' of the port's element; routing DB HW range {-30, +2} dB): without it "Non-zero HW
+  volume configured but physical device does not support HW volume" and the route falls back to Speaker. Range-map
+  dB values are 32.32 (HAL reads long long). Run co6 (fake jack, mediaserverd os_log): ports Built-In Receiver
+  (prec) and Wired Headphones (phpw, connected) exist; lock clicks go to Codec output (peak 2853, Speaker idle),
+  HW volume element 1 set to -30 dB. Output is only measured so far. Next: play the Codec output on HPH (jack
+  in) / earpiece (Receiver unmuted), jack control from A7 with a HAL notification.
