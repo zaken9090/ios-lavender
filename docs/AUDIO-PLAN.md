@@ -183,3 +183,10 @@ path exists, so each kernel piece has been proven before iOS touches it.
   gain. mic_start skips its codec reset and mic_stop keeps MCLK while the codec plays. Run cp1 (fake jack): "A9:
   stream on: headphones (INT0_MI2S_RX)", 146640 frames fed, 5040 under (start), 0 over, mic keeps running
   alongside; run cp2 (no fake jack): the speaker stream unchanged. Not heard yet (MANUAL-CHECKS 8).
+- **A7/A11 jack to iOS (xnu 1280, mk_jackhal.py):** the MBHC poller calls lv_ioa2_jack on plug-in (after the type
+  decision) and removal; LavenderIOAudio2 keeps the HAL's notification port (type 0, released on replace / client
+  close), republishes the Codec properties and sends a 'cval' notification for control 4. lv_codec_out is on by
+  default (kernel run-47671248699, run jh2: default boot, Codec output published, speaker clicks as before);
+  lv_jack_sim=N (test) flips the jack every N s from 90 s. Run jh1 (lv_jack_sim=30): ports registered for
+  all four devices; jack in -> 'cval' sent (kr 0) -> the next lock clicks start "Codec" IO and the headphone
+  stream; jack out -> the clicks go to Speaker again; in again -> headphones. iOS follows the jack live.
