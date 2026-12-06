@@ -1,0 +1,260 @@
+From 48644c4b9bbd38cada7b6afc655c2ae74433802d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 13:36:41 +0000
+Subject: [PATCH] lavender 1276 earpiece
+
+---
+ iokit/Kernel/arm/TopazAudio.cpp | 150 +++++++++++++++++++++++++++++---
+ 1 file changed, 139 insertions(+), 11 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index 8fc252a..7e0e716 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1300,6 +1300,12 @@ extern "C" int lv_amp_read(uint16_t reg);
+ extern "C" int lv_amp_write(uint16_t reg, uint8_t val);
+ extern "C" void lv_mi2s_pins(bool on);
+ 
++/* lavender (mk_ear.py): the port the A4 tone plays on - PRIMARY_MI2S_RX + its bit clock, stereo (speaker),
++ * or INT0_MI2S_RX + INT0 IBIT, mono (the earpiece test) */
++static uint16_t a4_port = 0x1000;
++static uint32_t a4_ibit = 0x100;
++static bool a4_mono;
++
+ /* AFE_SVC_CMD_SET_PARAM: clock set PRI_MI2S IBIT 1.536 MHz */
+ static bool
+ afe_clock(bool on)
+@@ -1312,7 +1318,7 @@ afe_clock(bool on)
+ 	pl[5] = 0x00010290u;                            /* AFE_PARAM_ID_CLOCK_SET */
+ 	pl[6] = 20;                                     /* param size (u16) + reserved */
+ 	pl[7] = 1;                                      /* clk_set_minor_version */
+-	pl[8] = 0x100;                                  /* PRI_MI2S_IBIT */
++	pl[8] = a4_ibit;                                /* PRI_MI2S_IBIT (mk_ear.py: or INT0_MI2S_IBIT) */
+ 	pl[9] = 1536000;
+ 	pl[10] = 1;                                     /* clk_attri COUPLE_NO, clk_root DEFAULT 0 */
+ 	pl[11] = on ? 1 : 0;
+@@ -1325,7 +1331,7 @@ afe_i2s_config(void)
+ {
+ 	uint8_t pl[4 + 12 + 12 + 20];
+ 	bzero(pl, sizeof(pl));
+-	*(uint16_t *)(pl + 0) = 0x1000;                 /* port */
++	*(uint16_t *)(pl + 0) = a4_port;                /* port */
+ 	*(uint16_t *)(pl + 2) = 12 + 20;                /* payload size */
+ 	*(uint32_t *)(pl + 16) = 0x0001020Cu;           /* AFE_MODULE_AUDIO_DEV_INTERFACE */
+ 	*(uint32_t *)(pl + 20) = 0x0001020Du;           /* AFE_PARAM_ID_I2S_CONFIG */
+@@ -1333,7 +1339,7 @@ afe_i2s_config(void)
+ 	*(uint32_t *)(pl + 28) = 1;                     /* minor version */
+ 	*(uint16_t *)(pl + 32) = 16;                    /* bit width */
+ 	*(uint16_t *)(pl + 34) = 1;                     /* SD0 */
+-	*(uint16_t *)(pl + 36) = 1;                     /* stereo */
++	*(uint16_t *)(pl + 36) = a4_mono ? 0 : 1;       /* stereo (mk_ear.py: mono on INT0) */
+ 	*(uint16_t *)(pl + 38) = 1;                     /* WS internal */
+ 	*(uint32_t *)(pl + 40) = 48000;
+ 	*(uint16_t *)(pl + 44) = 0;                     /* linear PCM */
+@@ -1343,7 +1349,7 @@ afe_i2s_config(void)
+ static bool
+ afe_port(bool start)
+ {
+-	uint16_t pl[2] = { 0x1000, 0 };
++	uint16_t pl[2] = { a4_port, 0 };
+ 	return apr_call(start ? "AFE start" : "AFE stop", 4, 0, 0, start ? 0x000100E5u : 0x000100E6u, pl, 4, NULL);
+ }
+ 
+@@ -1744,11 +1750,16 @@ a4b_play(void)
+ 	uint32_t st;
+ 	uint16_t copp = 0xFFFF;
+ 	bool mapped = false, asm_open = false, adm_open = false;
+-	amp_list_write("audio_amp");
++	const bool spk = a4_port == 0x1000;
++	if (spk) {
++		amp_list_write("audio_amp");
++	}
+ 	if (!lpass_smmu_sid1() || !a4b_buffers()) {
+ 		return;
+ 	}
+-	lv_mi2s_pins(true);
++	if (spk) {
++		lv_mi2s_pins(true);
++	}
+ 	if (!afe_clock(true)) {
+ 		goto pins;
+ 	}
+@@ -1776,7 +1787,7 @@ a4b_play(void)
+ 		bzero(a, sizeof(a));
+ 		*(uint16_t *)(a + 0) = 0;                       /* legacy */
+ 		*(uint16_t *)(a + 2) = 1;                       /* RX path */
+-		*(uint16_t *)(a + 4) = 0x1000;
++		*(uint16_t *)(a + 4) = a4_port;
+ 		*(uint16_t *)(a + 6) = 0xFFFF;
+ 		*(uint32_t *)(a + 8) = 0x00010312u;             /* NULL COPP */
+ 		*(uint16_t *)(a + 12) = 2;
+@@ -1784,7 +1795,12 @@ a4b_play(void)
+ 		*(uint32_t *)(a + 16) = 48000;
+ 		a[20] = 1;
+ 		a[21] = 2;
+-		if (!apr_call("ADM open", 8, 0x1000, 0x1000, 0x00010326u, a, sizeof(a), &st) || apr_got_n < 2) {
++		if (a4_mono) {
++			*(uint16_t *)(a + 12) = 1;
++			a[20] = 3;                              /* FC */
++			a[21] = 0;
++		}
++		if (!apr_call("ADM open", 8, a4_port, a4_port, 0x00010326u, a, sizeof(a), &st) || apr_got_n < 2) {
+ 			goto close_asm;
+ 		}
+ 		copp = (uint16_t)apr_got_p[1];
+@@ -1820,7 +1836,9 @@ a4b_play(void)
+ 		uint32_t r[3] = { 0, 0, 0 };
+ 		if (apr_call("ASM run", 7, 0x0101, 0x0101, 0x00010DAAu, r, sizeof(r), &st)) {
+ 			char on[8];
+-			if (PE_parse_boot_argn("audio_amp_on", on, sizeof(on))) {
++			if (!spk) {
++				LOG("A4b: tone on port %#x (no speaker amplifier)", a4_port);
++			} else if (PE_parse_boot_argn("audio_amp_on", on, sizeof(on))) {
+ 				amp_list_write("audio_amp_on");
+ 			} else {
+ 				LOG("A4b: amp on: SPK_EN 0x39 %d GLOBAL_EN 0x500 %d", lv_amp_write(0x0039, 0x01), lv_amp_write(0x0500, 0x01));
+@@ -1867,7 +1885,7 @@ a4b_play(void)
+ 	(void)apr_call("ASM pause", 7, 0x0101, 0x0101, 0x00010BD3u, NULL, 0, &st);
+ close_adm:
+ 	if (adm_open) {
+-		(void)apr_call("ADM close", 8, 0x1000, copp, 0x00010327u, NULL, 0, &st);
++		(void)apr_call("ADM close", 8, a4_port, copp, 0x00010327u, NULL, 0, &st);
+ 	}
+ close_asm:
+ 	if (asm_open) {
+@@ -1882,7 +1900,9 @@ afe:
+ clock:
+ 	(void)afe_clock(false);
+ pins:
+-	lv_mi2s_pins(false);
++	if (spk) {
++		lv_mi2s_pins(false);
++	}
+ 	LOG("A4b done; slave-kernel %08x", *adsp_state);
+ }
+ 
+@@ -2479,6 +2499,104 @@ mic_poll(void)
+ 	}
+ }
+ 
++/* ---- lavender (mk_ear.py): the earpiece (AUDIO-PLAN A5), tone test checked by the mics, boot-arg lv_ear */
++static void
++ear_dump(const char *when)
++{
++	static const uint16_t dr[] = { 0x0C, 0x1C, 0x20, 0x50, 0x54, 0x5C, 0xA4, 0x180 };
++	static const uint16_t pr[] = { 0xF046, 0xF048, 0xF049, 0xF04A, 0xF052, 0xF146, 0xF180, 0xF183, 0xF185, 0xF193, 0xF194, 0xF197,
++		0xF19A, 0xF19B, 0xF19C, 0xF19D, 0xF19E, 0xF1A1, 0xF1C0, 0xF1C2 };
++	char line[400];
++	int k = 0;
++	for (unsigned i = 0; i < sizeof(dr) / sizeof(dr[0]) && k < 380; i++) {
++		k += snprintf(line + k, sizeof(line) - (size_t)k, " %x=%x", dr[i], mic_dr(dr[i]));
++	}
++	LOG("LVEAR %s: dig codec:%s", when, line);
++	k = 0;
++	for (unsigned i = 0; i < sizeof(pr) / sizeof(pr[0]) && k < 380; i++) {
++		k += snprintf(line + k, sizeof(line) - (size_t)k, " %x=%x", pr[i], mic_pr(pr[i]) & 0xFF);
++	}
++	LOG("LVEAR %s: PMIC codec:%s", when, line);
++}
++
++static void
++ear_test(void)
++{
++	uint32_t gain = 0, vol = 0;
++	(void)PE_parse_boot_argn("lv_ear_gain", &gain, sizeof(gain));
++	(void)PE_parse_boot_argn("lv_ear_vol", &vol, sizeof(vol));
++	static const uint8_t gbits[4] = { 0x06, 0x04, 0x02, 0x00 };    /* +1.5 / +3 / +4.5 / +6 dB (Drax: RX_COM_BIAS_DAC 2:1) */
++	LOG("LVEAR: mics on for the loopback");
++	if (!mic_start(false)) {
++		mic_stop();
++		return;
++	}
++	mic_run_for(1000, "ear quiet");
++	LOG("LVEAR: PMIC codec defaults (Cajon 2.0 / Drax table), OCP");
++	(void)(mic_pw(0xF1C0, 0xA2) | mic_pw(0xF183, 0xA8) | mic_pw(0xF185, 0xA4) | mic_pw(0xF1A1, 0x10) | mic_pw(0xF1C2, 0x18) |
++	    mic_pw(0xF194, 0xFA) | mic_pw(0xF191, 0x12) | mic_pw(0xF192, 0xFF));
++	LOG("LVEAR: digital codec RX1: I2S RX 48 kHz 16 bit, RX1 MIX1 <- I2S RX1, muted");
++	mic_dw(0x0C, 0x2F, 0x23);
++	mic_dw(0x50, 0xF0, 0x60);
++	mic_dw(0x180, 0x07, 0x03);
++	mic_dw(0x54, 0x01, 0x01);
++	mic_dw(0x1C, 0x04, 0x04);
++	mic_dw(0x0C, 0x10, 0x10);
++	LOG("LVEAR: RX1 clock, EAR charge pump, RX bias");
++	(void)mic_pm(0xF04A, 0x01, 0x01);
++	(void)mic_pm(0xF04A, 0x80, 0x80);
++	(void)mic_pm(0xF180, 0x10, 0x10);
++	IOSleep(1);
++	(void)(mic_pm(0xF193, 0x80, 0x80) && mic_pm(0xF193, 0x01, 0x01));
++	LOG("LVEAR: RDAC2 <- RX1, HPHL / HPHR DACs");
++	(void)mic_pm(0xF052, 0x03, 0x02);
++	(void)(mic_pm(0xF197, 0x08, 0x08) && mic_pm(0xF197, 0x08, 0x00));
++	(void)(mic_pm(0xF19B, 0x02, 0x02) && mic_pm(0xF04A, 0x01, 0x01) && mic_pm(0xF049, 0x02, 0x02));
++	(void)(mic_pm(0xF19D, 0x02, 0x02) && mic_pm(0xF04A, 0x02, 0x02) && mic_pm(0xF049, 0x01, 0x01));
++	LOG("LVEAR: EAR PA select, gain %u", gain & 3);
++	(void)mic_pm(0xF19E, 0x80, 0x80);
++	(void)(mic_pm(0xF193, 0x08, 0x00) && mic_pm(0xF19A, 0x04, 0x04) && mic_pm(0xF19C, 0x04, 0x04));
++	(void)mic_pm(0xF193, 0x06, gbits[gain & 3]);
++	(void)(mic_pm(0xF19B, 0x08, 0x08) && mic_pm(0xF19D, 0x08, 0x08));
++	mic_dw(0x20, 0x01, 0x01);                       /* RX1 interpolator clock */
++	*(volatile uint32_t *)(mic_dc + 0x5C) = vol & 0xFF;     /* digital gain, after the interpolator is on */
++	__asm__ volatile ("dsb sy" ::: "memory");
++	(void)(mic_pm(0xF19B, 0x02, 0x00) && mic_pm(0xF19D, 0x02, 0x00));
++	LOG("LVEAR: EAR PA on, RX1 unmuted");
++	(void)mic_pm(0xF19E, 0x40, 0x40);
++	IOSleep(7);
++	mic_dw(0x54, 0x01, 0x00);
++	ear_dump("on");
++	a4_port = 0x102E;                               /* INT0_MI2S_RX */
++	a4_ibit = 0x10F;                                /* INT0_MI2S_IBIT */
++	a4_mono = true;
++	a4b_play();                                     /* polls the ADSP: the mic reads keep going */
++	a4_port = 0x1000;
++	a4_ibit = 0x100;
++	a4_mono = false;
++	mic_report("ear tone");
++	LOG("LVEAR: earpiece off");
++	mic_dw(0x54, 0x01, 0x01);
++	IOSleep(20);
++	(void)(mic_pm(0xF19A, 0x04, 0x00) | mic_pm(0xF19C, 0x04, 0x00));
++	(void)mic_pm(0xF19E, 0x40, 0x00);
++	IOSleep(7);
++	(void)mic_pm(0xF193, 0x08, 0x08);
++	(void)(mic_pm(0xF19B, 0x08, 0x00) | mic_pm(0xF19D, 0x08, 0x00));
++	(void)(mic_pm(0xF049, 0x03, 0x00) | mic_pm(0xF04A, 0x03, 0x00));
++	(void)mic_pm(0xF180, 0x10, 0x00);
++	IOSleep(1);
++	(void)(mic_pm(0xF04A, 0x80, 0x00) | mic_pm(0xF19E, 0x80, 0x00));
++	(void)(mic_pm(0xF193, 0x01, 0x00) | mic_pm(0xF193, 0x80, 0x00));
++	mic_dw(0x20, 0x01, 0x00);
++	mic_dw(0x00, 0x01, 0x01);                       /* RX1 reset pulse */
++	mic_dw(0x00, 0x01, 0x00);
++	mic_dw(0x0C, 0x10, 0x00);
++	ear_dump("off");
++	mic_run_for(500, "ear after");
++	mic_stop();
++}
++
+ static uint16_t snd_copp = 0xFFFF;
+ static bool snd_ready;
+ 
+@@ -3443,6 +3561,16 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+ 				mic_test(lv_mic);
+ 			}
+ 		}
++		{
++			static bool ear_done;                   /* lavender: mk_ear.py */
++			uint32_t lv_ear = 0;
++			if (!ear_done && apr_versions_asked && apr_core_state == 1 &&
++			    PE_parse_boot_argn("lv_ear", &lv_ear, sizeof(lv_ear)) && lv_ear != 0) {
++				ear_done = true;
++				IOSleep(200);
++				ear_test();
++			}
++		}
+ 		stream_poll();
+ 		if (spf_state == 1 && !codec_tried) {
+ 			uint32_t tone = 0;
+-- 
+2.53.0
+
