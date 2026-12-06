@@ -1,0 +1,47 @@
+From 9d73916569558ec129a2f5f69a8f730313454337 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 22:57:23 +0000
+Subject: [PATCH] lavender 1287 wlfw stage
+
+modem_wlfw stop points 5 (after cap), 6 (at FW_READY), 7 (after wlan_cfg) (xnu/src/mk_wlfwstage.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index aa4a861..d26e58f 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -2498,6 +2498,9 @@ wlfw_rx(const uint8_t *d, uint32_t len)
+ 		} else if (msg == WLFW_FW_READY_IND) {
+ 			w_fw_ready = true;
+ 			LOG("t=%u ms: *** WLAN FIRMWARE READY ***", g_ms);
++			if (w_stop_at(6, "FW_READY")) {          /* lavender: mk_wlfwstage.py */
++				return;
++			}
+ 			if (wm_new(&m, WLFW_WLAN_CFG)) {
+ 				wm_array(&m, 0x11, 12, w_tgt_ce, sizeof(w_tgt_ce));
+ 				wm_array(&m, 0x12, (uint8_t)(sizeof(w_svc_ce) / sizeof(w_svc_ce[0])), w_svc_ce, sizeof(w_svc_ce));
+@@ -2589,6 +2592,9 @@ wlfw_rx(const uint8_t *d, uint32_t len)
+ 				break;
+ 			}
+ 		}
++		if (w_stop_at(5, "cap")) {                   /* lavender: mk_wlfwstage.py */
++			break;
++		}
+ 		w_cap_done = true;
+ 		w_step = "waiting MSA_READY ind";
+ 		w_start_bdf();
+@@ -2619,6 +2625,9 @@ wlfw_rx(const uint8_t *d, uint32_t len)
+ 		break;
+ 	case WLFW_WLAN_CFG:
+ 		LOG("wlfw: wlan_cfg %s err %u", ok ? "ok" : "FAILED", err);
++		if (w_stop_at(7, "wlan_cfg")) {                  /* lavender: mk_wlfwstage.py */
++			break;
++		}
+ 		if (ok && wm_new(&m, WLFW_WLAN_MODE)) {
+ 			wm_u32(&m, 0x01, 0);                /* mission */
+ 			wm_u8(&m, 0x10, 0);                 /* hw_debug */
+-- 
+2.53.0
+
