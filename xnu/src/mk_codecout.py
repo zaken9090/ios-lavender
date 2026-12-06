@@ -6,7 +6,7 @@ VirtualAudio (Device_Codec_Aspen.cpp) builds the ports of the codec device from 
 - wired headphones port: kAudioDevicePropertyJackIsConnected ('jack', output scope) exists; a wired mic port the
   same on the input scope.
 Both need an output stream on the device. lv_codec_out=1 (default 0 while this is tried) adds to "Codec": an
-output stream (ID 2, 2 ch s16 48 kHz, terminal 'rspk'), control 1 output volume (stored, not applied), control 3
+output stream (ID 2, 2 ch s16 48 kHz, terminal 'rspk'), controls 1 / 5 / 6 / 7 output volume on elements 0..3 (-64..+6 dB in 0.5 dB, dB in 16.16; stored, not applied), control 3
 a mute ('mute' / 'togl', output, element 3, "Receiver", starts muted), control 4 the jack ('jack' / 'togl', output,
 read only; lv_jack_fake=1 says a plug is in). The output ring is read in the engine's period (the mic's) and only
 measured: the per-second line adds the output peak and the receiver mute. Logged: SetControlValue on 3 / 1.
@@ -36,11 +36,15 @@ sub('''	uint32_t source;                /* its data source (a2_src) */''',
     '''	uint32_t source;                /* its data source (a2_src) */
 	bool duplex;                    /* lavender (mk_codecout.py): "Codec" also has an output stream (Receiver / headphones) */
 	IOBufferMemoryDescriptor *oring;
-	uint32_t rcvMute;''')
+	uint32_t rcvMute;
+	uint32_t ovol[4];               /* output volume per element 0..3 (0..140 = -64 .. +6 dB) */''')
 
 sub('''	if (lock == NULL || statusMem == NULL || ring == NULL) {
 		return false;
 	}''', '''	rcvMute = 1;
+	for (unsigned i = 0; i < 4; i++) {
+		ovol[i] = 128;                  /* 0 dB */
+	}
 	if (duplex) {
 		oring = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, o, A2Ring * 2 * 2, page_size);
 		if (oring == NULL) {
@@ -64,9 +68,6 @@ sub('''		e->setProperty(isInput ? "input streams" : "output streams", a);
 			o->release();
 		}
 	}''')
-sub('''		if (!isInput && !haptic) {
-			/* control 1: output volume''', '''		if ((!isInput && !haptic) || duplex) {
-			/* control 1: output volume''')
 
 # controls 3 (Receiver mute) and 4 (jack)
 sub('''		e->setProperty("controls", c);
@@ -91,6 +92,37 @@ sub('''		e->setProperty("controls", c);
 					c->setObject(v);
 				}
 				OSSafeReleaseNULL(v);
+				OSSafeReleaseNULL(nm);
+			}
+			/* output volume on elements 0..3 (control IDs 1, 5, 6, 7): VirtualAudio asks 'vdb#' of the port's element;
+			 * dB in 16.16 (the 32.32 form reads as 0 dB) */
+			static const uint32_t vid[4] = { 1, 5, 6, 7 };
+			for (unsigned el = 0; el < 4; el++) {
+				OSDictionary *v = OSDictionary::withCapacity(16), *m = OSDictionary::withCapacity(4);
+				OSArray *map = OSArray::withCapacity(1);
+				OSString *nm = OSString::withCString(el == 3 ? "Receiver Volume" : "Headphones Volume");
+				if (v != NULL && m != NULL && map != NULL && nm != NULL) {
+					a2num(v, "control ID", vid[el]);
+					a2num(v, "class", 0x766c6d65);              /* 'vlme' */
+					a2num(v, "base class", 0x6c65766c);         /* 'levl' */
+					a2num(v, "scope", 0x6f757470);              /* 'outp' */
+					a2num(v, "element", el);
+					a2num(v, "value", ovol[el]);
+					v->setObject("read only", kOSBooleanFalse);
+					v->setObject("name", nm);
+					a2num(v, "minimum value", 0);
+					a2num(v, "maximum value", 140);
+					a2num(m, "start int value", 0);
+					a2num(m, "integer steps", 140);
+					a2num(m, "start db value", (uint32_t)(-64 * 65536));
+					a2num(m, "db per step", 0x8000);
+					map->setObject(m);
+					v->setObject("range map", map);
+					c->setObject(v);
+				}
+				OSSafeReleaseNULL(v);
+				OSSafeReleaseNULL(m);
+				OSSafeReleaseNULL(map);
 				OSSafeReleaseNULL(nm);
 			}
 		}
@@ -148,12 +180,21 @@ sub('''		if (a->scalarInputCount >= 2 && a->scalarInput[0] == 1 && !dev->isInput
 			}
 			return kIOReturnSuccess;
 		}
-		if (a->scalarInputCount >= 2 && a->scalarInput[0] == 1 && (!dev->isInput || dev->duplex)) {
+		if (a->scalarInputCount >= 2 && dev->duplex && (a->scalarInput[0] == 1 || (a->scalarInput[0] >= 5 && a->scalarInput[0] <= 7))) {
+			uint32_t el = a->scalarInput[0] == 1 ? 0 : (uint32_t)a->scalarInput[0] - 4;
+			uint32_t v = a->scalarInput[1] > 140 ? 140 : (uint32_t)a->scalarInput[1];
+			dev->ovol[el] = v;
+			LOG("%s: output volume element %u set to %u (%d.%d dB)", dev->uid, el, v, ((int)v - 128) / 2, (v & 1) ? 5 : 0);
+			if (a->scalarOutputCount >= 1) {
+				a->scalarOutput[0] = v;
+				a->scalarOutputCount = 1;
+			}
+			return kIOReturnSuccess;
+		}
+		if (a->scalarInputCount >= 2 && a->scalarInput[0] == 1 && !dev->isInput) {
 			uint32_t v = a->scalarInput[1] > 100 ? 100 : (uint32_t)a->scalarInput[1];
 			dev->volume = v;
-			if (!dev->duplex) {
-				lv_snd_volume(v);
-			}''')
+			lv_snd_volume(v);''')
 
 sub('''	    type == A2StreamMem + A2Stream ? (IOMemoryDescriptor *)dev->ring : NULL;''',
     '''	    type == A2StreamMem + A2Stream ? (IOMemoryDescriptor *)dev->ring :

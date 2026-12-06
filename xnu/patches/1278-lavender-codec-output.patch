@@ -1,14 +1,14 @@
-From 827e979d329c2c85442cfcdfa93649133722194f Mon Sep 17 00:00:00 2001
+From 38e2edfdc3a1a083650d3e670a9e767126a9399e Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 6 Dec 2026 14:45:56 +0000
+Date: Sun, 6 Dec 2026 15:13:42 +0000
 Subject: [PATCH] lavender 1278 codec output
 
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 100 +++++++++++++++++++++++---
- 1 file changed, 90 insertions(+), 10 deletions(-)
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 138 ++++++++++++++++++++++++--
+ 1 file changed, 131 insertions(+), 7 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index ac39cf9..d1c6aff 100644
+index ac39cf9..6f3a54c 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
 @@ -27,6 +27,7 @@ extern "C" void lv_mic_pull(int16_t *out, uint32_t n);
@@ -37,21 +37,25 @@ index ac39cf9..d1c6aff 100644
  		a2num(st, "starting channel", 1);
  		a2num(st, "latency", 0);
  		a2num(st, "terminal type", terminal);
-@@ -222,6 +223,9 @@ public:
+@@ -222,6 +223,10 @@ public:
  	bool haptic;                    /* lavender (mk_haptics.py): "Actuator", the stream drives the motor */
  	bool mic;                       /* lavender (mk_codecin.py): "Codec", the stream is the microphone */
  	uint32_t source;                /* its data source (a2_src) */
 +	bool duplex;                    /* lavender (mk_codecout.py): "Codec" also has an output stream (Receiver / headphones) */
 +	IOBufferMemoryDescriptor *oring;
 +	uint32_t rcvMute;
++	uint32_t ovol[4];               /* output volume per element 0..3 (0..140 = -64 .. +6 dB) */
  	const char *uid;
  	IOBufferMemoryDescriptor *statusMem, *ring;
  	IOLock *lock;
-@@ -272,6 +276,14 @@ IOAudio2Device::initRole(bool input, const char *u)
+@@ -272,6 +277,17 @@ IOAudio2Device::initRole(bool input, const char *u)
  	IOOptionBits o = kIODirectionInOut | kIOMemoryKernelUserShared;
  	statusMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, o, page_size, page_size);
  	ring = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, o, A2Ring * 2 * channels(), page_size);
 +	rcvMute = 1;
++	for (unsigned i = 0; i < 4; i++) {
++		ovol[i] = 128;                  /* 0 dB */
++	}
 +	if (duplex) {
 +		oring = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, o, A2Ring * 2 * 2, page_size);
 +		if (oring == NULL) {
@@ -62,7 +66,7 @@ index ac39cf9..d1c6aff 100644
  	if (lock == NULL || statusMem == NULL || ring == NULL) {
  		return false;
  	}
-@@ -307,9 +319,16 @@ IOAudio2Device::publish(IORegistryEntry *e)
+@@ -307,6 +323,13 @@ IOAudio2Device::publish(IORegistryEntry *e)
  		e->setProperty(isInput ? "input streams" : "output streams", a);
  		a->release();
  	}
@@ -75,12 +79,8 @@ index ac39cf9..d1c6aff 100644
 +	}
  	OSArray *c = OSArray::withCapacity(1);
  	if (c != NULL) {
--		if (!isInput && !haptic) {
-+		if ((!isInput && !haptic) || duplex) {
- 			/* control 1: output volume, 0..100 = -64 dB .. 0 dB (mk_audio18.py) */
- 			OSDictionary *v = OSDictionary::withCapacity(16), *m = OSDictionary::withCapacity(4);
- 			OSArray *map = OSArray::withCapacity(1);
-@@ -373,6 +392,30 @@ IOAudio2Device::publish(IORegistryEntry *e)
+ 		if (!isInput && !haptic) {
+@@ -373,6 +396,61 @@ IOAudio2Device::publish(IORegistryEntry *e)
  			OSSafeReleaseNULL(items);
  			OSSafeReleaseNULL(nm);
  		}
@@ -107,11 +107,42 @@ index ac39cf9..d1c6aff 100644
 +				OSSafeReleaseNULL(v);
 +				OSSafeReleaseNULL(nm);
 +			}
++			/* output volume on elements 0..3 (control IDs 1, 5, 6, 7): VirtualAudio asks 'vdb#' of the port's element;
++			 * dB in 16.16 (the 32.32 form reads as 0 dB) */
++			static const uint32_t vid[4] = { 1, 5, 6, 7 };
++			for (unsigned el = 0; el < 4; el++) {
++				OSDictionary *v = OSDictionary::withCapacity(16), *m = OSDictionary::withCapacity(4);
++				OSArray *map = OSArray::withCapacity(1);
++				OSString *nm = OSString::withCString(el == 3 ? "Receiver Volume" : "Headphones Volume");
++				if (v != NULL && m != NULL && map != NULL && nm != NULL) {
++					a2num(v, "control ID", vid[el]);
++					a2num(v, "class", 0x766c6d65);              /* 'vlme' */
++					a2num(v, "base class", 0x6c65766c);         /* 'levl' */
++					a2num(v, "scope", 0x6f757470);              /* 'outp' */
++					a2num(v, "element", el);
++					a2num(v, "value", ovol[el]);
++					v->setObject("read only", kOSBooleanFalse);
++					v->setObject("name", nm);
++					a2num(v, "minimum value", 0);
++					a2num(v, "maximum value", 140);
++					a2num(m, "start int value", 0);
++					a2num(m, "integer steps", 140);
++					a2num(m, "start db value", (uint32_t)(-64 * 65536));
++					a2num(m, "db per step", 0x8000);
++					map->setObject(m);
++					v->setObject("range map", map);
++					c->setObject(v);
++				}
++				OSSafeReleaseNULL(v);
++				OSSafeReleaseNULL(m);
++				OSSafeReleaseNULL(map);
++				OSSafeReleaseNULL(nm);
++			}
 +		}
  		e->setProperty("controls", c);
  		c->release();
  	}
-@@ -475,7 +518,7 @@ IOAudio2Device::run()
+@@ -475,7 +553,7 @@ IOAudio2Device::run()
  	int16_t *buf = (int16_t *)ring->getBytesNoCopy();
  	const uint32_t ch = channels();
  	uint64_t done = 0, late = 0, lastlog = mach_absolute_time();
@@ -120,7 +151,7 @@ index ac39cf9..d1c6aff 100644
  	uint64_t loud_at = 0;
  	for (;;) {
  		IOLockLock(lock);
-@@ -529,6 +572,21 @@ IOAudio2Device::run()
+@@ -529,6 +607,21 @@ IOAudio2Device::run()
  				int32_t v = at[i] < 0 ? -at[i] : at[i];
  				peak = v > peak ? v : peak;
  			}
@@ -142,7 +173,7 @@ index ac39cf9..d1c6aff 100644
  		}
  		done += A2Period;
  		if (done % A2Ring < A2Period) {
-@@ -543,7 +601,11 @@ IOAudio2Device::run()
+@@ -543,7 +636,11 @@ IOAudio2Device::run()
  			lastlog = mach_absolute_time();
  			LOG("%s: peak %d in the last second, %llu frames, %llu late periods, HAL write end %llu%s", uid, peak, done, late,
  			    status()->writeEnd, haptic ? (hap_playing ? ", motor on" : ", motor off") : "");
@@ -154,11 +185,10 @@ index ac39cf9..d1c6aff 100644
  		}
  	}
  	IOLockLock(lock);
-@@ -603,10 +665,21 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -603,6 +700,26 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  		started = false;
  		return dev->stopIO();
  	case 2:                                         /* SetControlValue: control ID, value */
--		if (a->scalarInputCount >= 2 && a->scalarInput[0] == 1 && !dev->isInput) {
 +		if (a->scalarInputCount >= 2 && a->scalarInput[0] == 3 && dev->duplex) {
 +			dev->rcvMute = a->scalarInput[1] != 0;
 +			LOG("%s: Receiver mute %u", dev->uid, dev->rcvMute);
@@ -168,17 +198,21 @@ index ac39cf9..d1c6aff 100644
 +			}
 +			return kIOReturnSuccess;
 +		}
-+		if (a->scalarInputCount >= 2 && a->scalarInput[0] == 1 && (!dev->isInput || dev->duplex)) {
++		if (a->scalarInputCount >= 2 && dev->duplex && (a->scalarInput[0] == 1 || (a->scalarInput[0] >= 5 && a->scalarInput[0] <= 7))) {
++			uint32_t el = a->scalarInput[0] == 1 ? 0 : (uint32_t)a->scalarInput[0] - 4;
++			uint32_t v = a->scalarInput[1] > 140 ? 140 : (uint32_t)a->scalarInput[1];
++			dev->ovol[el] = v;
++			LOG("%s: output volume element %u set to %u (%d.%d dB)", dev->uid, el, v, ((int)v - 128) / 2, (v & 1) ? 5 : 0);
++			if (a->scalarOutputCount >= 1) {
++				a->scalarOutput[0] = v;
++				a->scalarOutputCount = 1;
++			}
++			return kIOReturnSuccess;
++		}
+ 		if (a->scalarInputCount >= 2 && a->scalarInput[0] == 1 && !dev->isInput) {
  			uint32_t v = a->scalarInput[1] > 100 ? 100 : (uint32_t)a->scalarInput[1];
  			dev->volume = v;
--			lv_snd_volume(v);
-+			if (!dev->duplex) {
-+				lv_snd_volume(v);
-+			}
- 			LOG("%s: volume control set to %u", dev->uid, v);
- 			if (a->scalarOutputCount >= 1) {
- 				a->scalarOutput[0] = v;
-@@ -652,7 +725,8 @@ IOReturn
+@@ -652,7 +769,8 @@ IOReturn
  IOAudio2DeviceUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options, IOMemoryDescriptor **memory)
  {
  	IOMemoryDescriptor *m = dev == NULL ? NULL : type == 0 ? (IOMemoryDescriptor *)dev->statusMem :
@@ -188,7 +222,7 @@ index ac39cf9..d1c6aff 100644
  	LOG("%s: map type %#x -> %s", dev != NULL ? dev->uid : "?", type, m != NULL ? "ok" : "none");
  	if (m == NULL) {
  		return kIOReturnBadArgument;
-@@ -670,7 +744,8 @@ IOAudio2DeviceUserClient::registerNotificationPort(mach_port_t, UInt32, io_user_
+@@ -670,7 +788,8 @@ IOAudio2DeviceUserClient::registerNotificationPort(mach_port_t, UInt32, io_user_
  }
  
  static bool
@@ -198,7 +232,7 @@ index ac39cf9..d1c6aff 100644
  {
  	IOService *nub = OSTypeAlloc(IOService);
  	if (nub == NULL || !nub->init()) {
-@@ -688,6 +763,7 @@ a2publish(IOService *res, bool input, const char *uid, const char *nubName, bool
+@@ -688,6 +807,7 @@ a2publish(IOService *res, bool input, const char *uid, const char *nubName, bool
  	if (d != NULL) {
  		d->haptic = haptic;     /* (before initRole: the ring's size follows channels()) */
  		d->mic = mic;
@@ -206,7 +240,7 @@ index ac39cf9..d1c6aff 100644
  	}
  	if (d == NULL || !d->initRole(input, uid) || !d->attach(nub)) {
  		OSSafeReleaseNULL(d);
-@@ -719,7 +795,11 @@ lv_ioaudio2_publish(void)
+@@ -719,7 +839,11 @@ lv_ioaudio2_publish(void)
  	uint32_t codec = 1;
  	(void)PE_parse_boot_argn("lv_codec", &codec, sizeof(codec));
  	if (res != NULL && codec) {
