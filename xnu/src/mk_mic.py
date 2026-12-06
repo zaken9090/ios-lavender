@@ -14,7 +14,7 @@ boot-arg lv_mic (default 0 = nothing), bits, each step logged before it runs ("L
      then 0.5 s; every 0.5 s a line per mic with its RMS and its level at 1 kHz (Goertzel over each 20 ms
      buffer). A working mic: the 1 kHz level jumps while the tone plays.
 lv_mic_gain: ADC gain field (TX_n_EN bits 6:3), default 8. lv_mic_sd: AFE channel mode (1 SD0 default, 2 SD1, 5 QUAD01);
-lv_mic_stereo: 1 (default) or 0. lv_mic_ch: the mic iOS records (0 bottom ADC1 default, 1 top ADC3).
+lv_mic_stereo: 1 (default) or 0. lv_mic_ch: the mic iOS records (0 bottom ADC1, 1 top ADC3; default: iOS's data source).
 For iOS (mk_codecin.py, device "Codec"): lv_mic_running() asks the audio thread for the same capture (mic_start /
 mic_stop from mic_poll, a level line "LVMIC iOS" every 5 s), lv_mic_pull() takes frames from a 200 ms mono FIFO.
 PM660L L7 (mic bias supply) is never switched: it is the USB PHY's vdda33 as well.
@@ -64,7 +64,8 @@ static bool mic_first_set;
 /* what is up, for mic_stop(); the mono stream iOS records from (device "Codec", mk_codecin.py) */
 static bool mic_mclk, mic_bclk, mic_portup, mic_mapped, mic_asm_open, mic_adm_open, mic_live;
 static uint16_t mic_copp = 0xFFFF;
-static uint32_t mic_gain = 8, mic_ch;                   /* lv_mic_gain, lv_mic_ch: 0 bottom mic (ADC1), 1 top (ADC3) */
+static uint32_t mic_gain = 8, mic_ch;                   /* lv_mic_gain; mic_ch: 0 bottom mic (ADC1), 1 top (ADC3) */
+static bool mic_ch_forced;                              /* lv_mic_ch given: iOS's data source does not change it */
 static volatile uint8_t *mic_lpi;
 #define MIC_FIFO        9600                            /* frames, 200 ms, mono */
 #define MIC_PRIME       2400                            /* frames held before iOS gets any (again after an underrun) */
@@ -278,6 +279,15 @@ lv_mic_running(bool on)
 	mic_want = on;
 }
 
+/* iOS's data source on "Codec": 0 the bottom mic, 1 the top one */
+extern "C" void
+lv_mic_select(uint32_t ch)
+{
+	if (!mic_ch_forced) {
+		mic_ch = ch & 1;
+	}
+}
+
 extern "C" void
 lv_mic_pull(int16_t *out, uint32_t n)
 {
@@ -330,7 +340,9 @@ mic_start(bool verbose)
 {
 	uint32_t st;
 	(void)PE_parse_boot_argn("lv_mic_gain", &mic_gain, sizeof(mic_gain));
-	(void)PE_parse_boot_argn("lv_mic_ch", &mic_ch, sizeof(mic_ch));
+	if (PE_parse_boot_argn("lv_mic_ch", &mic_ch, sizeof(mic_ch))) {
+		mic_ch_forced = true;
+	}
 	(void)PE_parse_boot_argn("lv_mic_sd", &mic_sd, sizeof(mic_sd));
 	(void)PE_parse_boot_argn("lv_mic_stereo", &mic_stereo, sizeof(mic_stereo));
 	mic_gain &= 0xF;

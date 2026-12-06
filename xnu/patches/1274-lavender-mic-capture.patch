@@ -1,14 +1,14 @@
-From dffb64e693948175a8eafb218a1b91f1c0327739 Mon Sep 17 00:00:00 2001
+From 2bd256f33e74624c5b8ffede3633c18378043c5b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 6 Dec 2026 13:08:04 +0000
+Date: Sun, 6 Dec 2026 13:19:29 +0000
 Subject: [PATCH] lavender 1274 mic
 
 ---
- iokit/Kernel/arm/TopazAudio.cpp | 597 ++++++++++++++++++++++++++++++++
- 1 file changed, 597 insertions(+)
+ iokit/Kernel/arm/TopazAudio.cpp | 609 ++++++++++++++++++++++++++++++++
+ 1 file changed, 609 insertions(+)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index 629958d..9b13ee7 100644
+index 629958d..8fc252a 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
 @@ -1198,6 +1198,11 @@ apr_rx(const uint8_t *data, uint32_t len)
@@ -23,7 +23,7 @@ index 629958d..9b13ee7 100644
  	if (h->opcode == 0x00010D99u) {                 /* ASM_DATA_EVENT_WRITE_DONE_V2 */
  		extern void a4b_write_done(uint32_t addr_lsw, uint32_t status);
  		a4b_write_done(n >= 1 ? p[0] : 0, n >= 4 ? p[3] : 0);
-@@ -1881,6 +1886,587 @@ pins:
+@@ -1881,6 +1886,599 @@ pins:
  	LOG("A4b done; slave-kernel %08x", *adsp_state);
  }
  
@@ -48,7 +48,8 @@ index 629958d..9b13ee7 100644
 +/* what is up, for mic_stop(); the mono stream iOS records from (device "Codec", mk_codecin.py) */
 +static bool mic_mclk, mic_bclk, mic_portup, mic_mapped, mic_asm_open, mic_adm_open, mic_live;
 +static uint16_t mic_copp = 0xFFFF;
-+static uint32_t mic_gain = 8, mic_ch;                   /* lv_mic_gain, lv_mic_ch: 0 bottom mic (ADC1), 1 top (ADC3) */
++static uint32_t mic_gain = 8, mic_ch;                   /* lv_mic_gain; mic_ch: 0 bottom mic (ADC1), 1 top (ADC3) */
++static bool mic_ch_forced;                              /* lv_mic_ch given: iOS's data source does not change it */
 +static volatile uint8_t *mic_lpi;
 +#define MIC_FIFO        9600                            /* frames, 200 ms, mono */
 +#define MIC_PRIME       2400                            /* frames held before iOS gets any (again after an underrun) */
@@ -262,6 +263,15 @@ index 629958d..9b13ee7 100644
 +	mic_want = on;
 +}
 +
++/* iOS's data source on "Codec": 0 the bottom mic, 1 the top one */
++extern "C" void
++lv_mic_select(uint32_t ch)
++{
++	if (!mic_ch_forced) {
++		mic_ch = ch & 1;
++	}
++}
++
 +extern "C" void
 +lv_mic_pull(int16_t *out, uint32_t n)
 +{
@@ -314,7 +324,9 @@ index 629958d..9b13ee7 100644
 +{
 +	uint32_t st;
 +	(void)PE_parse_boot_argn("lv_mic_gain", &mic_gain, sizeof(mic_gain));
-+	(void)PE_parse_boot_argn("lv_mic_ch", &mic_ch, sizeof(mic_ch));
++	if (PE_parse_boot_argn("lv_mic_ch", &mic_ch, sizeof(mic_ch))) {
++		mic_ch_forced = true;
++	}
 +	(void)PE_parse_boot_argn("lv_mic_sd", &mic_sd, sizeof(mic_sd));
 +	(void)PE_parse_boot_argn("lv_mic_stereo", &mic_stereo, sizeof(mic_stereo));
 +	mic_gain &= 0xF;
@@ -611,7 +623,7 @@ index 629958d..9b13ee7 100644
  static uint16_t snd_copp = 0xFFFF;
  static bool snd_ready;
  
-@@ -2824,6 +3410,7 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+@@ -2824,6 +3422,7 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
  		gpr_poll();
  		apr_poll();
  		snd_poll();
@@ -619,7 +631,7 @@ index 629958d..9b13ee7 100644
  		{
  			static bool a4a_done;
  			uint32_t step = 0;
-@@ -2834,6 +3421,16 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+@@ -2834,6 +3433,16 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
  				a4a_test();
  			}
  		}

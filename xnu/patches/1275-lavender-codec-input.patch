@@ -1,69 +1,81 @@
-From 131ac59256f8f7c02a944a3348ce80e2fbf6f1f5 Mon Sep 17 00:00:00 2001
+From 37dc75ed2afe7f0f0215043b370fd701a28d0438 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 6 Dec 2026 13:08:04 +0000
+Date: Sun, 6 Dec 2026 13:19:29 +0000
 Subject: [PATCH] lavender 1275 codec input
 
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 65 ++++++++++++++++++++++++++-
- 1 file changed, 63 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 84 ++++++++++++++++++++++++++-
+ 1 file changed, 82 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index b31cd21..2576e72 100644
+index b31cd21..ac39cf9 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-@@ -22,6 +22,9 @@ extern "C" void lv_snd_play(const int16_t *frames, uint32_t count);     /* Topaz
+@@ -22,6 +22,14 @@ extern "C" void lv_snd_play(const int16_t *frames, uint32_t count);     /* Topaz
  extern "C" void lv_snd_running(bool on);
  extern "C" void lv_ioaudio2_publish(void);
  extern "C" void lv_snd_volume(uint32_t value);                         /* TopazAudio.cpp: 0..100 */
 +extern "C" void lv_mic_running(bool on);                                /* TopazAudio.cpp (mk_mic.py) */
 +extern "C" void lv_mic_pull(int16_t *out, uint32_t n);
-+#define A2_IMIC 0x696d6963u                                             /* 'imic': the bottom mic (mk_codecin.py) */
++extern "C" void lv_mic_select(uint32_t ch);
++/* mk_codecin.py: the data sources of "Codec" and the mic each one records (0 bottom, 1 top) */
++#define A2_IMIC 0x696d6963u
++static const struct { uint32_t id; const char *name; uint32_t ch; } a2_src[] = {
++	{ A2_IMIC, "Bottom", 0 }, { 0x736d6963u /* 'smic' */, "Back", 1 }, { 0x666d6963u /* 'fmic' */, "Front", 1 },
++};
  
  /* lavender (mk_haptics.py): the PM660 haptics block, slave 1 at 0xc000 (stock DT qcom,haptic@c000) */
  extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);    /* bsd/dev/sweet_usb.c (SPMI lock) */
-@@ -212,6 +215,7 @@ class IOAudio2Device : public IOService
+@@ -212,6 +220,8 @@ class IOAudio2Device : public IOService
  public:
  	bool isInput;
  	bool haptic;                    /* lavender (mk_haptics.py): "Actuator", the stream drives the motor */
 +	bool mic;                       /* lavender (mk_codecin.py): "Codec", the stream is the microphone */
++	uint32_t source;                /* its data source (a2_src) */
  	const char *uid;
  	IOBufferMemoryDescriptor *statusMem, *ring;
  	IOLock *lock;
-@@ -330,6 +334,33 @@ IOAudio2Device::publish(IORegistryEntry *e)
+@@ -330,6 +340,39 @@ IOAudio2Device::publish(IORegistryEntry *e)
  			OSSafeReleaseNULL(m);
  			OSSafeReleaseNULL(map);
  		}
 +		if (mic) {
-+			/* control 2: input data source, one item 'imic' (mk_codecin.py) */
-+			OSDictionary *v = OSDictionary::withCapacity(12), *it = OSDictionary::withCapacity(4);
-+			OSArray *items = OSArray::withCapacity(1);
-+			OSString *nm = OSString::withCString("Data Source"), *inm = OSString::withCString("Bottom");
-+			if (v != NULL && it != NULL && items != NULL && nm != NULL && inm != NULL) {
++			/* control 2: input data source (mk_codecin.py) */
++			OSDictionary *v = OSDictionary::withCapacity(12);
++			OSArray *items = OSArray::withCapacity(3);
++			OSString *nm = OSString::withCString("Data Source");
++			if (v != NULL && items != NULL && nm != NULL) {
 +				a2num(v, "control ID", 2);
 +				a2num(v, "class", 0x64737263);              /* 'dsrc' */
 +				a2num(v, "base class", 0x736c6374);         /* 'slct' */
 +				a2num(v, "scope", 0x696e7074);              /* 'inpt' */
 +				a2num(v, "element", 0);
-+				a2num(v, "value", A2_IMIC);
++				a2num(v, "value", source != 0 ? source : A2_IMIC);
 +				v->setObject("read only", kOSBooleanFalse);
 +				v->setObject("name", nm);
-+				a2num(it, "value", A2_IMIC);
-+				it->setObject("name", inm);
-+				a2num(it, "kind", 0);
-+				items->setObject(it);
++				for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
++					OSDictionary *it = OSDictionary::withCapacity(4);
++					OSString *inm = OSString::withCString(a2_src[i].name);
++					if (it != NULL && inm != NULL) {
++						a2num(it, "value", a2_src[i].id);
++						it->setObject("name", inm);
++						a2num(it, "kind", 0);
++						items->setObject(it);
++					}
++					OSSafeReleaseNULL(it);
++					OSSafeReleaseNULL(inm);
++				}
 +				v->setObject("selectors", items);
 +				c->setObject(v);
 +			}
 +			OSSafeReleaseNULL(v);
-+			OSSafeReleaseNULL(it);
 +			OSSafeReleaseNULL(items);
 +			OSSafeReleaseNULL(nm);
-+			OSSafeReleaseNULL(inm);
 +		}
  		e->setProperty("controls", c);
  		c->release();
  	}
-@@ -367,6 +398,9 @@ IOAudio2Device::startIO()
+@@ -367,6 +410,9 @@ IOAudio2Device::startIO()
  		if (!isInput && !haptic) {
  			lv_snd_running(true);
  		}
@@ -73,7 +85,7 @@ index b31cd21..2576e72 100644
  		startTime = mach_absolute_time();
  		A2Status *s = status();
  		s->sampleTime = 0;
-@@ -403,6 +437,9 @@ IOAudio2Device::stopIO()
+@@ -403,6 +449,9 @@ IOAudio2Device::stopIO()
  		if (!isInput && !haptic) {
  			lv_snd_running(false);
  		}
@@ -83,7 +95,7 @@ index b31cd21..2576e72 100644
  		if (haptic) {
  			hap_idle();
  		}
-@@ -471,6 +508,15 @@ IOAudio2Device::run()
+@@ -471,6 +520,15 @@ IOAudio2Device::run()
  			if (rest != 0) {
  				bzero(buf, rest * 2 * ch);
  			}
@@ -99,7 +111,7 @@ index b31cd21..2576e72 100644
  		}
  		done += A2Period;
  		if (done % A2Ring < A2Period) {
-@@ -481,7 +527,7 @@ IOAudio2Device::run()
+@@ -481,7 +539,7 @@ IOAudio2Device::run()
  			s->sampleTime = wrap;
  			__asm__ volatile ("dmb ish" ::: "memory");
  		}
@@ -108,22 +120,29 @@ index b31cd21..2576e72 100644
  			lastlog = mach_absolute_time();
  			LOG("%s: peak %d in the last second, %llu frames, %llu late periods, HAL write end %llu%s", uid, peak, done, late,
  			    status()->writeEnd, haptic ? (hap_playing ? ", motor on" : ", motor off") : "");
-@@ -556,6 +602,14 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -556,6 +614,21 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  			}
  			return kIOReturnSuccess;
  		}
 +		if (a->scalarInputCount >= 2 && a->scalarInput[0] == 2 && dev->mic) {
-+			LOG("%s: data source set to %#llx", dev->uid, a->scalarInput[1]);
-+			if (a->scalarOutputCount >= 1) {
-+				a->scalarOutput[0] = A2_IMIC;
-+				a->scalarOutputCount = 1;
++			for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
++				if (a->scalarInput[1] == a2_src[i].id) {
++					dev->source = a2_src[i].id;
++					lv_mic_select(a2_src[i].ch);
++					LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
++					if (a->scalarOutputCount >= 1) {
++						a->scalarOutput[0] = dev->source;
++						a->scalarOutputCount = 1;
++					}
++					return kIOReturnSuccess;
++				}
 +			}
-+			return kIOReturnSuccess;
++			LOG("%s: unknown data source %#llx", dev->uid, a->scalarInput[1]);
 +		}
  		return kIOReturnBadArgument;
  	case 3:
  		return kIOReturnSuccess;
-@@ -597,7 +651,7 @@ IOAudio2DeviceUserClient::registerNotificationPort(mach_port_t, UInt32, io_user_
+@@ -597,7 +670,7 @@ IOAudio2DeviceUserClient::registerNotificationPort(mach_port_t, UInt32, io_user_
  }
  
  static bool
@@ -132,7 +151,7 @@ index b31cd21..2576e72 100644
  {
  	IOService *nub = OSTypeAlloc(IOService);
  	if (nub == NULL || !nub->init()) {
-@@ -614,6 +668,7 @@ a2publish(IOService *res, bool input, const char *uid, const char *nubName, bool
+@@ -614,6 +687,7 @@ a2publish(IOService *res, bool input, const char *uid, const char *nubName, bool
  	IOAudio2Device *d = OSTypeAlloc(IOAudio2Device);
  	if (d != NULL) {
  		d->haptic = haptic;     /* (before initRole: the ring's size follows channels()) */
@@ -140,7 +159,7 @@ index b31cd21..2576e72 100644
  	}
  	if (d == NULL || !d->initRole(input, uid) || !d->attach(nub)) {
  		OSSafeReleaseNULL(d);
-@@ -642,4 +697,10 @@ lv_ioaudio2_publish(void)
+@@ -642,4 +716,10 @@ lv_ioaudio2_publish(void)
  		bool a = a2publish(res, false, "Actuator", "lavender-audio-actuator", true);
  		LOG("published Actuator %d (haptics: PM660 motor)", a);
  	}

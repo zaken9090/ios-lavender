@@ -2,7 +2,8 @@
 
 VirtualAudio builds the "Built-In Microphone" port from the IOAudio2 device with UID "Codec": one 1-channel
 input stream (terminal 'micr') plus an input data-source selector (class 'dsrc', scope 'inpt'); it refuses a
-codec input without data sources (docs/IOAUDIO2-ABI.md section 3). The data source is 'imic' (the bottom mic).
+codec input without data sources (docs/IOAUDIO2-ABI.md section 3). Data sources: 'imic' the bottom mic (ADC1),
+'smic' and 'fmic' the top one (ADC3); mediaserverd picks 'smic' for the speaker route at start.
 StartIO asks TopazAudio for the capture (lv_mic_running, mk_mic.py: codec + AFE INT3_MI2S_TX + ASM read on
 session 2), every 5 ms period the engine takes 240 frames of the chosen mic (lv_mic_ch, 0 = bottom) out of
 TopazAudio's FIFO (lv_mic_pull: zeros until 50 ms are buffered); StopIO powers the path down again.
@@ -27,40 +28,52 @@ sub('''extern "C" void lv_snd_volume(uint32_t value);                         /*
     '''extern "C" void lv_snd_volume(uint32_t value);                         /* TopazAudio.cpp: 0..100 */
 extern "C" void lv_mic_running(bool on);                                /* TopazAudio.cpp (mk_mic.py) */
 extern "C" void lv_mic_pull(int16_t *out, uint32_t n);
-#define A2_IMIC 0x696d6963u                                             /* 'imic': the bottom mic (mk_codecin.py) */''')
+extern "C" void lv_mic_select(uint32_t ch);
+/* mk_codecin.py: the data sources of "Codec" and the mic each one records (0 bottom, 1 top) */
+#define A2_IMIC 0x696d6963u
+static const struct { uint32_t id; const char *name; uint32_t ch; } a2_src[] = {
+	{ A2_IMIC, "Bottom", 0 }, { 0x736d6963u /* 'smic' */, "Back", 1 }, { 0x666d6963u /* 'fmic' */, "Front", 1 },
+};''')
 
 sub('''	bool haptic;                    /* lavender (mk_haptics.py): "Actuator", the stream drives the motor */''',
     '''	bool haptic;                    /* lavender (mk_haptics.py): "Actuator", the stream drives the motor */
-	bool mic;                       /* lavender (mk_codecin.py): "Codec", the stream is the microphone */''')
+	bool mic;                       /* lavender (mk_codecin.py): "Codec", the stream is the microphone */
+	uint32_t source;                /* its data source (a2_src) */''')
 
 # the input data source on "Codec"
 sub('''		e->setProperty("controls", c);
 		c->release();''', '''		if (mic) {
-			/* control 2: input data source, one item 'imic' (mk_codecin.py) */
-			OSDictionary *v = OSDictionary::withCapacity(12), *it = OSDictionary::withCapacity(4);
-			OSArray *items = OSArray::withCapacity(1);
-			OSString *nm = OSString::withCString("Data Source"), *inm = OSString::withCString("Bottom");
-			if (v != NULL && it != NULL && items != NULL && nm != NULL && inm != NULL) {
+			/* control 2: input data source (mk_codecin.py) */
+			OSDictionary *v = OSDictionary::withCapacity(12);
+			OSArray *items = OSArray::withCapacity(3);
+			OSString *nm = OSString::withCString("Data Source");
+			if (v != NULL && items != NULL && nm != NULL) {
 				a2num(v, "control ID", 2);
 				a2num(v, "class", 0x64737263);              /* 'dsrc' */
 				a2num(v, "base class", 0x736c6374);         /* 'slct' */
 				a2num(v, "scope", 0x696e7074);              /* 'inpt' */
 				a2num(v, "element", 0);
-				a2num(v, "value", A2_IMIC);
+				a2num(v, "value", source != 0 ? source : A2_IMIC);
 				v->setObject("read only", kOSBooleanFalse);
 				v->setObject("name", nm);
-				a2num(it, "value", A2_IMIC);
-				it->setObject("name", inm);
-				a2num(it, "kind", 0);
-				items->setObject(it);
+				for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
+					OSDictionary *it = OSDictionary::withCapacity(4);
+					OSString *inm = OSString::withCString(a2_src[i].name);
+					if (it != NULL && inm != NULL) {
+						a2num(it, "value", a2_src[i].id);
+						it->setObject("name", inm);
+						a2num(it, "kind", 0);
+						items->setObject(it);
+					}
+					OSSafeReleaseNULL(it);
+					OSSafeReleaseNULL(inm);
+				}
 				v->setObject("selectors", items);
 				c->setObject(v);
 			}
 			OSSafeReleaseNULL(v);
-			OSSafeReleaseNULL(it);
 			OSSafeReleaseNULL(items);
 			OSSafeReleaseNULL(nm);
-			OSSafeReleaseNULL(inm);
 		}
 		e->setProperty("controls", c);
 		c->release();''')
@@ -107,12 +120,19 @@ sub('''		if (!isInput && mach_absolute_time() - lastlog > a2abs(A2Rate)) {''',
 # SetControlValue on the data source
 sub('''		return kIOReturnBadArgument;
 	case 3:''', '''		if (a->scalarInputCount >= 2 && a->scalarInput[0] == 2 && dev->mic) {
-			LOG("%s: data source set to %#llx", dev->uid, a->scalarInput[1]);
-			if (a->scalarOutputCount >= 1) {
-				a->scalarOutput[0] = A2_IMIC;
-				a->scalarOutputCount = 1;
+			for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
+				if (a->scalarInput[1] == a2_src[i].id) {
+					dev->source = a2_src[i].id;
+					lv_mic_select(a2_src[i].ch);
+					LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
+					if (a->scalarOutputCount >= 1) {
+						a->scalarOutput[0] = dev->source;
+						a->scalarOutputCount = 1;
+					}
+					return kIOReturnSuccess;
+				}
 			}
-			return kIOReturnSuccess;
+			LOG("%s: unknown data source %#llx", dev->uid, a->scalarInput[1]);
 		}
 		return kIOReturnBadArgument;
 	case 3:''')
