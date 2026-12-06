@@ -119,6 +119,10 @@ path exists, so each kernel piece has been proven before iOS touches it.
 - 2026-12-01, open (rare): run ms2 (kernel run-46734083263) - the phone reset itself silently while TopazAudio set up the
   LPASS SMMU (the log stops after its SMR dump, no panic, no GPU hang line); it came back in MIUI (a hardware / TZ
   watchdog reset). Boots before and after it (bf1, bf2, ms1, ms3) were clean. Watch for it again.
+  Seen again 2026-12-06 (run iq0, kernel run-47615213619): the log stops right after "LPASS SMMU: CB0 FSR clear,
+  TTBR/TCR/MAIR 0" in lpass_smmu_sid1() (first system sound at boot), i.e. on the context-bank writes; reads just
+  before were fine. Suspects: the GDSC/SMMU clock votes in lpass_smmu_dump() only wait a fixed 5 ms; a race with
+  the ADSP on bank 0. 2 of several hundred boots.
 - 2026-12-02, **haptics (PLAN-DRIVERS 6) work end to end.** xnu 1223 (mk_haptics.py, lv_haptics): a third IOAudio2
   device "Actuator" (1 ch s16 48 kHz, as D22's mca5a/audio-haptic) whose stream drives the PM660 ERM motor (haptics
   block slave 1 0xc000: EN_CTL 0x46 bit 7, PLAY 0x70 bit 7; the bootloader's set-up is kept, lv_hap_cfg=1 writes the
