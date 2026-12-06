@@ -155,3 +155,12 @@ path exists, so each kernel piece has been proven before iOS touches it.
   write. Needs the user's ear once (MANUAL-CHECKS 7). Next: the Receiver as an iOS output (A11), headphones (A5/A7).
   Note: boot cmdlines over 588 chars boot a fallback cmdline (cpus=4, no Metal: the lock poster then shows its
   red-black gradient) - conboot.ps1 now refuses them.
+- **A7 started (xnu 1277, kernel run-47660868606): 3.5 mm jack.** The PM660L MBHC block, armed as
+  wcd_mbhc_initialise_hw does (L_DET pull-up, HPHL/GND switches normally closed, 96 / 16 ms debounce, master bias,
+  MBHC clock, HS_VREF 1.6 V, button thresholds 75/200/450/500/500 mV), polled over SPMI from the audio thread
+  (INT_RT_STS F010, 200 ms without a plug, 50 ms with one) instead of taking its interrupt; on the mechanical bit
+  the detection type flips (wcd_mbhc_swch_irq_handler), then MICBIAS2 + FSM and after 300 ms the plug type
+  (button result = headphones, HS_COMP 0 = headset). A codec reset by mic_start is noticed within 1 s and the block
+  re-armed with the known state. Boot-args lv_jack (default 1), lv_hph=1/2 (headphone tone at the first / every
+  plug-in, RX1 mono -> RDAC2 -> HPHL+HPHR DACs -> HPH PAs, lv_hph_vol default -10 dB). Run jk1 without a plug:
+  armed (F147 b5, F010 0, F159 10 = no plug), no events, no flapping. Needs one plug-in by the user (MANUAL-CHECKS 8).
