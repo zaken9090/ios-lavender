@@ -1,12 +1,12 @@
-From ae4c1debd1826aa01da9758585c128d4e055c537 Mon Sep 17 00:00:00 2001
+From 05350a7cf1c658a20c9c50f6bfec1669d7e82048 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 6 Dec 2026 17:41:56 +0000
+Date: Sun, 6 Dec 2026 20:12:50 +0000
 Subject: [PATCH] lavender 1283 clean reboot
 
 ---
  bsd/dev/sweet_ufs.c | 13 +++++++++++++
- bsd/dev/sweet_usb.c | 24 ++++++++++++++++++++++++
- 2 files changed, 37 insertions(+)
+ bsd/dev/sweet_usb.c | 26 ++++++++++++++++++++++++++
+ 2 files changed, 39 insertions(+)
 
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
 index 2e9aff0..da223de 100644
@@ -33,7 +33,7 @@ index 2e9aff0..da223de 100644
  static int
  mmc_read_sector(uint64_t sector, uint32_t count)
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
-index 4974da2..bb6616e 100644
+index 4974da2..44d93d7 100644
 --- a/bsd/dev/sweet_usb.c
 +++ b/bsd/dev/sweet_usb.c
 @@ -55,6 +55,28 @@ lv_kill_one(proc_t p, void *arg)
@@ -65,7 +65,7 @@ index 4974da2..bb6616e 100644
  void sweet_usb_probe(void);
  
  #define GCC_PA                  0x00100000
-@@ -1126,8 +1148,10 @@ ud_rx_done(void)
+@@ -1126,9 +1148,13 @@ ud_rx_done(void)
  		printf("LV USB: pong, %llu log bytes sent\n", ud.tx_bytes);
  	} else if (strcmp(cmd, "lv:reset") == 0) {
  		printf("LV USB: reset requested by the host\n");
@@ -74,8 +74,11 @@ index 4974da2..bb6616e 100644
  	} else if (strcmp(cmd, "lv:fastboot") == 0) {
 +		ud_reboot_sync("lv:fastboot");
  		ud_reboot_bootloader();
++	} else if (strcmp(cmd, "lv:sync") == 0) {
++		ud_reboot_sync("lv:sync (no reset)");  /* the same write-out, its log line can still go out */
  	} else if (strcmp(cmd, "lv:shot") == 0) {
  		ud.shot_pending = true;
+ 		static int freeze = -1;
 -- 
 2.53.0
 

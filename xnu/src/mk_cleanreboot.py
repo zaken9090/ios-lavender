@@ -6,7 +6,7 @@ exits the process: SpringBoard exited with status 1 at the first unlock of the n
 lock screen; run sb1: -[_PASSqliteDefaultErrorHandler _handle_SQLITE_CORRUPT:onError:db:] -> exit).
 Now both commands first run sync_internal() (every mount, MNT_WAIT, the kernel's own 5 s limit) and flush the
 eMMC write cache (the card lock only if it is free: a hung driver does not block the reboot).
-lv_reboot_sync=0 restores the plain reset.
+lv_reboot_sync=0 restores the plain reset. "lv:sync" runs the same write-out without a reset (its timing line gets out).
 
 usage: python mk_cleanreboot.py XNU_TREE
 """
@@ -74,5 +74,7 @@ ud_reboot_sync(const char *why)
 		ud_reboot_bootloader();''',
     '''	} else if (strcmp(cmd, "lv:fastboot") == 0) {
 		ud_reboot_sync("lv:fastboot");
-		ud_reboot_bootloader();''')])
+		ud_reboot_bootloader();
+	} else if (strcmp(cmd, "lv:sync") == 0) {
+		ud_reboot_sync("lv:sync (no reset)");  /* the same write-out, its log line can still go out */''')])
 print('ok')
