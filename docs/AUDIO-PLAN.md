@@ -140,3 +140,9 @@ path exists, so each kernel piece has been proven before iOS touches it.
   ASM OPEN_READ_V3 + ADM LIVE_REC. Acoustic loopback, 1 kHz Goertzel: quiet 30-170, speaker tone mic1 8575 / mic2 3530.
   PM660L L7 is never switched: it is also the USB PHY vdda33 (switching it off dropped USB). Next: A11 Codec input
   device for iOS, A5 earpiece/headphones.
+- **2026-12-06, A11 started (xnu 1275, mk_codecin.py, kernel run-47654315952, run cd2): iOS input device "Codec".**
+  1-ch input stream 'micr' + data source selector (imic Bottom = ADC1, smic Back / fmic Front = ADC3). mediaserverd
+  opens it at boot, maps status + ring, takes hog and sets data source 'smic' (it set 'smic' even when only 'imic'
+  was offered). StartIO -> lv_mic_running -> mic_poll in the audio thread runs mic_start (1274 split into
+  mic_start/mic_stop); the engine takes frames from a 200 ms mono FIFO (lv_mic_pull, 50 ms primed). Not yet seen:
+  StartIO on Codec - nothing on this phone records without Wi-Fi (no Voice Memos/Camera); MANUAL-CHECKS item 6.
