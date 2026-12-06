@@ -1,0 +1,67 @@
+From e67293195fae7a90c36924b81d3d1a8faee12e75 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 01:47:45 +0000
+Subject: [PATCH] lavender 1269 ddrscreen
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp |  3 +++
+ iokit/Kernel/arm/TopazRpm.cpp         | 16 ++++++++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 5bb8e84..12ea83e 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -372,6 +372,7 @@ public:
+ };
+ 
+ OSDefineMetaClassAndStructors(AppleARMBacklight, IOService);
++extern "C" void lavender_ddr_screen(bool on);  /* lavender: mk_ddrscreen.py (TopazRpm.cpp) */
+ static void sweet_bl_props(IOService *bl);     /* lavender: mk_blprops.py */
+ 
+ /*
+@@ -2151,7 +2152,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 			if (changed && (fFB->fDsi != NULL || fFB->fWled)) {
+ 				if (off) {
+ 					fFB->setPanelOn(false);
++					lavender_ddr_screen(false);     /* lavender: mk_ddrscreen.py */
+ 				} else {
++					lavender_ddr_screen(true);
+ 					fFB->setPanelOn(true);
+ 					fFB->fBlSent = level;
+ 					fFB->setPanelLevel(level);
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 34afed3..c294586 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1464,6 +1464,21 @@ lavender_gpu_dvfs_start(void)
+ 	}
+ }
+ 
++/* lavender (mk_ddrscreen.py): the DRAM vote follows the display: lv_ddr_off_khz while off, lv_ddr_khz while on */
++extern "C" void
++lavender_ddr_screen(bool on)
++{
++	uint32_t khz = 0, off_khz = 547200;
++	PE_parse_boot_argn("lv_ddr_khz", &khz, sizeof(khz));
++	PE_parse_boot_argn("lv_ddr_off_khz", &off_khz, sizeof(off_khz));
++	if (khz == 0 || off_khz == 0) {
++		return;
++	}
++	uint32_t want = on ? khz : off_khz;
++	bool ok = topaz_rpm_write(0, RPM_MEM_CLK, 0, RPM_KEY_KHZ, want);
++	LOG("LVDDR screen %s: %u kHz -> %s", on ? "on" : "off", want, ok ? "acked" : "FAILED");
++}
++
+ extern "C" void
+ lavender_perf_start(void)
+ {
+@@ -1476,4 +1491,5 @@ lavender_perf_start(void)
+ 
+ #else
+ extern "C" bool topaz_rpm_write(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return false; }
++extern "C" void lavender_ddr_screen(bool) {}
+ #endif
+-- 
+2.53.0
+
