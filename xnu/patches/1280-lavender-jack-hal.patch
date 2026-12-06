@@ -1,0 +1,215 @@
+From cc8303a0789e34320b24df69d2b7bc9aeabc8a48 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 15:56:48 +0000
+Subject: [PATCH] lavender 1280 jack hal
+
+---
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 89 ++++++++++++++++++++++++++-
+ iokit/Kernel/arm/TopazAudio.cpp       | 17 +++++
+ 2 files changed, 105 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+index b31a3c3..503407e 100644
+--- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
++++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+@@ -15,6 +15,10 @@ extern "C" void thread_set_thread_name(struct thread *th, const char *name);   /
+ #include <kern/clock.h>
+ #include <kern/thread.h>
+ #include <pexpert/pexpert.h>
++#include <mach/message.h>
++extern "C" mach_msg_return_t mach_msg_send_from_kernel_with_options(mach_msg_header_t *msg, mach_msg_size_t send_size,
++    mach_msg_option_t option, mach_msg_timeout_t timeout_val);                     /* mk_jackhal.py */
++extern "C" void iokit_release_port_send(mach_port_t port);
+ 
+ #define LOG(fmt, ...)       IOLog("ioa2: " fmt "\n", ##__VA_ARGS__)
+ 
+@@ -31,6 +35,7 @@ extern "C" void lv_cdc_play(const int16_t *frames, uint32_t count);
+ /* mk_codecin.py: the data sources of "Codec" and the mic each one records (0 bottom, 1 top) */
+ #define A2_IMIC 0x696d6963u
+ static uint32_t a2_jack;                /* mk_codecout.py: headphone jack control value */
++static bool a2_jack_fake;               /* mk_jackhal.py: lv_jack_fake given - the detector does not change it */
+ static const struct { uint32_t id; const char *name; uint32_t ch; } a2_src[] = {
+ 	{ A2_IMIC, "Bottom", 0 }, { 0x736d6963u /* 'smic' */, "Back", 1 }, { 0x666d6963u /* 'fmic' */, "Front", 1 },
+ };
+@@ -231,6 +236,8 @@ public:
+ 	uint32_t rcvMute;
+ 	uint32_t ovol[4];               /* output volume per element 0..3 (0..140 = -64 .. +6 dB) */
+ 	void cdcRoute();                /* mk_codecplay.py: tell TopazAudio where the output plays and how loud */
++	mach_port_t nport;              /* mk_jackhal.py: the HAL's notification port (send right, ours) */
++	void notify(uint32_t object, uint32_t type, uint32_t value);
+ 	const char *uid;
+ 	IOBufferMemoryDescriptor *statusMem, *ring;
+ 	IOLock *lock;
+@@ -497,6 +504,37 @@ IOAudio2Device::cdcRoute()
+ 	lv_cdc_route(mode);
+ }
+ 
++/* mk_jackhal.py: one IOAudio2Notification {object ID, type, payload[6]} to the HAL (value at +8) */
++void
++IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
++{
++	struct {
++		mach_msg_header_t h;
++		uint32_t reserved, count;
++		uint32_t object, type, payload[6];
++	} m;
++	bzero(&m, sizeof(m));
++	IOLockLock(lock);
++	if (nport == MACH_PORT_NULL) {
++		IOLockUnlock(lock);
++		LOG("%s: no notification port - %c%c%c%c for %u not sent", uid, type >> 24, type >> 16 & 0xFF, type >> 8 & 0xFF,
++		    type & 0xFF, object);
++		return;
++	}
++	m.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0);
++	m.h.msgh_size = sizeof(m);
++	m.h.msgh_remote_port = nport;
++	m.h.msgh_local_port = MACH_PORT_NULL;
++	m.count = 1;
++	m.object = object;
++	m.type = type;
++	m.payload[0] = value;
++	mach_msg_return_t r = mach_msg_send_from_kernel_with_options(&m.h, sizeof(m), MACH_SEND_TIMEOUT, 0);
++	IOLockUnlock(lock);
++	LOG("%s: notification %c%c%c%c object %u value %u -> %#x", uid, type >> 24, type >> 16 & 0xFF, type >> 8 & 0xFF,
++	    type & 0xFF, object, value, r);
++}
++
+ IOReturn
+ IOAudio2Device::startIO()
+ {
+@@ -692,6 +730,15 @@ IOAudio2DeviceUserClient::clientClose(void)
+ 		dev->stopIO();
+ 	}
+ 	started = false;
++	if (dev != NULL) {                              /* mk_jackhal.py: drop the HAL's port */
++		IOLockLock(dev->lock);
++		mach_port_t old = dev->nport;
++		dev->nport = MACH_PORT_NULL;
++		IOLockUnlock(dev->lock);
++		if (old != MACH_PORT_NULL) {
++			iokit_release_port_send(old);
++		}
++	}
+ 	if (!isInactive()) {
+ 		terminate();
+ 	}
+@@ -807,11 +854,46 @@ IOAudio2DeviceUserClient::clientMemoryForType(UInt32 type, IOOptionBits *options
+ }
+ 
+ IOReturn
+-IOAudio2DeviceUserClient::registerNotificationPort(mach_port_t, UInt32, io_user_reference_t)
++IOAudio2DeviceUserClient::registerNotificationPort(mach_port_t port, UInt32 type, io_user_reference_t)
+ {
++	if (dev == NULL || type != 0) {
++		if (port != MACH_PORT_NULL) {
++			iokit_release_port_send(port);
++		}
++		return kIOReturnSuccess;
++	}
++	IOLockLock(dev->lock);
++	mach_port_t old = dev->nport;
++	dev->nport = port;
++	IOLockUnlock(dev->lock);
++	if (old != MACH_PORT_NULL) {
++		iokit_release_port_send(old);
++	}
++	LOG("%s: notification port %s", dev->uid, port != MACH_PORT_NULL ? "set" : "cleared");
+ 	return kIOReturnSuccess;
+ }
+ 
++/* mk_jackhal.py: the jack from TopazAudio's MBHC poller */
++static IOAudio2Device *a2_codec;
++
++extern "C" void
++lv_ioa2_jack(uint32_t in)
++{
++	in = in != 0;
++	if (a2_jack_fake || in == a2_jack) {
++		return;
++	}
++	a2_jack = in;
++	IOAudio2Device *d = a2_codec;
++	LOG("headphone jack %s%s", in ? "in" : "out", d == NULL || !d->duplex ? " (no Codec output published)" : "");
++	if (d == NULL || !d->duplex) {
++		return;
++	}
++	d->publish(d);                                  /* the registry's control value, for a HAL that re-reads */
++	d->notify(4, 0x6376616c /* 'cval' */, in);
++	d->cdcRoute();
++}
++
+ static bool
+ a2publish(IOService *res, bool input, const char *uid, const char *nubName, bool haptic = false, bool mic = false,
+     bool duplex = false)
+@@ -846,6 +928,9 @@ a2publish(IOService *res, bool input, const char *uid, const char *nubName, bool
+ 		return false;
+ 	}
+ 	d->registerService();
++	if (duplex) {
++		a2_codec = d;                           /* mk_jackhal.py */
++	}
+ 	return true;
+ }
+ 
+@@ -867,6 +952,8 @@ lv_ioaudio2_publish(void)
+ 		uint32_t out = 0;
+ 		(void)PE_parse_boot_argn("lv_codec_out", &out, sizeof(out));
+ 		(void)PE_parse_boot_argn("lv_jack_fake", &a2_jack, sizeof(a2_jack));
++		a2_jack_fake = a2_jack != 0;
++		a2_jack = a2_jack != 0;
+ 		bool m = a2publish(res, true, "Codec", "lavender-audio-codec", false, true, out != 0);
+ 		LOG("published Codec %d (microphone input, data source imic%s)", m,
+ 		    out ? (a2_jack ? "; output: Receiver, jack in (fake)" : "; output: Receiver, jack out") : "");
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index dfd2951..bb13ffe 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -2772,6 +2772,8 @@ static uint64_t jk_next, jk_check, jk_decide, jk_events_t0, jk_hold;
+ static uint32_t jk_events;
+ static const char *const jk_kinds[] = { "none", "headphones", "headset", "high-impedance headphones" };
+ 
++extern "C" void lv_ioa2_jack(uint32_t in);      /* LavenderIOAudio2.cpp (mk_jackhal.py) */
++
+ static void
+ jk_regs(const char *when)
+ {
+@@ -2841,6 +2843,19 @@ jk_poll(void)
+ {
+ 	static bool started;
+ 	uint32_t on = 1;
++	static uint32_t sim = ~0u, sim_in;
++	static uint64_t sim_next;
++	if (sim == ~0u) {
++		sim = 0;
++		(void)PE_parse_boot_argn("lv_jack_sim", &sim, sizeof(sim));
++		sim_next = 90000;
++	}
++	if (sim != 0 && ms() >= sim_next) {
++		sim_next = ms() + sim * 1000ull;
++		sim_in ^= 1;
++		LOG("LVJACK: simulated %s (lv_jack_sim)", sim_in ? "plug in" : "removal");
++		lv_ioa2_jack(sim_in);
++	}
+ 	if (jk_dead || ms() < jk_next) {
+ 		return;
+ 	}
+@@ -2909,6 +2924,7 @@ jk_poll(void)
+ 			jk_plugged = false;
+ 			jk_bias(false);
+ 			LOG("LVJACK: removed (%s)", jk_kinds[jk_kind]);
++			lv_ioa2_jack(0);
+ 			jk_kind = 0;
+ 		}
+ 		jk_regs(insertion ? "in" : "out");
+@@ -2930,6 +2946,7 @@ jk_poll(void)
+ 			jk_kind = (e & 0x01) ? 3 : 2;
+ 		}
+ 		LOG("LVJACK: plugged: %s (elect %02x, btn %02x, rt %02x)", jk_kinds[jk_kind], e & 0xFF, b & 0xFF, rt);
++		lv_ioa2_jack(1);
+ 		uint32_t hph = 0;
+ 		(void)PE_parse_boot_argn("lv_hph", &hph, sizeof(hph));
+ 		if (hph != 0 && (!jk_tone_done || hph == 2) && apr_core_state == 1) {
+-- 
+2.53.0
+
