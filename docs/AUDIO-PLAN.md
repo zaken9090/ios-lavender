@@ -133,3 +133,10 @@ path exists, so each kernel piece has been proven before iOS touches it.
   /product's properties only). tools/mkadt.py --haptics D22AP.adt adds both (no syscfg placeholders); with it and
   lv_mgreset=1 once, a long press on an icon starts IO on Actuator (peak 23519) and the motor runs (run hm2).
   Boot ADT: shim/out/lavender-full-bt.adt is now built with --product --baseband --wlan --bt --haptics.
+- **2026-12-06, A6 done (xnu 1274, mk_mic.py, kernel run-47651998543, run mc5): both mics record.** lv_mic=4 runs
+  the capture test at boot: PM660L codec reset, then master bias F146 and top clock F048 (the reset clears both;
+  with them set first every sample was 0), LPI PDM pins 18-25, INT3 IBIT 1.536 MHz, AFE INT3_MI2S_TX 0x1035 16 bit
+  SD0 stereo, dig codec DEC1 <- ADC1, DEC2 <- ADC2 (TX I2S 16-bit slots, 0x10 = 0x33), mic bias 1 external,
+  ASM OPEN_READ_V3 + ADM LIVE_REC. Acoustic loopback, 1 kHz Goertzel: quiet 30-170, speaker tone mic1 8575 / mic2 3530.
+  PM660L L7 is never switched: it is also the USB PHY vdda33 (switching it off dropped USB). Next: A11 Codec input
+  device for iOS, A5 earpiece/headphones.
