@@ -289,6 +289,7 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 | 2026-11-30 | userland freedreno-lvgmemsel (FD_LV_GMEM=DRAWS,KPX: big batches in GMEM, the rest sysmem) | 10,2500: ~10 batches/s tiled, 41.1; 6,2500: 46.5 / 45.2 / 39.0 vs 44.1 / 43.9 without; 6,500: 43.5 - no gain (the canvas comes in many small batches) | removed |
 | 2026-12-01 | userland patch_gputime (glgputime=1, GL_TIME_ELAPSED per pass) | queries run but every result is 0 ns (fd5 time-elapsed: the counter it reads does not tick here); QUERY_RESULT_AVAILABLE never true with the threaded context | removed; per-pass GPU time still unknown |
 | 2026-12-01 | xnu 1218 perfcntl (RBBM_PERFCTR_CNTL 0x464 = 1 after the GPU init; the init wrote 0x500) + patch_gputime per display frame | timer queries still 0 ns (gt7); frame boundary in eagl still per flush | both removed; per-pass GPU time needs Mesa query debugging (fd_acc_query with the threaded context) |
+| 2026-12-06 | xnu 1266 cpuidle (lv_cpuidle, lv:idle): idle through PSCI CPU_SUSPEND core retention (power_state 2) instead of WFI | all 8 cores suspended, 0 refusals; on battery, screen off, A/B in one boot: 400 / 398 mA against 382 / 384 with WFI, cpu 8 -> 18 % | removed (power-collapse states would need GIC/timer restore and a broadcast timer) |
 
 ## New open items (2026-11-27 night: cores and clocks, docs/HARDWARE.md "CPU clocks, voltages, sensors")
 
