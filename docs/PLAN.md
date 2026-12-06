@@ -115,7 +115,13 @@ lv_temp_push_ms, 2000). Runs th1-th3 (sweetstderr=thermalmonitord + OS_ACTIVITY_
 mic1 + NAND ("partial sensors" every 20 s); th3 complete, no "Could not discover" line, thermalmonitord ~0.5 %
 CPU with its log on stderr. What it cannot do yet: act - CLPC, PPM, PMGR, AppleVTempDispatcher are missing
 ("Could not send temperature" each cycle), so iOS gets thermal pressure levels but the clocks stay with the
-kernel guard (1165). With base boot-arg sweetbattery=0 the battery reads a fixed 25 C. lv_temp_hid=0: off.
+kernel guard (1165). lv_temp_hid=0: off.
+
+2026-12-06, **battery gauge above 4.0 V** (xnu 1285, mk_battfail.py, kernel run-47704729761): the PM660 battery
+voltage register was read as signed 16 bit (122.07 uV/step), so from 4.0 V up (lavender charges to 4.4 V; a phone on
+the cable stays there) it came out near -3.6 V and every poll fell back to the fake 100 % / 4200 mV / 25 C (run bf1,
+found by the new failure log). Unsigned now: run bf2 measured from the first poll (100 %, 4362 mV, 37 C). Failed
+polls are logged with the reason, and after a good sample the last values stay for lv_batt_hold polls (30 = 5 min).
 
 ## P3 - GPU stability
 
