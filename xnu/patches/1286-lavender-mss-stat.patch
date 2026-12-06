@@ -1,0 +1,45 @@
+From 744fee675a0c365976fa64a1c871059a824a19c4 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 22:29:36 +0000
+Subject: [PATCH] lavender 1286 mss stat
+
+Modem and ADSP sleep counters from the RPM master stats at the end of each LVM line (xnu/src/mk_mssstat.py).
+---
+ iokit/Kernel/arm/LavenderMetrics.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index 880ef93..565bff3 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -102,6 +102,7 @@ extern "C" void redwood_gpu_watchdog(void);     /* RedwoodGPU.cpp (mk_gpuwatchdo
+ extern "C" void topaz_gpu_pool_stat(uint32_t *used_mb, uint32_t *peak_mb, uint32_t *chunks);    /* mk_gpupoolstat.py */
+ 
+ static volatile uint32_t *tm, *pll_gold, *pll_silver, *gold_rcg, *apcs_common;
++static volatile uint32_t *rpm_mstats;           /* lavender (mk_mssstat.py): RPM message RAM 0x778000, master stats */
+ static volatile uint32_t *gfx_cc;               /* GPU clock controller page with the gfx3d RCG (xnu/src/mk_spmilock.py) */
+ static uint32_t period_ms = 1000, khz_every = 10, top_n = 6;
+ 
+@@ -1179,6 +1180,11 @@ metrics_thread(__unused void *arg, __unused wait_result_t w)
+ 			n += snprintf(line + n, sizeof(line) - n, " | silver %u %u %u %u", sp[0], sp[1], sp[2], sp[3]);
+ 		}
+ #endif
++		if (rpm_mstats != NULL && n > 0 && (size_t)n < sizeof(line)) {
++			/* MPSS at 0x779150, ADSP at 0x77a150: active cores, shutdowns (mk_mssstat.py) */
++			n += snprintf(line + n, sizeof(line) - n, " | mss %u %u adsp %u %u", rpm_mstats[0x1150 / 4],
++			    rpm_mstats[0x1154 / 4], rpm_mstats[0x2150 / 4], rpm_mstats[0x2154 / 4]);
++		}
+ 		if (ns != 0 && !quiet) {
+ 			IOLog("%s\n", line);
+ 		}
+@@ -1283,6 +1289,7 @@ lv_metrics_start(void)
+ 	gold_rcg = (volatile uint32_t *)ml_io_map(GOLD_RCG_PA, 0x1000);
+ 	apcs_common = (volatile uint32_t *)ml_io_map(APCS_COMMON_PA, 0x1000);
+ 	gfx_cc = (volatile uint32_t *)ml_io_map(0x05066000ull, 0x1000);
++	rpm_mstats = (volatile uint32_t *)ml_io_map(0x00778000ull, 0x6000);
+ 	if (tm == NULL || pll_gold == NULL || pll_silver == NULL || gold_rcg == NULL || apcs_common == NULL) {
+ 		IOLog("LVM: map failed\n");
+ 		return;
+-- 
+2.53.0
+
