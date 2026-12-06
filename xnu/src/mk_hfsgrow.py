@@ -54,14 +54,14 @@ lv_hfs_grow_thread(__unused void *arg, __unused int wr)
 		uint64_t sc = 0;
 		if (VNOP_IOCTL(hfsmp->hfs_devvp, DKIOCGETBLOCKSIZE, (caddr_t)&ss, 0, ctx) ||
 		    VNOP_IOCTL(hfsmp->hfs_devvp, DKIOCGETBLOCKCOUNT, (caddr_t)&sc, 0, ctx) || ss == 0) {
-			printf("LV HFS grow: device size unknown\n");
+			printf("LV HFS grow: device size unknown\\n");
 			return;
 		}
 		uint64_t dev = (uint64_t)ss * sc;
 		uint64_t cur = (uint64_t)hfsmp->totalBlocks * hfsmp->blockSize;
 		uint64_t want = dev - dev % 4096;
 		want -= want % hfsmp->blockSize;
-		printf("LV HFS grow: %s %llu MiB, %u of %u blocks free (block %u); device %llu MiB\n", hfsmp->vcbVN,
+		printf("LV HFS grow: %s %llu MiB, %u of %u blocks free (block %u); device %llu MiB\\n", hfsmp->vcbVN,
 		    cur >> 20, hfsmp->freeBlocks, hfsmp->totalBlocks, hfsmp->blockSize, dev >> 20);
 		if (want <= cur + (64ull << 20)) {
 			return;
@@ -71,11 +71,11 @@ lv_hfs_grow_thread(__unused void *arg, __unused int wr)
 			hfsmp->reserveBlocks = ((u_int64_t)hfsmp->totalBlocks * HFS_MINFREE) / 100;
 			hfsmp->reserveBlocks = MIN(hfsmp->reserveBlocks, HFS_MAXRESERVE / hfsmp->blockSize);
 		}
-		printf("LV HFS grow: hfs_extendfs to %llu MiB: error %d; now %u of %u blocks free\n", want >> 20, e,
+		printf("LV HFS grow: hfs_extendfs to %llu MiB: error %d; now %u of %u blocks free\\n", want >> 20, e,
 		    hfsmp->freeBlocks, hfsmp->totalBlocks);
 		return;
 	}
-	printf("LV HFS grow: the root volume never became writable\n");
+	printf("LV HFS grow: the root volume never became writable\\n");
 }
 
 static void
