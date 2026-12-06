@@ -16,7 +16,11 @@ answers kIOHIDEventTypeTemperature with a fresh reading:
   TG0B, TG0V: the gas gauge's battery temperature, also from the battery thermistor. Without a "TG0B" HID service
   thermalmonitord counts its sensor set as partial ("Could not discover all sensors in HID", run th1) although
   IOPMPowerSource has "Temperature". (With base boot-arg sweetbattery=0 the battery reads a fixed 25 C.)
-  Not published: mic1, mic2, Tarc, NAND CH0 temp (no such sensors; thermalmonitord tolerates them missing).
+  mic1, mic2, NAND CH0 temp: also the battery thermistor. The plist's expected mask (run th2: current 0x43fffffffff,
+  expected 0x67fffffffff) needs mic1 and NAND CH0 temp too. mic1/mic2 are callback sensors (callbackInterval 4,
+  mic1 with a watchdog): thermalmonitord waits for events instead of asking, so SweetHIDThermal pushes a
+  temperature event to their open clients every lv_temp_push_ms (2000). Not published: Tarc (wireless-charging
+  coil; the phone has none, its staleDefault covers it).
 Each service logs its first read ("temp hid: 'NAME' first read: T C"). lv_temp_hid=0: none published.
 
 usage: python mk_thermalhid.py XNU_TREE
@@ -139,7 +143,7 @@ extern "C" int sweet_batt_tenths(void);                               /* SweetBa
 static const struct {
 	const char *name;
 	uint32_t mask;
-	int max;
+	int max;                                /* 1: hottest, 0: mean; 2: mean, pushed as events */
 } lv_temp_hid_map[] = {
 	{ "PMGR SOC Die Temp Sensor0", LV_TS_GOLD, 0 }, { "Avg: PMGR SOC Die Temp Sensor0", LV_TS_GOLD, 0 },
 	{ "Max: PMGR SOC Die Temp Sensor0", LV_TS_GOLD, 1 },
@@ -159,6 +163,8 @@ static const struct {
 	{ "PMU tdev4", LV_TEMP_BATTERY, 0 }, { "PMU tdev5", LV_TEMP_BATTERY, 0 }, { "PMU tcal", LV_TEMP_BATTERY, 0 },
 	{ "PMU tjunc", LV_TEMP_BATTERY, 0 },
 	{ "TG0B", LV_TEMP_BATTERY, 0 }, { "TG0V", LV_TEMP_BATTERY, 0 },    /* gas gauge: TG0B is required (run th1) */
+	{ "NAND CH0 temp", LV_TEMP_BATTERY, 0 },                            /* required too (run th2) */
+	{ "mic1", LV_TEMP_BATTERY, 2 }, { "mic2", LV_TEMP_BATTERY, 2 },     /* callback sensors: pushed */
 };
 
 class SweetHIDTemp : public IOHIDEventService {
@@ -169,6 +175,7 @@ public:
 	int fMax;
 	bool fSeen;
 	virtual IOHIDEvent *copyEvent(IOHIDEventType type, IOHIDEvent *matching, IOOptionBits options) APPLE_KEXT_OVERRIDE;
+	void push();
 protected:
 	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return 0xff00; }    /* kHIDPage_AppleVendor */
 	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return 5; }             /* temperature sensor */
@@ -187,7 +194,7 @@ SweetHIDTemp::copyEvent(IOHIDEventType type, IOHIDEvent *matching __unused, IOOp
 	}
 	if (fMask == LV_TEMP_BATTERY) {
 		t = sweet_batt_tenths();
-	} else if (lv_tsens_read(fMask, fMax, &t) != 0) {
+	} else if (lv_tsens_read(fMask, fMax == 1, &t) != 0) {
 		return NULL;
 	}
 	if (!fSeen) {
@@ -197,12 +204,42 @@ SweetHIDTemp::copyEvent(IOHIDEventType type, IOHIDEvent *matching __unused, IOOp
 	return IOHIDEvent::temperatureEvent(mach_absolute_time(), (IOFixed)(t * 65536 / 10), 0);
 }
 
+/* a callback sensor: one fresh reading to the open clients (thermalmonitord's event callback) */
+void
+SweetHIDTemp::push()
+{
+	if (_clients == NULL || _clients->getCount() == 0) {
+		return;
+	}
+	IOHIDEvent *event = copyEvent(kIOHIDEventTypeTemperature, NULL, 0);
+	if (event != NULL) {
+		dispatchEvent(event);
+		event->release();
+	}
+}
+
 class SweetHIDThermal : public IOService {
 	OSDeclareDefaultStructors(SweetHIDThermal);
 public:
 	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+private:
+	static void tick(OSObject *owner, IOTimerEventSource *sender);
+	IOTimerEventSource *fTimer;
+	SweetHIDTemp *fPushed[4];
+	unsigned fPushCount;
+	uint32_t fPushMs;
 };
 OSDefineMetaClassAndStructors(SweetHIDThermal, IOService);
+
+void
+SweetHIDThermal::tick(OSObject *owner, IOTimerEventSource *sender)
+{
+	SweetHIDThermal *self = (SweetHIDThermal *)owner;
+	for (unsigned i = 0; i < self->fPushCount; i++) {
+		self->fPushed[i]->push();
+	}
+	sender->setTimeoutMS(self->fPushMs);
+}
 
 bool
 SweetHIDThermal::start(IOService *provider)
@@ -226,14 +263,27 @@ SweetHIDThermal::start(IOService *provider)
 			if (s->start(this)) {
 				s->registerService();
 				n++;
+				if (s->fMax == 2 && fPushCount < 4) {
+					s->retain();                /* kept while attached: the service is never terminated */
+					fPushed[fPushCount++] = s;
+				}
 			} else {
 				s->detach(this);
 			}
 		}
 		s->release();
 	}
+	fPushMs = 2000;
+	(void)PE_parse_boot_argn("lv_temp_push_ms", &fPushMs, sizeof(fPushMs));
+	fPushMs = fPushMs < 100 ? 100 : fPushMs;
+	if (fPushCount != 0) {
+		fTimer = IOTimerEventSource::timerEventSource(this, &SweetHIDThermal::tick);
+		if (fTimer != NULL && getWorkLoop() != NULL && getWorkLoop()->addEventSource(fTimer) == kIOReturnSuccess) {
+			fTimer->setTimeoutMS(fPushMs);
+		}
+	}
 	registerService();
-	IOLog("temp hid: %u sensors for thermalmonitord (lv_temp_hid)\\n", n);
+	IOLog("temp hid: %u sensors for thermalmonitord (lv_temp_hid), %u pushed every %u ms\\n", n, fPushCount, fPushMs);
 	return true;
 }
 
