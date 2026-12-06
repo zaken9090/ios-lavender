@@ -2,7 +2,8 @@
 
 lv_ddr_khz (1804800 by default in the boot scripts) is a one-shot RPM active-set vote for the DRAM clock
 ("clk2" 0): it held 1804 MHz with the screen off too. Measured on battery, screen off: 386 mA at 1804 MHz,
-350 mA with lv_ddr_khz=547200 for the whole boot. Now display off votes lv_ddr_off_khz (default 547200; 0 =
+350 mA with lv_ddr_khz=547200 for the whole boot; with the panel asleep (lv_panel_sleep=3) 284 mA at 1804, 267 at 547,
+249 at 200 MHz while off. Now display off votes lv_ddr_off_khz (default 200000; 0 =
 leave the clock alone) and display on votes lv_ddr_khz again, through topaz_rpm_write() (the RPM lock).
 Only when lv_ddr_khz is set (no vote of ours at all otherwise). "LVDDR screen off/on: N kHz -> acked".
 
@@ -26,7 +27,7 @@ lavender_perf_start(void)
 extern "C" void
 lavender_ddr_screen(bool on)
 {
-	uint32_t khz = 0, off_khz = 547200;
+	uint32_t khz = 0, off_khz = 200000;
 	PE_parse_boot_argn("lv_ddr_khz", &khz, sizeof(khz));
 	PE_parse_boot_argn("lv_ddr_off_khz", &off_khz, sizeof(off_khz));
 	if (khz == 0 || off_khz == 0) {
