@@ -322,6 +322,11 @@ mic_test(uint32_t lv_mic)
 		__asm__ volatile ("dsb sy" ::: "memory");
 	}
 	/* PM660L L7 (mic bias supply) is left alone: it is also the USB PHY's vdda33 and is on (switching it off dropped USB) */
+	/* the peripheral reset clears master bias (F146) and the codec top clock (F048): reset first, clocks after */
+	LOG("LVMIC: codec reset pulse + defaults + mic bias 2.6 V");
+	(void)(mic_pw(0xF0D0, 0xA5) | mic_pw(0xF0DB, 0x01) | mic_pw(0xF1D0, 0xA5) | mic_pw(0xF1DB, 0x01));
+	(void)(mic_pw(0xF0D0, 0xA5) | mic_pw(0xF0DB, 0x00) | mic_pw(0xF1D0, 0xA5) | mic_pw(0xF1DB, 0x00));
+	(void)(mic_pw(0xF0D0, 0xA5) | mic_pw(0xF0DA, 0x0F) | mic_pw(0xF1D0, 0xA5) | mic_pw(0xF1DA, 0x0F) | mic_pw(0xF165, 0x4C));
 	LOG("LVMIC: codec clocks");
 	if (!mic_pm(0xF146, 0x30, 0x30)) {
 		goto out;
@@ -332,11 +337,6 @@ mic_test(uint32_t lv_mic)
 	if (!mic_pm(0xF046, 0x80, 0x80) || !mic_pm(0xF048, 0x0C, 0x0C)) {
 		goto out;
 	}
-	LOG("LVMIC: codec reset pulse + defaults + mic bias 2.6 V");
-	(void)(mic_pw(0xF0D0, 0xA5) | mic_pw(0xF0DB, 0x01) | mic_pw(0xF1D0, 0xA5) | mic_pw(0xF1DB, 0x01));
-	(void)(mic_pw(0xF0D0, 0xA5) | mic_pw(0xF0DB, 0x00) | mic_pw(0xF1D0, 0xA5) | mic_pw(0xF1DB, 0x00));
-	(void)(mic_pw(0xF0D0, 0xA5) | mic_pw(0xF0DA, 0x0F) | mic_pw(0xF1D0, 0xA5) | mic_pw(0xF1DA, 0x0F) | mic_pw(0xF165, 0x4C));
-	(void)mic_pm(0xF046, 0x80, 0x80);
 	(void)mic_pw(0xF141, 0xA0);
 	(void)mic_pm(0xF140, 0x40, 0x00);
 	LOG("LVMIC: INT3 bit clock, I2S config, port start");
@@ -347,7 +347,7 @@ mic_test(uint32_t lv_mic)
 	mic_dw(0x1A0, 0x3F, 0x11);
 	mic_dw(0x28C, 0x01, 0x00);
 	mic_dw(0x2AC, 0x01, 0x00);
-	mic_dw(0x10, 0x10, 0x10);
+	mic_dw(0x10, 0x30, 0x30);  /* TX I2S clock on + 16-bit slots (the AFE port is 16 bit) */
 	mic_dw(0x1C, 0x04, 0x04);                       /* CDC_CONN */
 	LOG("LVMIC: external mic bias on");
 	(void)(mic_pm(0xF145, 0x02, 0x02) && mic_pm(0xF140, 0x40, 0x00) && mic_pm(0xF140, 0x80, 0x80));
