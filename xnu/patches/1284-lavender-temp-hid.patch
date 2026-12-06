@@ -1,15 +1,15 @@
-From af81509c83b3db9391658d08a2c7e23b0b001ff0 Mon Sep 17 00:00:00 2001
+From 43cd74644b2f688526eae78765949b9bfe795886 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 6 Dec 2026 20:37:14 +0000
+Date: Sun, 6 Dec 2026 20:51:43 +0000
 Subject: [PATCH] lavender 1284 temp hid
 
 Temperature sensors for thermalmonitord: SweetHIDTemp services (usage 0xff00/5, D22AP matchNames) from TSENS and the battery thermistor (xnu/src/mk_thermalhid.py; lv_temp_hid=0 off).
 ---
  iokit/Kernel/arm/LavenderThermal.cpp |  42 +++++++++-
  iokit/Kernel/arm/SweetBattery.cpp    |  10 +++
- iokit/Kernel/arm/hid/SweetHID.cpp    | 117 +++++++++++++++++++++++++++
+ iokit/Kernel/arm/hid/SweetHID.cpp    | 118 +++++++++++++++++++++++++++
  iokit/KernelConfigTables.cpp         |   5 ++
- 4 files changed, 173 insertions(+), 1 deletion(-)
+ 4 files changed, 174 insertions(+), 1 deletion(-)
 
 diff --git a/iokit/Kernel/arm/LavenderThermal.cpp b/iokit/Kernel/arm/LavenderThermal.cpp
 index 1c06df0..e9af395 100644
@@ -100,10 +100,10 @@ index 2c4a4ee..465cb57 100644
  	/* IOPMPowerSource: positive = into the battery */
  	publish(full ? 100 : percent, (unsigned)mv, -ma, external, external, charging, full, true, true);
 diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
-index 304c2cc..868169b 100644
+index 304c2cc..1b824eb 100644
 --- a/iokit/Kernel/arm/hid/SweetHID.cpp
 +++ b/iokit/Kernel/arm/hid/SweetHID.cpp
-@@ -546,6 +546,123 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+@@ -546,6 +546,124 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
  	collection->release();
  }
  
@@ -146,6 +146,7 @@ index 304c2cc..868169b 100644
 +	{ "PMU tdev1", LV_TEMP_BATTERY, 0 }, { "PMU tdev2", LV_TEMP_BATTERY, 0 }, { "PMU tdev3", LV_TEMP_BATTERY, 0 },
 +	{ "PMU tdev4", LV_TEMP_BATTERY, 0 }, { "PMU tdev5", LV_TEMP_BATTERY, 0 }, { "PMU tcal", LV_TEMP_BATTERY, 0 },
 +	{ "PMU tjunc", LV_TEMP_BATTERY, 0 },
++	{ "TG0B", LV_TEMP_BATTERY, 0 }, { "TG0V", LV_TEMP_BATTERY, 0 },    /* gas gauge: TG0B is required (run th1) */
 +};
 +
 +class SweetHIDTemp : public IOHIDEventService {

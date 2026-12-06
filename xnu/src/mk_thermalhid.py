@@ -13,6 +13,10 @@ answers kIOHIDEventTypeTemperature with a fresh reading:
   plain name and "Avg: " = mean of the valid sensors, "Max: " = the hottest.
   PMU tdev1-5, PMU tcal, PMU tjunc: the iPhone's board thermistors; here the battery thermistor (fuel gauge),
   the only board temperature read so far (die sensors there would read 20-30 C too hot for the skin loops).
+  TG0B, TG0V: the gas gauge's battery temperature, also from the battery thermistor. Without a "TG0B" HID service
+  thermalmonitord counts its sensor set as partial ("Could not discover all sensors in HID", run th1) although
+  IOPMPowerSource has "Temperature". (With base boot-arg sweetbattery=0 the battery reads a fixed 25 C.)
+  Not published: mic1, mic2, Tarc, NAND CH0 temp (no such sensors; thermalmonitord tolerates them missing).
 Each service logs its first read ("temp hid: 'NAME' first read: T C"). lv_temp_hid=0: none published.
 
 usage: python mk_thermalhid.py XNU_TREE
@@ -154,6 +158,7 @@ static const struct {
 	{ "PMU tdev1", LV_TEMP_BATTERY, 0 }, { "PMU tdev2", LV_TEMP_BATTERY, 0 }, { "PMU tdev3", LV_TEMP_BATTERY, 0 },
 	{ "PMU tdev4", LV_TEMP_BATTERY, 0 }, { "PMU tdev5", LV_TEMP_BATTERY, 0 }, { "PMU tcal", LV_TEMP_BATTERY, 0 },
 	{ "PMU tjunc", LV_TEMP_BATTERY, 0 },
+	{ "TG0B", LV_TEMP_BATTERY, 0 }, { "TG0V", LV_TEMP_BATTERY, 0 },    /* gas gauge: TG0B is required (run th1) */
 };
 
 class SweetHIDTemp : public IOHIDEventService {
