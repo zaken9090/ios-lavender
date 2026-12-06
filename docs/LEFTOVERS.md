@@ -220,6 +220,11 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 - (was) App switcher: left cards purple (not glzero). 2 preserve copies into never-shown display-sized
   targets (2->95, 2->109) - check whether these are the cards' snapshots.
 - BT headset: bluetoothd crashes in the A2DP Skywalk pipe (BT-PLAN).
+- 2026-12-06, SpringBoard exit(1) at unlock (black screen + spinner): ProactiveSupport's SQLite error handler
+  exits on SQLITE_CORRUPT in AppPredictionClient's ATXInformationStore (written by duetexpertd). Cause 1 fixed:
+  lv:fastboot / lv:reset now sync the file systems first (xnu 1283, lv:sync measured 27 ms). Still seen once after
+  a synced reboot (power runs pmM/pmMWB/rw1: crash loop, duetexpertd relaunching too), then healed by itself
+  (rw2, rw3, sy1 clean). conboot logs duetexpertd's exit now (lv_exitlog=...,duetexpertd) to catch the writer.
 
 ## Clean up first
 

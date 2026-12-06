@@ -1,0 +1,248 @@
+From af81509c83b3db9391658d08a2c7e23b0b001ff0 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 20:37:14 +0000
+Subject: [PATCH] lavender 1284 temp hid
+
+Temperature sensors for thermalmonitord: SweetHIDTemp services (usage 0xff00/5, D22AP matchNames) from TSENS and the battery thermistor (xnu/src/mk_thermalhid.py; lv_temp_hid=0 off).
+---
+ iokit/Kernel/arm/LavenderThermal.cpp |  42 +++++++++-
+ iokit/Kernel/arm/SweetBattery.cpp    |  10 +++
+ iokit/Kernel/arm/hid/SweetHID.cpp    | 117 +++++++++++++++++++++++++++
+ iokit/KernelConfigTables.cpp         |   5 ++
+ 4 files changed, 173 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderThermal.cpp b/iokit/Kernel/arm/LavenderThermal.cpp
+index 1c06df0..e9af395 100644
+--- a/iokit/Kernel/arm/LavenderThermal.cpp
++++ b/iokit/Kernel/arm/LavenderThermal.cpp
+@@ -51,6 +51,44 @@ cpu_load(unsigned *all_pct, unsigned *top_pct, int *top_cpu)
+ }
+ static uint32_t period_s = 30;
+ 
++/* lavender (mk_thermalhid.py): one reading for SweetHIDTemp (thermalmonitord): mean or hottest of the valid
++ * sensors in mask, tenths of a degree C; -1 if none of them is valid */
++extern "C" int lv_tsens_read(uint32_t mask, int max, int *tenths);
++extern "C" int
++lv_tsens_read(uint32_t mask, int max, int *tenths)
++{
++	volatile uint32_t *m = tm;
++	if (m == NULL) {
++		m = (volatile uint32_t *)ml_io_map(TSENS_TM_PA, 0x1000);
++		if (m == NULL) {
++			return -1;
++		}
++		tm = m;                                 /* a second racing map only costs one page of VA, once */
++	}
++	int hot = -10000, sum = 0, n = 0;
++	for (unsigned i = 0; i < TSENS_SENSORS; i++) {
++		if (!(mask & (1u << i))) {
++			continue;
++		}
++		uint32_t v = m[(0xA0 + 4 * i) / 4];
++		if (!(v & (1u << 21))) {
++			continue;
++		}
++		int t = (int)(v & 0xfff);
++		if (t & 0x800) {
++			t -= 0x1000;
++		}
++		sum += t;
++		n++;
++		hot = t > hot ? t : hot;
++	}
++	if (n == 0) {
++		return -1;
++	}
++	*tenths = max ? hot : sum / n;
++	return 0;
++}
++
+ static void
+ thermal_thread(__unused void *arg, __unused wait_result_t w)
+ {
+@@ -102,7 +140,9 @@ lv_thermal_start(void)
+ 		return;
+ 	}
+ 	period_s = p != 0 ? p : 30;
+-	tm = (volatile uint32_t *)ml_io_map(TSENS_TM_PA, 0x1000);
++	if (tm == NULL) {
++		tm = (volatile uint32_t *)ml_io_map(TSENS_TM_PA, 0x1000);
++	}
+ 	if (tm == NULL) {
+ 		LOG("TSENS map failed");
+ 		return;
+diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
+index 2c4a4ee..465cb57 100644
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -24,6 +24,15 @@ extern "C" int sweet_i2c1_write(uint8_t addr, uint8_t reg, uint8_t val);
+ /* bsd/dev/sweet_usb.c: one PMIC byte under the SPMI lock (lavender, patch 1163) */
+ extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);
+ 
++/* lavender (mk_thermalhid.py): the battery thermistor for SweetHIDTemp's "PMU tdev" sensors */
++static volatile int sweet_batt_tenths_now = 250;
++extern "C" int sweet_batt_tenths(void);
++extern "C" int
++sweet_batt_tenths(void)
++{
++	return sweet_batt_tenths_now;
++}
++
+ class SweetBattery : public IOPMPowerSource {
+ 	OSDeclareDefaultStructors(SweetBattery);
+ public:
+@@ -426,6 +435,7 @@ SweetBattery::pollLavender(void)
+ 		}
+ 	}
+ 	fTenths = ((kelvin4 + 2) / 4 - 273) * 10;
++	sweet_batt_tenths_now = fTenths;
+ 	fDesign = 4000;
+ 	/* IOPMPowerSource: positive = into the battery */
+ 	publish(full ? 100 : percent, (unsigned)mv, -ma, external, external, charging, full, true, true);
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index 304c2cc..868169b 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -546,6 +546,123 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+ 	collection->release();
+ }
+ 
++/*
++ * lavender (mk_thermalhid.py): temperature sensors for thermalmonitord. It reads HID services with the usage
++ * pair 0xff00/5 whose Product is a matchName of /System/Library/ThermalMonitor/D22AP-Info.plist, through
++ * copyEvent(kIOHIDEventTypeTemperature). Die sensors from TSENS, the board ("PMU tdev") ones from the battery
++ * thermistor. lv_temp_hid=0: none published.
++ */
++extern "C" int lv_tsens_read(uint32_t mask, int max, int *tenths);    /* LavenderThermal.cpp */
++extern "C" int sweet_batt_tenths(void);                               /* SweetBattery.cpp */
++
++#define LV_TEMP_BATTERY     0u                  /* mask 0: the battery thermistor */
++#define LV_TS_GOLD          0x0078u             /* TSENS 3-6: Gold cores */
++#define LV_TS_REST          0x3e81u             /* TSENS 0, 7, 9-13 */
++#define LV_TS_GPU           0x0100u             /* TSENS 8 */
++#define LV_TS_SILVER        0x0006u             /* TSENS 1, 2 */
++#define LV_TS_GOLD01        0x0018u
++#define LV_TS_GOLD23        0x0060u
++
++static const struct {
++	const char *name;
++	uint32_t mask;
++	int max;
++} lv_temp_hid_map[] = {
++	{ "PMGR SOC Die Temp Sensor0", LV_TS_GOLD, 0 }, { "Avg: PMGR SOC Die Temp Sensor0", LV_TS_GOLD, 0 },
++	{ "Max: PMGR SOC Die Temp Sensor0", LV_TS_GOLD, 1 },
++	{ "PMGR SOC Die Temp Sensor1", LV_TS_REST, 0 }, { "Avg: PMGR SOC Die Temp Sensor1", LV_TS_REST, 0 },
++	{ "Max: PMGR SOC Die Temp Sensor1", LV_TS_REST, 1 },
++	{ "PMGR SOC Die Temp Sensor2", LV_TS_GPU, 0 }, { "Avg: PMGR SOC Die Temp Sensor2", LV_TS_GPU, 0 },
++	{ "Max: PMGR SOC Die Temp Sensor2", LV_TS_GPU, 1 },
++	{ "PMGR SOC Die Temp Sensor3", LV_TS_GPU, 0 }, { "Avg: PMGR SOC Die Temp Sensor3", LV_TS_GPU, 0 },
++	{ "Max: PMGR SOC Die Temp Sensor3", LV_TS_GPU, 1 },
++	{ "ACC Temp Sensor0", LV_TS_SILVER, 0 }, { "Avg: ACC Temp Sensor0", LV_TS_SILVER, 0 },
++	{ "Max: ACC Temp Sensor0", LV_TS_SILVER, 1 },
++	{ "ACC Temp Sensor1", LV_TS_GOLD01, 0 }, { "Avg: ACC Temp Sensor1", LV_TS_GOLD01, 0 },
++	{ "Max: ACC Temp Sensor1", LV_TS_GOLD01, 1 },
++	{ "ACC Temp Sensor2", LV_TS_GOLD23, 0 }, { "Avg: ACC Temp Sensor2", LV_TS_GOLD23, 0 },
++	{ "Max: ACC Temp Sensor2", LV_TS_GOLD23, 1 },
++	{ "PMU tdev1", LV_TEMP_BATTERY, 0 }, { "PMU tdev2", LV_TEMP_BATTERY, 0 }, { "PMU tdev3", LV_TEMP_BATTERY, 0 },
++	{ "PMU tdev4", LV_TEMP_BATTERY, 0 }, { "PMU tdev5", LV_TEMP_BATTERY, 0 }, { "PMU tcal", LV_TEMP_BATTERY, 0 },
++	{ "PMU tjunc", LV_TEMP_BATTERY, 0 },
++};
++
++class SweetHIDTemp : public IOHIDEventService {
++	OSDeclareDefaultStructors(SweetHIDTemp);
++public:
++	const char *fName;
++	uint32_t fMask, fId;
++	int fMax;
++	bool fSeen;
++	virtual IOHIDEvent *copyEvent(IOHIDEventType type, IOHIDEvent *matching, IOOptionBits options) APPLE_KEXT_OVERRIDE;
++protected:
++	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return 0xff00; }    /* kHIDPage_AppleVendor */
++	virtual UInt32 getPrimaryUsage() APPLE_KEXT_OVERRIDE { return 5; }             /* temperature sensor */
++	virtual UInt32 getProductID() APPLE_KEXT_OVERRIDE { return fId; }
++	virtual OSString *getProduct() APPLE_KEXT_OVERRIDE { return OSString::withCString(fName); }
++	virtual UInt32 getReportInterval() APPLE_KEXT_OVERRIDE { return 1000000; }     /* us */
++};
++OSDefineMetaClassAndStructors(SweetHIDTemp, IOHIDEventService);
++
++IOHIDEvent *
++SweetHIDTemp::copyEvent(IOHIDEventType type, IOHIDEvent *matching __unused, IOOptionBits options __unused)
++{
++	int t = 0;
++	if (type != kIOHIDEventTypeTemperature) {
++		return NULL;
++	}
++	if (fMask == LV_TEMP_BATTERY) {
++		t = sweet_batt_tenths();
++	} else if (lv_tsens_read(fMask, fMax, &t) != 0) {
++		return NULL;
++	}
++	if (!fSeen) {
++		fSeen = true;
++		IOLog("temp hid: '%s' first read: %d.%d C\n", fName, t / 10, (t < 0 ? -t : t) % 10);
++	}
++	return IOHIDEvent::temperatureEvent(mach_absolute_time(), (IOFixed)(t * 65536 / 10), 0);
++}
++
++class SweetHIDThermal : public IOService {
++	OSDeclareDefaultStructors(SweetHIDThermal);
++public:
++	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++OSDefineMetaClassAndStructors(SweetHIDThermal, IOService);
++
++bool
++SweetHIDThermal::start(IOService *provider)
++{
++	uint32_t on = 1;
++	unsigned n = 0;
++	(void)PE_parse_boot_argn("lv_temp_hid", &on, sizeof(on));
++	if (!on || !IOService::start(provider)) {
++		return false;
++	}
++	for (unsigned i = 0; i < sizeof(lv_temp_hid_map) / sizeof(lv_temp_hid_map[0]); i++) {
++		SweetHIDTemp *s = OSTypeAlloc(SweetHIDTemp);
++		if (s == NULL) {
++			continue;
++		}
++		s->fName = lv_temp_hid_map[i].name;
++		s->fMask = lv_temp_hid_map[i].mask;
++		s->fMax = lv_temp_hid_map[i].max;
++		s->fId = 0x100 + i;
++		if (s->init() && s->attach(this)) {
++			if (s->start(this)) {
++				s->registerService();
++				n++;
++			} else {
++				s->detach(this);
++			}
++		}
++		s->release();
++	}
++	registerService();
++	IOLog("temp hid: %u sensors for thermalmonitord (lv_temp_hid)\n", n);
++	return true;
++}
++
+ /* key: 0 power (side button), 1 volume up, 2 volume down, 3 home */
+ extern "C" void
+ sweet_hid_key(int key, int down)
+diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
+index 92f3e26..f315523 100644
+--- a/iokit/KernelConfigTables.cpp
++++ b/iokit/KernelConfigTables.cpp
+@@ -78,6 +78,11 @@ const char * gIOKernelConfigTables =
+     "     'IOMatchCategory' = SweetHIDTouch;"
+     "   },"
+     "   {"
++    "     'IOClass'         = SweetHIDThermal;"
++    "     'IOProviderClass' = IOResources;"
++    "     'IOMatchCategory' = SweetHIDThermal;"
++    "   },"
++    "   {"
+     "     'IOClass'         = SweetBattery;"
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = SweetBattery;"
+-- 
+2.53.0
+
