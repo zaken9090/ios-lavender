@@ -1,0 +1,81 @@
+From ae4c1debd1826aa01da9758585c128d4e055c537 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 17:41:56 +0000
+Subject: [PATCH] lavender 1283 clean reboot
+
+---
+ bsd/dev/sweet_ufs.c | 13 +++++++++++++
+ bsd/dev/sweet_usb.c | 24 ++++++++++++++++++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+index 2e9aff0..da223de 100644
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -349,6 +349,19 @@ ufs_sync_cache(void)
+ 	return mmc_cmd(6, (3u << 24) | (32u << 16) | (1u << 8), R1B, 0, 0, 0, NULL);
+ }
+ 
++/* lavender (mk_cleanreboot.py): the card's write cache out before a reset; skipped if the driver is busy */
++int sweet_ufs_flush(void);
++int
++sweet_ufs_flush(void)
++{
++	if (!su.writable || !lck_mtx_try_lock(&sweet_ufs_lock)) {
++		return EBUSY;
++	}
++	int error = ufs_sync_cache();
++	lck_mtx_unlock(&sweet_ufs_lock);
++	return error;
++}
++
+ /* One raw 512-byte sector into the start of the bounce buffer (GPT). */
+ static int
+ mmc_read_sector(uint64_t sector, uint32_t count)
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 4974da2..bb6616e 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -55,6 +55,28 @@ lv_kill_one(proc_t p, void *arg)
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+ extern uint32_t sweet_log_copy(uint64_t *pos, char *out, uint32_t max);
++extern int sync_internal(void);                 /* bsd/vfs/vfs_syscalls.c (mk_cleanreboot.py) */
++extern int sweet_ufs_flush(void);               /* sweet_ufs.c */
++
++/* lavender (mk_cleanreboot.py): the file systems and the card cache out before a USB-commanded reset */
++static void
++ud_reboot_sync(const char *why)
++{
++	int on = 1;
++	(void)PE_parse_boot_argn("lv_reboot_sync", &on, sizeof(on));
++	if (!on) {
++		return;
++	}
++	uint64_t t0 = mach_absolute_time(), t1, t2, ns1, ns2;
++	(void)sync_internal();
++	t1 = mach_absolute_time();
++	int f = sweet_ufs_flush();
++	t2 = mach_absolute_time();
++	absolutetime_to_nanoseconds(t1 - t0, &ns1);
++	absolutetime_to_nanoseconds(t2 - t1, &ns2);
++	printf("LV USB: %s: file systems synced in %llu ms, card cache flush %d in %llu ms\n", why, ns1 / 1000000,
++	    f, ns2 / 1000000);
++}
+ void sweet_usb_probe(void);
+ 
+ #define GCC_PA                  0x00100000
+@@ -1126,8 +1148,10 @@ ud_rx_done(void)
+ 		printf("LV USB: pong, %llu log bytes sent\n", ud.tx_bytes);
+ 	} else if (strcmp(cmd, "lv:reset") == 0) {
+ 		printf("LV USB: reset requested by the host\n");
++		ud_reboot_sync("lv:reset");
+ 		ud_system_reset();
+ 	} else if (strcmp(cmd, "lv:fastboot") == 0) {
++		ud_reboot_sync("lv:fastboot");
+ 		ud_reboot_bootloader();
+ 	} else if (strcmp(cmd, "lv:shot") == 0) {
+ 		ud.shot_pending = true;
+-- 
+2.53.0
+
