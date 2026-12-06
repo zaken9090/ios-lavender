@@ -1,0 +1,102 @@
+From e7307d55338d48fee3071b2c5e791f30a3dd2197 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 16:27:49 +0000
+Subject: [PATCH] lavender 1281 audio idle
+
+---
+ iokit/Kernel/arm/TopazAudio.cpp | 25 ++++++++++++++++++++++---
+ 1 file changed, 22 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index bb13ffe..da038dc 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1521,6 +1521,9 @@ static volatile bool snd_want, snd_on;
+ /* mk_codecplay.py: the stream's mode (0 off, 1 speaker, 2 headphones, 3 earpiece), the "Codec" route iOS wants
+  * (0 none, 2, 3), its software gain, and whether the codec path is powered for it */
+ static volatile int snd_mode, cdc_route;
++/* mk_audioidle.py: the idle audio thread waits on this; iOS's starts wake it */
++static int aud_wake;
++#define AUD_KICK() thread_wakeup((event_t)&aud_wake)
+ static volatile int32_t cdc_q15 = 32768;
+ static bool cdc_on;
+ 
+@@ -1528,6 +1531,7 @@ extern "C" void
+ lv_snd_running(bool on)
+ {
+ 	snd_want = on;
++	AUD_KICK();
+ }
+ 
+ static int32_t snd_vol = -1;                    /* percent, from audio_vol (default 0: silent at start) */
+@@ -1605,6 +1609,7 @@ extern "C" void
+ lv_cdc_route(uint32_t mode)
+ {
+ 	cdc_route = mode == 2 || mode == 3 ? (int)mode : 0;
++	AUD_KICK();
+ }
+ 
+ extern "C" void
+@@ -2177,6 +2182,7 @@ extern "C" void
+ lv_mic_running(bool on)
+ {
+ 	mic_want = on;
++	AUD_KICK();
+ }
+ 
+ /* iOS's data source on "Codec": 0 the bottom mic, 1 the top one */
+@@ -3999,7 +4005,7 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+ 			static bool a4a_done;
+ 			uint32_t step = 0;
+ 			if (!a4a_done && apr_versions_asked && apr_core_state == 1 &&
+-			    PE_parse_boot_argn("audio_step", &step, sizeof(step)) && step >= 1) {
++			    (a4a_done = true, PE_parse_boot_argn("audio_step", &step, sizeof(step))) && step >= 1) {
+ 				a4a_done = true;
+ 				IOSleep(200);                   /* the versions answer first */
+ 				a4a_test();
+@@ -4009,7 +4015,7 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+ 			static bool mic_done;                   /* lavender: mk_mic.py */
+ 			uint32_t lv_mic = 0;
+ 			if (!mic_done && apr_versions_asked && apr_core_state == 1 &&
+-			    PE_parse_boot_argn("lv_mic", &lv_mic, sizeof(lv_mic)) && lv_mic != 0) {
++			    (mic_done = true, PE_parse_boot_argn("lv_mic", &lv_mic, sizeof(lv_mic))) && lv_mic != 0) {
+ 				mic_done = true;
+ 				IOSleep(200);
+ 				mic_test(lv_mic);
+@@ -4019,7 +4025,7 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+ 			static bool ear_done;                   /* lavender: mk_ear.py */
+ 			uint32_t lv_ear = 0;
+ 			if (!ear_done && apr_versions_asked && apr_core_state == 1 &&
+-			    PE_parse_boot_argn("lv_ear", &lv_ear, sizeof(lv_ear)) && lv_ear != 0) {
++			    (ear_done = true, PE_parse_boot_argn("lv_ear", &lv_ear, sizeof(lv_ear))) && lv_ear != 0) {
+ 				ear_done = true;
+ 				IOSleep(200);
+ 				ear_test();
+@@ -4050,11 +4056,24 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+ 			    "SPF %d", T, *adsp_state, q_node, q_hello_rx, q_services, q_lookups, q_pdreqs, (int)spf_state);
+ 			glink_summary();
+ 		}
++		static uint32_t idle_ms = ~0u, busy_at;
++		if (idle_ms == ~0u) {
++			idle_ms = 100;
++			(void)PE_parse_boot_argn("lv_audio_idle_ms", &idle_ms, sizeof(idle_ms));
++			idle_ms = idle_ms < 2 ? 2 : idle_ms > 1000 ? 1000 : idle_ms;
++			LOG("idle audio thread waits up to %u ms (lv_audio_idle_ms)", idle_ms);
++		}
+ 		if (busy) {
++			busy_at = ms();
+ 			IODelay(200);
+ 		} else if (stream_ready && !playing) {
+ 			assert_wait_timeout((event_t)&stream_wake_flag, THREAD_UNINT, 20, 1000 * NSEC_PER_USEC);
+ 			thread_block(THREAD_CONTINUE_NULL);
++		} else if (idle_ms > 2 && apr_core_state == 1 && !snd_on && !snd_want && cdc_route == 0 && !mic_want && !mic_live &&
++		    !a4_playing && ms() - busy_at >= 1000) {
++			/* mk_audioidle.py: nothing to stream or record - wait for iOS (AUD_KICK) or the next poll */
++			assert_wait_timeout((event_t)&aud_wake, THREAD_UNINT, idle_ms, 1000 * NSEC_PER_USEC);
++			thread_block(THREAD_CONTINUE_NULL);
+ 		} else {
+ 			IOSleep(2);
+ 		}
+-- 
+2.53.0
+
