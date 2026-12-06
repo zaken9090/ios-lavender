@@ -1,0 +1,73 @@
+From 505060d5b319cb3cf0f0f11bb792604741401140 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 01:24:22 +0000
+Subject: [PATCH] lavender 1268 wlanps
+
+---
+ iokit/Kernel/arm/TopazModem.cpp | 36 +++++++++++++++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 64c99dd..8db3a27 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -4352,6 +4352,40 @@ w_ps_off(void)
+ 	return wmi_send(CMD_STA_PS_MODE, m, sizeof(m));
+ }
+ 
++/* lavender (mk_wlanps.py): station power save after the join, as ath10k sets it; boot-arg lv_wlan_ps */
++static bool
++w_ps_param(uint32_t param, uint32_t value)
++{
++	uint8_t m[16], *p = wmi_put_tlv(m, 0x6d, 12);  /* STA_POWERSAVE_PARAM_CMD */
++	p = w_p32(p, 0);
++	p = w_p32(p, param);
++	w_p32(p, value);
++	return wmi_send(0x9002, m, sizeof(m));        /* STA_POWERSAVE_PARAM_CMDID */
++}
++
++static void
++w_ps_on(void)
++{
++	static int ps = -1;
++	if (ps < 0) {
++		ps = 1;
++		(void)PE_parse_boot_argn("lv_wlan_ps", &ps, sizeof(ps));
++	}
++	if (ps <= 0) {
++		return;
++	}
++	uint32_t idle_ms = ps > 1 ? (uint32_t)ps : 200;
++	bool ok = w_ps_param(0, 0);             /* rx wake policy: wake */
++	ok = w_ps_param(1, 1) && ok;            /* tx wake threshold: always */
++	ok = w_ps_param(2, 0) && ok;            /* ps-poll count: no max */
++	ok = w_ps_param(3, idle_ms) && ok;      /* inactivity time, ms */
++	uint8_t m[12], *p = wmi_put_tlv(m, TAG_STA_PS_MODE, 8);
++	p = w_p32(p, 0);
++	w_p32(p, 1);                            /* enabled */
++	ok = wmi_send(CMD_STA_PS_MODE, m, sizeof(m)) && ok;
++	LOG("t=%u ms: Wi-Fi power save on, %u ms inactivity: %s", g_ms, idle_ms, ok ? "sent" : "NOT sent");
++}
++
+ static bool
+ w_mgmt_tx(const uint8_t *f, uint32_t len)
+ {
+@@ -4654,6 +4688,7 @@ w_eapol_rx(const uint8_t *e, size_t elen)
+ 		}
+ 		w_peer_param(PEER_PARAM_AUTHORIZE, 1);
+ 		s_ptk_set = true;
++		w_ps_on();                              /* lavender: mk_wlanps.py */
+ 		bzero(gtk, sizeof(gtk));
+ 		LOG("t=%u ms: *** WPA2 keys installed (group key %s, idx %u) ***", g_ms, gtk_len ? "yes" : "NO", gtk_idx);
+ 		w_join_end(0);
+@@ -4792,6 +4827,7 @@ w_assoc_mgmt_rx(const uint8_t *f, uint32_t len)
+ 		wmi_send(CMD_VDEV_UP, m, sizeof(m));
+ 		if (!s_rsn) {
+ 			w_peer_param(PEER_PARAM_AUTHORIZE, 1);
++			w_ps_on();                          /* lavender: mk_wlanps.py */
+ 			s_state = S_4WAY;                   /* (teardown order) */
+ 			w_join_end(0);
+ 		} else {
+-- 
+2.53.0
+
