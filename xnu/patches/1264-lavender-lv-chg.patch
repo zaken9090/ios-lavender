@@ -1,0 +1,88 @@
+From 0bddb5933e079fb49d2cb45840d29a28193e75c0 Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Sun, 6 Dec 2026 00:08:06 +0000
+Subject: [PATCH] lavender 1264 lvchg
+
+---
+ bsd/dev/sweet_usb.c | 51 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 51 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 23179b6..4974da2 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -22,6 +22,7 @@ extern volatile int sweet_shot_busy;    /* lavender: mk_shotfreeze.py */
+ extern void thread_set_thread_name(struct thread *th, const char *name);       /* lavender: mk_kthreadnames.py */
+ #include <sys/systm.h>
+ #include <kern/clock.h>
++#include <kern/thread_call.h>           /* lavender (mk_lvchg.py) */
+ #include <kern/thread.h>
+ #include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
+@@ -892,6 +893,54 @@ extern int lv_silver_set_l(uint32_t l);        /* (mk_burn.py) */
+ extern void lv_burn(uint32_t first, uint32_t count, uint32_t ms, uint32_t mode);
+ #endif
+ 
++/* lavender (mk_lvchg.py): the charging input on or off; off comes back by itself after a while */
++#define LV_USBIN_CMD_IL         0x1340u         /* PM660 SID 0: USBIN_CMD_IL, bit 0 USBIN_SUSPEND */
++static thread_call_t lv_chg_call;
++
++static void
++lv_chg_set(bool suspend)
++{
++	int r = spmi_update(LV_USBIN_CMD_IL, 0x01, suspend ? 0x01 : 0x00);
++	uint8_t v = 0;
++	(void)spmi_byte(false, LV_USBIN_CMD_IL, &v);
++	printf("LV CHG: usbin suspend %d (cmd_il %#x): %d\n", suspend ? 1 : 0, v, r);
++}
++
++static void
++lv_chg_back(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
++{
++	lv_chg_set(false);
++}
++
++static void
++ud_chg(const char *arg)
++{
++	if (lv_chg_call == NULL) {
++		lv_chg_call = thread_call_allocate(lv_chg_back, NULL);
++	}
++	if (strncmp(arg, "on", 2) == 0) {
++		if (lv_chg_call != NULL) {
++			thread_call_cancel(lv_chg_call);
++		}
++		lv_chg_set(false);
++		return;
++	}
++	if (strncmp(arg, "off", 3) != 0 || lv_chg_call == NULL) {
++		printf("LV USB: lv:chg off [SECONDS] | lv:chg on\n");
++		return;
++	}
++	int secs = 900;
++	(void)ud_numbers(arg + 3, &secs, 1);
++	if (secs < 10 || secs > 3600) {
++		secs = 900;
++	}
++	uint64_t deadline;
++	clock_interval_to_deadline((uint32_t)secs, NSEC_PER_SEC, &deadline);
++	thread_call_enter_delayed(lv_chg_call, deadline);
++	lv_chg_set(true);
++	printf("LV CHG: charging input back in %d s\n", secs);
++}
++
+ /* lavender: lv:peek HEXADDR [N], lv:pmic HEXADDR [N] (xnu/src/mk_metrics.py) */
+ static const char *
+ ud_hex(const char *s, uint64_t *v)
+@@ -1098,6 +1147,8 @@ ud_rx_done(void)
+ 		ud_peek(cmd + 8, false);
+ 	} else if (strncmp(cmd, "lv:pmic ", 8) == 0) {
+ 		ud_peek(cmd + 8, true);
++	} else if (strncmp(cmd, "lv:chg ", 7) == 0) {
++		ud_chg(cmd + 7);                /* (mk_lvchg.py) */
+ 	} else if (strncmp(cmd, "lv:rpm ", 7) == 0) {
+ 		ud_rpm(cmd + 7);
+ 	} else if (strncmp(cmd, "lv:poke ", 8) == 0) {
+-- 
+2.53.0
+
