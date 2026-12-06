@@ -1,0 +1,31 @@
+From 66cfcdd7eead5b7f0968d35e5c2d6a442eaa57ca Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Sun, 6 Dec 2026 00:51:43 +0000
+Subject: [PATCH] lavender 1265 wledlog
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 7c23471..fa24c73 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1432,8 +1432,12 @@ AppleCLCD::wledLevel(uint32_t level)
+ 		}
+ 	}
+ 	IOLockUnlock(fBlLock);
+-	static uint32_t logs;
+-	if (logs++ < 12 || r != 0) {
++	/* lavender (mk_wledlog.py): every change, at most one line per 250 ms */
++	static uint64_t last_log;
++	uint64_t now = mach_absolute_time(), ns = 0;
++	absolutetime_to_nanoseconds(now - last_log, &ns);
++	if (last_log == 0 || ns >= 250 * NSEC_PER_MSEC || r != 0) {
++		last_log = now;
+ 		IOLog("LV WLED: level %#x (panel scale %#x): %d\n", w, level, r);
+ 	}
+ }
+-- 
+2.53.0
+

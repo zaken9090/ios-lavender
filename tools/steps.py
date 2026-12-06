@@ -39,8 +39,11 @@ def main():
         # (the log since connecting holds the backlog) was "display off"
         time.sleep(0.5)
         everything = rd.since(0)
-        if everything.rfind(b"display off") <= everything.rfind(b"display on"):
+        off, on = everything.rfind(b"display off"), everything.rfind(b"display on")
+        if on > off:
             return
+        # (neither in the backlog: the screen went dark before this connection, or never did. A press
+        # that answers "display off" locked an awake screen - the second press wakes it.)
         for _ in range(2):
             m = rd.mark()
             bench.cmd(phone, "lv:power", 0.5)
