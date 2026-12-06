@@ -13,7 +13,8 @@ boot-arg lv_mic (default 0 = nothing), bits, each step logged before it runs ("L
      (audio_secs / audio_level / audio_freq as for A4; quiet and short please: audio_secs=1 audio_level=1500),
      then 0.5 s; every 0.5 s a line per mic with its RMS and its level at 1 kHz (Goertzel over each 20 ms
      buffer). A working mic: the 1 kHz level jumps while the tone plays.
-lv_mic_gain: ADC gain field (TX_n_EN bits 6:3), default 8.
+lv_mic_gain: ADC gain field (TX_n_EN bits 6:3), default 8. lv_mic_sd: AFE channel mode (1 SD0 default, 2 SD1, 5 QUAD01);
+lv_mic_stereo: 1 (default) or 0. PM660L L7 (mic bias supply) is never switched: it is the USB PHY's vdda33 as well.
 
 usage: python mk_mic.py XNU_TREE
 """
@@ -42,7 +43,6 @@ MIC = r'''
 /* ---- lavender (mk_mic.py): microphone capture, boot-arg lv_mic (AUDIO-PLAN A6) */
 extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);
 extern "C" void lv_pmic_owners(unsigned peripheral);
-extern "C" bool topaz_rpm_write(uint32_t set, uint32_t type, uint32_t id, uint32_t key, uint32_t value);
 
 #define MIC_BUF_N       4
 #define MIC_BUF_BYTES   3840                            /* 20 ms: 960 frames, 2 ch s16 */
@@ -123,6 +123,8 @@ mic_clock(const char *what, uint32_t id, uint32_t hz, bool on)
 	return apr_call(what, 4, 0, 0, 0x000100F3u, pl, 48, NULL);
 }
 
+static uint32_t mic_sd = 1, mic_stereo = 1;
+
 static bool
 mic_i2s(void)
 {
@@ -135,8 +137,8 @@ mic_i2s(void)
 	*(uint16_t *)(pl + 24) = 20;
 	*(uint32_t *)(pl + 28) = 1;
 	*(uint16_t *)(pl + 32) = 16;                    /* bit width */
-	*(uint16_t *)(pl + 34) = 1;                     /* SD0 */
-	*(uint16_t *)(pl + 36) = 1;                     /* stereo: the two mics */
+	*(uint16_t *)(pl + 34) = (uint16_t)mic_sd;      /* channel mode: 1 SD0, 2 SD1, 5 QUAD01 (lv_mic_sd) */
+	*(uint16_t *)(pl + 36) = (uint16_t)mic_stereo;  /* the two mics (lv_mic_stereo) */
 	*(uint16_t *)(pl + 38) = 1;                     /* WS internal */
 	*(uint32_t *)(pl + 40) = 48000;
 	return apr_call("LVMIC AFE I2S config 0x1035", 4, 0, 0, 0x000100EFu, pl, sizeof(pl), NULL);
@@ -191,6 +193,10 @@ lv_mic_read_done(const uint32_t *p, uint32_t n)
 	}
 	unsigned b = (lsw - (uint32_t)mic_pa) / 4096u;
 	uint8_t *buf = mic_va + 4096u * b;
+	if (mic_reads == 1) {
+		LOG("LVMIC: first READ_DONE: %u words: status %u addr %#x size %u offset %u flags %#x frames %u", n, st, lsw, size, off,
+		    n > 8 ? p[8] : 0, n > 9 ? p[9] : 0);
+	}
 	for (uintptr_t a = (uintptr_t)buf; a < (uintptr_t)buf + 4096u; a += 64) {
 		__asm__ volatile ("dc civac, %0" :: "r"(a) : "memory");     /* the ADSP wrote DRAM */
 	}
@@ -263,6 +269,8 @@ mic_test(uint32_t lv_mic)
 {
 	uint32_t st, gain = 8;
 	(void)PE_parse_boot_argn("lv_mic_gain", &gain, sizeof(gain));
+	(void)PE_parse_boot_argn("lv_mic_sd", &mic_sd, sizeof(mic_sd));
+	(void)PE_parse_boot_argn("lv_mic_stereo", &mic_stereo, sizeof(mic_stereo));
 	gain &= 0xF;
 	LOG("LVMIC: lv_mic %#x - SPMI owners of the codec (slave 3, 0xF0 / 0xF1)", lv_mic);
 	lv_pmic_owners(0x3F0);
@@ -313,10 +321,7 @@ mic_test(uint32_t lv_mic)
 		*(volatile uint32_t *)(lpi + 0x24) = 0x0;
 		__asm__ volatile ("dsb sy" ::: "memory");
 	}
-	LOG("LVMIC: PM660L L7 (mic bias supply) on: %s",
-	    topaz_rpm_write(0, 0x626f646cu /* ldob */, 7, 0x00007675u /* uv */, 3088000) &&
-	    topaz_rpm_write(0, 0x626f646cu, 7, 0x0000616du /* ma */, 5) &&
-	    topaz_rpm_write(0, 0x626f646cu, 7, 0x6e657773u /* swen */, 1) ? "acked" : "FAILED");
+	/* PM660L L7 (mic bias supply) is left alone: it is also the USB PHY's vdda33 and is on (switching it off dropped USB) */
 	LOG("LVMIC: codec clocks");
 	if (!mic_pm(0xF146, 0x30, 0x30)) {
 		goto out;
@@ -343,6 +348,7 @@ mic_test(uint32_t lv_mic)
 	mic_dw(0x28C, 0x01, 0x00);
 	mic_dw(0x2AC, 0x01, 0x00);
 	mic_dw(0x10, 0x10, 0x10);
+	mic_dw(0x1C, 0x04, 0x04);                       /* CDC_CONN */
 	LOG("LVMIC: external mic bias on");
 	(void)(mic_pm(0xF145, 0x02, 0x02) && mic_pm(0xF140, 0x40, 0x00) && mic_pm(0xF140, 0x80, 0x80));
 	LOG("LVMIC: DEC1/DEC2 on");
@@ -370,8 +376,29 @@ mic_test(uint32_t lv_mic)
 	for (uint32_t d = 0; d < 0x40; d += 0x20) {
 		mic_dw(0x288 + d, 0x01, 0x00);          /* unmute */
 	}
-	LOG("LVMIC: PMIC TX1 %#x TX3 %#x MICB %#x %#x %#x; dig 0x18 %#x 0x1A0 %#x 0x288 %#x 0x28C %#x", mic_pr(0xF160), mic_pr(0xF167),
-	    mic_pr(0xF140), mic_pr(0xF141), mic_pr(0xF145), mic_dr(0x18), mic_dr(0x1A0), mic_dr(0x288), mic_dr(0x28C));
+	{
+		static const uint16_t dr[] = { 0x04, 0x0C, 0x10, 0x18, 0x1C, 0x24, 0x28, 0xA4, 0x1A0, 0x1C8, 0x280, 0x284, 0x288, 0x28C, 0x290,
+			0x2A4, 0x2A8, 0x2AC, 0x2B0 };
+		static const uint16_t pr[] = { 0xF046, 0xF048, 0xF049, 0xF04A, 0xF050, 0xF051, 0xF0DA, 0xF140, 0xF141, 0xF142, 0xF143,
+			0xF145, 0xF146, 0xF160, 0xF161, 0xF162, 0xF163, 0xF164, 0xF165, 0xF166, 0xF167 };
+		char line[400];
+		int k = 0;
+		for (unsigned i = 0; i < sizeof(dr) / sizeof(dr[0]) && k < 380; i++) {
+			k += snprintf(line + k, sizeof(line) - (size_t)k, " %x=%x", dr[i], mic_dr(dr[i]));
+		}
+		LOG("LVMIC: dig codec:%s", line);
+		k = 0;
+		for (unsigned i = 0; i < sizeof(pr) / sizeof(pr[0]) && k < 380; i++) {
+			k += snprintf(line + k, sizeof(line) - (size_t)k, " %x=%x", pr[i], mic_pr(pr[i]) & 0xFF);
+		}
+		LOG("LVMIC: PMIC codec:%s", line);
+		k = 0;
+		for (unsigned i = 0; i < 8; i++) {
+			k += snprintf(line + k, sizeof(line) - (size_t)k, " g%u=%x/%x", 18 + i, *(volatile uint32_t *)(lpi + 0x10 * i),
+			    *(volatile uint32_t *)(lpi + 0x10 * i + 4));
+		}
+		LOG("LVMIC: LPI pins:%s", line);
+	}
 	{
 		uint32_t m[5] = { 3 | (1u << 16), 0, (uint32_t)mic_pa, 1, MIC_BUF_N * 4096u };
 		if (!apr_call("LVMIC ASM map", 7, 0, 0, 0x00010D92u, m, 20, &st) || apr_got_opcode != 0x00010D93u || apr_got_n < 1) {
@@ -463,18 +490,17 @@ out:
 	for (uint32_t d = 0; d < 0x40; d += 0x20) {
 		mic_dw(0x288 + d, 0x01, 0x01);
 	}
+	(void)(mic_pm(0xF160, 0x80, 0x00) | mic_pm(0xF167, 0x80, 0x00));
+	(void)(mic_pm(0xF04A, 0x10, 0x00) | mic_pm(0xF049, 0x20, 0x00));
+	mic_dw(0x18, 0x03, 0x00);
+	(void)mic_pm(0xF140, 0xC0, 0x00);
+	(void)mic_pm(0xF048, 0x0C, 0x00);
 	if (port) {
 		(void)mic_port(false);
 	}
 	if (bclk) {
 		(void)mic_clock("LVMIC INT3 IBIT off", 0x112, 1536000, false);
 	}
-	(void)(mic_pm(0xF160, 0x80, 0x00) | mic_pm(0xF167, 0x80, 0x00));
-	(void)(mic_pm(0xF04A, 0x10, 0x00) | mic_pm(0xF049, 0x20, 0x00));
-	mic_dw(0x18, 0x03, 0x00);
-	(void)mic_pm(0xF140, 0xC0, 0x00);
-	(void)topaz_rpm_write(0, 0x626f646cu, 7, 0x6e657773u, 0);
-	(void)mic_pm(0xF048, 0x0C, 0x00);
 	if (mclk) {
 		(void)mic_clock("LVMIC MCLK off", 0x305, 9600000, false);
 	}
