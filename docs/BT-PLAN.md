@@ -69,3 +69,9 @@
   Run bu7 (xnu 1244, kernel run-47168482831): same result, and the user heard the keyboard clicks in the speaker.
   Run bu8: the speaker switched off and on with the phone up - Connection Request from it, accepted, A2DP device published:
   auto-connect works (bu6 / bu7 had no request: the speaker had been on for long).
+- **Idle (xnu 1282, mk_btidle.py, kernel run-47680698603):** the receive loop read the UART every 1 ms for ever. With
+  RTS/CTS on (auto RFR at 48) a quiet line can wait: after 200 empty passes with no packet half read it waits up to
+  lv_bt_idle_ms (default 10; 1 = old), and every transmit wakes it and brings 1 ms polling back. Runs btA1/A2 (old)
+  vs btB1/B2 (10 min screen off on battery): kernel_task 2.54/2.51 % -> 2.01/2.06 %, power within noise
+  (887/833 vs 837/827 mW). Firmware load, bluetoothd connect, no stuck packets or overruns in 4 boots. A2DP to the
+  speaker not re-checked (needs the speaker on: MANUAL-CHECKS).
