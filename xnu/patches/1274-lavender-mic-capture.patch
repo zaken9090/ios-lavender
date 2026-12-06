@@ -1,14 +1,14 @@
-From 50f3506d111550938bcf64eed3f573cd5b466b69 Mon Sep 17 00:00:00 2001
+From dffb64e693948175a8eafb218a1b91f1c0327739 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 6 Dec 2026 12:55:43 +0000
+Date: Sun, 6 Dec 2026 13:08:04 +0000
 Subject: [PATCH] lavender 1274 mic
 
 ---
- iokit/Kernel/arm/TopazAudio.cpp | 482 ++++++++++++++++++++++++++++++++
- 1 file changed, 482 insertions(+)
+ iokit/Kernel/arm/TopazAudio.cpp | 597 ++++++++++++++++++++++++++++++++
+ 1 file changed, 597 insertions(+)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index 629958d..4dfe142 100644
+index 629958d..9b13ee7 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
 @@ -1198,6 +1198,11 @@ apr_rx(const uint8_t *data, uint32_t len)
@@ -23,7 +23,7 @@ index 629958d..4dfe142 100644
  	if (h->opcode == 0x00010D99u) {                 /* ASM_DATA_EVENT_WRITE_DONE_V2 */
  		extern void a4b_write_done(uint32_t addr_lsw, uint32_t status);
  		a4b_write_done(n >= 1 ? p[0] : 0, n >= 4 ? p[3] : 0);
-@@ -1881,6 +1886,473 @@ pins:
+@@ -1881,6 +1886,587 @@ pins:
  	LOG("A4b done; slave-kernel %08x", *adsp_state);
  }
  
@@ -45,6 +45,18 @@ index 629958d..4dfe142 100644
 +static uint32_t mic_nb;
 +static int16_t mic_first[8];
 +static bool mic_first_set;
++/* what is up, for mic_stop(); the mono stream iOS records from (device "Codec", mk_codecin.py) */
++static bool mic_mclk, mic_bclk, mic_portup, mic_mapped, mic_asm_open, mic_adm_open, mic_live;
++static uint16_t mic_copp = 0xFFFF;
++static uint32_t mic_gain = 8, mic_ch;                   /* lv_mic_gain, lv_mic_ch: 0 bottom mic (ADC1), 1 top (ADC3) */
++static volatile uint8_t *mic_lpi;
++#define MIC_FIFO        9600                            /* frames, 200 ms, mono */
++#define MIC_PRIME       2400                            /* frames held before iOS gets any (again after an underrun) */
++static int16_t mic_fifo[MIC_FIFO];
++static uint32_t mic_head, mic_tail, mic_under, mic_over, mic_pulled;
++static bool mic_flowing;
++static IOLock *mic_lock;
++static volatile bool mic_want;
 +
 +static int
 +mic_pw(uint32_t reg, uint8_t v)
@@ -214,6 +226,17 @@ index 629958d..4dfe142 100644
 +			mic_g[c] += pw > 0 ? (uint64_t)pw / (frames != 0 ? frames : 1) : 0;
 +		}
 +		mic_nb++;
++		if (mic_lock != NULL) {
++			IOLockLock(mic_lock);
++			for (uint32_t f = 0; f < frames; f++) {
++				if (mic_tail - mic_head >= MIC_FIFO) {
++					mic_head++;             /* full: drop the oldest */
++					mic_over++;
++				}
++				mic_fifo[mic_tail++ % MIC_FIFO] = x[2 * f + (mic_ch & 1)];
++			}
++			IOLockUnlock(mic_lock);
++		}
 +	}
 +	mic_read(b);
 +}
@@ -230,6 +253,40 @@ index 629958d..4dfe142 100644
 +	    mic_reads, mic_bad);
 +	mic_sq[0] = mic_sq[1] = mic_g[0] = mic_g[1] = 0;
 +	mic_nb = 0;
++}
++
++/* the IOAudio2 "Codec" engine (LavenderIOAudio2.cpp): ask for the capture, take N frames (zeros until primed) */
++extern "C" void
++lv_mic_running(bool on)
++{
++	mic_want = on;
++}
++
++extern "C" void
++lv_mic_pull(int16_t *out, uint32_t n)
++{
++	if (mic_lock == NULL || !mic_live) {
++		bzero(out, n * 2);
++		return;
++	}
++	IOLockLock(mic_lock);
++	uint32_t fill = mic_tail - mic_head;
++	if (!mic_flowing && fill >= MIC_PRIME) {
++		mic_flowing = true;
++	}
++	if (mic_flowing && fill >= n) {
++		for (uint32_t i = 0; i < n; i++) {
++			out[i] = mic_fifo[mic_head++ % MIC_FIFO];
++		}
++		mic_pulled += n;
++	} else {
++		bzero(out, n * 2);
++		if (mic_flowing) {
++			mic_under++;
++			mic_flowing = false;
++		}
++	}
++	IOLockUnlock(mic_lock);
 +}
 +
 +/* poll the ADSP for MS milliseconds, a report every 500 ms */
@@ -251,51 +308,49 @@ index 629958d..4dfe142 100644
 +
 +static void a4b_play(void);
 +
-+static void
-+mic_test(uint32_t lv_mic)
++/* the capture: codec powered, AFE/ADM/ASM up, reads queued; false: mic_stop() undoes what was done */
++static bool
++mic_start(bool verbose)
 +{
-+	uint32_t st, gain = 8;
-+	(void)PE_parse_boot_argn("lv_mic_gain", &gain, sizeof(gain));
++	uint32_t st;
++	(void)PE_parse_boot_argn("lv_mic_gain", &mic_gain, sizeof(mic_gain));
++	(void)PE_parse_boot_argn("lv_mic_ch", &mic_ch, sizeof(mic_ch));
 +	(void)PE_parse_boot_argn("lv_mic_sd", &mic_sd, sizeof(mic_sd));
 +	(void)PE_parse_boot_argn("lv_mic_stereo", &mic_stereo, sizeof(mic_stereo));
-+	gain &= 0xF;
-+	LOG("LVMIC: lv_mic %#x - SPMI owners of the codec (slave 3, 0xF0 / 0xF1)", lv_mic);
-+	lv_pmic_owners(0x3F0);
-+	lv_pmic_owners(0x3F1);
-+	if ((lv_mic & 2) == 0) {
-+		return;
-+	}
-+	LOG("LVMIC: codec ids next (SPMI reads of 0xF004/5, 0xF104/5)");
-+	LOG("LVMIC: digital part type %d subtype %d, analog part type %d subtype %d rev %d %d %d %d", mic_pr(0xF004), mic_pr(0xF005),
-+	    mic_pr(0xF104), mic_pr(0xF105), mic_pr(0xF100), mic_pr(0xF101), mic_pr(0xF102), mic_pr(0xF103));
-+	if ((lv_mic & 4) == 0) {
-+		return;
-+	}
-+	bool mclk = false, bclk = false, port = false, mapped = false, asm_open = false, adm_open = false;
-+	uint16_t copp = 0xFFFF;
++	mic_gain &= 0xF;
 +	if (lp_smmu == NULL) {
 +		lpass_smmu_dump();
 +	}
 +	if (!lpass_smmu_sid1()) {
-+		return;
++		return false;
 +	}
-+	mic_va = (uint8_t *)topaz_pool_alloc(MIC_BUF_N * 4096, &mic_pa);
-+	mic_dc = (volatile uint8_t *)ml_io_map(0x152C0000, 0x1000);
-+	volatile uint8_t *lpi = (volatile uint8_t *)ml_io_map(0x15078000, 0x1000);
-+	if (mic_va == NULL || mic_dc == NULL || lpi == NULL) {
++	if (mic_va == NULL) {
++		mic_va = (uint8_t *)topaz_pool_alloc(MIC_BUF_N * 4096, &mic_pa);
++		mic_dc = (volatile uint8_t *)ml_io_map(0x152C0000, 0x1000);
++		mic_lpi = (volatile uint8_t *)ml_io_map(0x15078000, 0x1000);
++		mic_lock = IOLockAlloc();
++	}
++	volatile uint8_t *lpi = mic_lpi;
++	if (mic_va == NULL || mic_dc == NULL || lpi == NULL || mic_lock == NULL) {
 +		LOG("LVMIC: no buffers / maps");
-+		return;
++		mic_dc = NULL;
++		return false;
 +	}
++	mic_reads = mic_bad = mic_nb = 0;
++	mic_sq[0] = mic_sq[1] = mic_g[0] = mic_g[1] = 0;
++	mic_first_set = false;
++	mic_head = mic_tail = mic_under = mic_over = mic_pulled = 0;
++	mic_flowing = false;
 +	bzero(mic_va, MIC_BUF_N * 4096);
 +	for (uintptr_t a = (uintptr_t)mic_va; a < (uintptr_t)mic_va + MIC_BUF_N * 4096u; a += 64) {
 +		__asm__ volatile ("dc civac, %0" :: "r"(a) : "memory");
 +	}
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	LOG("LVMIC: INT_MCLK0 9.6 MHz");
-+	if (!(mclk = mic_clock("LVMIC MCLK on", 0x305, 9600000, true))) {
-+		goto out;
++	if (!(mic_mclk = mic_clock("LVMIC MCLK on", 0x305, 9600000, true))) {
++		return false;
 +	}
-+	LOG("LVMIC: dig codec 0x24 %#x 0x28 %#x 0xA4 %#x 0x10 %#x 0x1A0 %#x 0x28C %#x", mic_dr(0x24), mic_dr(0x28), mic_dr(0xA4),
++	if (verbose) LOG("LVMIC: dig codec 0x24 %#x 0x28 %#x 0xA4 %#x 0x10 %#x 0x1A0 %#x 0x28C %#x", mic_dr(0x24), mic_dr(0x28), mic_dr(0xA4),
 +	    mic_dr(0x10), mic_dr(0x1A0), mic_dr(0x28C));
 +	LOG("LVMIC: LPI pins 18-25 (PDM)");
 +	{
@@ -316,19 +371,19 @@ index 629958d..4dfe142 100644
 +	(void)(mic_pw(0xF0D0, 0xA5) | mic_pw(0xF0DA, 0x0F) | mic_pw(0xF1D0, 0xA5) | mic_pw(0xF1DA, 0x0F) | mic_pw(0xF165, 0x4C));
 +	LOG("LVMIC: codec clocks");
 +	if (!mic_pm(0xF146, 0x30, 0x30)) {
-+		goto out;
++		return false;
 +	}
 +	mic_dw(0x28, 0x03, 0x03);
 +	mic_dw(0xA4, 0x01, 0x01);
 +	mic_dw(0x24, 0x01, 0x01);
 +	if (!mic_pm(0xF046, 0x80, 0x80) || !mic_pm(0xF048, 0x0C, 0x0C)) {
-+		goto out;
++		return false;
 +	}
 +	(void)mic_pw(0xF141, 0xA0);
 +	(void)mic_pm(0xF140, 0x40, 0x00);
 +	LOG("LVMIC: INT3 bit clock, I2S config, port start");
-+	if (!(bclk = mic_clock("LVMIC INT3 IBIT on", 0x112, 1536000, true)) || !mic_i2s() || !(port = mic_port(true))) {
-+		goto out;
++	if (!(mic_bclk = mic_clock("LVMIC INT3 IBIT on", 0x112, 1536000, true)) || !mic_i2s() || !(mic_portup = mic_port(true))) {
++		return false;
 +	}
 +	LOG("LVMIC: digital path: DEC1 <- ADC1, DEC2 <- ADC2, ADC not DMIC, TX I2S");
 +	mic_dw(0x1A0, 0x3F, 0x11);
@@ -349,8 +404,8 @@ index 629958d..4dfe142 100644
 +		mic_dw(0x28C + d, 0x08, 0x00);
 +		*(volatile uint32_t *)(mic_dc + 0x284 + d) = 0x02;
 +	}
-+	LOG("LVMIC: ADC1 (handset mic) and ADC3 (second mic), gain %u", gain);
-+	(void)(mic_pm(0xF160, 0x78, (uint8_t)(gain << 3)) && mic_pm(0xF167, 0x78, (uint8_t)(gain << 3)));
++	LOG("LVMIC: ADC1 (handset mic) and ADC3 (second mic), gain %u", mic_gain);
++	(void)(mic_pm(0xF160, 0x78, (uint8_t)(mic_gain << 3)) && mic_pm(0xF167, 0x78, (uint8_t)(mic_gain << 3)));
 +	(void)(mic_pm(0xF049, 0x20, 0x20) && mic_pm(0xF04A, 0x10, 0x10));
 +	IOSleep(10);
 +	(void)mic_pm(0xF163, 0x30, 0x30);
@@ -363,7 +418,7 @@ index 629958d..4dfe142 100644
 +	for (uint32_t d = 0; d < 0x40; d += 0x20) {
 +		mic_dw(0x288 + d, 0x01, 0x00);          /* unmute */
 +	}
-+	{
++	if (verbose) {
 +		static const uint16_t dr[] = { 0x04, 0x0C, 0x10, 0x18, 0x1C, 0x24, 0x28, 0xA4, 0x1A0, 0x1C8, 0x280, 0x284, 0x288, 0x28C, 0x290,
 +			0x2A4, 0x2A8, 0x2AC, 0x2B0 };
 +		static const uint16_t pr[] = { 0xF046, 0xF048, 0xF049, 0xF04A, 0xF050, 0xF051, 0xF0DA, 0xF140, 0xF141, 0xF142, 0xF143,
@@ -389,17 +444,17 @@ index 629958d..4dfe142 100644
 +	{
 +		uint32_t m[5] = { 3 | (1u << 16), 0, (uint32_t)mic_pa, 1, MIC_BUF_N * 4096u };
 +		if (!apr_call("LVMIC ASM map", 7, 0, 0, 0x00010D92u, m, 20, &st) || apr_got_opcode != 0x00010D93u || apr_got_n < 1) {
-+			goto out;
++			return false;
 +		}
 +		mic_handle = apr_got_p[0];
-+		mapped = true;
++		mic_mapped = true;
 +	}
 +	{
 +		uint32_t o[5] = { 0, 0, 0x00010BE4u, 0x00010DA5u, 16 };       /* mode, src endpoint, preproc, PCM v2, 16 bit */
 +		if (!apr_call("LVMIC ASM open read", 7, MIC_ASM, MIC_ASM, 0x00010DB4u, o, sizeof(o), &st)) {
-+			goto out;
++			return false;
 +		}
-+		asm_open = true;
++		mic_asm_open = true;
 +	}
 +	{
 +		uint8_t e[36];
@@ -415,7 +470,7 @@ index 629958d..4dfe142 100644
 +		e[28] = 1;
 +		e[29] = 2;
 +		if (!apr_call("LVMIC ASM enc cfg", 7, MIC_ASM, MIC_ASM, 0x00010C10u, e, sizeof(e), &st)) {
-+			goto out;
++			return false;
 +		}
 +	}
 +	{
@@ -431,15 +486,15 @@ index 629958d..4dfe142 100644
 +		a[20] = 1;
 +		a[21] = 2;
 +		if (!apr_call("LVMIC ADM open", 8, MIC_PORT, MIC_PORT, 0x00010326u, a, sizeof(a), &st) || apr_got_n < 2) {
-+			goto out;
++			return false;
 +		}
-+		copp = (uint16_t)apr_got_p[1];
-+		adm_open = true;
++		mic_copp = (uint16_t)apr_got_p[1];
++		mic_adm_open = true;
 +	}
 +	{
-+		uint32_t mm[4] = { 1 /* AUDIO_TX */, 1, 2u | (1u << 16), copp };
++		uint32_t mm[4] = { 1 /* AUDIO_TX */, 1, 2u | (1u << 16), mic_copp };
 +		if (!apr_call("LVMIC ADM matrix map", 8, 0, 0, 0x00010325u, mm, sizeof(mm), &st)) {
-+			goto out;
++			return false;
 +		}
 +	}
 +	mic_on = true;
@@ -449,55 +504,122 @@ index 629958d..4dfe142 100644
 +	{
 +		uint32_t r[3] = { 0, 0, 0 };
 +		if (!apr_call("LVMIC ASM run", 7, MIC_ASM, MIC_ASM, 0x00010DAAu, r, sizeof(r), &st)) {
-+			goto out;
++			return false;
 +		}
 +	}
-+	mic_run_for(1000, "quiet");
-+	LOG("LVMIC first samples: %d %d %d %d %d %d %d %d", mic_first[0], mic_first[1], mic_first[2], mic_first[3], mic_first[4],
-+	    mic_first[5], mic_first[6], mic_first[7]);
-+	LOG("LVMIC: tone on the speaker now");
-+	(void)lv_amp_setup();
-+	a4b_play();                                     /* polls the ADSP: our reads keep going */
-+	mic_report("tone");
-+	mic_run_for(500, "after");
-+out:
++	mic_live = true;
++	return true;
++}
++
++/* everything mic_start() brought up, codec first, in reverse order */
++static void
++mic_stop(void)
++{
++	uint32_t st;
 +	mic_on = false;
-+	if (asm_open) {
++	mic_live = false;
++	if (mic_asm_open) {
 +		(void)apr_call("LVMIC ASM pause", 7, MIC_ASM, MIC_ASM, 0x00010BD3u, NULL, 0, &st);
 +	}
-+	if (adm_open) {
-+		(void)apr_call("LVMIC ADM close", 8, MIC_PORT, copp, 0x00010327u, NULL, 0, &st);
++	if (mic_adm_open) {
++		(void)apr_call("LVMIC ADM close", 8, MIC_PORT, mic_copp, 0x00010327u, NULL, 0, &st);
 +	}
-+	if (asm_open) {
++	if (mic_asm_open) {
 +		(void)apr_call("LVMIC ASM close", 7, MIC_ASM, MIC_ASM, 0x00010BCDu, NULL, 0, &st);
 +	}
-+	if (mapped) {
++	if (mic_mapped) {
 +		(void)apr_call("LVMIC ASM unmap", 7, 0, 0, 0x00010D94u, &mic_handle, 4, &st);
 +	}
-+	for (uint32_t d = 0; d < 0x40; d += 0x20) {
-+		mic_dw(0x288 + d, 0x01, 0x01);
++	if (mic_dc != NULL) {
++		for (uint32_t d = 0; d < 0x40; d += 0x20) {
++			mic_dw(0x288 + d, 0x01, 0x01);
++		}
++		(void)(mic_pm(0xF160, 0x80, 0x00) | mic_pm(0xF167, 0x80, 0x00));
++		(void)(mic_pm(0xF04A, 0x10, 0x00) | mic_pm(0xF049, 0x20, 0x00));
++		mic_dw(0x18, 0x03, 0x00);
++		(void)mic_pm(0xF140, 0xC0, 0x00);
++		(void)mic_pm(0xF048, 0x0C, 0x00);
 +	}
-+	(void)(mic_pm(0xF160, 0x80, 0x00) | mic_pm(0xF167, 0x80, 0x00));
-+	(void)(mic_pm(0xF04A, 0x10, 0x00) | mic_pm(0xF049, 0x20, 0x00));
-+	mic_dw(0x18, 0x03, 0x00);
-+	(void)mic_pm(0xF140, 0xC0, 0x00);
-+	(void)mic_pm(0xF048, 0x0C, 0x00);
-+	if (port) {
++	if (mic_portup) {
 +		(void)mic_port(false);
 +	}
-+	if (bclk) {
++	if (mic_bclk) {
 +		(void)mic_clock("LVMIC INT3 IBIT off", 0x112, 1536000, false);
 +	}
-+	if (mclk) {
++	if (mic_mclk) {
 +		(void)mic_clock("LVMIC MCLK off", 0x305, 9600000, false);
 +	}
-+	LOG("LVMIC: done, %u reads (%u bad)", mic_reads, mic_bad);
++	LOG("LVMIC: off: %u reads (%u bad); iOS took %u frames, %u underruns, %u frames dropped", mic_reads, mic_bad, mic_pulled,
++	    mic_under, mic_over);
++	mic_mclk = mic_bclk = mic_portup = mic_mapped = mic_asm_open = mic_adm_open = mic_live = false;
++	mic_copp = 0xFFFF;
++}
++
++static void
++mic_test(uint32_t lv_mic)
++{
++	LOG("LVMIC: lv_mic %#x - SPMI owners of the codec (slave 3, 0xF0 / 0xF1)", lv_mic);
++	lv_pmic_owners(0x3F0);
++	lv_pmic_owners(0x3F1);
++	if ((lv_mic & 2) == 0) {
++		return;
++	}
++	LOG("LVMIC: codec ids next (SPMI reads of 0xF004/5, 0xF104/5)");
++	LOG("LVMIC: digital part type %d subtype %d, analog part type %d subtype %d rev %d %d %d %d", mic_pr(0xF004), mic_pr(0xF005),
++	    mic_pr(0xF104), mic_pr(0xF105), mic_pr(0xF100), mic_pr(0xF101), mic_pr(0xF102), mic_pr(0xF103));
++	if ((lv_mic & 4) == 0) {
++		return;
++	}
++	if (mic_start(true)) {
++		mic_run_for(1000, "quiet");
++		LOG("LVMIC first samples: %d %d %d %d %d %d %d %d", mic_first[0], mic_first[1], mic_first[2], mic_first[3], mic_first[4],
++		    mic_first[5], mic_first[6], mic_first[7]);
++		LOG("LVMIC: tone on the speaker now");
++		(void)lv_amp_setup();
++		a4b_play();                                     /* polls the ADSP: our reads keep going */
++		mic_report("tone");
++		mic_run_for(500, "after");
++	}
++	mic_stop();
++}
++
++/* called from the thread's loop: follow what the "Codec" engine wants; a level line every 5 s while it records */
++static void
++mic_poll(void)
++{
++	static bool failed;
++	static unsigned last;
++	if (apr_core_state != 1 || failed) {
++		return;
++	}
++	if (mic_want && !mic_live) {
++		if (!mic_start(false)) {
++			LOG("LVMIC: capture for iOS failed - stopping what was started, no more tries");
++			mic_stop();
++			failed = true;
++		}
++		last = ms();
++	} else if (!mic_want && mic_live) {
++		mic_report("iOS");
++		mic_stop();
++	} else if (mic_live && ms() - last >= 5000) {
++		last = ms();
++		mic_report("iOS");
++	}
 +}
 +
  static uint16_t snd_copp = 0xFFFF;
  static bool snd_ready;
  
-@@ -2834,6 +3306,16 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+@@ -2824,6 +3410,7 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+ 		gpr_poll();
+ 		apr_poll();
+ 		snd_poll();
++		mic_poll();                             /* lavender: mk_mic.py */
+ 		{
+ 			static bool a4a_done;
+ 			uint32_t step = 0;
+@@ -2834,6 +3421,16 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
  				a4a_test();
  			}
  		}
