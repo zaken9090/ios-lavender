@@ -190,3 +190,8 @@ path exists, so each kernel piece has been proven before iOS touches it.
   lv_jack_sim=N (test) flips the jack every N s from 90 s. Run jh1 (lv_jack_sim=30): ports registered for
   all four devices; jack in -> 'cval' sent (kr 0) -> the next lock clicks start "Codec" IO and the headphone
   stream; jack out -> the clicks go to Speaker again; in again -> headphones. iOS follows the jack live.
+- **A13 idle (xnu 1281, mk_audioidle.py):** the TopazAudio thread polled every 2 ms for ever and parsed three
+  test boot-args on every pass. Now the tests read their boot-arg once, and with no stream, no capture and no GLINK
+  traffic for 1 s the thread waits up to lv_audio_idle_ms (default 100; 2 = old) and iOS's start wakes it. Runs
+  aiA2/aiB1/aiB2 (10 min screen off on battery): kernel_task 2.93 % -> 2.70-2.75 %, power within noise
+  (843 vs 860/881 mW). Speaker, Codec/headphones and mics unchanged (run ai1).
