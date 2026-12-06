@@ -6,7 +6,7 @@ VirtualAudio (Device_Codec_Aspen.cpp) builds the ports of the codec device from 
 - wired headphones port: kAudioDevicePropertyJackIsConnected ('jack', output scope) exists; a wired mic port the
   same on the input scope.
 Both need an output stream on the device. lv_codec_out=1 (default 0 while this is tried) adds to "Codec": an
-output stream (ID 2, 2 ch s16 48 kHz, terminal 'rspk'), controls 1 / 5 / 6 / 7 output volume on elements 0..3 (-64..+6 dB in 0.5 dB, dB in 16.16; stored, not applied), control 3
+output stream (ID 2, 2 ch s16 48 kHz, terminal 'rspk'), controls 1 / 5 / 6 / 7 output volume on elements 0..3 (-64..+6 dB in 0.5 dB steps; stored, not applied), control 3
 a mute ('mute' / 'togl', output, element 3, "Receiver", starts muted), control 4 the jack ('jack' / 'togl', output,
 read only; lv_jack_fake=1 says a plug is in). The output ring is read in the engine's period (the mic's) and only
 measured: the per-second line adds the output peak and the receiver mute. Logged: SetControlValue on 3 / 1.
@@ -95,7 +95,7 @@ sub('''		e->setProperty("controls", c);
 				OSSafeReleaseNULL(nm);
 			}
 			/* output volume on elements 0..3 (control IDs 1, 5, 6, 7): VirtualAudio asks 'vdb#' of the port's element;
-			 * dB in 16.16 (the 32.32 form reads as 0 dB) */
+			 * dB values are 32.32 (the HAL reads them as long long: high word integer, low word fraction) */
 			static const uint32_t vid[4] = { 1, 5, 6, 7 };
 			for (unsigned el = 0; el < 4; el++) {
 				OSDictionary *v = OSDictionary::withCapacity(16), *m = OSDictionary::withCapacity(4);
@@ -114,8 +114,8 @@ sub('''		e->setProperty("controls", c);
 					a2num(v, "maximum value", 140);
 					a2num(m, "start int value", 0);
 					a2num(m, "integer steps", 140);
-					a2num(m, "start db value", (uint32_t)(-64 * 65536));
-					a2num(m, "db per step", 0x8000);
+					a2num(m, "start db value", (uint64_t)(-(int64_t)64 << 32), 64);
+					a2num(m, "db per step", (uint64_t)1 << 31, 64);    /* 0.5 dB */
 					map->setObject(m);
 					v->setObject("range map", map);
 					c->setObject(v);

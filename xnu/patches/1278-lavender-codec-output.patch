@@ -1,6 +1,6 @@
-From 38e2edfdc3a1a083650d3e670a9e767126a9399e Mon Sep 17 00:00:00 2001
+From b4036776b5d4e236dda4dd367c3cf13980326c42 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 6 Dec 2026 15:13:42 +0000
+Date: Sun, 6 Dec 2026 15:23:30 +0000
 Subject: [PATCH] lavender 1278 codec output
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] lavender 1278 codec output
  1 file changed, 131 insertions(+), 7 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index ac39cf9..6f3a54c 100644
+index ac39cf9..b768415 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
 @@ -27,6 +27,7 @@ extern "C" void lv_mic_pull(int16_t *out, uint32_t n);
@@ -108,7 +108,7 @@ index ac39cf9..6f3a54c 100644
 +				OSSafeReleaseNULL(nm);
 +			}
 +			/* output volume on elements 0..3 (control IDs 1, 5, 6, 7): VirtualAudio asks 'vdb#' of the port's element;
-+			 * dB in 16.16 (the 32.32 form reads as 0 dB) */
++			 * dB values are 32.32 (the HAL reads them as long long: high word integer, low word fraction) */
 +			static const uint32_t vid[4] = { 1, 5, 6, 7 };
 +			for (unsigned el = 0; el < 4; el++) {
 +				OSDictionary *v = OSDictionary::withCapacity(16), *m = OSDictionary::withCapacity(4);
@@ -127,8 +127,8 @@ index ac39cf9..6f3a54c 100644
 +					a2num(v, "maximum value", 140);
 +					a2num(m, "start int value", 0);
 +					a2num(m, "integer steps", 140);
-+					a2num(m, "start db value", (uint32_t)(-64 * 65536));
-+					a2num(m, "db per step", 0x8000);
++					a2num(m, "start db value", (uint64_t)(-(int64_t)64 << 32), 64);
++					a2num(m, "db per step", (uint64_t)1 << 31, 64);    /* 0.5 dB */
 +					map->setObject(m);
 +					v->setObject("range map", map);
 +					c->setObject(v);
