@@ -1,0 +1,67 @@
+From 8c5197ef75d4460330a9f040124e0188e1d6982e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 01:04:57 +0000
+Subject: [PATCH] lavender 1267 panelsleep
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 23 +++++++++++++++++++++--
+ 1 file changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index fa24c73..5bb8e84 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -335,6 +335,8 @@ public:
+ 	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
+ 	/* topaz panel brightness: DCS 0x51 over DSI0 (MakrSas/topaz-woa TopazGpuW disp.c) */
+ 	volatile uint8_t *fDsi;
++	uint32_t      fPanelSleep;    /* lavender: boot-arg lv_panel_sleep (mk_panelsleep.py) */
++	bool          fScanStopped;   /* INTF_1's timing engine stopped while the panel sleeps */
+ 	IOBufferMemoryDescriptor *fDsiBuf;
+ 	uint64_t      fDsiBufPhys;
+ 	IOLock       *fBlLock;
+@@ -502,6 +504,12 @@ AppleCLCD::start(IOService *provider)
+ 	topaz_adreno_init();
+ 	setProperty("RedwoodWaitsForGPU", true);         /* present() waits for the GPU (eagl.c reads it) */
+ 	fDsi = NULL;    /* lavender: no SM6225 DSI controller */
++	/* lavender (mk_panelsleep.py): lv_panel_sleep bit 0 - the SDM660 DSI0 controller for the panel's DCS sleep */
++	fPanelSleep = 0;
++	(void)PE_parse_boot_argn("lv_panel_sleep", &fPanelSleep, sizeof(fPanelSleep));
++	if ((fPanelSleep & 1) != 0) {
++		fDsi = (volatile uint8_t *)ml_io_map(0x0c994000, 0x1000);
++	}
+ 	fDsiBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+ 	    kIODirectionInOut | kIOMemoryPhysicallyContiguous, page_size, 0x00000000fffff000ull);
+ 	fDsiBufPhys = fDsiBuf ? fDsiBuf->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) : 0;
+@@ -1452,6 +1460,12 @@ AppleCLCD::setPanelOn(bool on)
+ 		}
+ 		return;
+ 	}
++	if (on && fScanStopped && fIntf1 != NULL) {
++		fIntf1[0x800 / 4] = 1;          /* lavender (mk_panelsleep.py): scanout again, a frame before sleep out */
++		__asm__ volatile ("dsb sy" ::: "memory");
++		fScanStopped = false;
++		IOSleep(34);
++	}
+ 	uint8_t first[4] = { (uint8_t)(on ? 0x11 : 0x28), 0, 0x05, 0x80 };
+ 	uint8_t second[4] = { (uint8_t)(on ? 0x29 : 0x10), 0, 0x05, 0x80 };
+ 	bool done = true;
+@@ -1468,8 +1482,13 @@ AppleCLCD::setPanelOn(bool on)
+ 	if (!on) {
+ 		IOSleep(120);
+ 	}
+-	IOLog("SWEET FB: panel %s: %s\n", on ? "sleep out, display on" : "display off, sleep in",
+-	    done ? "done" : "NO DONE");
++	if (!on && done && (fPanelSleep & 2) != 0 && fIntf1 != NULL) {
++		fIntf1[0x800 / 4] = 0;          /* lavender (mk_panelsleep.py): INTF_1 timing engine off */
++		__asm__ volatile ("dsb sy" ::: "memory");
++		fScanStopped = true;
++	}
++	IOLog("SWEET FB: panel %s: %s%s\n", on ? "sleep out, display on" : "display off, sleep in",
++	    done ? "done" : "NO DONE", fScanStopped ? ", scanout stopped" : "");
+ }
+ 
+ void
+-- 
+2.53.0
+
