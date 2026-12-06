@@ -1,0 +1,25 @@
+From 5c111d14cd5100deade04fec4c7dc872b8e4bf68 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 04:32:37 +0000
+Subject: [PATCH] lavender 1271 qrtrlookup
+
+---
+ iokit/Kernel/arm/TopazAudio.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index ecde86c..629958d 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1071,6 +1071,8 @@ qrtr_rx(const uint8_t *p, uint32_t len)
+ 		break;
+ 	case QRTR_TYPE_NEW_LOOKUP:
+ 		q_lookups++;
++		LOG("t=%u.%03u qrtr: ADSP looks up service %x v%u inst %x (from %u:%x)", T, c.a, c.b & 0xFF, c.b >> 8,
++		    src_node, src_port);    /* lavender: mk_qrtrlookup.py */
+ 		if (c.a == 0 || c.a == SVC_PDM) {
+ 			send_ctrl(QRTR_TYPE_NEW_SERVER, src_node, src_port, SVC_PDM, 0x101, QRTR_NODE_APPS, PORT_PDM);
+ 		}
+-- 
+2.53.0
+
