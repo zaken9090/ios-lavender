@@ -107,6 +107,16 @@ memory it moves. No picture quality may be traded.
 No thermal control exists (stock: core limit 70 C, hotplug 105 C, reset 115 C). A step-down of the Gold
 clock above a limit (lv_gold_set_l, TSENS in LavenderMetrics) with a boot-arg for the limits.
 
+2026-12-06, **thermalmonitord sees the sensors** (xnu 1284, mk_thermalhid.py, kernel run-47701630941): 33 HID
+temperature services (usage 0xff00/5) named after D22AP-Info.plist's matchNames - "PMGR SOC Die Temp Sensor0-3" and
+"ACC Temp Sensor0-2" (plain/Avg:/Max:) from TSENS (Gold 3-6, rest, GPU 8, Silver 1-2), "PMU tdev1-5/tcal/tjunc",
+TG0B, TG0V, NAND CH0 temp, mic1, mic2 from the battery thermistor (mic1/mic2 are callback sensors: an event every
+lv_temp_push_ms, 2000). Runs th1-th3 (sweetstderr=thermalmonitord + OS_ACTIVITY_DT_MODE): th1 lacked TG0B, th2
+mic1 + NAND ("partial sensors" every 20 s); th3 complete, no "Could not discover" line, thermalmonitord ~0.5 %
+CPU with its log on stderr. What it cannot do yet: act - CLPC, PPM, PMGR, AppleVTempDispatcher are missing
+("Could not send temperature" each cycle), so iOS gets thermal pressure levels but the clocks stay with the
+kernel guard (1165). With base boot-arg sweetbattery=0 the battery reads a fixed 25 C. lv_temp_hid=0: off.
+
 ## P3 - GPU stability
 
 - A hang the soft reset does not recover: power-cycle the GPU and start the CP again.
