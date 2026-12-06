@@ -1,0 +1,36 @@
+From 0bbf28106a8d5c4d9e7cfcd58f9df03ff3c62350 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 6 Dec 2026 05:53:20 +0000
+Subject: [PATCH] lavender 1272 wlanidlepdev
+
+---
+ iokit/Kernel/arm/TopazModem.cpp | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 8db3a27..aa4a861 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3441,6 +3441,19 @@ scan_start(void)
+ 		return;
+ 	}
+ 	scan_started = true;
++	{
++		/* lavender (mk_wlanidlepdev.py): idle power save of the firmware, as ath10k_start(); lv_wlan_idlepdev */
++		uint32_t on = 1;
++		(void)PE_parse_boot_argn("lv_wlan_idlepdev", &on, sizeof(on));
++		if (on != 0) {
++			uint8_t pm[16], *pc = wmi_put_tlv(pm, 0x52, 12);   /* PDEV_SET_PARAM_CMD */
++			pc = put32(pc, 0);
++			pc = put32(pc, 0x2c);                             /* WMI_TLV_PDEV_PARAM_IDLE_PS_CONFIG */
++			put32(pc, 1);
++			bool pok = wmi_send(0x4003, pm, sizeof(pm));       /* PDEV_SET_PARAM_CMDID */
++			LOG("t=%u ms: Wi-Fi pdev idle power save: %s", g_ms, pok ? "sent" : "NOT sent");
++		}
++	}
+ 	/* channel list, every channel passive: nothing is transmitted */
+ 	p = put32(wmi_put_tlv(p, TAG_SCAN_CHAN_LIST_CMD, 4), NFREQ);
+ 	p = wmi_put_tlv(p, TAG_ARRAY_STRUCT, NFREQ * (4 + 24));
+-- 
+2.53.0
+
