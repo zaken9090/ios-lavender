@@ -146,3 +146,12 @@ path exists, so each kernel piece has been proven before iOS touches it.
   was offered). StartIO -> lv_mic_running -> mic_poll in the audio thread runs mic_start (1274 split into
   mic_start/mic_stop); the engine takes frames from a 200 ms mono FIFO (lv_mic_pull, 50 ms primed). Not yet seen:
   StartIO on Codec - nothing on this phone records without Wi-Fi (no Voice Memos/Camera); MANUAL-CHECKS item 6.
+- **2026-12-06, A5 earpiece plays (xnu 1276, mk_ear.py, lv_ear=1; run ea3, kernel run-47657155945 with the loop
+  option since removed).** The "handset" path of the stock kernel: AFE INT0_MI2S_RX 0x102E mono SD0 (INT0 IBIT 0x10F),
+  dig codec I2S RX 48 kHz 16 bit, CONN_RX1_B1 = RX1, RX1 interpolator; PM660L (Drax) Cajon 2.0 defaults, RX1 clock,
+  EAR charge pump (NCP_EN bit 4), RX bias, RDAC2 = RX1, HPHL/HPHR DACs, EAR PA (RX_EAR_CTL 0x80 then 0x40), gain
+  RX_COM_BIAS_DAC 2:1. Mic loopback, 1 kHz: 180 / 167 during the tone (lv_ear_gain=3 audio_level=2000), 7-8 before and
+  after; with gain 0 / level 1500 (run ea1) the tone was under the room's noise. F052 (RDAC2) reads back 0 after the
+  write. Needs the user's ear once (MANUAL-CHECKS 7). Next: the Receiver as an iOS output (A11), headphones (A5/A7).
+  Note: boot cmdlines over 588 chars boot a fallback cmdline (cpus=4, no Metal: the lock poster then shows its
+  red-black gradient) - conboot.ps1 now refuses them.

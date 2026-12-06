@@ -12,8 +12,9 @@ the A4 tone plays on INT0 for audio_secs (quiet and short: audio_secs=1 audio_le
 powers down and the mics stop. The mic lines ("LVMIC ear quiet / ear tone / ear after", 1 kHz level per mic)
 say whether the earpiece played: the top mic sits next to it.
 lv_ear_gain: EAR PA gain 0..3 = +1.5 / +3 / +4.5 / +6 dB (default 0); lv_ear_vol: RX1 digital gain in dB,
-signed (default 0). lv_ear_loop=1: the RX1 mix also goes out on the TX I2S SD1 line (I2S TX3 <- RX_MIX1,
-CONN_TX_I2S_SD1_CTL 3:2 = 1); with lv_mic_sd=2 the capture's first channel is then the digital earpiece signal.
+signed (default 0). Result (run ea3, lv_ear_gain=3 audio_level=2000): 1 kHz at the mics 180 / 167
+while the tone plays, 7-8 before and after. CONN_HPHR_DAC_CTL (F052, RDAC2) reads back 0 after the write; the
+earpiece plays all the same.
 
 usage: python mk_ear.py XNU_TREE   (after mk_mic.py)
 """
@@ -90,7 +91,7 @@ EAR = r'''
 static void
 ear_dump(const char *when)
 {
-	static const uint16_t dr[] = { 0x0C, 0x1C, 0x20, 0x50, 0x54, 0x5C, 0xA4, 0x180, 0x1C8 };
+	static const uint16_t dr[] = { 0x0C, 0x1C, 0x20, 0x50, 0x54, 0x5C, 0xA4, 0x180 };
 	static const uint16_t pr[] = { 0xF046, 0xF048, 0xF049, 0xF04A, 0xF052, 0xF146, 0xF180, 0xF183, 0xF185, 0xF193, 0xF194, 0xF197,
 		0xF19A, 0xF19B, 0xF19C, 0xF19D, 0xF19E, 0xF1A1, 0xF1C0, 0xF1C2 };
 	char line[400];
@@ -109,8 +110,7 @@ ear_dump(const char *when)
 static void
 ear_test(void)
 {
-	uint32_t gain = 0, vol = 0, loop = 0;
-	(void)PE_parse_boot_argn("lv_ear_loop", &loop, sizeof(loop));
+	uint32_t gain = 0, vol = 0;
 	(void)PE_parse_boot_argn("lv_ear_gain", &gain, sizeof(gain));
 	(void)PE_parse_boot_argn("lv_ear_vol", &vol, sizeof(vol));
 	static const uint8_t gbits[4] = { 0x06, 0x04, 0x02, 0x00 };    /* +1.5 / +3 / +4.5 / +6 dB (Drax: RX_COM_BIAS_DAC 2:1) */
@@ -130,9 +130,6 @@ ear_test(void)
 	mic_dw(0x54, 0x01, 0x01);
 	mic_dw(0x1C, 0x04, 0x04);
 	mic_dw(0x0C, 0x10, 0x10);
-	if (loop) {
-		mic_dw(0x1C8, 0x0C, 0x04);              /* I2S TX3 <- RX_MIX1 (TX SD1) */
-	}
 	LOG("LVEAR: RX1 clock, EAR charge pump, RX bias");
 	(void)mic_pm(0xF04A, 0x01, 0x01);
 	(void)mic_pm(0xF04A, 0x80, 0x80);
@@ -187,7 +184,6 @@ ear_test(void)
 	mic_dw(0x00, 0x01, 0x01);                       /* RX1 reset pulse */
 	mic_dw(0x00, 0x01, 0x00);
 	mic_dw(0x0C, 0x10, 0x00);
-	mic_dw(0x1C8, 0x0C, 0x00);
 	ear_dump("off");
 	mic_run_for(500, "ear after");
 	mic_stop();
