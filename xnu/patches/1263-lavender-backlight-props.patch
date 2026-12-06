@@ -1,0 +1,117 @@
+From 64a718c2eff2f5b838a87a5661d16c1b56a776cf Mon Sep 17 00:00:00 2001
+From: root <root@DESKTOP-IGG5NFN.localdomain>
+Date: Sun, 6 Dec 2026 00:02:47 +0000
+Subject: [PATCH] lavender 1263 blprops
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 73 ++++++++++++++++++++++++++-
+ 1 file changed, 71 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index ce9c9f8..7c23471 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -370,6 +370,7 @@ public:
+ };
+ 
+ OSDefineMetaClassAndStructors(AppleARMBacklight, IOService);
++static void sweet_bl_props(IOService *bl);     /* lavender: mk_blprops.py */
+ 
+ /*
+  * The graphics accelerator's service class. QuartzCore (CAMetalContextCreate,
+@@ -541,8 +542,8 @@ AppleCLCD::start(IOService *provider)
+ 		if (bl != NULL && bl->init()) {
+ 			bl->fFB = this;
+ 			bl->setProperty("backlight-control", true);
+-			bl->setProperty("brightness-nits", (unsigned long long)200, 32);
+-			bl->setProperty("max-nits", (unsigned long long)SWEET_FB_MAX_NITS, 32);
++			bl->setProperty("brightness-nits", (unsigned long long)(200u << 16), 32);
++			sweet_bl_props(bl);
+ 			if (bl->attach(this)) {
+ 				bl->registerService();
+ 				IOLog("SWEET FB: AppleARMBacklight published\n");
+@@ -1556,6 +1557,70 @@ sweet_bl_log(const char *who, OSDictionary *d)
+ 	OSSafeReleaseNULL(it);
+ }
+ 
++/*
++ * lavender (xnu/src/mk_blprops.py): what iOS 16.7 CoreBrightness reads from the backlight service
++ * (DisplayCreateWithID): numbers and data in 16.16 nits. The panel runs 5..SWEET_FB_MAX_NITS nits.
++ */
++#define LV_BL_MIN_NITS  5u
++#define LV_BL_MID_NITS  140u
++static void
++sweet_bl_data_u32(IOService *s, const char *key, uint32_t v)
++{
++	OSData *d = OSData::withBytes(&v, sizeof(v));
++	if (d != NULL) {
++		s->setProperty(key, d);
++		d->release();
++	}
++}
++
++static void
++sweet_bl_props(IOService *bl)
++{
++	bl->setProperty("new-backlight-architecture", true);
++	OSDictionary *params = OSDictionary::withCapacity(1);
++	OSDictionary *b = OSDictionary::withCapacity(3);
++	if (params != NULL && b != NULL) {
++		sweet_set_number(b, "min", 0);
++		sweet_set_number(b, "max", (uint64_t)SWEET_FB_MAX_NITS << 16);
++		sweet_set_number(b, "value", 200u << 16);
++		params->setObject("brightness", b);
++		bl->setProperty("IODisplayParameters", params);
++	}
++	OSSafeReleaseNULL(b);
++	OSSafeReleaseNULL(params);
++	OSDictionary *cal = OSDictionary::withCapacity(9);
++	if (cal != NULL) {
++		sweet_set_number(cal, "lMinProduct", LV_BL_MIN_NITS << 16);
++		sweet_set_number(cal, "lMidProduct", LV_BL_MID_NITS << 16);
++		sweet_set_number(cal, "lMaxProduct", (uint64_t)SWEET_FB_MAX_NITS << 16);
++		sweet_set_number(cal, "lMinPanel", LV_BL_MIN_NITS << 16);
++		sweet_set_number(cal, "lMidPanel", LV_BL_MID_NITS << 16);
++		sweet_set_number(cal, "lMaxPanel", (uint64_t)SWEET_FB_MAX_NITS << 16);
++		sweet_set_number(cal, "current-for-max-backlight", 20u << 16);         /* mA: power estimates only */
++		sweet_set_number(cal, "current-for-mid-backlight", 6u << 16);
++		sweet_set_number(cal, "hardware-max-current-limit", 25u << 16);
++		bl->setProperty("backlight-calibration-parameters", cal);
++		cal->release();
++	}
++	/* the slider, 17 points evenly over 0..1: nits = min + (max - min) * x^2.2 */
++	static const uint16_t curve[17] = {     /* x^2.2 in 1/10000 */
++		0, 22, 103, 252, 474, 774, 1156, 1622, 2176, 2820, 3556, 4385, 5310, 6333, 7454, 8676, 10000
++	};
++	uint32_t table[17];
++	for (unsigned i = 0; i < 17; i++) {
++		uint64_t n = ((uint64_t)LV_BL_MIN_NITS << 16) +
++		    (((uint64_t)(SWEET_FB_MAX_NITS - LV_BL_MIN_NITS) << 16) * curve[i]) / 10000;
++		table[i] = (uint32_t)n;
++	}
++	OSData *t = OSData::withBytes(table, sizeof(table));
++	if (t != NULL) {
++		bl->setProperty("backlight-marketing-table", t);
++		t->release();
++	}
++	sweet_bl_data_u32(bl, "digital-dimming-min-nits", LV_BL_MIN_NITS << 16);       /* = panel min: no digital dimming */
++	sweet_bl_data_u32(bl, "user-accessible-max-nits", (uint32_t)SWEET_FB_MAX_NITS << 16);
++}
++
+ IOReturn
+ AppleARMBacklight::setProperties(OSObject *properties)
+ {
+@@ -1576,6 +1641,10 @@ AppleARMBacklight::setProperties(OSObject *properties)
+ 		m->release();
+ 		setProperty("brightness-nits", n);
+ 	}
++	OSNumber *cap = d ? OSDynamicCast(OSNumber, d->getObject("brightness-nits-cap")) : NULL;
++	if (cap != NULL) {
++		setProperty("brightness-nits-cap", cap);        /* (lavender, mk_blprops.py: kept, the panel's own cap is lower) */
++	}
+ 	return kIOReturnSuccess;
+ }
+ 
+-- 
+2.53.0
+
