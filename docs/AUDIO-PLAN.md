@@ -175,3 +175,11 @@ path exists, so each kernel piece has been proven before iOS touches it.
   (prec) and Wired Headphones (phpw, connected) exist; lock clicks go to Codec output (peak 2853, Speaker idle),
   HW volume element 1 set to -30 dB. Output is only measured so far. Next: play the Codec output on HPH (jack
   in) / earpiece (Receiver unmuted), jack control from A7 with a HAL notification.
+- **A11 playback (xnu 1279, mk_codecplay.py, kernel run-47668423518):** the speaker stream (ASM 1 -> ADM -> AFE)
+  got a mode: 1 speaker (PRIMARY_MI2S_RX + amp), 2 headphones / 3 earpiece (INT0_MI2S_RX mono, PM660L codec
+  clocks + HPH or EAR path; the sequences moved out of the boot tests into hph_power / ear_power). "Codec" feeds
+  its output periods to lv_cdc_play; route = headphones if the jack control is in, earpiece if iOS unmutes the
+  Receiver, else none; gain = the element's iOS volume (software, boosts cut to 0 dB); lv_cdc_vol = RX1 digital
+  gain. mic_start skips its codec reset and mic_stop keeps MCLK while the codec plays. Run cp1 (fake jack): "A9:
+  stream on: headphones (INT0_MI2S_RX)", 146640 frames fed, 5040 under (start), 0 over, mic keeps running
+  alongside; run cp2 (no fake jack): the speaker stream unchanged. Not heard yet (MANUAL-CHECKS 8).
