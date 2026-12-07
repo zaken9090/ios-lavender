@@ -10,11 +10,13 @@ The iOS consumers all use IOHIDEventSystemClient with usage-pair matching (no Ap
                                                               ProxDetectionMode (0 = off)
   orientation    0x20/0x8a   event 10, CM usage 100-106       locationd CLOrientationNotifier (interface rotation);
                                                               computed here from the accelerometer
-SweetHIDSensors (IOResources personality) publishes them (Transport "LV-SSC", Built-In). A sensor runs while one of
-its services is open: at the client's ReportInterval (us), else a default (motion 20 Hz, light/prox 5 Hz);
-orientation keeps the accelerometer at >= 10 Hz. TopazAudio (SMGR client from 1291) keeps one SMGR report with the
-wanted sensors at the highest wanted rate, re-sent from its poll loop when the set changes (lv_sns_want), and hands
-every sample to lv_sns_sample. Axes: SMGR uses the Android frame (+9.8 m/s2 on z face up); iOS reports -1 g, so
+SweetHIDSensors (IOResources personality) publishes them (Transport "LV-SSC", Built-In). ReportInterval (us) is kept
+per user client (setClientProperties: locationd and backboardd share the accelerometer and fought over it, run sh2);
+a sensor runs at the fastest rate its open clients ask for; a client that set none counts as 0 for the motion
+sensors and as the default (light/prox 5 Hz, orientation 10 Hz) for the others; orientation keeps the accelerometer
+at >= 10 Hz. TopazAudio (SMGR client from 1291) keeps two SMGR reports, 1 = motion, 2 = prox + light (SMGR refused
+light/prox inside the 20 Hz motion report, reason 0x10; light needs the prox primary item with it), re-sent from its
+poll loop when their rates change (lv_sns_want), and hands every sample to lv_sns_sample. Axes: SMGR uses the Android frame (+9.8 m/s2 on z face up); iOS reports -1 g, so
 the accelerometer is negated and scaled to g; magnetometer Gauss -> uT (x100).
 
 boot-args: lv_sns_hid=0: no HID services (the 1291 boot list stays); lv_sns_prox=1: proximity runs while open even
@@ -39,7 +41,7 @@ patch(f'{tree}/iokit/Kernel/arm/TopazAudio.cpp', [(
     '''static uint32_t sp_inds;
 static void smgr_report(uint8_t action);
 ''', '''static uint32_t sp_inds;
-static void smgr_report(uint8_t action);
+static void smgr_report(uint8_t action, uint8_t id);
 
 /* lavender (mk_snshid.py): which sensors the HID services want; kinds: 0 accel, 1 gyro, 2 mag, 3 light, 4 prox */
 #define SNS_KINDS 5
@@ -47,8 +49,17 @@ extern "C" void lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z);  
 static const uint8_t sns_kind_id[SNS_KINDS] = { 0, 10, 20, 40, 40 }, sns_kind_dt[SNS_KINDS] = { 0, 0, 0, 1, 0 };
 static volatile uint32_t sns_want_hz[SNS_KINDS];
 static volatile bool sns_dirty;
-static bool sns_ready, sns_active;
-static uint32_t sns_seen[SNS_KINDS];
+static bool sns_ready, sns_active[3];
+static uint32_t sns_seen[SNS_KINDS], sns_sent_hz[SNS_KINDS];
+
+/* report 1: motion (accel, gyro, mag); report 2: prox + light at their own rate (run sh2: with the 20 Hz motion
+ * report SMGR refused both, reason 0x10). Light needs its primary data type (prox, 40/0) in the same report. */
+static uint32_t
+sns_hz(unsigned k)
+{
+	uint32_t hz = sns_want_hz[k] != 0 ? sns_want_hz[k] : (k == 4 ? sns_want_hz[3] : 0);
+	return MIN(hz, 100u);
+}
 
 extern "C" void
 lv_sns_want(unsigned kind, uint32_t hz)
@@ -59,8 +70,18 @@ lv_sns_want(unsigned kind, uint32_t hz)
 	}
 }
 '''), (
-    '''	uint16_t rate = action == 1 ? 5 : 0;
-''', '''	uint16_t rate = 0;
+    '''smgr_report(uint8_t action)
+{''', '''smgr_report(uint8_t action, uint8_t id)
+{'''), (
+    '''	n = qm_tlv(q, n, 1, &one, 1);
+''', '''	n = qm_tlv(q, n, 1, &id, 1);
+'''), (
+    '''	LOG("t=%u.%03u smgr: report 1 %s, %u items at %u Hz", T, action == 1 ? "add" : "delete", cnt, rate);''',
+    '''	LOG("t=%u.%03u smgr: report %u %s, %u items at %u Hz", T, id, action == 1 ? "add" : "delete", cnt, rate);'''), (
+    '''	uint8_t one = 1, zero = 0;
+	uint16_t rate = action == 1 ? 5 : 0;
+''', '''	uint8_t zero = 0;
+	uint16_t rate = 0;
 ''')
 , (
     '''	for (uint32_t i = 0; action == 1 && i < sp_n; i++) {
@@ -72,17 +93,15 @@ lv_sns_want(unsigned kind, uint32_t hz)
 			it[3] = 2;                      /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
 			cnt++;
 		}
-	}''', '''	/* SMGR wants the primary data type of a sensor in the report with its secondary one (run sh1: light alone was
-	 * refused, reason 0x10): prox (40/0) goes in before light (40/1) whenever light is wanted */
-	static const uint8_t order[SNS_KINDS] = { 0, 1, 2, 4, 3 };
+	}''', '''	static const uint8_t order[SNS_KINDS] = { 0, 1, 2, 4, 3 };     /* prox (primary) before light */
 	for (unsigned j = 0; action == 1 && j < SNS_KINDS; j++) {
 		unsigned k = order[j];
 		bool found = false;
 		for (uint32_t i = 0; i < sp_n; i++) {
 			found = found || sp_ids[i] == sns_kind_id[k];
 		}
-		uint32_t hz = sns_want_hz[k] != 0 ? sns_want_hz[k] : (k == 4 ? sns_want_hz[3] : 0);
-		if (!found || hz == 0) {
+		uint32_t hz = sns_hz(k);
+		if (!found || hz == 0 || (k <= 2) != (id == 1)) {
 			continue;
 		}
 		uint8_t *it = q + ip + cnt * 19;
@@ -90,7 +109,7 @@ lv_sns_want(unsigned kind, uint32_t hz)
 		it[0] = sns_kind_id[k];
 		it[1] = sns_kind_dt[k];
 		it[3] = 2;                              /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
-		rate = (uint16_t)MAX((uint32_t)rate, MIN(hz, 100u));
+		rate = (uint16_t)MAX((uint32_t)rate, hz);
 		cnt++;
 	}
 	if (action == 1 && cnt == 0) {
@@ -144,18 +163,31 @@ lv_sns_want(unsigned kind, uint32_t hz)
 		sns_ready = true;                       /* lavender (mk_snshid.py): reports follow the HID clients */
 		sns_dirty = true;'''), (
     '''	if (q_hello_rx && !sr_announced) {''', '''	if (sns_ready && sns_dirty) {                 /* lavender (mk_snshid.py) */
-		bool any = false;
 		sns_dirty = false;
-		for (unsigned k = 0; k < SNS_KINDS; k++) {
-			any = any || sns_want_hz[k] != 0;
+		for (uint8_t id = 1; id <= 2; id++) {
+			bool any = false, same = true;
+			for (unsigned k = 0; k < SNS_KINDS; k++) {
+				if ((k <= 2) == (id == 1)) {
+					any = any || sns_hz(k) != 0;
+					same = same && sns_hz(k) == sns_sent_hz[k];
+				}
+			}
+			if (same) {
+				continue;
+			}
+			if (sns_active[id]) {
+				smgr_report(2, id);
+			}
+			if (any) {
+				smgr_report(1, id);
+			}
+			sns_active[id] = any;
+			for (unsigned k = 0; k < SNS_KINDS; k++) {
+				if ((k <= 2) == (id == 1)) {
+					sns_sent_hz[k] = sns_hz(k);
+				}
+			}
 		}
-		if (sns_active) {
-			smgr_report(2);
-		}
-		if (any) {
-			smgr_report(1);
-		}
-		sns_active = any;
 		LOG("t=%u.%03u smgr: wanted Hz accel %u gyro %u mag %u light %u prox %u", T, sns_want_hz[0], sns_want_hz[1],
 		    sns_want_hz[2], sns_want_hz[3], sns_want_hz[4]);
 	}
@@ -173,7 +205,29 @@ patch(f'{tree}/iokit/KernelConfigTables.cpp', [(
     "   },"
 ''')])
 
+patch(f'{tree}/iokit/Kernel/arm/hid/IOHIDEventService.h', [(
+    '''	virtual IOReturn        setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
+''', '''	virtual IOReturn        setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
+	/* lavender (mk_snshid.py): the same, knowing which user client sent them */
+	virtual IOReturn        setClientProperties(OSObject *properties, IOService *client);
+''')])
+
+patch(f'{tree}/iokit/Kernel/arm/hid/IOHIDEventServiceUserClient.cpp', [(
+    '''    return _owner ? _owner->setProperties(properties) : kIOReturnOffline;''',
+    '''    return _owner ? _owner->setClientProperties(properties, this) : kIOReturnOffline;''')])
+
 patch(f'{tree}/iokit/Kernel/arm/hid/SweetHID.cpp', [(
+    '''UInt32
+IOHIDEventService::getPrimaryUsagePage()
+{''', '''IOReturn
+IOHIDEventService::setClientProperties(OSObject *properties, IOService *client __unused)
+{
+	return setProperties(properties);
+}
+
+UInt32
+IOHIDEventService::getPrimaryUsagePage()
+{'''), (
     '''/* key: 0 power (side button), 1 volume up, 2 volume down, 3 home */''', '''/*
  * lavender (mk_snshid.py): accelerometer, gyroscope, compass, ambient light, proximity and device orientation
  * from the ADSP sensor manager (TopazAudio.cpp) for locationd, backboardd and CoreBrightness.
@@ -204,13 +258,16 @@ class SweetHIDSensor : public IOHIDEventService {
 	OSDeclareDefaultStructors(SweetHIDSensor);
 public:
 	unsigned fKind;
-	uint32_t fIntervalUs;                   /* 0: not set by a client */
+	IOService *fCli[8];                     /* user clients that set ReportInterval, and their interval (us) */
+	uint32_t fCliUs[8];
 	uint32_t fProxMode;
 	uint32_t fOrient;                       /* 100 unknown, 101-106 */
 	IOHIDEvent *fLast;
 	bool fSeen;
 	virtual IOHIDEvent *copyEvent(IOHIDEventType type, IOHIDEvent *matching, IOOptionBits options) APPLE_KEXT_OVERRIDE;
-	virtual IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
+	virtual IOReturn setClientProperties(OSObject *properties, IOService *client) APPLE_KEXT_OVERRIDE;
+	/* set straight on the registry entry (no user client): kept as the service's own entry */
+	virtual IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE { return setClientProperties(properties, this); }
 	void post(IOHIDEvent *event);
 	uint32_t wantHz();
 	bool isOpen() { return handleIsOpen(NULL); }
@@ -226,19 +283,39 @@ protected:
 };
 OSDefineMetaClassAndStructors(SweetHIDSensor, IOHIDEventService);
 
+/*
+ * Several processes share a service (locationd and backboardd both open the accelerometer) and each pushes its own
+ * ReportInterval (run sh2: 16667 and 0 alternating every 250 ms), so it is kept per user client. The rate is the
+ * fastest asked for; 0 = this client wants none. A client that never set one: motion sensors stay off for it
+ * (locationd opens them all and sets an interval when it needs data), light/prox/orientation run at the default.
+ */
 uint32_t
 SweetHIDSensor::wantHz()
 {
-	if (!isOpen()) {
-		return 0;
-	}
+	uint32_t hz = 0;
+
 	if (fKind == LVS_PROX && fProxMode == 0 && lv_sns_prox_always == 0) {
 		return 0;
 	}
-	if (fIntervalUs != 0) {
-		return fIntervalUs >= 1000000 ? 1 : 1000000 / fIntervalUs;
+	IOLockLock(_clientLock);
+	for (unsigned i = 0; i < _clients->getCount(); i++) {
+		IOHIDEventServiceClient *data = (IOHIDEventServiceClient *)_clients->getObject(i);
+		uint32_t h = fKind <= LVS_MAG ? 0 : lv_sns_map[fKind].def_hz;
+		for (unsigned j = 0; j < 8; j++) {
+			if (fCli[j] != NULL && fCli[j] == data->client) {
+				h = fCliUs[j] == 0 ? 0 : (fCliUs[j] >= 1000000 ? 1 : 1000000 / fCliUs[j]);
+			}
+		}
+		hz = h > hz ? h : hz;
 	}
-	return lv_sns_map[fKind].def_hz;
+	for (unsigned j = 0; j < 8 && _clients->getCount() != 0; j++) {
+		if (fCli[j] == this && fCliUs[j] != 0) {        /* set on the service itself, while anyone has it open */
+			uint32_t h = fCliUs[j] >= 1000000 ? 1 : 1000000 / fCliUs[j];
+			hz = h > hz ? h : hz;
+		}
+	}
+	IOLockUnlock(_clientLock);
+	return hz;
 }
 
 bool
@@ -253,29 +330,49 @@ void
 SweetHIDSensor::handleClose(IOService *client, IOOptionBits options)
 {
 	IOHIDEventService::handleClose(client, options);
+	IOLockLock(lv_sns_lock);
+	for (unsigned j = 0; j < 8; j++) {
+		if (fCli[j] == client) {
+			fCli[j] = NULL;
+		}
+	}
+	IOLockUnlock(lv_sns_lock);
 	lv_sns_update();
 }
 
 IOReturn
-SweetHIDSensor::setProperties(OSObject *properties)
+SweetHIDSensor::setClientProperties(OSObject *properties, IOService *client)
 {
 	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
 	OSNumber *n;
 	bool changed = false;
+	uint32_t us = 0;
 
 	if (d == NULL) {
 		return kIOReturnBadArgument;
 	}
 	if ((n = OSDynamicCast(OSNumber, d->getObject(kIOHIDReportIntervalKey))) != NULL) {
-		changed = fIntervalUs != n->unsigned32BitValue();
-		fIntervalUs = n->unsigned32BitValue();
+		unsigned j, free_j = 8;
+		us = n->unsigned32BitValue();
+		IOLockLock(lv_sns_lock);
+		for (j = 0; j < 8 && fCli[j] != client; j++) {
+			free_j = (fCli[j] == NULL && free_j == 8) ? j : free_j;
+		}
+		j = j < 8 ? j : free_j;
+		if (j < 8) {
+			changed = fCli[j] != client || fCliUs[j] != us;
+			fCli[j] = client;
+			fCliUs[j] = us;
+		}
+		IOLockUnlock(lv_sns_lock);
 	}
 	if ((n = OSDynamicCast(OSNumber, d->getObject("ProxDetectionMode"))) != NULL) {
 		changed = changed || fProxMode != n->unsigned32BitValue();
 		fProxMode = n->unsigned32BitValue();
 	}
 	if (changed) {
-		IOLog("sns hid: %s ReportInterval %u us, prox mode %u\\n", lv_sns_map[fKind].name, fIntervalUs, fProxMode);
+		IOLog("sns hid: %s client %p ReportInterval %u us, prox mode %u\\n", lv_sns_map[fKind].name, client, us,
+		    fProxMode);
 		lv_sns_update();
 	}
 	return kIOReturnSuccess;                /* GyroProperties, IOHIDCompasssResetDAC, ALS modes: accepted */
