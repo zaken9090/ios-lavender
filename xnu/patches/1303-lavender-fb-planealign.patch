@@ -1,0 +1,37 @@
+From 9fe850a5987cc4fe0a2c33ca70ec1ea48375b3f7 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 7 Dec 2026 16:31:28 +0000
+Subject: [PATCH] lavender 1303 fb planealign
+
+DisplayPipePlaneBaseAlignment as a dictionary, so VideoToolbox does not throw (xnu/src/mk_fbalign.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 12ea83e..52c57d9 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -657,7 +657,18 @@ AppleCLCD::start(IOService *provider)
+ 	publishModes();
+ 	setProperty(kIOUserClientClassKey, "IOMobileFramebufferUserClient");
+ 	setProperty("external", false);
+-	setProperty("DisplayPipePlaneBaseAlignment", 64ULL, 32);
++	uint32_t planealign = 64;                /* lavender (mk_fbalign.py): a dictionary, as VideoToolbox reads it */
++	(void)PE_parse_boot_argn("lv_fb_planealign", &planealign, sizeof(planealign));
++	if (planealign != 0) {
++		OSDictionary *align = OSDictionary::withCapacity(1);
++		OSNumber *linear = OSNumber::withNumber(planealign, 32);
++		if (align != NULL && linear != NULL) {
++			align->setObject("PlaneBaseAlignmentLinear", linear);
++			setProperty("DisplayPipePlaneBaseAlignment", align);
++		}
++		OSSafeReleaseNULL(linear);
++		OSSafeReleaseNULL(align);
++	}
+ 	registerService();
+ 	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u\n",
+ 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
+-- 
+2.53.0
+
