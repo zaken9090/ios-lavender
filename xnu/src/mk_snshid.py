@@ -219,7 +219,7 @@ smgr_buffer(uint8_t action, uint8_t id)
 	if (k >= SNS_KINDS || !found) {
 		return;
 	}
-	uint32_t n = 0, hz = action == 1 ? sns_hz(k) : 0, rate = hz << 16;
+	uint32_t n = 0, hz = action != 1 ? 0 : sns_hz(k) != 0 ? sns_hz(k) : 10, rate = hz << 16;   /* 10: accel opener */
 	uint8_t q[40], it[9] = { (uint8_t)(action == 1), sns_kind_id[k], sns_kind_dt[k], 3, (uint8_t)cal, (uint8_t)hz,
 	    (uint8_t)(hz >> 8), 1, 0 };
 
@@ -259,8 +259,22 @@ smgr_buffer(uint8_t action, uint8_t id)
 	}
 	if (sns_ready && sns_dirty) {
 		sns_dirty = false;
+		/* SMGR streams light/prox only when they are added right after an accel add: added first they are
+		   acked but silent, added while accel is already running they are refused (AckNak 4). So a light/prox
+		   (re)add takes the motion reports down and adds accel first (briefly, if nobody wants it). */
+		bool lp = false, kick = false;
+		for (unsigned k = 3; k < SNS_KINDS; k++) {
+			lp = lp || (sns_hz(k) != 0 && sns_hz(k) != sns_sent_hz[k]);
+		}
+		for (uint8_t m = 1; lp && m <= 3; m++) {
+			if (sns_active[m]) {
+				smgr_buffer(2, m);
+				sns_active[m] = false;
+			}
+			sns_sent_hz[m - 1] = ~0u;
+		}
 		for (uint8_t j = 1; j <= SNS_KINDS; j++) {
-			uint8_t id = j <= 2 ? 6 - j : j - 2;    /* prox (5), light (4), then the motion reports 1-3 */
+			uint8_t id = j == 1 ? 1 : j <= 3 ? 7 - j : j - 2;   /* accel (1), prox (5), light (4), gyro, mag */
 			bool any = false, same = true;
 			for (unsigned k = 0; k < SNS_KINDS; k++) {
 				if (sns_in(k, id)) {
@@ -268,15 +282,11 @@ smgr_buffer(uint8_t action, uint8_t id)
 					same = same && sns_hz(k) == sns_sent_hz[k];
 				}
 			}
-			if (same) {
-				continue;
+			if (id == 1 && lp && !any) {
+				any = kick = true;              /* accel only as the opener, deleted on the next pass */
 			}
-			for (uint8_t m = 1; id >= 4 && any && m <= 3; m++) {
-				if (sns_active[m]) {            /* down now, added again below in this pass */
-					smgr_buffer(2, m);
-					sns_active[m] = false;
-					sns_sent_hz[m - 1] = ~0u;
-				}
+			if (same && !kick) {
+				continue;
 			}
 			if (sns_active[id]) {
 				smgr_buffer(2, id);
@@ -290,6 +300,10 @@ smgr_buffer(uint8_t action, uint8_t id)
 					sns_sent_hz[k] = sns_hz(k);
 				}
 			}
+		}
+		if (kick) {
+			sns_sent_hz[0] = ~0u;               /* the opener goes again on the retry pass in 1 s */
+			sns_retry_at[1] = ms() + 1000;
 		}
 		LOG("t=%u.%03u smgr: wanted Hz accel %u gyro %u mag %u light %u prox %u", T, sns_want_hz[0], sns_want_hz[1],
 		    sns_want_hz[2], sns_want_hz[3], sns_want_hz[4]);
