@@ -144,7 +144,7 @@ ReportInterval; light and prox run at a fixed lv_sns_lphz (5 Hz) from SMGR's sta
 the client's first burst right behind an accel add (later adds are refused or silent, LEFTOVERS). Light reads 24-42 lux
 indoors with ALS_FACTOR (registry item 106) set to 100 by tools/mksnsreg.py (0 gave 0 lux); backboardd logs
 "ALS first event" and "Proximity first event". PROX_LIGHT missing from the ADSP's list (1 boot in 6) is asked again.
-Open: SpringBoard looks up an "als" IOName (ADT node) and finds none; auto-brightness, rotation and the call
+SpringBoard's IONameMatch "als" finds nothing, as on the iPhone X (no such node in D22AP; ALS comes from the AOP). Open: auto-brightness, rotation and the call
 proximity need the user's check (MANUAL-CHECKS item 10); ADSP power with light/prox always on not measured.
 
 ## P3 - GPU stability
