@@ -128,6 +128,15 @@ SpringBoard and duetexpertd exited on SQLITE_FULL (ProactiveSupport) because the
 (VeryLowDisk every boot) while the userdata partition is 52 GiB. Once the root volume is read-write the kernel grows
 it to the partition with hfs_extendfs (run hg1: 52087 MiB, ~35 GiB free; hg2 clean). lv_hfs_grow=0: off.
 
+2026-12-07, **sensors come up on the ADSP** (xnu 1290-1291, mk_snsreg.py + mk_snsprobe.py, kernel run-47732334596):
+SDM660 sensors (SSC v1) run in the ADSP and need the apps-side registry service SNS_REG2 (QMI 0x10f), which Android's
+sensors.qti hosts - not FastRPC. The kernel now announces 0x10f and serves sns.reg, built locally by
+tools/mksnsreg.py from the vendor sensors.qti layout (100 groups, 2440 items) and sensor_def_qcomdev.conf (304 values;
+never from persist), shipped in the payload's firmware archive. With it the SSC reads 78 groups, writes 4 (kept in RAM)
+and brings up SMGR 0x100 and the SAM services. SMGR lists ACCEL+GYRO (ICM20607), MAG (AK09918), PROX_LIGHT
+(stk3x3x); a 5 Hz REPORT streams real data (run sp3: accel 0.07/9.00/-4.21 m/s2, gyro bias 0.02 rad/s, light 42 lux).
+Next: hand the samples to iOS (rotation, auto-brightness, proximity, compass).
+
 ## P3 - GPU stability
 
 - A hang the soft reset does not recover: power-cycle the GPU and start the CP again.
