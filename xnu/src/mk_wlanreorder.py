@@ -41,7 +41,7 @@ struct rxr_slot { uint32_t ms; uint16_t len; uint16_t seq; bool used; uint8_t f[
 struct rxr_tid { bool on; uint16_t head; uint32_t held; struct rxr_slot *s; };
 static struct rxr_tid rxr[RXR_TIDS];
 static int rxr_mode = -1;
-static uint32_t rxr_ms = 100, rxr_held, rxr_late, rxr_gaps;
+static uint32_t rxr_ms = 100, rxr_held, rxr_late, rxr_gaps, rxr_seen, rxr_ahead, rxr_said;
 
 static void
 rxr_release(struct rxr_tid *t)
@@ -87,11 +87,17 @@ rxr_input(const uint8_t *d, const uint8_t *f, uint32_t len)
 	}
 	const uint8_t *h = d + 4 * OFF_HDR_STATUS;      /* the frame's own 802.11 header */
 	uint32_t hl = ((h[1] & 3) == 3) ? 30 : 24;
+	if (rxr_said < 3 && len >= 24) {
+		rxr_said++;                             /* what the two headers look like (diagnostics) */
+		LOG("rxr: hdr_status %02x%02x seq %02x%02x qos %02x | frame %02x%02x seq %02x%02x len %u", h[0], h[1], h[22], h[23],
+		    h[24], f[0], f[1], f[22], f[23], len);
+	}
 	if (rxr_mode == 0 || (h[0] & 0x8C) != 0x88 || (h[4] & 1) != 0 || len > RXR_FRAME) {
 		w_rx_native(f, len);                    /* not unicast QoS data */
 		return;
 	}
 	uint8_t tid = h[hl] & 7;
+	rxr_seen++;
 	uint16_t seq = (uint16_t)(((uint32_t)h[22] | ((uint32_t)h[23] << 8)) >> 4);
 	struct rxr_tid *t = &rxr[tid];
 	if (t->s == NULL) {
@@ -117,6 +123,7 @@ rxr_input(const uint8_t *d, const uint8_t *f, uint32_t len)
 		w_rx_native(f, len);
 		return;
 	}
+	rxr_ahead += dist != 0;
 	if (dist >= RXR_WIN) {
 		rxr_skip_to(t, (uint16_t)((seq - RXR_WIN + 1) & 0xfff));
 		dist = (uint16_t)((seq - t->head) & 0xfff);
@@ -181,12 +188,14 @@ patch(T, '''	(void)ms;
 patch(T, '''	LOG("LVW t=%u rx %u (%u bytes) tx %u done %u fail %u drop %u | rx bad %u big %u | busy %u etxq %u cefull %u step %u ms",
 	    g_ms, rx_up - l_rx, rx_up_bytes - l_rxb, tx_sent - l_tx, tx_done - l_done, tx_fail - l_fail, tx_drop - l_drop,
 	    rx_bad - l_bad, rx_big - l_big, busy, etxq_tail - etxq_head, cefull, lv_wlan_step);''',
-      '''	static uint32_t l_held, l_late, l_gaps;
+      '''	static uint32_t l_held, l_late, l_gaps, l_seen, l_ahead;
 	LOG("LVW t=%u rx %u (%u bytes) tx %u done %u fail %u drop %u | rx bad %u big %u | busy %u etxq %u cefull %u step %u ms"
-	    " | reorder held %u late %u gaps %u",
+	    " | reorder seen %u ahead %u held %u late %u gaps %u",
 	    g_ms, rx_up - l_rx, rx_up_bytes - l_rxb, tx_sent - l_tx, tx_done - l_done, tx_fail - l_fail, tx_drop - l_drop,
 	    rx_bad - l_bad, rx_big - l_big, busy, etxq_tail - etxq_head, cefull, lv_wlan_step,
-	    rxr_held - l_held, rxr_late - l_late, rxr_gaps - l_gaps);
+	    rxr_seen - l_seen, rxr_ahead - l_ahead, rxr_held - l_held, rxr_late - l_late, rxr_gaps - l_gaps);
+	l_seen = rxr_seen;
+	l_ahead = rxr_ahead;
 	l_held = rxr_held;
 	l_late = rxr_late;
 	l_gaps = rxr_gaps;''')
