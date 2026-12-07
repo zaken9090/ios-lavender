@@ -1,0 +1,177 @@
+From 1ff232eee3464c370f9c8131748e7d1753060712 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 7 Dec 2026 15:15:40 +0000
+Subject: [PATCH] lavender 1300 wlan ht
+
+Wi-Fi joins as HT20 with WMM: HT Capabilities + WMM IEs in the association request, HT20 phy mode and HT fields in vdev start / peer assoc, TID 0 data (xnu/src/mk_wlanht.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 92 +++++++++++++++++++++++++++++----
+ 1 file changed, 81 insertions(+), 11 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 7ca7259..c728d32 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -4377,6 +4377,9 @@ void (*topaz_wlan_link_hook)(bool up);
+ static uint8_t *w_p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); return p + 4; }
+ static uint8_t *w_pmac(uint8_t *p, const uint8_t *mac) { bzero(p, 8); memcpy(p, mac, 6); return p + 8; }
+ 
++static bool w_ht_check(void);                /* lavender (mk_wlanht.py) */
++static bool s_ht, s_wmm;
++
+ static uint8_t *
+ w_channel(uint8_t *p, uint32_t freq)
+ {
+@@ -4384,7 +4387,7 @@ w_channel(uint8_t *p, uint32_t freq)
+ 	c = w_p32(c, freq);
+ 	c = w_p32(c, freq);
+ 	c = w_p32(c, 0);
+-	c = w_p32(c, freq < 4000 ? 1 : 0);
++	c = w_p32(c, w_ht_check() ? (freq < 4000 ? 5 : 4) : (freq < 4000 ? 1 : 0));   /* 11ng/11na HT20 : 11g/11a */
+ 	c = w_p32(c, (40u << 8) | (40u << 16));
+ 	return w_p32(c, 40u << 8);
+ }
+@@ -4400,6 +4403,27 @@ w_find_ie(const uint8_t *ies, uint32_t len, uint8_t id)
+ 	return NULL;
+ }
+ 
++/* lavender (mk_wlanht.py): HT20 when the AP has HT Capabilities; WMM (QoS) when it has the WMM element */
++static bool
++w_ht_check(void)
++{
++	static int mode = -1;
++	if (mode < 0) {
++		mode = 1;
++		(void)PE_parse_boot_argn("lv_wlan_ht", &mode, sizeof(mode));
++	}
++	s_wmm = false;
++	for (uint32_t o = 0; o + 2 <= s_body_len && o + 2 + s_body[o + 1] <= s_body_len; o += 2 + s_body[o + 1]) {
++		const uint8_t *ie = s_body + o;
++		if (ie[0] == 221 && ie[1] >= 7 && ie[2] == 0x00 && ie[3] == 0x50 && ie[4] == 0xF2 && ie[5] == 2) {
++			s_wmm = mode != 0;
++		}
++	}
++	const uint8_t *ht = w_find_ie(s_body, s_body_len, 45);
++	s_ht = mode != 0 && s_wmm && ht != NULL && ht[1] >= 26;
++	return s_ht;
++}
++
+ /* ---- HTT data TX (ath10k_htt_tx_64, native wifi) */
+ #define TX_SLOTS        256                 /* at most; lv_wlan_txslots (mk_wlanstat.py) */
+ #define TX_SLOT_SIZE    2048
+@@ -4455,7 +4479,7 @@ htt_tx_frame(const uint8_t *f, uint32_t len, bool clear)
+ 	bzero(m, sizeof(m));
+ 	*p++ = H2T_TX_FRM;
+ 	*p++ = (uint8_t)(TXF0_MAC_HDR | TXF0_NATIVE | (clear ? TXF0_NO_ENCRYPT : 0));
+-	p = put16(p, (uint16_t)(TXF1_TID_NONQOS | TXF1_POSTPONED));   /* vdev 0 */
++	p = put16(p, (uint16_t)((s_wmm && !clear ? 0u : TXF1_TID_NONQOS) | TXF1_POSTPONED));   /* vdev 0; TID 0 (mk_wlanht.py) */
+ 	p = put16(p, (uint16_t)len);
+ 	p = put16(p, (uint16_t)id);
+ 	p = put64(p, htt_bank_pa + (uint64_t)id * HTT_EXT_DESC_SIZE);
+@@ -4623,33 +4647,59 @@ w_ap_rates(uint8_t *out)
+ static bool
+ w_peer_assoc(uint32_t caps)
+ {
+-	uint8_t m[4 + 76 + 4 + 16 + 4 + 4 + 16] = {}, *p, *r, rates[16];
++	uint8_t m[4 + 76 + 4 + 16 + 4 + 8 + 4 + 16] = {}, *p, *r, rates[16], mcs[8];
+ 	uint32_t n = w_ap_rates(rates), rl = (MIN(n, 16u) + 3) & ~3u;
++	uint32_t flags = 0, htcaps = 0, maxmpdu = 0, density = 0, rcaps = 0, nmcs = 0;
++	const uint8_t *ht = w_ht_check() ? w_find_ie(s_body, s_body_len, 45) : NULL;   /* lavender (mk_wlanht.py) */
++	if (s_wmm) {
++		flags |= 0x2;                           /* WMI_TLV_PEER_QOS */
++	}
++	if (ht != NULL) {
++		static const uint8_t dens[8] = { 0, 1, 1, 1, 1, 2, 4, 8 };
++		uint32_t apcap = (uint32_t)(ht[2] | ht[3] << 8);
++		flags |= 0x1000;                        /* WMI_TLV_PEER_HT */
++		htcaps = apcap & 0x002C;
++		maxmpdu = (1u << (13 + (ht[4] & 3))) - 1;
++		density = dens[(ht[4] >> 2) & 7];
++		rcaps = 0x08 | ((apcap & 0x0020) ? 0x04 : 0);   /* WMI_RC_HT_FLAG | WMI_RC_SGI_FLAG */
++		for (uint32_t i = 0; i < 8; i++) {
++			if (ht[5] & (1u << i)) {
++				mcs[nmcs++] = (uint8_t)i;
++			}
++		}
++	}
++	uint32_t hl = (nmcs + 3) & ~3u;
+ 	p = wmi_put_tlv(m, TAG_PEER_ASSOC, 76);
+ 	p = w_pmac(p, s_bssid);
+ 	p = w_p32(p, 0);
+ 	p = w_p32(p, 1);                            /* new assoc */
+ 	p = w_p32(p, s_aid);
+-	p = w_p32(p, PEER_FLAG_AUTH | (s_rsn ? PEER_FLAG_NEED_PTK_4WAY : 0));
++	p = w_p32(p, PEER_FLAG_AUTH | (s_rsn ? PEER_FLAG_NEED_PTK_4WAY : 0) | flags);
+ 	p = w_p32(p, caps);
+ 	p = w_p32(p, 1);                            /* listen interval */
+-	p += 4 * 6;                                 /* ht caps, max mpdu, density, rate caps; nss below */
+-	p -= 4 * 2;
++	p = w_p32(p, htcaps);
++	p = w_p32(p, maxmpdu);
++	p = w_p32(p, density);
++	p = w_p32(p, rcaps);
+ 	p = w_p32(p, 1);                            /* nss */
+ 	p = w_p32(p, 0);                            /* vht caps */
+-	p = w_p32(p, s_freq < 4000 ? 1 : 0);        /* phy mode: 11g / 11a */
++	p = w_p32(p, ht != NULL ? (s_freq < 4000 ? 5 : 4) : (s_freq < 4000 ? 1 : 0));   /* 11ng/11na HT20 : 11g/11a */
+ 	p += 8;
+ 	p = w_p32(p, MIN(n, 16u));
+-	p = w_p32(p, 0);
++	p = w_p32(p, nmcs);
+ 	r = wmi_put_tlv(p, TAG_ARRAY_BYTE, rl);
+ 	for (uint32_t i = 0; i < n && i < 16; i++) {
+ 		uint8_t v = rates[i] & 0x7F;
+ 		r[i] = (v == 2 || v == 4 || v == 11 || v == 22) ? (uint8_t)(v | 0x80) : v;
+ 	}
+ 	p = r + rl;
+-	p = wmi_put_tlv(p, TAG_ARRAY_BYTE, 0);
++	r = wmi_put_tlv(p, TAG_ARRAY_BYTE, hl);
++	memcpy(r, mcs, nmcs);
++	p = r + hl;
+ 	wmi_put_tlv(p, TAG_VHT_RATE_SET, 16);
+-	return wmi_send(CMD_PEER_ASSOC, m, 4 + 76 + 4 + rl + 4 + 4 + 16);
++	LOG("t=%u ms: join: ht %u wmm %u mcs %u caps 0x%x ampdu %u/%u us", g_ms, ht != NULL, s_wmm, nmcs, htcaps, maxmpdu,
++	    density);
++	return wmi_send(CMD_PEER_ASSOC, m, 4 + 76 + 4 + rl + 4 + hl + 4 + 16);
+ }
+ 
+ static bool
+@@ -4725,6 +4775,26 @@ w_build_assoc_req(void)
+ 		memcpy(p, s_rsn_ie, sizeof(s_rsn_ie));
+ 		p += sizeof(s_rsn_ie);
+ 	}
++	if (w_ht_check()) {                         /* lavender (mk_wlanht.py) */
++		static const uint8_t htcap[28] = {
++			45, 26,
++			0x2C, 0x00,                         /* 20 MHz, SM power save off, short GI 20 */
++			0x1B,                               /* A-MPDU 64 KB, spacing 8 us */
++			0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0,    /* MCS 0-7 */
++			0, 0,                               /* highest rate: from the MCS */
++			0x01, 0, 0, 0,                      /* tx MCS set = rx */
++			0, 0,                               /* HT extended caps */
++			0, 0, 0, 0,                         /* beamforming */
++			0                                   /* antenna selection */
++		};
++		memcpy(p, htcap, sizeof(htcap));
++		p += sizeof(htcap);
++	}
++	if (s_wmm) {
++		static const uint8_t wmm[9] = { 221, 7, 0x00, 0x50, 0xF2, 2, 0, 1, 0 };   /* WMM information, no U-APSD */
++		memcpy(p, wmm, sizeof(wmm));
++		p += sizeof(wmm);
++	}
+ 	s_assoc_req_len = (uint32_t)(p - f);
+ }
+ 
+@@ -5114,7 +5184,7 @@ w_rx_native(const uint8_t *f, uint32_t len)
+ 	if (len < 24 + 8 || (f[0] & 0x0C) != 0x08) {
+ 		return;                                 /* data frames only */
+ 	}
+-	uint32_t hl = ((f[1] & 3) == 3) ? 30 : 24;
++	uint32_t hl = (((f[1] & 3) == 3) ? 30 : 24) + ((f[0] & 0x80) ? 2 : 0);   /* + QoS control (mk_wlanht.py) */
+ 	const uint8_t *da = f + 4, *sa = (f[1] & 2) ? f + 16 : f + 10;   /* from DS: addr3 is the source */
+ 	const uint8_t *llc = f + hl;
+ 	if (len < hl + 8 || llc[0] != 0xAA || llc[1] != 0xAA || llc[2] != 0x03) {
+-- 
+2.53.0
+
