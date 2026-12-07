@@ -77,6 +77,9 @@ sub('''	bool cover;
 		return 0;
 	}''', '''	bool cover;
 
+	if (gside_on && !fetch_offered) {
+		gside_why(e, function, into);   /* lavender: patch_groupside.py (diagnostic) */
+	}
 	if (!group_vibrant_on || e->colour == 0 || e->framebuffer == 0) {
 		return 0;
 	}
@@ -225,6 +228,26 @@ gside_bounds(struct eagl *e, const GLfloat *m, const GLint view[4], int *x0, int
 	*y1 = (int)high[1] + 3 < *y1 ? (int)high[1] + 3 : *y1;
 }
 
+/* (diagnostic) a vcm draw into something smaller than the display: what eagl knows of it */
+static void
+gside_why(struct eagl *e, unsigned function, struct group_texture *into)
+{
+	GLint view[4] = { 0, 0, 0, 0 };
+	static unsigned why_said;
+
+
+	if (e->program == 0 && function == FUNCTION_VIBRANT_MATRIX && why_said < 16) {
+		glGetIntegerv(GL_VIEWPORT, view);
+		if (view[2] < 1000 || view[3] < 2000) {
+			why_said++;
+			say("redwood-gl: groupside: frame %u draw %u: vcm into %u (framebuffer %u, viewport %dx%d): %s, state %d, given %u, "
+			    "layer %u@NL@", e->frames + 1, e->draws, e->colour, e->framebuffer, view[2], view[3], into != NULL ? "a group" :
+			    image_of(e, e->colour) != NULL ? "a picture of a surface" : "not a group", into != NULL ? into->state : -1,
+			    function_given[function], e->bound[0]);
+		}
+	}
+}
+
 /*
  * group_draw_begin() with no fetch: -1 for a draw that is none of ours (the rest of group_draw_begin() then),
  * 1 for the coverage of a vcm draw into a group (drawn into the side, group_draw_end() after), 2 for a group with
@@ -239,7 +262,6 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 	GLfloat matrix[16], texmat[4] = { 1, 1, 0, 0 };
 	GLint view[4] = { 0, 0, 0, 0 }, box[4] = { 0, 0, 0, 0 };
 	GLboolean boxed;
-
 	if (e->program == 0 && function == FUNCTION_VIBRANT_MATRIX && function_given[function] == 20 && e->bound[0] != 0 &&
 	    e->bound[0] != e->colour && into != NULL && (into->state == GROUP_FRESH || (into->state == GROUP_SIDE &&
 	    memcmp(into->colours, function_values[function], sizeof(into->colours)) == 0))) {
