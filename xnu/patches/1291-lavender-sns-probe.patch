@@ -1,15 +1,15 @@
-From 8b81bae4d7374009c517c65c155c1955187881a0 Mon Sep 17 00:00:00 2001
+From d33462ed349e678b2aaa57103d1cf01a3a45d47b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 01:32:19 +0000
+Date: Mon, 7 Dec 2026 01:43:34 +0000
 Subject: [PATCH] lavender 1291 sns probe
 
 Asks the ADSP sensor manager (SMGR 0x100) for all sensors and their info; lv_sns_probe (xnu/src/mk_snsprobe.py).
 ---
- iokit/Kernel/arm/TopazAudio.cpp | 80 +++++++++++++++++++++++++++++++++
- 1 file changed, 80 insertions(+)
+ iokit/Kernel/arm/TopazAudio.cpp | 154 ++++++++++++++++++++++++++++++++
+ 1 file changed, 154 insertions(+)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index f287d09..47fc4b3 100644
+index f287d09..aba63d1 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
 @@ -887,6 +887,8 @@ enum {
@@ -21,7 +21,7 @@ index f287d09..47fc4b3 100644
  #define QMI_REQ             0
  #define QMI_RESP            2
  
-@@ -1168,6 +1170,72 @@ snsreg_rx(uint32_t node, uint32_t port, uint16_t txn, uint16_t msg, const uint8_
+@@ -1168,6 +1170,144 @@ snsreg_rx(uint32_t node, uint32_t port, uint16_t txn, uint16_t msg, const uint8_
  	}
  }
  
@@ -29,11 +29,14 @@ index f287d09..47fc4b3 100644
 +static uint32_t sp_on = 1, sp_node, sp_port;
 +static uint16_t sp_txn;
 +static bool sp_asked;
++static uint8_t sp_ids[4], sp_n;
++static uint32_t sp_inds;
++static void smgr_report(uint8_t action);
 +
 +static void
 +smgr_req(uint16_t msg, const uint8_t *tlvs, uint32_t tlen)
 +{
-+	uint8_t m[64];
++	uint8_t m[300];
 +
 +	if (tlen > sizeof(m) - 7) {
 +		return;
@@ -62,6 +65,69 @@ index f287d09..47fc4b3 100644
 +	}
 +}
 +
++/* REPORT (0x02): 0x01 ReportId u8, 0x02 Action u8 (1 add, 2 delete), 0x03 ReportRate u16 Hz,
++ * 0x04 { u8 n, n x 23-byte item { SensorId, DataType, Sensitivity, u16 Decimation (2 = recent sample),
++ * u16 MinSampleRate, u16 StationaryOption, DoThresholdTest, u16 ThresholdOutsideMinMax, u16 ThresholdDelta,
++ * ThresholdAllAxes, s32 ThresholdMinMax[2] } }; all primary data types plus the secondary of PROX_LIGHT (light) */
++static void
++smgr_report(uint8_t action)
++{
++	uint8_t q[200];
++	uint32_t n = 0, cnt = 0, ip;
++	uint8_t one = 1;
++	uint16_t rate = action == 1 ? 5 : 0;
++
++	n = qm_tlv(q, n, 1, &one, 1);
++	n = qm_tlv(q, n, 2, &action, 1);
++	n = qm_tlv(q, n, 3, &rate, 2);
++	q[n] = 4;
++	ip = n + 4;
++	for (uint32_t i = 0; action == 1 && i < sp_n; i++) {
++		for (uint8_t dt = 0; dt < (sp_ids[i] == 40 ? 2 : 1); dt++) {
++			uint8_t *it = q + ip + cnt * 23;
++			bzero(it, 23);
++			it[0] = sp_ids[i];
++			it[1] = dt;
++			it[3] = 2;                      /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
++			cnt++;
++		}
++	}
++	*(uint16_t *)(q + n + 1) = (uint16_t)(1 + cnt * 23);
++	q[n + 3] = (uint8_t)cnt;
++	n = ip + cnt * 23;
++	smgr_req(0x02, q, n);
++	LOG("t=%u.%03u smgr: report 1 %s, %u items at %u Hz", T, action == 1 ? "add" : "delete", cnt, rate);
++}
++
++/* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, items { SensorId, DataType,
++ * s32 Data[3] (Q16), u32 TimeStamp, ... } } */
++static void
++smgr_ind(const uint8_t *d, uint32_t len)
++{
++	uint16_t msg = *(const uint16_t *)(d + 3), l = 0;
++	const uint8_t *v = qm_find(d, len, 4, &l);
++
++	sp_inds++;
++	if (sp_inds <= 2) {
++		smgr_hex("ind", d, len);
++	}
++	if (msg == 0x03 && v != NULL && l >= 1 && v[0] != 0 && (sp_inds % 10) == 1) {
++		uint32_t isz = (uint32_t)(l - 1) / v[0];
++		for (uint32_t i = 0; i < v[0] && isz >= 14; i++) {
++			const uint8_t *it = v + 1 + i * isz;
++			int32_t x, y, z;
++			memcpy(&x, it + 2, 4);
++			memcpy(&y, it + 6, 4);
++			memcpy(&z, it + 10, 4);
++			LOG("t=%u.%03u smgr: ind %u sensor %u/%u: %d %d %d (x1000)", T, sp_inds, it[0], it[1],
++			    (int)(((int64_t)x * 1000) >> 16), (int)(((int64_t)y * 1000) >> 16), (int)(((int64_t)z * 1000) >> 16));
++		}
++	}
++	if (sp_inds == 150) {                       /* about 30 s at 5 Hz, then stop the sensors again */
++		smgr_report(2);
++	}
++}
++
 +static void
 +smgr_rx(const uint8_t *d, uint32_t len)
 +{
@@ -84,8 +150,14 @@ index f287d09..47fc4b3 100644
 +			LOG("t=%u.%03u smgr: sensor %u \"%s\"", T, id, name);
 +			uint8_t q[4] = { 1, 1, 0, id };
 +			smgr_req(0x06, q, 4);
++			if (sp_n < 4) {
++				sp_ids[sp_n++] = id;
++			}
 +			o += 2 + nl;
 +		}
++		smgr_report(1);
++	} else if (msg == 0x02) {
++		smgr_hex("report", d, len);
 +	} else {
 +		smgr_hex(msg == 0x06 ? "info" : "resp", d, len);
 +	}
@@ -94,7 +166,7 @@ index f287d09..47fc4b3 100644
  static void
  qrtr_rx(const uint8_t *p, uint32_t len)
  {
-@@ -1210,6 +1278,16 @@ qrtr_rx(const uint8_t *p, uint32_t len)
+@@ -1210,6 +1350,16 @@ qrtr_rx(const uint8_t *p, uint32_t len)
  		}
  		q_services++;
  		LOG("t=%u.%03u ADSP service %x v%u inst %x node %u port %x", T, c.a, c.b & 0xFF, c.b >> 8, c.c, c.d);
@@ -111,12 +183,14 @@ index f287d09..47fc4b3 100644
  		break;
  	case QRTR_TYPE_NEW_LOOKUP:
  		q_lookups++;
-@@ -1230,6 +1308,8 @@ qrtr_rx(const uint8_t *p, uint32_t len)
+@@ -1230,6 +1380,10 @@ qrtr_rx(const uint8_t *p, uint32_t len)
  		}
  		if (dst_port == PORT_PDM && size >= 7 && p[hlen] == QMI_REQ) {
  			pdm_rx(src_node, src_port, *(const uint16_t *)(p + hlen + 1), *(const uint16_t *)(p + hlen + 3), p + hlen, size);
 +		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == QMI_RESP) {
 +			smgr_rx(p + hlen, size);
++		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == 4) {     /* QMI indication */
++			smgr_ind(p + hlen, size);
  		} else if (dst_port == PORT_SNSREG && size >= 7 && p[hlen] == QMI_REQ) {
  			snsreg_rx(src_node, src_port, *(const uint16_t *)(p + hlen + 1), *(const uint16_t *)(p + hlen + 3), p + hlen, size);
  		} else if (q_other++ < 16) {

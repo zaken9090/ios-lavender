@@ -4,6 +4,8 @@ With the registry (1290) the ADSP SSC brings up SMGR (QMI service 0x100, IDL v1)
 kernel sends, from its own client port 0x4003:
   0x05 ALL_SENSOR_INFO (empty)  -> 0x03 { u8 n, n x { u8 SensorID, u8 len, char ShortName[len] } }
   0x06 SINGLE_SENSOR_INFO (0x01 u8 SensorID) for every sensor -> logged as hex for offline decoding
+  0x02 REPORT add, 5 Hz, all sensors -> 0x03 REPORT_IND logged every 10th (Q16 x1000); deleted after 150
+Found on lavender: ACCEL 0 + GYRO 10 (ICM20607), MAG 20 (AK09918), PROX_LIGHT 40 (stk3x3x).
 IDL: libsensor1.so SNS_SMGR_SVC_qmi_idl_service_object_v01 (resp 0x05 max 369 B, 0x06 max 1049 B).
 
 boot-arg lv_sns_probe: 1 = default, 0 = off.
@@ -34,11 +36,14 @@ qrtr_rx(const uint8_t *p, uint32_t len)
 static uint32_t sp_on = 1, sp_node, sp_port;
 static uint16_t sp_txn;
 static bool sp_asked;
+static uint8_t sp_ids[4], sp_n;
+static uint32_t sp_inds;
+static void smgr_report(uint8_t action);
 
 static void
 smgr_req(uint16_t msg, const uint8_t *tlvs, uint32_t tlen)
 {
-	uint8_t m[64];
+	uint8_t m[300];
 
 	if (tlen > sizeof(m) - 7) {
 		return;
@@ -67,6 +72,69 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
 	}
 }
 
+/* REPORT (0x02): 0x01 ReportId u8, 0x02 Action u8 (1 add, 2 delete), 0x03 ReportRate u16 Hz,
+ * 0x04 { u8 n, n x 23-byte item { SensorId, DataType, Sensitivity, u16 Decimation (2 = recent sample),
+ * u16 MinSampleRate, u16 StationaryOption, DoThresholdTest, u16 ThresholdOutsideMinMax, u16 ThresholdDelta,
+ * ThresholdAllAxes, s32 ThresholdMinMax[2] } }; all primary data types plus the secondary of PROX_LIGHT (light) */
+static void
+smgr_report(uint8_t action)
+{
+	uint8_t q[200];
+	uint32_t n = 0, cnt = 0, ip;
+	uint8_t one = 1;
+	uint16_t rate = action == 1 ? 5 : 0;
+
+	n = qm_tlv(q, n, 1, &one, 1);
+	n = qm_tlv(q, n, 2, &action, 1);
+	n = qm_tlv(q, n, 3, &rate, 2);
+	q[n] = 4;
+	ip = n + 4;
+	for (uint32_t i = 0; action == 1 && i < sp_n; i++) {
+		for (uint8_t dt = 0; dt < (sp_ids[i] == 40 ? 2 : 1); dt++) {
+			uint8_t *it = q + ip + cnt * 23;
+			bzero(it, 23);
+			it[0] = sp_ids[i];
+			it[1] = dt;
+			it[3] = 2;                      /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
+			cnt++;
+		}
+	}
+	*(uint16_t *)(q + n + 1) = (uint16_t)(1 + cnt * 23);
+	q[n + 3] = (uint8_t)cnt;
+	n = ip + cnt * 23;
+	smgr_req(0x02, q, n);
+	LOG("t=%u.%03u smgr: report 1 %s, %u items at %u Hz", T, action == 1 ? "add" : "delete", cnt, rate);
+}
+
+/* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, items { SensorId, DataType,
+ * s32 Data[3] (Q16), u32 TimeStamp, ... } } */
+static void
+smgr_ind(const uint8_t *d, uint32_t len)
+{
+	uint16_t msg = *(const uint16_t *)(d + 3), l = 0;
+	const uint8_t *v = qm_find(d, len, 4, &l);
+
+	sp_inds++;
+	if (sp_inds <= 2) {
+		smgr_hex("ind", d, len);
+	}
+	if (msg == 0x03 && v != NULL && l >= 1 && v[0] != 0 && (sp_inds % 10) == 1) {
+		uint32_t isz = (uint32_t)(l - 1) / v[0];
+		for (uint32_t i = 0; i < v[0] && isz >= 14; i++) {
+			const uint8_t *it = v + 1 + i * isz;
+			int32_t x, y, z;
+			memcpy(&x, it + 2, 4);
+			memcpy(&y, it + 6, 4);
+			memcpy(&z, it + 10, 4);
+			LOG("t=%u.%03u smgr: ind %u sensor %u/%u: %d %d %d (x1000)", T, sp_inds, it[0], it[1],
+			    (int)(((int64_t)x * 1000) >> 16), (int)(((int64_t)y * 1000) >> 16), (int)(((int64_t)z * 1000) >> 16));
+		}
+	}
+	if (sp_inds == 150) {                       /* about 30 s at 5 Hz, then stop the sensors again */
+		smgr_report(2);
+	}
+}
+
 static void
 smgr_rx(const uint8_t *d, uint32_t len)
 {
@@ -89,8 +157,14 @@ smgr_rx(const uint8_t *d, uint32_t len)
 			LOG("t=%u.%03u smgr: sensor %u \\"%s\\"", T, id, name);
 			uint8_t q[4] = { 1, 1, 0, id };
 			smgr_req(0x06, q, 4);
+			if (sp_n < 4) {
+				sp_ids[sp_n++] = id;
+			}
 			o += 2 + nl;
 		}
+		smgr_report(1);
+	} else if (msg == 0x02) {
+		smgr_hex("report", d, len);
 	} else {
 		smgr_hex(msg == 0x06 ? "info" : "resp", d, len);
 	}
@@ -116,6 +190,8 @@ sub('''		q_services++;
 
 sub('''		} else if (dst_port == PORT_SNSREG && size >= 7 && p[hlen] == QMI_REQ) {''', '''		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == QMI_RESP) {
 			smgr_rx(p + hlen, size);
+		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == 4) {     /* QMI indication */
+			smgr_ind(p + hlen, size);
 		} else if (dst_port == PORT_SNSREG && size >= 7 && p[hlen] == QMI_REQ) {''')
 
 open(path, 'w', newline='\n').write(s)
