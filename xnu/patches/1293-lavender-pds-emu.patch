@@ -1,6 +1,6 @@
-From 499fcbaa8addb0996c32afa3681bc0d196869b0e Mon Sep 17 00:00:00 2001
+From 547d81e93fb34644dd51241dc9b122ee1371e2bc Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 11:25:32 +0000
+Date: Mon, 7 Dec 2026 11:29:32 +0000
 Subject: [PATCH] lavender 1293 pds emu
 
 QMI PDS (0x06) played by the kernel for locationd's GNSS, step 1: grant, log and ack requests; lv_pds (xnu/src/mk_pdsemu.py).

@@ -1,6 +1,6 @@
-From be23804128e3825cbf93509e890166f200c64216 Mon Sep 17 00:00:00 2001
+From 0bf49312cb2a929e4349e106bb1b32eb86c0da32 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 11:25:32 +0000
+Date: Mon, 7 Dec 2026 11:29:32 +0000
 Subject: [PATCH] lavender 1294 loc probe
 
 Probe of the modem's GNSS over QMI LOC: register events, a periodic session for lv_loc_probe s, log SVs, engine state and positions (xnu/src/mk_locprobe.py).
