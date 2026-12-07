@@ -1,13 +1,15 @@
-From 58049ddd391fe5f6ee4680cebcf512e63b7bf141 Mon Sep 17 00:00:00 2001
+From ff5dd4d2eeec32a2acb2c3caefefa98fcf0e803f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 13:36:37 +0000
+Date: Mon, 7 Dec 2026 13:58:10 +0000
 Subject: [PATCH] lavender 1297 wlan stat
 
 Wi-Fi activity keeps the modem watch loop at 1 ms (lv_wlan_busy), LVW per-second line (lv_wlan_stat), Apple80211 NOISE and RATE answered (xnu/src/mk_wlanstat.py).
 ---
- bsd/dev/redwood_apple80211.c    | 40 +++++++++++++++++++++++----
- iokit/Kernel/arm/TopazModem.cpp | 49 ++++++++++++++++++++++++++++++++-
- 2 files changed, 82 insertions(+), 7 deletions(-)
+ bsd/dev/redwood_apple80211.c    | 40 +++++++++++++++---
+ bsd/dev/redwood_net.c           | 14 ++++++-
+ bsd/netinet/tcp_input.c         | 28 +++++++++++++
+ iokit/Kernel/arm/TopazModem.cpp | 74 ++++++++++++++++++++++++++++-----
+ 4 files changed, 139 insertions(+), 17 deletions(-)
 
 diff --git a/bsd/dev/redwood_apple80211.c b/bsd/dev/redwood_apple80211.c
 index e2674ee..6017bc6 100644
@@ -103,13 +105,105 @@ index e2674ee..6017bc6 100644
  		said++;
  		printf("apple80211: %s %s %d (%s), value %d, %u bytes%s: %s", who, is_set ? "sets" : "gets", request->req_type,
  		    type_name(request->req_type), request->req_val, request->req_len, what, error == 0 ? "answered\n" : error ==
+diff --git a/bsd/dev/redwood_net.c b/bsd/dev/redwood_net.c
+index 0db1164..cf40aa5 100644
+--- a/bsd/dev/redwood_net.c
++++ b/bsd/dev/redwood_net.c
+@@ -34,6 +34,8 @@ extern void thread_set_thread_name(struct thread *th, const char *name);       /
+ #include <sys/systm.h>
+ 
+ extern void RedwoodWLANStart(const char *interface, const uint8_t *address);  /* iokit/Kernel/RedwoodWLAN.cpp */
++extern void lv_tcp_stat_line(void);           /* bsd/netinet/tcp_input.c (mk_wlanstat.py) */
++#include <mach/mach_time.h>
+ 
+ static LCK_GRP_DECLARE(net_lck_grp, "redwood-net");
+ static LCK_MTX_DECLARE(net_tx_lock, &net_lck_grp);
+@@ -273,8 +275,11 @@ redwood_net_link_state(bool up)
+ static void
+ net_thread(__unused void *parameter, __unused wait_result_t result)
+ {
+-	uint64_t said = 0, total;
++	uint64_t said = 0, total, stat_next = 0, now_ns;
+ 	unsigned quiet = 0;
++	int stat_on = 0;
++
++	(void)PE_parse_boot_argn("lv_wlan_stat", &stat_on, sizeof(stat_on));   /* (mk_wlanstat.py) */
+ 
+ 	for (unsigned tick = 1;; tick++) {
+ 		quiet = net_link->poll != NULL && net_link->poll() ? 0 : quiet + 1;
+@@ -286,6 +291,13 @@ net_thread(__unused void *parameter, __unused wait_result_t result)
+ 			    net_count.sent, net_count.sent_bytes, net_count.received, net_count.received_bytes,
+ 			    net_count.dropped_out, net_count.dropped_in);
+ 		}
++		if (stat_on) {
++			absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
++			if (now_ns >= stat_next) {
++				stat_next = now_ns + NSEC_PER_SEC;
++				lv_tcp_stat_line();
++			}
++		}
+ 		delay_for_interval(quiet < 100 ? 2 : 10, NSEC_PER_MSEC);
+ 	}
+ }
+diff --git a/bsd/netinet/tcp_input.c b/bsd/netinet/tcp_input.c
+index 8809d81..ccde126 100644
+--- a/bsd/netinet/tcp_input.c
++++ b/bsd/netinet/tcp_input.c
+@@ -7422,3 +7422,31 @@ sysctl_rexmtthresh SYSCTL_HANDLER_ARGS
+ SYSCTL_PROC(_net_inet_tcp, OID_AUTO, rexmt_thresh, CTLTYPE_INT | CTLFLAG_RW |
+     CTLFLAG_LOCKED, &tcprexmtthresh, 0, &sysctl_rexmtthresh, "I",
+     "Duplicate ACK Threshold for Fast Retransmit");
++
++/* lavender (mk_wlanstat.py): lv_wlan_stat=1 - TCP's view once a second while packets move (diagnostics) */
++void lv_tcp_stat_line(void);
++
++void
++lv_tcp_stat_line(void)
++{
++	static uint32_t l_rp, l_rb, l_dp, l_pdp, l_oo, l_acks, l_rx, l_dack, l_bad;
++	struct tcpstat *t = &tcpstat;
++
++	if (t->tcps_rcvpack == l_rp && t->tcps_rcvduppack == l_dp && t->tcps_rcvoopack == l_oo &&
++	    t->tcps_sndrexmitpack == l_rx && t->tcps_rcvdupack == l_dack) {
++		return;
++	}
++	printf("LVN tcp: in %u (%u bytes) dup %u part-dup %u out-of-order %u bad-sum %u | acks out %u rexmit %u dup-acks in %u\n",
++	    t->tcps_rcvpack - l_rp, t->tcps_rcvbyte - l_rb, t->tcps_rcvduppack - l_dp, t->tcps_rcvpartduppack - l_pdp,
++	    t->tcps_rcvoopack - l_oo, t->tcps_rcvbadsum - l_bad, t->tcps_sndacks - l_acks, t->tcps_sndrexmitpack - l_rx,
++	    t->tcps_rcvdupack - l_dack);
++	l_rp = t->tcps_rcvpack;
++	l_rb = t->tcps_rcvbyte;
++	l_dp = t->tcps_rcvduppack;
++	l_pdp = t->tcps_rcvpartduppack;
++	l_oo = t->tcps_rcvoopack;
++	l_bad = t->tcps_rcvbadsum;
++	l_acks = t->tcps_sndacks;
++	l_rx = t->tcps_sndrexmitpack;
++	l_dack = t->tcps_rcvdupack;
++}
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index ad3a07e..9ee695b 100644
+index ad3a07e..f1efa45 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
-@@ -4271,6 +4271,9 @@ w_find_ie(const uint8_t *ies, uint32_t len, uint8_t id)
+@@ -4257,7 +4257,7 @@ w_find_ie(const uint8_t *ies, uint32_t len, uint8_t id)
+ }
+ 
+ /* ---- HTT data TX (ath10k_htt_tx_64, native wifi) */
+-#define TX_SLOTS        64
++#define TX_SLOTS        256                 /* at most; lv_wlan_txslots (mk_wlanstat.py) */
+ #define TX_SLOT_SIZE    2048
+ #define H2T_TX_FRM      1
+ #define TXF0_MAC_HDR    0x01
+@@ -4269,8 +4269,15 @@ w_find_ie(const uint8_t *ies, uint32_t len, uint8_t id)
+ #define T2H_TX_COMPL_IND 0x07
+ 
  static uint8_t *tx_pool;
- static uint64_t tx_pool_pa, tx_busy;
+-static uint64_t tx_pool_pa, tx_busy;
++static uint64_t tx_pool_pa, tx_busy[TX_SLOTS / 64];
++static uint32_t tx_slots;
++#define TXB_SET(i)      (tx_busy[(i) / 64] |= 1ull << ((i) % 64))
++#define TXB_CLR(i)      (tx_busy[(i) / 64] &= ~(1ull << ((i) % 64)))
++#define TXB_ISSET(i)    ((tx_busy[(i) / 64] >> ((i) % 64)) & 1)
  static uint32_t tx_sent, tx_done, tx_fail, tx_drop, rx_up;
 +/* lavender (mk_wlanstat.py): what the watch loop counts as Wi-Fi activity, and the LVW line's counters */
 +static uint32_t rx_up_bytes, rx_bad, rx_big, lv_wlan_step;
@@ -117,7 +211,48 @@ index ad3a07e..9ee695b 100644
  
  static bool
  htt_tx_frame(const uint8_t *f, uint32_t len, bool clear)
-@@ -4964,10 +4967,12 @@ w_rx_native(const uint8_t *f, uint32_t len)
+@@ -4278,14 +4285,17 @@ htt_tx_frame(const uint8_t *f, uint32_t len, bool clear)
+ 	uint8_t m[20 + 52], *p = m;
+ 	uint32_t id, pf = (MIN(len, (uint32_t)PREFETCH_LEN) + 3) & ~3u;
+ 	if (tx_pool == NULL) {
+-		tx_pool = (uint8_t *)pool_alloc(TX_SLOTS * TX_SLOT_SIZE, &tx_pool_pa);
++		tx_slots = TX_SLOTS;
++		(void)PE_parse_boot_argn("lv_wlan_txslots", &tx_slots, sizeof(tx_slots));
++		tx_slots = tx_slots < 8 ? 8 : tx_slots > TX_SLOTS ? TX_SLOTS : tx_slots;
++		tx_pool = (uint8_t *)pool_alloc(tx_slots * TX_SLOT_SIZE, &tx_pool_pa);
+ 	}
+ 	if (tx_pool == NULL || htt_bank == NULL || htt_state != 2 || len > TX_SLOT_SIZE) {
+ 		return false;
+ 	}
+-	for (id = 0; id < TX_SLOTS && (tx_busy & (1ull << id)) != 0; id++) {
++	for (id = 0; id < tx_slots && TXB_ISSET(id); id++) {
+ 	}
+-	if (id == TX_SLOTS) {
++	if (id == tx_slots) {
+ 		return false;
+ 	}
+ 	uint64_t pa = tx_pool_pa + (uint64_t)id * TX_SLOT_SIZE;
+@@ -4310,7 +4320,7 @@ htt_tx_frame(const uint8_t *f, uint32_t len, bool clear)
+ 	if (!htt_send(m, 20 + pf)) {
+ 		return false;
+ 	}
+-	tx_busy |= 1ull << id;
++	TXB_SET(id);
+ 	tx_sent++;
+ 	return true;
+ }
+@@ -4322,8 +4332,8 @@ htt_tx_compl(const uint8_t *p, uint32_t len)
+ 	for (uint32_t i = 0; i < n && 4 + 2 * (i + 1) <= len; i++) {
+ 		uint16_t id;
+ 		memcpy(&id, p + 4 + 2 * i, 2);
+-		if (id < TX_SLOTS) {
+-			tx_busy &= ~(1ull << id);
++		if (id < tx_slots) {
++			TXB_CLR(id);
+ 		}
+ 	}
+ 	tx_done += n;
+@@ -4964,10 +4974,12 @@ w_rx_native(const uint8_t *f, uint32_t len)
  	const uint8_t *da = f + 4, *sa = (f[1] & 2) ? f + 16 : f + 10;   /* from DS: addr3 is the source */
  	const uint8_t *llc = f + hl;
  	if (len < hl + 8 || llc[0] != 0xAA || llc[1] != 0xAA || llc[2] != 0x03) {
@@ -130,7 +265,7 @@ index ad3a07e..9ee695b 100644
  		return;
  	}
  	memcpy(e, da, 6);
-@@ -4980,6 +4985,7 @@ w_rx_native(const uint8_t *f, uint32_t len)
+@@ -4980,6 +4992,7 @@ w_rx_native(const uint8_t *f, uint32_t len)
  	}
  	if (s_state == S_UP && topaz_wlan_rx_hook != NULL) {
  		rx_up++;
@@ -138,7 +273,16 @@ index ad3a07e..9ee695b 100644
  		topaz_wlan_rx_hook(e, 14 + plen);
  	}
  }
-@@ -5181,11 +5187,49 @@ wmi_rx(const uint8_t *d, uint32_t len)
+@@ -5069,7 +5082,7 @@ topaz_wlan_joined(void)
+ }
+ 
+ /* frames from the network stack wait here for the modem thread */
+-#define ETXQ 32
++#define ETXQ 128                                /* (mk_wlanstat.py: was 32) */
+ static struct { uint16_t len; uint8_t d[1514]; } etxq[ETXQ];
+ static volatile uint32_t etxq_head, etxq_tail;
+ static IOSimpleLock *etxq_lock;
+@@ -5181,11 +5194,49 @@ wmi_rx(const uint8_t *d, uint32_t len)
  	}
  }
  
@@ -160,8 +304,8 @@ index ad3a07e..9ee695b 100644
 +		return;
 +	}
 +	uint32_t busy = 0, cefull = 0;
-+	for (uint32_t i = 0; i < TX_SLOTS; i++) {
-+		busy += (tx_busy >> i) & 1;
++	for (uint32_t i = 0; i < tx_slots; i++) {
++		busy += TXB_ISSET(i);
 +	}
 +	for (uint32_t c = 0; c < CE_COUNT; c++) {
 +		cefull += ce[c].tx_full;
@@ -188,7 +332,7 @@ index ad3a07e..9ee695b 100644
  	if (w_cap_retry_ms != 0 && g_ms >= w_cap_retry_ms) {
  		w_cap_retry_ms = 0;
  		w_simple(WLFW_CAP, "cap sent again");
-@@ -6368,6 +6412,8 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+@@ -6368,6 +6419,8 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
  	/* lavender: longer sleeps while glink is quiet (xnu/src/mk_modemidle.py) */
  	uint32_t idle_ms = 8, last_act = ~0u, quiet = 0, step = 1;
  	(void)PE_parse_boot_argn("modem_idle_ms", &idle_ms, sizeof(idle_ms));
@@ -197,7 +341,7 @@ index ad3a07e..9ee695b 100644
  	if (idle_ms > 50) {
  		idle_ms = 50;
  	}
-@@ -6436,7 +6482,7 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+@@ -6436,7 +6489,7 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
  			}
  			ipa_last = v;
  		}
@@ -206,7 +350,7 @@ index ad3a07e..9ee695b 100644
  		if (act != last_act) {
  			last_act = act;
  			quiet = 0;
-@@ -6444,6 +6490,7 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+@@ -6444,6 +6497,7 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
  			quiet += step;
  		}
  		step = (idle_ms > 1 && glink && ms >= 30000 && quiet >= 500) ? idle_ms : 1;

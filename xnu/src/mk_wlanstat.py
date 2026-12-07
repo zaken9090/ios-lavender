@@ -15,6 +15,12 @@ is grey with the lowest bars.
    Each kind of request is logged again whenever its outcome changes (the 800-line cap hid what wifid asks once
    joined).
 
+4. Measured (run wf1): the radio took 8-23 Mbit/s while fast.com said 2.6; in bursts all 64 HTT TX slots were
+   waiting for completions and the 32-frame queue in front of them overflowed (up to 148 frames a second dropped,
+   most of them TCP ACKs). TX slots 64 -> lv_wlan_txslots (default 256, at most 256), the queue 32 -> 128.
+5. lv_wlan_stat=1 also prints TCP's view once a second (LVN: in-order, duplicate, out-of-order packets, ACKs sent,
+   retransmissions) - how much of what arrives is goodput.
+
 usage: python mk_wlanstat.py XNU_TREE
 """
 import sys
@@ -115,6 +121,98 @@ patch(T, '''		IOSleep(step);
 		IOSleep(step);
 	}
 	LOG("watch done''')
+
+# 4. more TX slots (a bitmap of 4 words) and a longer queue
+patch(T, '#define TX_SLOTS        64\n', '#define TX_SLOTS        256                 /* at most; lv_wlan_txslots (mk_wlanstat.py) */\n')
+patch(T, 'static uint64_t tx_pool_pa, tx_busy;\n', '''static uint64_t tx_pool_pa, tx_busy[TX_SLOTS / 64];
+static uint32_t tx_slots;
+#define TXB_SET(i)      (tx_busy[(i) / 64] |= 1ull << ((i) % 64))
+#define TXB_CLR(i)      (tx_busy[(i) / 64] &= ~(1ull << ((i) % 64)))
+#define TXB_ISSET(i)    ((tx_busy[(i) / 64] >> ((i) % 64)) & 1)
+''')
+patch(T, '''	if (tx_pool == NULL) {
+		tx_pool = (uint8_t *)pool_alloc(TX_SLOTS * TX_SLOT_SIZE, &tx_pool_pa);
+	}''', '''	if (tx_pool == NULL) {
+		tx_slots = TX_SLOTS;
+		(void)PE_parse_boot_argn("lv_wlan_txslots", &tx_slots, sizeof(tx_slots));
+		tx_slots = tx_slots < 8 ? 8 : tx_slots > TX_SLOTS ? TX_SLOTS : tx_slots;
+		tx_pool = (uint8_t *)pool_alloc(tx_slots * TX_SLOT_SIZE, &tx_pool_pa);
+	}''')
+patch(T, '''	for (id = 0; id < TX_SLOTS && (tx_busy & (1ull << id)) != 0; id++) {
+	}
+	if (id == TX_SLOTS) {''', '''	for (id = 0; id < tx_slots && TXB_ISSET(id); id++) {
+	}
+	if (id == tx_slots) {''')
+patch(T, '''	tx_busy |= 1ull << id;
+''', '''	TXB_SET(id);
+''')
+patch(T, '''		if (id < TX_SLOTS) {
+			tx_busy &= ~(1ull << id);''', '''		if (id < tx_slots) {
+			TXB_CLR(id);''')
+patch(T, '''	for (uint32_t i = 0; i < TX_SLOTS; i++) {
+		busy += (tx_busy >> i) & 1;
+	}''', '''	for (uint32_t i = 0; i < tx_slots; i++) {
+		busy += TXB_ISSET(i);
+	}''')
+patch(T, '#define ETXQ 32\n', '#define ETXQ 128                                /* (mk_wlanstat.py: was 32) */\n')
+
+# 5. TCP's view, from the net thread
+TI = f'{tree}/bsd/netinet/tcp_input.c'
+s2 = open(TI, newline='').read()
+s2 += '''
+/* lavender (mk_wlanstat.py): lv_wlan_stat=1 - TCP's view once a second while packets move (diagnostics) */
+void lv_tcp_stat_line(void);
+
+void
+lv_tcp_stat_line(void)
+{
+	static uint32_t l_rp, l_rb, l_dp, l_pdp, l_oo, l_acks, l_rx, l_dack, l_bad;
+	struct tcpstat *t = &tcpstat;
+
+	if (t->tcps_rcvpack == l_rp && t->tcps_rcvduppack == l_dp && t->tcps_rcvoopack == l_oo &&
+	    t->tcps_sndrexmitpack == l_rx && t->tcps_rcvdupack == l_dack) {
+		return;
+	}
+	printf("LVN tcp: in %u (%u bytes) dup %u part-dup %u out-of-order %u bad-sum %u | acks out %u rexmit %u dup-acks in %u\\n",
+	    t->tcps_rcvpack - l_rp, t->tcps_rcvbyte - l_rb, t->tcps_rcvduppack - l_dp, t->tcps_rcvpartduppack - l_pdp,
+	    t->tcps_rcvoopack - l_oo, t->tcps_rcvbadsum - l_bad, t->tcps_sndacks - l_acks, t->tcps_sndrexmitpack - l_rx,
+	    t->tcps_rcvdupack - l_dack);
+	l_rp = t->tcps_rcvpack;
+	l_rb = t->tcps_rcvbyte;
+	l_dp = t->tcps_rcvduppack;
+	l_pdp = t->tcps_rcvpartduppack;
+	l_oo = t->tcps_rcvoopack;
+	l_bad = t->tcps_rcvbadsum;
+	l_acks = t->tcps_sndacks;
+	l_rx = t->tcps_sndrexmitpack;
+	l_dack = t->tcps_rcvdupack;
+}
+'''
+open(TI, 'w', newline='\n').write(s2)
+N = f'{tree}/bsd/dev/redwood_net.c'
+patch(N, '''extern void RedwoodWLANStart(const char *interface, const uint8_t *address);  /* iokit/Kernel/RedwoodWLAN.cpp */
+''', '''extern void RedwoodWLANStart(const char *interface, const uint8_t *address);  /* iokit/Kernel/RedwoodWLAN.cpp */
+extern void lv_tcp_stat_line(void);           /* bsd/netinet/tcp_input.c (mk_wlanstat.py) */
+#include <mach/mach_time.h>
+''')
+patch(N, '''	uint64_t said = 0, total;
+	unsigned quiet = 0;
+''', '''	uint64_t said = 0, total, stat_next = 0, now_ns;
+	unsigned quiet = 0;
+	int stat_on = 0;
+
+	(void)PE_parse_boot_argn("lv_wlan_stat", &stat_on, sizeof(stat_on));   /* (mk_wlanstat.py) */
+''')
+patch(N, '''		delay_for_interval(quiet < 100 ? 2 : 10, NSEC_PER_MSEC);
+''', '''		if (stat_on) {
+			absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+			if (now_ns >= stat_next) {
+				stat_next = now_ns + NSEC_PER_SEC;
+				lv_tcp_stat_line();
+			}
+		}
+		delay_for_interval(quiet < 100 ? 2 : 10, NSEC_PER_MSEC);
+''')
 
 A = f'{tree}/bsd/dev/redwood_apple80211.c'
 s = open(A, newline='').read()
