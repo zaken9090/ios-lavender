@@ -1,22 +1,22 @@
-From c2b63c1b63217302b7f9c6ef75b775dc3815befe Mon Sep 17 00:00:00 2001
+From eb5311cc13ef368affb6ad8d9cf152180671a1fd Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 03:15:26 +0000
+Date: Mon, 7 Dec 2026 03:45:41 +0000
 Subject: [PATCH] lavender 1292 sns hid
 
 Accelerometer, gyroscope, compass, ambient light, proximity and orientation HID services fed by the ADSP sensor manager; lv_sns_hid (xnu/src/mk_snshid.py).
 ---
- iokit/Kernel/arm/TopazAudio.cpp               | 120 +++++--
+ iokit/Kernel/arm/TopazAudio.cpp               | 174 ++++++++--
  iokit/Kernel/arm/hid/IOHIDEventService.h      |   2 +
  .../arm/hid/IOHIDEventServiceUserClient.cpp   |   2 +-
  iokit/Kernel/arm/hid/SweetHID.cpp             | 323 ++++++++++++++++++
  iokit/KernelConfigTables.cpp                  |   5 +
- 5 files changed, 427 insertions(+), 25 deletions(-)
+ 5 files changed, 477 insertions(+), 29 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index 49e67c6..13fad14 100644
+index 49e67c6..61e4860 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
-@@ -1176,7 +1176,34 @@ static uint16_t sp_txn;
+@@ -1176,7 +1176,41 @@ static uint16_t sp_txn;
  static bool sp_asked;
  static uint8_t sp_ids[4], sp_n;
  static uint32_t sp_inds;
@@ -29,16 +29,23 @@ index 49e67c6..13fad14 100644
 +static const uint8_t sns_kind_id[SNS_KINDS] = { 0, 10, 20, 40, 40 }, sns_kind_dt[SNS_KINDS] = { 0, 0, 0, 1, 0 };
 +static volatile uint32_t sns_want_hz[SNS_KINDS];
 +static volatile bool sns_dirty;
-+static bool sns_ready, sns_active[3];
-+static uint32_t sns_seen[SNS_KINDS], sns_sent_hz[SNS_KINDS];
++static bool sns_ready, sns_active[4];
++static uint32_t sns_seen[SNS_KINDS], sns_sent_hz[SNS_KINDS], sns_binds;
++static void smgr_buffer(uint8_t action, uint8_t id);
 +
-+/* report 1: motion (accel, gyro, mag); report 2: prox + light at their own rate (run sh2: with the 20 Hz motion
-+ * report SMGR refused both, reason 0x10). Light needs its primary data type (prox, 40/0) in the same report. */
++/* report 1: motion (accel, gyro, mag), REPORT; report 2: prox, report 3: light, each a BUFFERING report with one
++ * item like the Android HAL (a periodic REPORT refused them: 20 Hz is above their 15 Hz maximum, reason 0x10, and
++ * alone at 5 Hz reason 0x12) */
++static bool
++sns_in(unsigned k, uint8_t id)
++{
++	return id == 1 ? k <= 2 : k == (id == 2 ? 4u : 3u);
++}
++
 +static uint32_t
 +sns_hz(unsigned k)
 +{
-+	uint32_t hz = sns_want_hz[k] != 0 ? sns_want_hz[k] : (k == 4 ? sns_want_hz[3] : 0);
-+	return MIN(hz, 100u);
++	return MIN(sns_want_hz[k], k >= 3 ? 15u : 100u);
 +}
 +
 +extern "C" void
@@ -52,7 +59,7 @@ index 49e67c6..13fad14 100644
  
  static void
  smgr_req(uint16_t msg, const uint8_t *tlvs, uint32_t tlen)
-@@ -1215,34 +1242,46 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
+@@ -1215,34 +1249,85 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
   * (2 = recent sample), u16 MinSampleRate, 5 x u8 (stationary/threshold options), s32 ThresholdMinMax[2] } };
   * all primary data types plus the secondary of PROX_LIGHT (light) */
  static void
@@ -89,7 +96,7 @@ index 49e67c6..13fad14 100644
 +			found = found || sp_ids[i] == sns_kind_id[k];
 +		}
 +		uint32_t hz = sns_hz(k);
-+		if (!found || hz == 0 || (k <= 2) != (id == 1)) {
++		if (!found || hz == 0 || !sns_in(k, id)) {
 +			continue;
  		}
 +		uint8_t *it = q + ip + cnt * 19;
@@ -109,10 +116,49 @@ index 49e67c6..13fad14 100644
  	smgr_req(0x02, q, n);
 -	LOG("t=%u.%03u smgr: report 1 %s, %u items at %u Hz", T, action == 1 ? "add" : "delete", cnt, rate);
 +	LOG("t=%u.%03u smgr: report %u %s, %u items at %u Hz", T, id, action == 1 ? "add" : "delete", cnt, rate);
++}
++
++/* lavender (mk_snshid.py): one SMGR sample (Q16 Data[3]) to the HID services */
++static void
++sns_item(uint8_t sid, uint8_t dt, const uint8_t *data)
++{
++	int32_t x, y, z;
++
++	memcpy(&x, data, 4);
++	memcpy(&y, data + 4, 4);
++	memcpy(&z, data + 8, 4);
++	for (unsigned k = 0; k < SNS_KINDS; k++) {
++		if (sid != sns_kind_id[k] || dt != sns_kind_dt[k]) {
++			continue;
++		}
++		if (sns_seen[k]++ % 600 == 0) {                 /* the first one, then about every 30-120 s */
++			LOG("t=%u.%03u smgr: sample %u of kind %u: %d %d %d (x1000)", T, sns_seen[k], k,
++			    (int)(((int64_t)x * 1000) >> 16), (int)(((int64_t)y * 1000) >> 16), (int)(((int64_t)z * 1000) >> 16));
++		}
++		lv_sns_sample(k, x, y, z);
++	}
++}
++
++/* BUFFERING (0x21) as the Android HAL asks for light and proximity (sensors.ssc.so SMGRPrepareAddMsg): one item per
++ * report; 0x01 ReportId, 0x02 Action, 0x03 ReportRate u32 Q16 Hz, 0x04 { u8 n, n x { SensorId, DataType, Decimation
++ * (3 = filter), Calibration (0 = full), u16 SamplingRate Hz, u16 SampleQuality (1) } } */
++static void
++smgr_buffer(uint8_t action, uint8_t id)
++{
++	unsigned k = id == 2 ? 4 : 3;
++	uint32_t n = 0, hz = action == 1 ? sns_hz(k) : 0, rate = hz << 16;
++	uint8_t q[40], it[9] = { (uint8_t)(action == 1), sns_kind_id[k], sns_kind_dt[k], 3, 0, (uint8_t)hz, 0, 1, 0 };
++
++	n = qm_tlv(q, n, 1, &id, 1);
++	n = qm_tlv(q, n, 2, &action, 1);
++	n = qm_tlv(q, n, 3, &rate, 4);
++	n = qm_tlv(q, n, 4, it, action == 1 ? 9 : 1);
++	smgr_req(0x21, q, n);
++	LOG("t=%u.%03u smgr: buffering %u %s, kind %u at %u Hz", T, id, action == 1 ? "add" : "delete", k, hz);
  }
  
  /* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, 21-byte items (type 2)
-@@ -1254,10 +1293,7 @@ smgr_ind(const uint8_t *d, uint32_t len)
+@@ -1254,23 +1339,26 @@ smgr_ind(const uint8_t *d, uint32_t len)
  	const uint8_t *v = qm_find(d, len, 4, &l);
  
  	sp_inds++;
@@ -123,33 +169,36 @@ index 49e67c6..13fad14 100644
 +	if (msg == 0x03 && v != NULL && l >= 1 && v[0] != 0) {
  		uint32_t isz = (uint32_t)(l - 1) / v[0];
  		for (uint32_t i = 0; i < v[0] && isz >= 14; i++) {
- 			const uint8_t *it = v + 1 + i * isz;
-@@ -1265,13 +1301,19 @@ smgr_ind(const uint8_t *d, uint32_t len)
- 			memcpy(&x, it + 2, 4);
- 			memcpy(&y, it + 6, 4);
- 			memcpy(&z, it + 10, 4);
+-			const uint8_t *it = v + 1 + i * isz;
+-			int32_t x, y, z;
+-			memcpy(&x, it + 2, 4);
+-			memcpy(&y, it + 6, 4);
+-			memcpy(&z, it + 10, 4);
 -			LOG("t=%u.%03u smgr: ind %u sensor %u/%u: %d %d %d (x1000)", T, sp_inds, it[0], it[1],
 -			    (int)(((int64_t)x * 1000) >> 16), (int)(((int64_t)y * 1000) >> 16), (int)(((int64_t)z * 1000) >> 16));
-+			for (unsigned k = 0; k < SNS_KINDS; k++) {
-+				if (it[0] != sns_kind_id[k] || it[1] != sns_kind_dt[k]) {
-+					continue;
-+				}
-+				if (sns_seen[k]++ % 600 == 0) {         /* the first one, then about every 30-120 s */
-+					LOG("t=%u.%03u smgr: sample %u of kind %u: %d %d %d (x1000)", T, sns_seen[k], k,
-+					    (int)(((int64_t)x * 1000) >> 16), (int)(((int64_t)y * 1000) >> 16),
-+					    (int)(((int64_t)z * 1000) >> 16));
-+				}
-+				lv_sns_sample(k, x, y, z);
-+			}
++			sns_item(v[1 + i * isz], v[2 + i * isz], v + 3 + i * isz);
  		}
  	}
 -	if (sp_inds == 150) {                       /* about 30 s at 5 Hz, then stop the sensors again */
 -		smgr_report(2);
--	}
++	/* BUFFERING_IND (0x22): 0x01 ReportId, 0x02 Indices { u8 n, 12-byte { SensorId, DataType, FirstSampleIdx,
++	 * SampleCount, u32 FirstSampleTimestamp, u32 SamplingRate } }, 0x03 Samples { u8 n, 16-byte { s32 Data[3],
++	 * u16 TimeStampOffset, Flags, Quality } }: the newest sample of each sensor goes on */
++	uint16_t li = 0, ls = 0;
++	const uint8_t *ix = qm_find(d, len, 2, &li), *sm = qm_find(d, len, 3, &ls);
++	if (msg == 0x22 && sns_binds++ < 2) {
++		smgr_hex("bind", d, len);
++	}
++	for (uint32_t i = 0; msg == 0x22 && ix != NULL && sm != NULL && ls >= 1 && i < ix[0] && 1 + (i + 1) * 12 <= li; i++) {
++		const uint8_t *e = ix + 1 + i * 12;
++		uint32_t last = (uint32_t)e[2] + e[3] - 1;
++		if (e[3] != 0 && last < sm[0] && 1 + (last + 1) * 16 <= ls) {
++			sns_item(e[0], e[1], sm + 1 + last * 16);
++		}
+ 	}
  }
  
- static void
-@@ -1301,7 +1343,8 @@ smgr_rx(const uint8_t *d, uint32_t len)
+@@ -1301,7 +1389,8 @@ smgr_rx(const uint8_t *d, uint32_t len)
  			}
  			o += 2 + nl;
  		}
@@ -159,16 +208,16 @@ index 49e67c6..13fad14 100644
  	} else if (msg == 0x02) {
  		smgr_hex("report", d, len);
  	} else {
-@@ -1418,6 +1461,35 @@ qrtr_poll(void)
+@@ -1418,6 +1507,35 @@ qrtr_poll(void)
  		q_announced = true;
  		LOG("t=%u.%03u announced pd-mapper 0x40", T);
  	}
 +	if (sns_ready && sns_dirty) {                 /* lavender (mk_snshid.py) */
 +		sns_dirty = false;
-+		for (uint8_t id = 1; id <= 2; id++) {
++		for (uint8_t id = 1; id <= 3; id++) {
 +			bool any = false, same = true;
 +			for (unsigned k = 0; k < SNS_KINDS; k++) {
-+				if ((k <= 2) == (id == 1)) {
++				if (sns_in(k, id)) {
 +					any = any || sns_hz(k) != 0;
 +					same = same && sns_hz(k) == sns_sent_hz[k];
 +				}
@@ -177,14 +226,14 @@ index 49e67c6..13fad14 100644
 +				continue;
 +			}
 +			if (sns_active[id]) {
-+				smgr_report(2, id);
++				id == 1 ? smgr_report(2, id) : smgr_buffer(2, id);
 +			}
 +			if (any) {
-+				smgr_report(1, id);
++				id == 1 ? smgr_report(1, id) : smgr_buffer(1, id);
 +			}
 +			sns_active[id] = any;
 +			for (unsigned k = 0; k < SNS_KINDS; k++) {
-+				if ((k <= 2) == (id == 1)) {
++				if (sns_in(k, id)) {
 +					sns_sent_hz[k] = sns_hz(k);
 +				}
 +			}
