@@ -110,9 +110,13 @@ sub('''	trace_listed = 0;
 		px_known[fb] = 1;
 		px_last[0][fb] = va;
 		px_last[1][fb] = vb;
-		write(2, px_line, px_len);
-		say("gl-px:     at %d,%d now %u %u %u %u; at %d,%d now %u %u %u %u (red green blue alpha)@NL@", px_x, px_y, a[0], a[1],
-		    a[2], a[3], px_x, view[3] - 1 - px_y, b[0], b[1], b[2], b[3]);
+		for (char *line = px_line, *end; line < px_line + px_len; line = end + 1) {
+			end = memchr(line, 10,(size_t)(px_line + px_len - line));
+			end = end != NULL ? end : px_line + px_len;
+			write(2, line, (size_t)(end - line + (end < px_line + px_len)));     /* (a line a write: long writes are lost) */
+		}
+		say("gl-px:     frame %u draw %u into %u: at %d,%d now %u %u %u %u; at %d,%d now %u %u %u %u (red green blue alpha)@NL@",
+		    e->frames + 1, e->draws, fb, px_x, px_y, a[0], a[1], a[2], a[3], px_x, view[3] - 1 - px_y, b[0], b[1], b[2], b[3]);
 		return;
 	}
 	if (!trace_look || w == 0) {
