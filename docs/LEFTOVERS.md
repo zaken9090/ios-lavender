@@ -177,6 +177,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1211 stall-watchdog | DIAG | `lv_stall=N` (default 0): CPU records + log tail to pstore RAM, restart into fastboot; silent panics too. Found the 1212 cause |
 | 1214 mix-user (phase D) | TRY-FAILED, inactive | `lv_mix_e=1`: daemons on Silver through 4 KiB user shadows; correct (verify bad 0) but slow home -10 % (ab series); mechanism alone free (an1/an2). Default 0 |
 | 1304 crash-regs | DIAG | x0-x28 in the CRASH report for SIGSEGV/SIGBUS (found the H264SW stride 0 of 1305); costs nothing until a crash |
+| 1306 rootfiles-corewifi | DIAG | optional root file CoreWiFi.plist (feature flag CoreWiFi/DebugLogging: auto-join steps on stderr); does nothing unless the payload carries the file (local, Apple's, never in the repo). Found the auto-join threshold of 1309 |
 
 ## iOS image and boot-args (outside the patches)
 
