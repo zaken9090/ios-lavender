@@ -1,0 +1,136 @@
+"""lavender: gltrace_pixel=X,Y - which draw changes one pixel of the display picture (eagl.c, DIAGNOSTIC only).
+
+gltrace_place lists the draws whose vertices touch a box, but CoreAnimation gives many draws in their
+own space (a layer's, an offscreen's) and the box misses them. This reads the pixel instead: in the
+frames gltrace_at / gltrace_function / gltrace(=FIRST-LAST) pick (gltrace_frames=N), after every draw
+into a display-sized target (viewport at least 1000 x 2000) the pixel at X,Y (and at X,H-1-Y, the
+same place counted from the other edge) is read, and when either has changed since that target's
+last draw the draw's "gl-at:" line is written with a "gl-px:" line of what the pixel is now. Every
+draw of those frames is described (any vertex type), so the cost is a read-back per draw (slow).
+Not with gltrace_place.
+
+usage: python patch_pixeltrace.py EAGL_C   (after the other eagl patches in userland.yml)
+"""
+import sys
+
+path = sys.argv[1]
+s = open(path, newline='').read()
+NL = chr(92) + 'n'
+
+
+def sub(old, new, count=1):
+    global s
+    assert s.count(old) == count, (old[:70], s.count(old))
+    s = s.replace(old, new)
+
+
+# the globals and a say() that collects the lines of the draw at hand
+sub('''	write(2, line, (size_t)n);
+}
+
+static void
+eagl_trace(''', '''	write(2, line, (size_t)n);
+}
+
+/* lavender (patch_pixeltrace.py, diagnostic): boot-arg gltrace_pixel=X,Y */
+static int px_on, px_x, px_y;
+static char px_line[2048];              /* the lines of the draw at hand, written only if it changed the pixel */
+static size_t px_len;
+static uint32_t px_last[2][512];        /* by framebuffer: the pixel at X,Y and at X,H-1-Y after its last draw */
+static uint8_t px_known[512];
+
+static void
+px_say(const char *format, ...)
+{
+	va_list ap;
+	int n;
+
+	if (px_len >= sizeof(px_line) - 1) {
+		return;
+	}
+	va_start(ap, format);
+	n = vsnprintf(px_line + px_len, sizeof(px_line) - px_len, format, ap);
+	va_end(ap);
+	px_len += n < 0 ? 0 : (size_t)n < sizeof(px_line) - px_len ? (size_t)n : sizeof(px_line) - 1 - px_len;
+}
+
+static void
+eagl_trace(''')
+
+# every draw of the frames is described (no box, any vertex type), into px_line
+sub('''	char textures[160] = "";
+	size_t used = 0;
+
+	if (e->arrays[0].pointer == NULL || e->arrays[0].type != GL_FLOAT) {
+		return;
+	}
+	for (GLsizei i = 0; i < count && i < 96; i++) {''', '''	char textures[160] = "";
+	size_t used = 0;
+	bool floats = e->arrays[0].pointer != NULL && e->arrays[0].type == GL_FLOAT;
+
+	px_len = 0;
+	if (!floats && !px_on) {
+		return;
+	}
+	for (GLsizei i = 0; floats && i < count && i < 96; i++) {''')
+sub('''	if (low[0] > trace_place[2] || high[0] < trace_place[0] || low[1] > trace_place[3] || high[1] < trace_place[1]) {
+		return;
+	}
+	trace_listed = 1;''', '''	if (!px_on && (low[0] > trace_place[2] || high[0] < trace_place[0] || low[1] > trace_place[3] ||
+	    high[1] < trace_place[1])) {
+		return;
+	}
+	trace_listed = 1;''')
+sub('''	say("gl-at: frame %u draw %u into %u (texture %u): %s of %d from %g,%g to %g,%g; program %u; textures%s;''',
+    '''	(px_on ? px_say : say)("gl-at: frame %u draw %u into %u (texture %u): %s of %d from %g,%g to %g,%g; program %u; textures%s;''')
+# the no-program and vcm lines of a listed draw go with it
+sub('''		say("gl-at:     no program: function %u''', '''		(px_on ? px_say : say)("gl-at:     no program: function %u''')
+sub('''		say("gl-at:     vcm: box''', '''		(px_on ? px_say : say)("gl-at:     vcm: box''')
+
+# after the draw: the pixel
+sub('''	trace_listed = 0;
+	if (!trace_look || w == 0) {
+		return;''', '''	trace_listed = 0;
+	if (px_on) {
+		uint8_t a[4] = { 0, 0, 0, 0 }, b[4] = { 0, 0, 0, 0 };
+		uint32_t va, vb;
+		GLuint fb = e->framebuffer;
+
+		glGetIntegerv(GL_VIEWPORT, view);
+		if (view[2] < 1000 || view[3] < 2000 || fb >= 512 || px_x >= view[2] || px_y >= view[3]) {
+			return;
+		}
+		glReadPixels(view[0] + px_x, view[1] + px_y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, a);
+		glReadPixels(view[0] + px_x, view[1] + view[3] - 1 - px_y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, b);
+		memcpy(&va, a, 4);
+		memcpy(&vb, b, 4);
+		if (px_known[fb] && px_last[0][fb] == va && px_last[1][fb] == vb) {
+			return;
+		}
+		px_known[fb] = 1;
+		px_last[0][fb] = va;
+		px_last[1][fb] = vb;
+		write(2, px_line, px_len);
+		say("gl-px:     at %d,%d now %u %u %u %u; at %d,%d now %u %u %u %u (red green blue alpha)@NL@", px_x, px_y, a[0], a[1],
+		    a[2], a[3], px_x, view[3] - 1 - px_y, b[0], b[1], b[2], b[3]);
+		return;
+	}
+	if (!trace_look || w == 0) {
+		return;'''.replace('@NL@', NL))
+
+# the boot-arg
+sub('''			trace_placed = 1;
+''', '''			trace_placed = 1;
+		}
+		if ((argument = strstr(arguments, "gltrace_pixel=")) != NULL) {        /* lavender: patch_pixeltrace.py */
+			char *end = (char *)argument + 14;
+
+			px_x = (int)strtol(end, &end, 10);
+			end += *end == ',';
+			px_y = (int)strtol(end, &end, 10);
+			px_on = trace_placed = 1;
+			say("redwood-gl: gltrace_pixel %d,%d@NL@", px_x, px_y);
+'''.replace('@NL@', NL))
+
+open(path, 'w', newline='\n').write(s)
+print('ok')
