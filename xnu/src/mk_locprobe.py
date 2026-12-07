@@ -26,7 +26,7 @@ tm = f'{tree}/iokit/Kernel/arm/TopazModem.cpp'
 patch(tm, '''/* ---------------------------------------------------------------- QMUX bridge (xnu/src/mk_qmux.py) */''',
       '''/* ---------------------------------------------------------------- LOC probe (xnu/src/mk_locprobe.py) */
 #define PORT_LOCP           0x6100
-static uint32_t loc_node = ~0u, loc_port, loc_seen_ms, loc_start_ms, loc_stop_ms, loc_svs, loc_nmea, loc_fixes;
+static uint32_t loc_start_ms, loc_stop_ms, loc_svs, loc_nmea, loc_fixes;
 static uint16_t loc_txn;
 static uint8_t loc_stage;                       /* 0 idle, 1 started, 2 stopped */
 
@@ -212,6 +212,8 @@ patch(tm, '''			q_srv[q_srv_count].port = c->d;
 			loc_port = c->d;
 			loc_seen_ms = g_ms;
 		}''')
+patch(tm, '''static unsigned q_srv_count,''', '''static uint32_t loc_node = ~0u, loc_port, loc_seen_ms;       /* QMI LOC server (mk_locprobe.py) */
+static unsigned q_srv_count,''')
 patch(tm, '''static void qmux_pump(void);
 ''', '''static void qmux_pump(void);
 static void loc_poll(void);

@@ -1,18 +1,26 @@
-From 5253ca99f20b518aed01c87dac6fd14755197242 Mon Sep 17 00:00:00 2001
+From c30607191993cb6ffb4f54dd8f2a3ab61bf1b3da Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 10:03:03 +0000
+Date: Mon, 7 Dec 2026 10:14:25 +0000
 Subject: [PATCH] lavender 1294 loc probe
 
 Probe of the modem's GNSS over QMI LOC: register events, a periodic session for lv_loc_probe s, log SVs, engine state and positions (xnu/src/mk_locprobe.py).
 ---
- iokit/Kernel/arm/TopazModem.cpp | 188 ++++++++++++++++++++++++++++++++
- 1 file changed, 188 insertions(+)
+ iokit/Kernel/arm/TopazModem.cpp | 189 ++++++++++++++++++++++++++++++++
+ 1 file changed, 189 insertions(+)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index 19a53ed..3878f4c 100644
+index 19a53ed..2a33bf9 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
-@@ -954,6 +954,11 @@ qrtr_rx(const uint8_t *p, uint32_t len)
+@@ -577,6 +577,7 @@ static uint32_t g_asm_len;
+ static uint32_t q_ver = 1, q_modem_node = QRTR_NODE_BCAST;
+ static bool q_hello_sent, q_hello_rx, q_announced;
+ static struct { uint32_t svc, inst, node, port; } q_srv[64];
++static uint32_t loc_node = ~0u, loc_port, loc_seen_ms;       /* QMI LOC server (mk_locprobe.py) */
+ static unsigned q_srv_count, g_rx_msgs, g_tx_msgs, q_resumes;
+ static unsigned g_ms;                           /* watch time, for the log */
+ 
+@@ -954,6 +955,11 @@ qrtr_rx(const uint8_t *p, uint32_t len)
  			q_srv[q_srv_count].port = c->d;
  			q_srv_count++;
  		}
@@ -24,7 +32,7 @@ index 19a53ed..3878f4c 100644
  		if (c->a == 0x1001 && c->b == 1 && !nv_mac_asked) {       /* DIAG CMD: NV_READ_F item 4678 (mk_wlanmacnv.py) */
  			uint32_t on = 1;
  			nv_mac_asked = true;
-@@ -1209,6 +1214,7 @@ glink_start(struct smem_part_hdr *part)
+@@ -1209,6 +1215,7 @@ glink_start(struct smem_part_hdr *part)
  }
  
  static void qmux_pump(void);
@@ -32,7 +40,7 @@ index 19a53ed..3878f4c 100644
  
  /* one pass, every millisecond from the watch loop */
  static void
-@@ -1228,6 +1234,7 @@ glink_poll(struct smem_part_hdr *part, unsigned ms)
+@@ -1228,6 +1235,7 @@ glink_poll(struct smem_part_hdr *part, unsigned ms)
  	txq_pump();
  	if (chan_up()) {
  		qmux_pump();
@@ -40,13 +48,13 @@ index 19a53ed..3878f4c 100644
  	}
  	if (chan_up() && !g_intents_sent) {
  		advertise_intents(OUR_INTENTS, OUR_INTENT_SIZE);
-@@ -5241,6 +5248,183 @@ svc_announce(void)
+@@ -5241,6 +5249,183 @@ svc_announce(void)
  	}
  }
  
 +/* ---------------------------------------------------------------- LOC probe (xnu/src/mk_locprobe.py) */
 +#define PORT_LOCP           0x6100
-+static uint32_t loc_node = ~0u, loc_port, loc_seen_ms, loc_start_ms, loc_stop_ms, loc_svs, loc_nmea, loc_fixes;
++static uint32_t loc_start_ms, loc_stop_ms, loc_svs, loc_nmea, loc_fixes;
 +static uint16_t loc_txn;
 +static uint8_t loc_stage;                       /* 0 idle, 1 started, 2 stopped */
 +
@@ -224,7 +232,7 @@ index 19a53ed..3878f4c 100644
  /* ---------------------------------------------------------------- QMUX bridge (xnu/src/mk_qmux.py) */
  #define PORT_QMUX           0x6000
  #define QMUX_CLIENTS        96
-@@ -5868,6 +6052,10 @@ svc_rx(uint32_t src_node, uint32_t src_port, uint32_t dst_port, const uint8_t *d
+@@ -5868,6 +6053,10 @@ svc_rx(uint32_t src_node, uint32_t src_port, uint32_t dst_port, const uint8_t *d
  		    len > 13 ? data[13] : 0, len > 14 ? data[14] : 0, len > 15 ? data[15] : 0, len > 16 ? data[16] : 0, len > 17 ? data[17] : 0);
  		return true;
  	}
