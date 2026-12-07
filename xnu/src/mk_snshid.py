@@ -20,7 +20,7 @@ re-sent from its poll loop when their rates change (lv_sns_want), and hands ever
 the accelerometer is negated and scaled to g; magnetometer Gauss -> uT (x100).
 
 boot-args: lv_sns_hid=0: no HID services (the 1291 boot list stays); lv_sns_prox=1: proximity runs while open even
-with ProxDetectionMode 0; lv_sns_cal=N: calibration of the light/prox items (0 full = default, 1 factory, 2 raw).
+with ProxDetectionMode 0; lv_sns_alscal=N: calibration of the light item (0 full = default, 1 factory, 2 raw).
 
 usage: python mk_snshid.py XNU_TREE   (after mk_snsprobe.py)
 """
@@ -63,10 +63,12 @@ sns_in(unsigned k, uint8_t id)
 	return k + 1 == id;
 }
 
+/* light alone (its secondary data type without the prox primary) is refused (run pwf4): prox runs with it */
 static uint32_t
 sns_hz(unsigned k)
 {
-	return MIN(sns_want_hz[k], k >= 3 ? 15u : 100u);
+	uint32_t hz = sns_want_hz[k] != 0 ? sns_want_hz[k] : (k == 4 ? sns_want_hz[3] : 0);
+	return MIN(hz, k >= 3 ? 15u : 100u);
 }
 
 /* a refused (NAK) BUFFERING report is asked again after 1, 2, ... 10 s */
@@ -208,10 +210,11 @@ sns_item(uint8_t sid, uint8_t dt, const uint8_t *data)
 static void
 smgr_buffer(uint8_t action, uint8_t id)
 {
-	static uint32_t cal = 0;                            /* lv_sns_cal: 0 full, 1 factory, 2 raw */
+	static uint32_t alscal = 0;                         /* lv_sns_alscal: 0 full, 1 factory, 2 raw */
 	unsigned k = id - 1u;
 	bool found = false;
-	(void)PE_parse_boot_argn("lv_sns_cal", &cal, sizeof(cal));
+	(void)PE_parse_boot_argn("lv_sns_alscal", &alscal, sizeof(alscal));
+	uint32_t cal = k == 3 ? alscal : 0;
 	for (uint32_t i = 0; i < sp_n; i++) {
 		found = found || sp_ids[i] == sns_kind_id[k];
 	}
@@ -258,7 +261,8 @@ smgr_buffer(uint8_t action, uint8_t id)
 	}
 	if (sns_ready && sns_dirty) {
 		sns_dirty = false;
-		for (uint8_t id = 1; id <= SNS_KINDS; id++) {
+		for (uint8_t j = 1; j <= SNS_KINDS; j++) {
+			uint8_t id = j < 4 ? j : 9 - j;         /* 1, 2, 3, then prox (5) before light (4) */
 			bool any = false, same = true;
 			for (unsigned k = 0; k < SNS_KINDS; k++) {
 				if (sns_in(k, id)) {

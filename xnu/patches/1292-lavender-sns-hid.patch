@@ -1,22 +1,22 @@
-From ba3f91996f04f7f872934ef2b9f6d4cf69023cf4 Mon Sep 17 00:00:00 2001
+From d574b3be47ec7906fa45874b92aafe41023b1326 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 04:43:47 +0000
+Date: Mon, 7 Dec 2026 05:12:47 +0000
 Subject: [PATCH] lavender 1292 sns hid
 
 Accelerometer, gyroscope, compass, ambient light, proximity and orientation HID services fed by the ADSP sensor manager; lv_sns_hid (xnu/src/mk_snshid.py).
 ---
- iokit/Kernel/arm/TopazAudio.cpp               | 218 ++++++++++--
+ iokit/Kernel/arm/TopazAudio.cpp               | 222 ++++++++++--
  iokit/Kernel/arm/hid/IOHIDEventService.h      |   2 +
  .../arm/hid/IOHIDEventServiceUserClient.cpp   |   2 +-
  iokit/Kernel/arm/hid/SweetHID.cpp             | 323 ++++++++++++++++++
  iokit/KernelConfigTables.cpp                  |   5 +
- 5 files changed, 521 insertions(+), 29 deletions(-)
+ 5 files changed, 525 insertions(+), 29 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index 49e67c6..9435a2b 100644
+index 49e67c6..ae060fc 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
-@@ -1176,7 +1176,60 @@ static uint16_t sp_txn;
+@@ -1176,7 +1176,62 @@ static uint16_t sp_txn;
  static bool sp_asked;
  static uint8_t sp_ids[4], sp_n;
  static uint32_t sp_inds;
@@ -43,10 +43,12 @@ index 49e67c6..9435a2b 100644
 +	return k + 1 == id;
 +}
 +
++/* light alone (its secondary data type without the prox primary) is refused (run pwf4): prox runs with it */
 +static uint32_t
 +sns_hz(unsigned k)
 +{
-+	return MIN(sns_want_hz[k], k >= 3 ? 15u : 100u);
++	uint32_t hz = sns_want_hz[k] != 0 ? sns_want_hz[k] : (k == 4 ? sns_want_hz[3] : 0);
++	return MIN(hz, k >= 3 ? 15u : 100u);
 +}
 +
 +/* a refused (NAK) BUFFERING report is asked again after 1, 2, ... 10 s */
@@ -78,7 +80,7 @@ index 49e67c6..9435a2b 100644
  
  static void
  smgr_req(uint16_t msg, const uint8_t *tlvs, uint32_t tlen)
-@@ -1215,34 +1268,95 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
+@@ -1215,34 +1270,96 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
   * (2 = recent sample), u16 MinSampleRate, 5 x u8 (stationary/threshold options), s32 ThresholdMinMax[2] } };
   * all primary data types plus the secondary of PROX_LIGHT (light) */
  static void
@@ -164,10 +166,11 @@ index 49e67c6..9435a2b 100644
 +static void
 +smgr_buffer(uint8_t action, uint8_t id)
 +{
-+	static uint32_t cal = 0;                            /* lv_sns_cal: 0 full, 1 factory, 2 raw */
++	static uint32_t alscal = 0;                         /* lv_sns_alscal: 0 full, 1 factory, 2 raw */
 +	unsigned k = id - 1u;
 +	bool found = false;
-+	(void)PE_parse_boot_argn("lv_sns_cal", &cal, sizeof(cal));
++	(void)PE_parse_boot_argn("lv_sns_alscal", &alscal, sizeof(alscal));
++	uint32_t cal = k == 3 ? alscal : 0;
 +	for (uint32_t i = 0; i < sp_n; i++) {
 +		found = found || sp_ids[i] == sns_kind_id[k];
 +	}
@@ -187,7 +190,7 @@ index 49e67c6..9435a2b 100644
  }
  
  /* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, 21-byte items (type 2)
-@@ -1254,23 +1368,25 @@ smgr_ind(const uint8_t *d, uint32_t len)
+@@ -1254,23 +1371,25 @@ smgr_ind(const uint8_t *d, uint32_t len)
  	const uint8_t *v = qm_find(d, len, 4, &l);
  
  	sp_inds++;
@@ -226,7 +229,7 @@ index 49e67c6..9435a2b 100644
  	}
  }
  
-@@ -1301,7 +1417,18 @@ smgr_rx(const uint8_t *d, uint32_t len)
+@@ -1301,7 +1420,18 @@ smgr_rx(const uint8_t *d, uint32_t len)
  			}
  			o += 2 + nl;
  		}
@@ -246,7 +249,7 @@ index 49e67c6..9435a2b 100644
  	} else if (msg == 0x02) {
  		smgr_hex("report", d, len);
  	} else {
-@@ -1418,6 +1545,41 @@ qrtr_poll(void)
+@@ -1418,6 +1548,42 @@ qrtr_poll(void)
  		q_announced = true;
  		LOG("t=%u.%03u announced pd-mapper 0x40", T);
  	}
@@ -258,7 +261,8 @@ index 49e67c6..9435a2b 100644
 +	}
 +	if (sns_ready && sns_dirty) {
 +		sns_dirty = false;
-+		for (uint8_t id = 1; id <= SNS_KINDS; id++) {
++		for (uint8_t j = 1; j <= SNS_KINDS; j++) {
++			uint8_t id = j < 4 ? j : 9 - j;         /* 1, 2, 3, then prox (5) before light (4) */
 +			bool any = false, same = true;
 +			for (unsigned k = 0; k < SNS_KINDS; k++) {
 +				if (sns_in(k, id)) {
