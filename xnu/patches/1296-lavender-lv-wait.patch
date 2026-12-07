@@ -1,6 +1,6 @@
-From 146a1e1aa0c14da3d50d9893a889f2cd72ec7cc7 Mon Sep 17 00:00:00 2001
+From 5c498d68d7e67417f1f9db47e1af9394c9111837 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 12:17:09 +0000
+Date: Mon, 7 Dec 2026 12:36:27 +0000
 Subject: [PATCH] lavender 1296 lv wait
 
 lv:wait NAME: what every thread of a process waits on, owner, turnstile inheritor, user backtrace (xnu/src/mk_lvwait.py, diagnostics).
@@ -48,7 +48,7 @@ index 44d93d7..e3c6f19 100644
  		char name[MAXCOMLEN + 1];
  		strlcpy(name, cmd + 8, sizeof(name));
 diff --git a/osfmk/kern/kern_stackshot.c b/osfmk/kern/kern_stackshot.c
-index caec20c..e3cf1c9 100644
+index caec20c..d464121 100644
 --- a/osfmk/kern/kern_stackshot.c
 +++ b/osfmk/kern/kern_stackshot.c
 @@ -3768,3 +3768,98 @@ stackshot_thread_wait_owner_info(thread_t thread, thread_waitinfo_v2_t *waitinfo
@@ -117,7 +117,7 @@ index caec20c..e3cf1c9 100644
 +			}
 +			if (opid < 0 && last != NULL && ttype == TURNSTILE_SYNC_IPC && last->ts_proprietor != 0) {
 +				ipc_port_t port = (ipc_port_t)last->ts_proprietor;
-+				ipc_space_t sp = ip_get_receiver(port);
++				ipc_space_t sp = ip_in_a_space(port) ? port->ip_receiver : NULL;   /* no lock: ip_get_receiver asserts it */
 +				if (sp != NULL && sp->is_task != NULL) {
 +					opid = task_pid(sp->is_task);
 +				}

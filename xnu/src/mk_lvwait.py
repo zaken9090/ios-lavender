@@ -90,7 +90,7 @@ lv_wait_dump(task_t task, int pid, const char *name)
 			}
 			if (opid < 0 && last != NULL && ttype == TURNSTILE_SYNC_IPC && last->ts_proprietor != 0) {
 				ipc_port_t port = (ipc_port_t)last->ts_proprietor;
-				ipc_space_t sp = ip_get_receiver(port);
+				ipc_space_t sp = ip_in_a_space(port) ? port->ip_receiver : NULL;   /* no lock: ip_get_receiver asserts it */
 				if (sp != NULL && sp->is_task != NULL) {
 					opid = task_pid(sp->is_task);
 				}
