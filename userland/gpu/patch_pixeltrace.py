@@ -117,11 +117,25 @@ sub('''	trace_listed = 0;
 		}
 		say("gl-px:     frame %u draw %u into %u: at %d,%d now %u %u %u %u; at %d,%d now %u %u %u %u (red green blue alpha)@NL@",
 		    e->frames + 1, e->draws, fb, px_x, px_y, a[0], a[1], a[2], a[3], px_x, view[3] - 1 - px_y, b[0], b[1], b[2], b[3]);
+		if (punch_frames && (a[3] == 0 || b[3] == 0) && glIsEnabled(GL_BLEND)) {
+			GLint source = -1, target = -1;
+
+			glGetIntegerv(GL_BLEND_SRC_RGB, &source);
+			glGetIntegerv(GL_BLEND_DST_RGB, &target);
+			if (source == 0 && target == 0x302) {
+				/* with gltrace_punch: the pixel was cut out; the frames after this are traced in full */
+				say("redwood-gl: gltrace_pixel: cut at the pixel; the next %u frames are traced@NL@", punch_frames);
+				trace_left = punch_frames;
+				punch_frames = 0;
+				trace_placed = px_on = 0;
+			}
+		}
 		return;
 	}
 	if (!trace_look || w == 0) {
 		return;'''.replace('@NL@', NL))
 
+# (with gltrace_pixel: the first such draw that cuts the pixel out, instead)
 # gltrace_punch=N[,K[,S]]: (S seconds after the start) the Kth draw of 24 corners, at least 500 x 500, into a display-sized target that keeps only what its source's
 # alpha covers (blending GL_ZERO, GL_SRC_ALPHA: a rounded layer cutting its corners out) starts a full trace
 # of the N frames after it (alone: not with gltrace_at / gltrace_pixel / gltrace_place)
@@ -135,7 +149,7 @@ punch_check(struct eagl *e, GLenum type, const void *indices, GLint first, GLsiz
 {
 	GLint view[4] = { 0, 0, 0, 0 }, source = -1, target = -1;
 
-	if (trace_left != 0 || eagl_tracing || count != 24 || now_us() < punch_at || !glIsEnabled(GL_BLEND)) {      /* (24: four rounded corners) */
+	if (px_on || trace_left != 0 || eagl_tracing || count != 24 || now_us() < punch_at || !glIsEnabled(GL_BLEND)) {      /* (24: four rounded corners) */
 		return;
 	}
 	glGetIntegerv(GL_BLEND_SRC_RGB, &source);
