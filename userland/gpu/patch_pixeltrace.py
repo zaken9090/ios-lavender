@@ -122,19 +122,20 @@ sub('''	trace_listed = 0;
 	if (!trace_look || w == 0) {
 		return;'''.replace('@NL@', NL))
 
-# gltrace_punch=N[,K]: the Kth draw of 24 corners, at least 500 x 500, into a display-sized target that keeps only what its source's
+# gltrace_punch=N[,K[,S]]: (S seconds after the start) the Kth draw of 24 corners, at least 500 x 500, into a display-sized target that keeps only what its source's
 # alpha covers (blending GL_ZERO, GL_SRC_ALPHA: a rounded layer cutting its corners out) starts a full trace
 # of the N frames after it (alone: not with gltrace_at / gltrace_pixel / gltrace_place)
 sub("""/* gltrace_place: a line about a draw, if any of its first corners is inside the rectangle (or the rectangle inside them). */
 """, """/* lavender (patch_pixeltrace.py, diagnostic): boot-arg gltrace_punch=N[,K] */
 static unsigned punch_frames, punch_after = 1;
+static uint64_t punch_at;                /* (now_us(): not before) */
 
 static void
 punch_check(struct eagl *e, GLenum type, const void *indices, GLint first, GLsizei count)
 {
 	GLint view[4] = { 0, 0, 0, 0 }, source = -1, target = -1;
 
-	if (trace_left != 0 || eagl_tracing || count != 24 || !glIsEnabled(GL_BLEND)) {      /* (24: four rounded corners) */
+	if (trace_left != 0 || eagl_tracing || count != 24 || now_us() < punch_at || !glIsEnabled(GL_BLEND)) {      /* (24: four rounded corners) */
 		return;
 	}
 	glGetIntegerv(GL_BLEND_SRC_RGB, &source);
@@ -195,8 +196,9 @@ sub('''			trace_placed = 1;
 			char *end = (char *)argument + 14;
 
 			punch_frames = (unsigned)strtoul(end, &end, 10);
-			punch_after = *end == ',' ? (unsigned)strtoul(end + 1, NULL, 10) : 1;
+			punch_after = *end == ',' ? (unsigned)strtoul(end + 1, &end, 10) : 1;
 			punch_after = punch_after ? punch_after : 1;
+			punch_at = *end == ',' ? now_us() + strtoull(end + 1, NULL, 10) * 1000000 : 0;
 			say("redwood-gl: gltrace_punch %u frames after the %uth cut@NL@", punch_frames, punch_after);
 '''.replace('@NL@', NL))
 
