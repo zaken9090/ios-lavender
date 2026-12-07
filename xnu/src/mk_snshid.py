@@ -14,9 +14,8 @@ SweetHIDSensors (IOResources personality) publishes them (Transport "LV-SSC", Bu
 per user client (setClientProperties: locationd and backboardd share the accelerometer and fought over it, run sh2);
 a sensor runs at the fastest rate its open clients ask for; a client that set none counts as 0 for the motion
 sensors and as the default (light/prox 5 Hz, orientation 10 Hz) for the others; orientation keeps the accelerometer
-at >= 10 Hz. TopazAudio (SMGR client from 1291) keeps report 1 = motion (periodic REPORT) and reports 2 = prox and
-3 = light (BUFFERING 0x21, one item each, as the Android HAL sensors.ssc.so does; a periodic REPORT refused them;
-from a second client port 0x4004: SMGR refuses BUFFERING from a client with an active REPORT),
+at >= 10 Hz. TopazAudio (SMGR client from 1291) keeps one BUFFERING report (0x21) per sensor, as the Android HAL
+sensors.ssc.so does (a periodic REPORT refused light/prox, and with one active SMGR refuses all BUFFERING),
 re-sent from its poll loop when their rates change (lv_sns_want), and hands every sample to lv_sns_sample. Axes: SMGR uses the Android frame (+9.8 m/s2 on z face up); iOS reports -1 g, so
 the accelerometer is negated and scaled to g; magnetometer Gauss -> uT (x100).
 
@@ -39,20 +38,10 @@ def patch(path, pairs):
 
 
 patch(f'{tree}/iokit/Kernel/arm/TopazAudio.cpp', [(
-    '''#define PORT_SMGRC          0x4003              /* our client port */
-''', '''#define PORT_SMGRC          0x4003              /* our client port */
-#define PORT_SMGRB          0x4004              /* lavender (mk_snshid.py): second client, BUFFERING (light, prox) */
-'''), (
-    '''	qrtr_send(QRTR_TYPE_DATA, PORT_SMGRC, sp_node, sp_port, m, 7 + tlen);''',
-    '''	qrtr_send(QRTR_TYPE_DATA, msg == 0x21 ? PORT_SMGRB : PORT_SMGRC, sp_node, sp_port, m, 7 + tlen);'''), (
-    '''		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == QMI_RESP) {''',
-    '''		} else if ((dst_port == PORT_SMGRC || dst_port == PORT_SMGRB) && size >= 7 && p[hlen] == QMI_RESP) {'''), (
-    '''		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == 4) {''',
-    '''		} else if ((dst_port == PORT_SMGRC || dst_port == PORT_SMGRB) && size >= 7 && p[hlen] == 4) {'''), (
     '''static uint32_t sp_inds;
 static void smgr_report(uint8_t action);
 ''', '''static uint32_t sp_inds;
-static void smgr_report(uint8_t action, uint8_t id);
+static void smgr_report(uint8_t action, uint8_t id) __attribute__((unused));    /* periodic REPORT: see below */
 
 /* lavender (mk_snshid.py): which sensors the HID services want; kinds: 0 accel, 1 gyro, 2 mag, 3 light, 4 prox */
 #define SNS_KINDS 5
@@ -60,17 +49,18 @@ extern "C" void lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z);  
 static const uint8_t sns_kind_id[SNS_KINDS] = { 0, 10, 20, 40, 40 }, sns_kind_dt[SNS_KINDS] = { 0, 0, 0, 1, 0 };
 static volatile uint32_t sns_want_hz[SNS_KINDS];
 static volatile bool sns_dirty;
-static bool sns_ready, sns_active[4];
+static bool sns_ready, sns_active[SNS_KINDS + 1];
 static uint32_t sns_seen[SNS_KINDS], sns_sent_hz[SNS_KINDS], sns_binds;
 static void smgr_buffer(uint8_t action, uint8_t id);
 
-/* report 1: motion (accel, gyro, mag), REPORT; report 2: prox, report 3: light, each a BUFFERING report with one
- * item like the Android HAL (a periodic REPORT refused them: 20 Hz is above their 15 Hz maximum, reason 0x10, and
- * alone at 5 Hz reason 0x12) */
+/* one BUFFERING report per sensor kind, id = kind + 1, like the Android HAL (sensors.ssc.so). A periodic REPORT
+ * refused light and prox (20 Hz is above their 15 Hz maximum, reason 0x10; alone at 5 Hz reason 0x12), and with a
+ * periodic REPORT active SMGR refuses every BUFFERING request (NAK, err 5; runs pwc0-pwe0, also from a second client
+ * port), so the motion sensors use BUFFERING too */
 static bool
 sns_in(unsigned k, uint8_t id)
 {
-	return id == 1 ? k <= 2 : k == (id == 2 ? 4u : 3u);
+	return k + 1 == id;
 }
 
 static uint32_t
@@ -79,10 +69,8 @@ sns_hz(unsigned k)
 	return MIN(sns_want_hz[k], k >= 3 ? 15u : 100u);
 }
 
-/* SMGR refuses (NAK, err 5) a BUFFERING report from a client that already has an active periodic REPORT (runs
- * pwc0/pwd0; pwb1 got in before the REPORT was up), so BUFFERING goes from a second client port, PORT_SMGRB; a NAK
- * is still asked again after 1, 2, ... 10 s */
-static uint32_t sns_retry_at[4], sns_naks[4];
+/* a refused (NAK) BUFFERING report is asked again after 1, 2, ... 10 s */
+static uint32_t sns_retry_at[SNS_KINDS + 1], sns_naks[SNS_KINDS + 1];
 
 static void
 sns_nak(uint8_t id)
@@ -181,7 +169,7 @@ lv_sns_want(unsigned kind, uint32_t hz)
 	}
 	/* BUFFERING_IND (0x22): 0x01 ReportId, 0x02 Indices { u8 n, 12-byte { SensorId, DataType, FirstSampleIdx,
 	 * SampleCount, u32 FirstSampleTimestamp, u32 SamplingRate } }, 0x03 Samples { u8 n, 16-byte { s32 Data[3],
-	 * u16 TimeStampOffset, Flags, Quality } }: the newest sample of each sensor goes on */
+	 * u16 TimeStampOffset, Flags, Quality } }: every sample goes on, in order */
 	uint16_t li = 0, ls = 0;
 	const uint8_t *ix = qm_find(d, len, 2, &li), *sm = qm_find(d, len, 3, &ls);
 	if (msg == 0x22 && sns_binds++ < 2) {
@@ -189,9 +177,8 @@ lv_sns_want(unsigned kind, uint32_t hz)
 	}
 	for (uint32_t i = 0; msg == 0x22 && ix != NULL && sm != NULL && ls >= 1 && i < ix[0] && 1 + (i + 1) * 12 <= li; i++) {
 		const uint8_t *e = ix + 1 + i * 12;
-		uint32_t last = (uint32_t)e[2] + e[3] - 1;
-		if (e[3] != 0 && last < sm[0] && 1 + (last + 1) * 16 <= ls) {
-			sns_item(e[0], e[1], sm + 1 + last * 16);
+		for (uint32_t j = e[2]; j < (uint32_t)e[2] + e[3] && j < sm[0] && 1 + (j + 1) * 16 <= ls; j++) {
+			sns_item(e[0], e[1], sm + 1 + j * 16);
 		}
 	}'''), (
     '''/* REPORT_IND (0x03): 0x01 ReportId''', '''/* lavender (mk_snshid.py): one SMGR sample (Q16 Data[3]) to the HID services */
@@ -215,17 +202,25 @@ sns_item(uint8_t sid, uint8_t dt, const uint8_t *data)
 	}
 }
 
-/* BUFFERING (0x21) as the Android HAL asks for light and proximity (sensors.ssc.so SMGRPrepareAddMsg): one item per
+/* BUFFERING (0x21) as the Android HAL asks for its sensors (sensors.ssc.so SMGRPrepareAddMsg): one item per
  * report; 0x01 ReportId, 0x02 Action, 0x03 ReportRate u32 Q16 Hz, 0x04 { u8 n, n x { SensorId, DataType, Decimation
  * (3 = filter), Calibration (0 = full), u16 SamplingRate Hz, u16 SampleQuality (1) } } */
 static void
 smgr_buffer(uint8_t action, uint8_t id)
 {
 	static uint32_t cal = 0;                            /* lv_sns_cal: 0 full, 1 factory, 2 raw */
-	unsigned k = id == 2 ? 4 : 3;
+	unsigned k = id - 1u;
+	bool found = false;
 	(void)PE_parse_boot_argn("lv_sns_cal", &cal, sizeof(cal));
+	for (uint32_t i = 0; i < sp_n; i++) {
+		found = found || sp_ids[i] == sns_kind_id[k];
+	}
+	if (k >= SNS_KINDS || !found) {
+		return;
+	}
 	uint32_t n = 0, hz = action == 1 ? sns_hz(k) : 0, rate = hz << 16;
-	uint8_t q[40], it[9] = { (uint8_t)(action == 1), sns_kind_id[k], sns_kind_dt[k], 3, (uint8_t)cal, (uint8_t)hz, 0, 1, 0 };
+	uint8_t q[40], it[9] = { (uint8_t)(action == 1), sns_kind_id[k], sns_kind_dt[k], 3, (uint8_t)cal, (uint8_t)hz,
+	    (uint8_t)(hz >> 8), 1, 0 };
 
 	n = qm_tlv(q, n, 1, &id, 1);
 	n = qm_tlv(q, n, 2, &action, 1);
@@ -240,7 +235,7 @@ smgr_buffer(uint8_t action, uint8_t id)
 		smgr_hex("report", d, len);''', '''	} else if (msg == 0x21) {                   /* lavender (mk_snshid.py): BUFFERING, a NAK is retried */
 		const uint8_t *rid = qm_find(d, len, 0x10, &l);
 		smgr_hex("buffering", d, len);
-		if (r != NULL && rid != NULL && rid[0] >= 2 && rid[0] <= 3) {
+		if (r != NULL && rid != NULL && rid[0] >= 1 && rid[0] <= SNS_KINDS) {
 			if (r[0] != 0) {
 				sns_nak(rid[0]);
 			} else {
@@ -255,7 +250,7 @@ smgr_buffer(uint8_t action, uint8_t id)
 		}
 		sns_ready = true;                       /* lavender (mk_snshid.py): reports follow the HID clients */
 		sns_dirty = true;'''), (
-    '''	if (q_hello_rx && !sr_announced) {''', '''	for (uint8_t id = 2; id <= 3; id++) {         /* lavender (mk_snshid.py) */
+    '''	if (q_hello_rx && !sr_announced) {''', '''	for (uint8_t id = 1; id <= SNS_KINDS; id++) { /* lavender (mk_snshid.py) */
 		if (sns_retry_at[id] != 0 && ms() >= sns_retry_at[id]) {
 			sns_retry_at[id] = 0;
 			sns_dirty = true;
@@ -263,7 +258,7 @@ smgr_buffer(uint8_t action, uint8_t id)
 	}
 	if (sns_ready && sns_dirty) {
 		sns_dirty = false;
-		for (uint8_t id = 1; id <= 3; id++) {
+		for (uint8_t id = 1; id <= SNS_KINDS; id++) {
 			bool any = false, same = true;
 			for (unsigned k = 0; k < SNS_KINDS; k++) {
 				if (sns_in(k, id)) {
@@ -275,10 +270,10 @@ smgr_buffer(uint8_t action, uint8_t id)
 				continue;
 			}
 			if (sns_active[id]) {
-				id == 1 ? smgr_report(2, id) : smgr_buffer(2, id);
+				smgr_buffer(2, id);
 			}
 			if (any) {
-				id == 1 ? smgr_report(1, id) : smgr_buffer(1, id);
+				smgr_buffer(1, id);
 			}
 			sns_active[id] = any;
 			for (unsigned k = 0; k < SNS_KINDS; k++) {
