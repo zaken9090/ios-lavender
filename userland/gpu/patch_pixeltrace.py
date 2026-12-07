@@ -201,7 +201,7 @@ sub("""	for (size_t at = 0, length = strlen(text); at < length; at += 900) {
 		say("redwood-gl: | %.*s@NL@", (int)(end - line > 900 ? 900 : end - line), line);
 	}""".replace('@NL@', NL))
 
-sub("""		say("redwood-gl: A SHADER DOES NOT COMPILE (shader %u): %s@NL@", shader, said);""",
+sub("""		say("redwood-gl: A SHADER DOES NOT COMPILE (shader %u): %s@NL@", shader, said);""".replace('@NL@', NL),
     """		say("redwood-gl: A SHADER DOES NOT COMPILE (shader %u)@NL@", shader);      /* lavender: patch_pixeltrace.py */
 		say_long("what the compiler said", said);""".replace('@NL@', NL))
 
