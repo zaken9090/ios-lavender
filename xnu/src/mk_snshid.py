@@ -20,7 +20,7 @@ re-sent from its poll loop when their rates change (lv_sns_want), and hands ever
 the accelerometer is negated and scaled to g; magnetometer Gauss -> uT (x100).
 
 boot-args: lv_sns_hid=0: no HID services (the 1291 boot list stays); lv_sns_prox=1: proximity runs while open even
-with ProxDetectionMode 0.
+with ProxDetectionMode 0; lv_sns_cal=N: calibration of the light/prox items (0 full = default, 1 factory, 2 raw).
 
 usage: python mk_snshid.py XNU_TREE   (after mk_snsprobe.py)
 """
@@ -176,7 +176,7 @@ sns_item(uint8_t sid, uint8_t dt, const uint8_t *data)
 		if (sid != sns_kind_id[k] || dt != sns_kind_dt[k]) {
 			continue;
 		}
-		if (sns_seen[k]++ % 600 == 0) {                 /* the first one, then about every 30-120 s */
+		if (sns_seen[k]++ % 600 == 0 || (k >= 3 && sns_seen[k] <= 10)) {    /* first ones, then every 600th */
 			LOG("t=%u.%03u smgr: sample %u of kind %u: %d %d %d (x1000)", T, sns_seen[k], k,
 			    (int)(((int64_t)x * 1000) >> 16), (int)(((int64_t)y * 1000) >> 16), (int)(((int64_t)z * 1000) >> 16));
 		}
@@ -190,16 +190,18 @@ sns_item(uint8_t sid, uint8_t dt, const uint8_t *data)
 static void
 smgr_buffer(uint8_t action, uint8_t id)
 {
+	static uint32_t cal = 0;                            /* lv_sns_cal: 0 full, 1 factory, 2 raw */
 	unsigned k = id == 2 ? 4 : 3;
+	(void)PE_parse_boot_argn("lv_sns_cal", &cal, sizeof(cal));
 	uint32_t n = 0, hz = action == 1 ? sns_hz(k) : 0, rate = hz << 16;
-	uint8_t q[40], it[9] = { (uint8_t)(action == 1), sns_kind_id[k], sns_kind_dt[k], 3, 0, (uint8_t)hz, 0, 1, 0 };
+	uint8_t q[40], it[9] = { (uint8_t)(action == 1), sns_kind_id[k], sns_kind_dt[k], 3, (uint8_t)cal, (uint8_t)hz, 0, 1, 0 };
 
 	n = qm_tlv(q, n, 1, &id, 1);
 	n = qm_tlv(q, n, 2, &action, 1);
 	n = qm_tlv(q, n, 3, &rate, 4);
 	n = qm_tlv(q, n, 4, it, action == 1 ? 9 : 1);
 	smgr_req(0x21, q, n);
-	LOG("t=%u.%03u smgr: buffering %u %s, kind %u at %u Hz", T, id, action == 1 ? "add" : "delete", k, hz);
+	LOG("t=%u.%03u smgr: buffering %u %s, kind %u at %u Hz, cal %u", T, id, action == 1 ? "add" : "delete", k, hz, cal);
 }
 
 /* REPORT_IND (0x03): 0x01 ReportId'''), (
