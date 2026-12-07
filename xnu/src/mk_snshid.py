@@ -68,6 +68,25 @@ sns_hz(unsigned k)
 	return MIN(sns_want_hz[k], k >= 3 ? 15u : 100u);
 }
 
+/* SMGR sometimes refuses the light/prox BUFFERING report right after boot (run pwc0: NAK, err 5; the same request
+ * was accepted in pwb1): ask again after 1, 2, ... 10 s */
+static uint32_t sns_retry_at[4], sns_naks[4];
+
+static void
+sns_nak(uint8_t id)
+{
+	sns_active[id] = false;
+	for (unsigned k = 0; k < SNS_KINDS; k++) {
+		if (sns_in(k, id)) {
+			sns_sent_hz[k] = ~0u;           /* differs from any rate: the poll loop adds it again */
+		}
+	}
+	if (sns_naks[id]++ < 30) {
+		sns_retry_at[id] = MAX(ms(), 1u) + 1000 * MIN(sns_naks[id], 10u);
+	}
+	LOG("t=%u.%03u smgr: buffering %u refused (%u), retry in %u s", T, id, sns_naks[id], MIN(sns_naks[id], 10u));
+}
+
 extern "C" void
 lv_sns_want(unsigned kind, uint32_t hz)
 {
@@ -205,13 +224,32 @@ smgr_buffer(uint8_t action, uint8_t id)
 }
 
 /* REPORT_IND (0x03): 0x01 ReportId'''), (
+    '''	} else if (msg == 0x02) {
+		smgr_hex("report", d, len);''', '''	} else if (msg == 0x21) {                   /* lavender (mk_snshid.py): BUFFERING, a NAK is retried */
+		const uint8_t *rid = qm_find(d, len, 0x10, &l);
+		smgr_hex("buffering", d, len);
+		if (r != NULL && rid != NULL && rid[0] >= 2 && rid[0] <= 3) {
+			if (r[0] != 0) {
+				sns_nak(rid[0]);
+			} else {
+				sns_naks[rid[0]] = 0;
+			}
+		}
+	} else if (msg == 0x02) {
+		smgr_hex("report", d, len);'''), (
     '''			o += 2 + nl;
 		}
 		smgr_report(1);''', '''			o += 2 + nl;
 		}
 		sns_ready = true;                       /* lavender (mk_snshid.py): reports follow the HID clients */
 		sns_dirty = true;'''), (
-    '''	if (q_hello_rx && !sr_announced) {''', '''	if (sns_ready && sns_dirty) {                 /* lavender (mk_snshid.py) */
+    '''	if (q_hello_rx && !sr_announced) {''', '''	for (uint8_t id = 2; id <= 3; id++) {         /* lavender (mk_snshid.py) */
+		if (sns_retry_at[id] != 0 && ms() >= sns_retry_at[id]) {
+			sns_retry_at[id] = 0;
+			sns_dirty = true;
+		}
+	}
+	if (sns_ready && sns_dirty) {
 		sns_dirty = false;
 		for (uint8_t id = 1; id <= 3; id++) {
 			bool any = false, same = true;

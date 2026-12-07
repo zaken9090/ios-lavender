@@ -1,22 +1,22 @@
-From 2ccebb98c69b249b65c0cb044ddae1cb4064d0f4 Mon Sep 17 00:00:00 2001
+From 6c27e79f08c0cbed0a375f22dd886540b1a32c7c Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 03:57:39 +0000
+Date: Mon, 7 Dec 2026 04:14:03 +0000
 Subject: [PATCH] lavender 1292 sns hid
 
 Accelerometer, gyroscope, compass, ambient light, proximity and orientation HID services fed by the ADSP sensor manager; lv_sns_hid (xnu/src/mk_snshid.py).
 ---
- iokit/Kernel/arm/TopazAudio.cpp               | 176 ++++++++--
+ iokit/Kernel/arm/TopazAudio.cpp               | 211 ++++++++++--
  iokit/Kernel/arm/hid/IOHIDEventService.h      |   2 +
  .../arm/hid/IOHIDEventServiceUserClient.cpp   |   2 +-
  iokit/Kernel/arm/hid/SweetHID.cpp             | 323 ++++++++++++++++++
  iokit/KernelConfigTables.cpp                  |   5 +
- 5 files changed, 479 insertions(+), 29 deletions(-)
+ 5 files changed, 514 insertions(+), 29 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index 49e67c6..df55182 100644
+index 49e67c6..412719f 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
-@@ -1176,7 +1176,41 @@ static uint16_t sp_txn;
+@@ -1176,7 +1176,60 @@ static uint16_t sp_txn;
  static bool sp_asked;
  static uint8_t sp_ids[4], sp_n;
  static uint32_t sp_inds;
@@ -48,6 +48,25 @@ index 49e67c6..df55182 100644
 +	return MIN(sns_want_hz[k], k >= 3 ? 15u : 100u);
 +}
 +
++/* SMGR sometimes refuses the light/prox BUFFERING report right after boot (run pwc0: NAK, err 5; the same request
++ * was accepted in pwb1): ask again after 1, 2, ... 10 s */
++static uint32_t sns_retry_at[4], sns_naks[4];
++
++static void
++sns_nak(uint8_t id)
++{
++	sns_active[id] = false;
++	for (unsigned k = 0; k < SNS_KINDS; k++) {
++		if (sns_in(k, id)) {
++			sns_sent_hz[k] = ~0u;           /* differs from any rate: the poll loop adds it again */
++		}
++	}
++	if (sns_naks[id]++ < 30) {
++		sns_retry_at[id] = MAX(ms(), 1u) + 1000 * MIN(sns_naks[id], 10u);
++	}
++	LOG("t=%u.%03u smgr: buffering %u refused (%u), retry in %u s", T, id, sns_naks[id], MIN(sns_naks[id], 10u));
++}
++
 +extern "C" void
 +lv_sns_want(unsigned kind, uint32_t hz)
 +{
@@ -59,7 +78,7 @@ index 49e67c6..df55182 100644
  
  static void
  smgr_req(uint16_t msg, const uint8_t *tlvs, uint32_t tlen)
-@@ -1215,34 +1249,87 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
+@@ -1215,34 +1268,87 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
   * (2 = recent sample), u16 MinSampleRate, 5 x u8 (stationary/threshold options), s32 ThresholdMinMax[2] } };
   * all primary data types plus the secondary of PROX_LIGHT (light) */
  static void
@@ -160,7 +179,7 @@ index 49e67c6..df55182 100644
  }
  
  /* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, 21-byte items (type 2)
-@@ -1254,23 +1341,26 @@ smgr_ind(const uint8_t *d, uint32_t len)
+@@ -1254,23 +1360,26 @@ smgr_ind(const uint8_t *d, uint32_t len)
  	const uint8_t *v = qm_find(d, len, 4, &l);
  
  	sp_inds++;
@@ -200,21 +219,37 @@ index 49e67c6..df55182 100644
  	}
  }
  
-@@ -1301,7 +1391,8 @@ smgr_rx(const uint8_t *d, uint32_t len)
+@@ -1301,7 +1410,18 @@ smgr_rx(const uint8_t *d, uint32_t len)
  			}
  			o += 2 + nl;
  		}
 -		smgr_report(1);
 +		sns_ready = true;                       /* lavender (mk_snshid.py): reports follow the HID clients */
 +		sns_dirty = true;
++	} else if (msg == 0x21) {                   /* lavender (mk_snshid.py): BUFFERING, a NAK is retried */
++		const uint8_t *rid = qm_find(d, len, 0x10, &l);
++		smgr_hex("buffering", d, len);
++		if (r != NULL && rid != NULL && rid[0] >= 2 && rid[0] <= 3) {
++			if (r[0] != 0) {
++				sns_nak(rid[0]);
++			} else {
++				sns_naks[rid[0]] = 0;
++			}
++		}
  	} else if (msg == 0x02) {
  		smgr_hex("report", d, len);
  	} else {
-@@ -1418,6 +1509,35 @@ qrtr_poll(void)
+@@ -1418,6 +1538,41 @@ qrtr_poll(void)
  		q_announced = true;
  		LOG("t=%u.%03u announced pd-mapper 0x40", T);
  	}
-+	if (sns_ready && sns_dirty) {                 /* lavender (mk_snshid.py) */
++	for (uint8_t id = 2; id <= 3; id++) {         /* lavender (mk_snshid.py) */
++		if (sns_retry_at[id] != 0 && ms() >= sns_retry_at[id]) {
++			sns_retry_at[id] = 0;
++			sns_dirty = true;
++		}
++	}
++	if (sns_ready && sns_dirty) {
 +		sns_dirty = false;
 +		for (uint8_t id = 1; id <= 3; id++) {
 +			bool any = false, same = true;
