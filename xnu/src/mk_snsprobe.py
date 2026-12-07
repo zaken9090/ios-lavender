@@ -72,42 +72,43 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
 	}
 }
 
-/* REPORT (0x02): 0x01 ReportId u8, 0x02 Action u8 (1 add, 2 delete), 0x03 ReportRate u16 Hz,
- * 0x04 { u8 n, n x 23-byte item { SensorId, DataType, Sensitivity, u16 Decimation (2 = recent sample),
- * u16 MinSampleRate, u16 StationaryOption, DoThresholdTest, u16 ThresholdOutsideMinMax, u16 ThresholdDelta,
- * ThresholdAllAxes, s32 ThresholdMinMax[2] } }; all primary data types plus the secondary of PROX_LIGHT (light) */
+/* REPORT (0x02): 0x01 ReportId u8, 0x02 Action u8 (1 add, 2 delete), 0x03 ReportRate u16 Hz, 0x04 BufferFactor u8,
+ * 0x05 { u8 n, n x 19-byte item (sns_smgr_common type 0) { SensorId, DataType, Sensitivity, Decimation
+ * (2 = recent sample), u16 MinSampleRate, 5 x u8 (stationary/threshold options), s32 ThresholdMinMax[2] } };
+ * all primary data types plus the secondary of PROX_LIGHT (light) */
 static void
 smgr_report(uint8_t action)
 {
 	uint8_t q[200];
 	uint32_t n = 0, cnt = 0, ip;
-	uint8_t one = 1;
+	uint8_t one = 1, zero = 0;
 	uint16_t rate = action == 1 ? 5 : 0;
 
 	n = qm_tlv(q, n, 1, &one, 1);
 	n = qm_tlv(q, n, 2, &action, 1);
 	n = qm_tlv(q, n, 3, &rate, 2);
-	q[n] = 4;
+	n = qm_tlv(q, n, 4, &zero, 1);
+	q[n] = 5;
 	ip = n + 4;
 	for (uint32_t i = 0; action == 1 && i < sp_n; i++) {
 		for (uint8_t dt = 0; dt < (sp_ids[i] == 40 ? 2 : 1); dt++) {
-			uint8_t *it = q + ip + cnt * 23;
-			bzero(it, 23);
+			uint8_t *it = q + ip + cnt * 19;
+			bzero(it, 19);
 			it[0] = sp_ids[i];
 			it[1] = dt;
 			it[3] = 2;                      /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
 			cnt++;
 		}
 	}
-	*(uint16_t *)(q + n + 1) = (uint16_t)(1 + cnt * 23);
+	*(uint16_t *)(q + n + 1) = (uint16_t)(1 + cnt * 19);
 	q[n + 3] = (uint8_t)cnt;
-	n = ip + cnt * 23;
+	n = ip + cnt * 19;
 	smgr_req(0x02, q, n);
 	LOG("t=%u.%03u smgr: report 1 %s, %u items at %u Hz", T, action == 1 ? "add" : "delete", cnt, rate);
 }
 
-/* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, items { SensorId, DataType,
- * s32 Data[3] (Q16), u32 TimeStamp, ... } } */
+/* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, 21-byte items (type 2)
+ * { SensorId, DataType, s32 Data[3] (Q16), u32 TimeStamp, Flags, ItemQuality, u8 } } */
 static void
 smgr_ind(const uint8_t *d, uint32_t len)
 {

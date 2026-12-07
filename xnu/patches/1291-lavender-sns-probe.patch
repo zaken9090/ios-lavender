@@ -1,15 +1,15 @@
-From d33462ed349e678b2aaa57103d1cf01a3a45d47b Mon Sep 17 00:00:00 2001
+From 645b5d27ea3652435e42c4f8eba0ba05ac9d569a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 01:43:34 +0000
+Date: Mon, 7 Dec 2026 01:57:17 +0000
 Subject: [PATCH] lavender 1291 sns probe
 
 Asks the ADSP sensor manager (SMGR 0x100) for all sensors and their info; lv_sns_probe (xnu/src/mk_snsprobe.py).
 ---
- iokit/Kernel/arm/TopazAudio.cpp | 154 ++++++++++++++++++++++++++++++++
- 1 file changed, 154 insertions(+)
+ iokit/Kernel/arm/TopazAudio.cpp | 155 ++++++++++++++++++++++++++++++++
+ 1 file changed, 155 insertions(+)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index f287d09..aba63d1 100644
+index f287d09..49e67c6 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
 @@ -887,6 +887,8 @@ enum {
@@ -21,7 +21,7 @@ index f287d09..aba63d1 100644
  #define QMI_REQ             0
  #define QMI_RESP            2
  
-@@ -1168,6 +1170,144 @@ snsreg_rx(uint32_t node, uint32_t port, uint16_t txn, uint16_t msg, const uint8_
+@@ -1168,6 +1170,145 @@ snsreg_rx(uint32_t node, uint32_t port, uint16_t txn, uint16_t msg, const uint8_
  	}
  }
  
@@ -65,42 +65,43 @@ index f287d09..aba63d1 100644
 +	}
 +}
 +
-+/* REPORT (0x02): 0x01 ReportId u8, 0x02 Action u8 (1 add, 2 delete), 0x03 ReportRate u16 Hz,
-+ * 0x04 { u8 n, n x 23-byte item { SensorId, DataType, Sensitivity, u16 Decimation (2 = recent sample),
-+ * u16 MinSampleRate, u16 StationaryOption, DoThresholdTest, u16 ThresholdOutsideMinMax, u16 ThresholdDelta,
-+ * ThresholdAllAxes, s32 ThresholdMinMax[2] } }; all primary data types plus the secondary of PROX_LIGHT (light) */
++/* REPORT (0x02): 0x01 ReportId u8, 0x02 Action u8 (1 add, 2 delete), 0x03 ReportRate u16 Hz, 0x04 BufferFactor u8,
++ * 0x05 { u8 n, n x 19-byte item (sns_smgr_common type 0) { SensorId, DataType, Sensitivity, Decimation
++ * (2 = recent sample), u16 MinSampleRate, 5 x u8 (stationary/threshold options), s32 ThresholdMinMax[2] } };
++ * all primary data types plus the secondary of PROX_LIGHT (light) */
 +static void
 +smgr_report(uint8_t action)
 +{
 +	uint8_t q[200];
 +	uint32_t n = 0, cnt = 0, ip;
-+	uint8_t one = 1;
++	uint8_t one = 1, zero = 0;
 +	uint16_t rate = action == 1 ? 5 : 0;
 +
 +	n = qm_tlv(q, n, 1, &one, 1);
 +	n = qm_tlv(q, n, 2, &action, 1);
 +	n = qm_tlv(q, n, 3, &rate, 2);
-+	q[n] = 4;
++	n = qm_tlv(q, n, 4, &zero, 1);
++	q[n] = 5;
 +	ip = n + 4;
 +	for (uint32_t i = 0; action == 1 && i < sp_n; i++) {
 +		for (uint8_t dt = 0; dt < (sp_ids[i] == 40 ? 2 : 1); dt++) {
-+			uint8_t *it = q + ip + cnt * 23;
-+			bzero(it, 23);
++			uint8_t *it = q + ip + cnt * 19;
++			bzero(it, 19);
 +			it[0] = sp_ids[i];
 +			it[1] = dt;
 +			it[3] = 2;                      /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
 +			cnt++;
 +		}
 +	}
-+	*(uint16_t *)(q + n + 1) = (uint16_t)(1 + cnt * 23);
++	*(uint16_t *)(q + n + 1) = (uint16_t)(1 + cnt * 19);
 +	q[n + 3] = (uint8_t)cnt;
-+	n = ip + cnt * 23;
++	n = ip + cnt * 19;
 +	smgr_req(0x02, q, n);
 +	LOG("t=%u.%03u smgr: report 1 %s, %u items at %u Hz", T, action == 1 ? "add" : "delete", cnt, rate);
 +}
 +
-+/* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, items { SensorId, DataType,
-+ * s32 Data[3] (Q16), u32 TimeStamp, ... } } */
++/* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, 21-byte items (type 2)
++ * { SensorId, DataType, s32 Data[3] (Q16), u32 TimeStamp, Flags, ItemQuality, u8 } } */
 +static void
 +smgr_ind(const uint8_t *d, uint32_t len)
 +{
@@ -166,7 +167,7 @@ index f287d09..aba63d1 100644
  static void
  qrtr_rx(const uint8_t *p, uint32_t len)
  {
-@@ -1210,6 +1350,16 @@ qrtr_rx(const uint8_t *p, uint32_t len)
+@@ -1210,6 +1351,16 @@ qrtr_rx(const uint8_t *p, uint32_t len)
  		}
  		q_services++;
  		LOG("t=%u.%03u ADSP service %x v%u inst %x node %u port %x", T, c.a, c.b & 0xFF, c.b >> 8, c.c, c.d);
@@ -183,7 +184,7 @@ index f287d09..aba63d1 100644
  		break;
  	case QRTR_TYPE_NEW_LOOKUP:
  		q_lookups++;
-@@ -1230,6 +1380,10 @@ qrtr_rx(const uint8_t *p, uint32_t len)
+@@ -1230,6 +1381,10 @@ qrtr_rx(const uint8_t *p, uint32_t len)
  		}
  		if (dst_port == PORT_PDM && size >= 7 && p[hlen] == QMI_REQ) {
  			pdm_rx(src_node, src_port, *(const uint16_t *)(p + hlen + 1), *(const uint16_t *)(p + hlen + 3), p + hlen, size);
