@@ -53,22 +53,20 @@ static bool sns_ready, sns_active[SNS_KINDS + 1];
 static uint32_t sns_seen[SNS_KINDS], sns_sent_hz[SNS_KINDS], sns_binds;
 static void smgr_buffer(uint8_t action, uint8_t id);
 
-/* one BUFFERING report per sensor kind, id = kind + 1, like the Android HAL (sensors.ssc.so). A periodic REPORT
- * refused light and prox (20 Hz is above their 15 Hz maximum, reason 0x10; alone at 5 Hz reason 0x12), and with a
- * periodic REPORT active SMGR refuses every BUFFERING request (NAK, err 5; runs pwc0-pwe0, also from a second client
- * port), so the motion sensors use BUFFERING too */
+/* one BUFFERING report per sensor kind, id = kind + 1, like the Android HAL (sensors.ssc.so). SMGR refuses (NAK,
+ * err 5) a light or prox report while a motion report is already running (runs pwb1-pwh0: accepted in every boot
+ * where they came before or with the accelerometer, refused in every boot where they came after it), so the poll
+ * loop adds them first and takes the motion reports down for that moment */
 static bool
 sns_in(unsigned k, uint8_t id)
 {
 	return k + 1 == id;
 }
 
-/* light alone (its secondary data type without the prox primary) is refused (run pwf4): prox runs with it */
 static uint32_t
 sns_hz(unsigned k)
 {
-	uint32_t hz = sns_want_hz[k] != 0 ? sns_want_hz[k] : (k == 4 ? sns_want_hz[3] : 0);
-	return MIN(hz, k >= 3 ? 15u : 100u);
+	return MIN(sns_want_hz[k], k >= 3 ? 15u : 100u);
 }
 
 /* a refused (NAK) BUFFERING report is asked again after 1, 2, ... 10 s */
@@ -262,7 +260,7 @@ smgr_buffer(uint8_t action, uint8_t id)
 	if (sns_ready && sns_dirty) {
 		sns_dirty = false;
 		for (uint8_t j = 1; j <= SNS_KINDS; j++) {
-			uint8_t id = j < 4 ? j : 9 - j;         /* 1, 2, 3, then prox (5) before light (4) */
+			uint8_t id = j <= 2 ? 6 - j : j - 2;    /* prox (5), light (4), then the motion reports 1-3 */
 			bool any = false, same = true;
 			for (unsigned k = 0; k < SNS_KINDS; k++) {
 				if (sns_in(k, id)) {
@@ -272,6 +270,13 @@ smgr_buffer(uint8_t action, uint8_t id)
 			}
 			if (same) {
 				continue;
+			}
+			for (uint8_t m = 1; id >= 4 && any && m <= 3; m++) {
+				if (sns_active[m]) {            /* down now, added again below in this pass */
+					smgr_buffer(2, m);
+					sns_active[m] = false;
+					sns_sent_hz[m - 1] = ~0u;
+				}
 			}
 			if (sns_active[id]) {
 				smgr_buffer(2, id);

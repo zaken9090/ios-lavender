@@ -17,7 +17,11 @@ Layout in sensors.qti (lavender V12.5): item table of 20-byte entries { u32 type
 u32 ver_minor, u32 item_id }, followed by the group table of 6-byte entries { u16 size, u16 offset, u16 group_id }.
 Found by searching the item entries for 700/701/702 (accel axis items).
 
-usage: python mksnsreg.py sensors.qti sensor_def_qcomdev.conf out/sns.reg [--hardware sdm660]
+Values Android gets from the factory calibration in persist (not in the conf) are set with --set ITEM=VALUE; the
+lavender default is 106=100 (SNS_REG_ITEM_ALP_ALS_FACTOR, percent: with 0 the calibrated light data is always
+0 lux).
+
+usage: python mksnsreg.py sensors.qti sensor_def_qcomdev.conf out/sns.reg [--hardware sdm660] [--set ITEM=VALUE ...]
 """
 import argparse
 import struct
@@ -88,6 +92,7 @@ def main():
     ap.add_argument('conf')
     ap.add_argument('out')
     ap.add_argument('--hardware', default='sdm660')
+    ap.add_argument('--set', action='append', default=['106=100'], metavar='ITEM=VALUE')
     a = ap.parse_args()
 
     b = Path(a.daemon).read_bytes()
@@ -117,6 +122,9 @@ def main():
 
     img = bytearray(size)
     conf = read_conf(a.conf, a.hardware)
+    for kv in a.set:
+        k, v = kv.split('=')
+        conf[int(k, 0)] = int(v, 0)
     used = 0
     known = {iid: (sz, off) for iid, sz, off in items}
     for iid, v in conf.items():
