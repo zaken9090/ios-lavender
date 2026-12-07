@@ -1,4 +1,4 @@
-"""lavender: gltrace_pixel=X,Y - which draw changes one pixel of the display picture (eagl.c, DIAGNOSTIC only).
+"""lavender: gltrace_pixel=X,Y / gltrace_punch=N[,K] - pixel and corner-cut traces (eagl.c, DIAGNOSTIC only).
 
 gltrace_place lists the draws whose vertices touch a box, but CoreAnimation gives many draws in their
 own space (a layer's, an offscreen's) and the box misses them. This reads the pixel instead: in the
@@ -122,6 +122,46 @@ sub('''	trace_listed = 0;
 	if (!trace_look || w == 0) {
 		return;'''.replace('@NL@', NL))
 
+# gltrace_punch=N[,K]: the Kth draw into a display-sized target that keeps only what its source's alpha
+# covers (blending GL_ZERO, GL_SRC_ALPHA: a rounded layer cutting its corners out) starts a full trace
+# of the N frames after it (alone: not with gltrace_at / gltrace_pixel / gltrace_place)
+sub("""/* gltrace_place: a line about a draw, if any of its first corners is inside the rectangle (or the rectangle inside them). */
+""", """/* lavender (patch_pixeltrace.py, diagnostic): boot-arg gltrace_punch=N[,K] */
+static unsigned punch_frames, punch_after = 1;
+
+static void
+punch_check(struct eagl *e)
+{
+	GLint view[4] = { 0, 0, 0, 0 }, source = -1, target = -1;
+
+	if (trace_left != 0 || eagl_tracing || !glIsEnabled(GL_BLEND)) {
+		return;
+	}
+	glGetIntegerv(GL_BLEND_SRC_RGB, &source);
+	glGetIntegerv(GL_BLEND_DST_RGB, &target);
+	if (source != 0 || target != 0x302) {
+		return;
+	}
+	glGetIntegerv(GL_VIEWPORT, view);
+	if (view[2] < 1000 || view[3] < 2000 || --punch_after != 0) {
+		return;
+	}
+	say("redwood-gl: gltrace_punch: frame %u draw %u into %u (program %u): the next %u frames are traced@NL@", e->frames + 1,
+	    e->draws, e->framebuffer, e->program, punch_frames);
+	trace_left = punch_frames;
+	punch_frames = 0;
+}
+
+/* gltrace_place: a line about a draw, if any of its first corners is inside the rectangle (or the rectangle inside them). */
+""".replace('@NL@', NL))
+for first in ['0, NULL, first, count', 'type, indices, 0, count']:
+    sub("""	if (trace_placing) {
+		trace_placed_draw(e, mode, """ + first + """);""", """	if (punch_frames) {
+		punch_check(e);         /* lavender: patch_pixeltrace.py */
+	}
+	if (trace_placing) {
+		trace_placed_draw(e, mode, """ + first + """);""")
+
 # the boot-arg
 sub('''			trace_placed = 1;
 ''', '''			trace_placed = 1;
@@ -134,6 +174,14 @@ sub('''			trace_placed = 1;
 			px_y = (int)strtol(end, &end, 10);
 			px_on = trace_placed = 1;
 			say("redwood-gl: gltrace_pixel %d,%d@NL@", px_x, px_y);
+		}
+		if ((argument = strstr(arguments, "gltrace_punch=")) != NULL) {        /* lavender: patch_pixeltrace.py */
+			char *end = (char *)argument + 14;
+
+			punch_frames = (unsigned)strtoul(end, &end, 10);
+			punch_after = *end == ',' ? (unsigned)strtoul(end + 1, NULL, 10) : 1;
+			punch_after = punch_after ? punch_after : 1;
+			say("redwood-gl: gltrace_punch %u frames after the %uth cut@NL@", punch_frames, punch_after);
 '''.replace('@NL@', NL))
 
 open(path, 'w', newline='\n').write(s)
