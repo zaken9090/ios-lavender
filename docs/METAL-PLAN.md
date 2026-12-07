@@ -261,6 +261,14 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   - Not seen yet: the live orb. Siri is not switched on on the test phone - the long press shows the "turn Siri on"
     sheet, whose orb is a picture (no Metal draw in SpringBoard).
 
+- 2026-12-07, apps without a GPU API (run ci1): Safari's image long-press (QR detection -> +[CIContext _singletonContext])
+  crashes. CoreImage takes Metal when CIMetalCopyDefaultDevice gives a device, else GL - and on iOS it takes GL as always
+  usable (wrapGLIsUsable returns 1, no CPU fallback). Without our GL stand-in (backboardd only) [EAGLContext initWithAPI:]
+  is nil, so CI::GLContext::init calls a NULL entry of a zeroed macro context. Every app using CoreImage will do the same.
+  lv_metal_procs=AegirPoster,SpringBoard,MobileSafari did not help: no "LVMetal:" line in Safari, the plugin was not
+  loaded there (sandbox / entitlement path not checked yet). Fix belongs here: a Metal device in app processes with
+  compute pipelines that run (CI kernels), or the GL stand-in in apps.
+
 ## Stage 3 next: running the shaders (plan)
 
 - Iridium needs libLLVM at run time (bitcode reader), too big for the phone. So the translation runs on the host:
