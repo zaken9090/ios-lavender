@@ -193,6 +193,18 @@ for first in ['0, NULL, first, count', 'type, indices, 0, count']:
 	if (trace_placing) {
 		trace_placed_draw(e, mode, """ + first + """);""")
 
+# a shader's text a line a write (the log keeps short writes only)
+sub("""	for (size_t at = 0, length = strlen(text); at < length; at += 900) {
+		write(2, text + at, length - at < 900 ? length - at : 900);
+	}""", """	for (const char *line = text, *end; *line != 0; line = *end != 0 ? end + 1 : end) {      /* lavender: patch_pixeltrace.py */
+		end = line + strcspn(line, "@NL@");
+		say("redwood-gl: | %.*s@NL@", (int)(end - line > 900 ? 900 : end - line), line);
+	}""".replace('@NL@', NL))
+
+sub("""		say("redwood-gl: A SHADER DOES NOT COMPILE (shader %u): %s@NL@", shader, said);""",
+    """		say("redwood-gl: A SHADER DOES NOT COMPILE (shader %u)@NL@", shader);      /* lavender: patch_pixeltrace.py */
+		say_long("what the compiler said", said);""".replace('@NL@', NL))
+
 # the boot-arg
 sub('''			trace_placed = 1;
 ''', '''			trace_placed = 1;
