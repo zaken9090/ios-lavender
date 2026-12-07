@@ -1,15 +1,15 @@
-From c30607191993cb6ffb4f54dd8f2a3ab61bf1b3da Mon Sep 17 00:00:00 2001
+From 1d1b4706b145535cfa24276d789938f54fcadd5c Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 10:14:25 +0000
+Date: Mon, 7 Dec 2026 10:29:59 +0000
 Subject: [PATCH] lavender 1294 loc probe
 
 Probe of the modem's GNSS over QMI LOC: register events, a periodic session for lv_loc_probe s, log SVs, engine state and positions (xnu/src/mk_locprobe.py).
 ---
- iokit/Kernel/arm/TopazModem.cpp | 189 ++++++++++++++++++++++++++++++++
- 1 file changed, 189 insertions(+)
+ iokit/Kernel/arm/TopazModem.cpp | 232 ++++++++++++++++++++++++++++++++
+ 1 file changed, 232 insertions(+)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index 19a53ed..2a33bf9 100644
+index 19a53ed..f0e4c85 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
 @@ -577,6 +577,7 @@ static uint32_t g_asm_len;
@@ -48,7 +48,7 @@ index 19a53ed..2a33bf9 100644
  	}
  	if (chan_up() && !g_intents_sent) {
  		advertise_intents(OUR_INTENTS, OUR_INTENT_SIZE);
-@@ -5241,6 +5249,183 @@ svc_announce(void)
+@@ -5241,6 +5249,226 @@ svc_announce(void)
  	}
  }
  
@@ -176,8 +176,51 @@ index 19a53ed..2a33bf9 100644
 +		    used, best / 10, best % 10);
 +		break;
 +	}
-+	case 0x26:
++	case 0x26:                                          /* NMEA: GSV satellites and SNR, GGA fix quality (no position) */
 +		loc_nmea++;
++		if ((v = loc_tlv(d, len, 0x01, &l)) != NULL && l >= 10 && v[0] == '$') {
++			static uint32_t gsv_view, gsv_snr, gsv_best, gga_q, gga_used, last_ms;
++			uint32_t field = 0, num = 0;
++			bool gsv = v[3] == 'G' && v[4] == 'S' && v[5] == 'V', gga = v[3] == 'G' && v[4] == 'G' && v[5] == 'A';
++			bool digits = false;
++			for (uint32_t i = 6; i <= l && (gsv || gga); i++) {
++				char ch = i < l ? (char)v[i] : ',';
++				if (ch >= '0' && ch <= '9') {
++					num = num * 10 + (uint32_t)(ch - '0');
++					digits = true;
++					continue;
++				}
++				if (ch != ',' && ch != '*' && ch != 0) {
++					continue;
++				}
++				if (gsv && field == 3 && digits && v[1] == 'G' && v[2] == 'P') {
++					gsv_view = num;                             /* GPS satellites in view */
++				}
++				if (gsv && field >= 7 && (field - 7) % 4 == 0 && digits && num > 0) {
++					gsv_snr++;
++					gsv_best = MAX(gsv_best, num);
++				}
++				if (gga && field == 6 && digits) {
++					gga_q = num;
++				}
++				if (gga && field == 7 && digits) {
++					gga_used = num;
++				}
++				field++;
++				num = 0;
++				digits = false;
++				if (ch == '*' || ch == 0) {
++					break;
++				}
++			}
++			if (g_ms >= last_ms + 10000) {
++				LOG("t=%u ms: loc: nmea %u: GGA quality %u, %u used; GPS in view %u; SNR > 0 in %u GSV entries, best %u dB-Hz", g_ms,
++				    loc_nmea, gga_q, gga_used, gsv_view, gsv_snr, gsv_best);
++				last_ms = g_ms;
++				gsv_snr = 0;
++				gsv_best = 0;
++			}
++		}
 +		break;
 +	case 0x2b:
 +		if ((v = loc_tlv(d, len, 0x01, &l)) != NULL && l >= 4) {
@@ -232,7 +275,7 @@ index 19a53ed..2a33bf9 100644
  /* ---------------------------------------------------------------- QMUX bridge (xnu/src/mk_qmux.py) */
  #define PORT_QMUX           0x6000
  #define QMUX_CLIENTS        96
-@@ -5868,6 +6053,10 @@ svc_rx(uint32_t src_node, uint32_t src_port, uint32_t dst_port, const uint8_t *d
+@@ -5868,6 +6096,10 @@ svc_rx(uint32_t src_node, uint32_t src_port, uint32_t dst_port, const uint8_t *d
  		    len > 13 ? data[13] : 0, len > 14 ? data[14] : 0, len > 15 ? data[15] : 0, len > 16 ? data[16] : 0, len > 17 ? data[17] : 0);
  		return true;
  	}

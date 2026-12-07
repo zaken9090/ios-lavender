@@ -148,8 +148,51 @@ loc_rx(const uint8_t *d, uint32_t len)
 		    used, best / 10, best % 10);
 		break;
 	}
-	case 0x26:
+	case 0x26:                                          /* NMEA: GSV satellites and SNR, GGA fix quality (no position) */
 		loc_nmea++;
+		if ((v = loc_tlv(d, len, 0x01, &l)) != NULL && l >= 10 && v[0] == '$') {
+			static uint32_t gsv_view, gsv_snr, gsv_best, gga_q, gga_used, last_ms;
+			uint32_t field = 0, num = 0;
+			bool gsv = v[3] == 'G' && v[4] == 'S' && v[5] == 'V', gga = v[3] == 'G' && v[4] == 'G' && v[5] == 'A';
+			bool digits = false;
+			for (uint32_t i = 6; i <= l && (gsv || gga); i++) {
+				char ch = i < l ? (char)v[i] : ',';
+				if (ch >= '0' && ch <= '9') {
+					num = num * 10 + (uint32_t)(ch - '0');
+					digits = true;
+					continue;
+				}
+				if (ch != ',' && ch != '*' && ch != 0) {
+					continue;
+				}
+				if (gsv && field == 3 && digits && v[1] == 'G' && v[2] == 'P') {
+					gsv_view = num;                             /* GPS satellites in view */
+				}
+				if (gsv && field >= 7 && (field - 7) % 4 == 0 && digits && num > 0) {
+					gsv_snr++;
+					gsv_best = MAX(gsv_best, num);
+				}
+				if (gga && field == 6 && digits) {
+					gga_q = num;
+				}
+				if (gga && field == 7 && digits) {
+					gga_used = num;
+				}
+				field++;
+				num = 0;
+				digits = false;
+				if (ch == '*' || ch == 0) {
+					break;
+				}
+			}
+			if (g_ms >= last_ms + 10000) {
+				LOG("t=%u ms: loc: nmea %u: GGA quality %u, %u used; GPS in view %u; SNR > 0 in %u GSV entries, best %u dB-Hz", g_ms,
+				    loc_nmea, gga_q, gga_used, gsv_view, gsv_snr, gsv_best);
+				last_ms = g_ms;
+				gsv_snr = 0;
+				gsv_best = 0;
+			}
+		}
 		break;
 	case 0x2b:
 		if ((v = loc_tlv(d, len, 0x01, &l)) != NULL && l >= 4) {
