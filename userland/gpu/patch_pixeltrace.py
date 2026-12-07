@@ -122,7 +122,7 @@ sub('''	trace_listed = 0;
 	if (!trace_look || w == 0) {
 		return;'''.replace('@NL@', NL))
 
-# gltrace_punch=N[,K]: the Kth draw of 24 corners into a display-sized target that keeps only what its source's
+# gltrace_punch=N[,K]: the Kth draw of 24 corners, at least 500 x 500, into a display-sized target that keeps only what its source's
 # alpha covers (blending GL_ZERO, GL_SRC_ALPHA: a rounded layer cutting its corners out) starts a full trace
 # of the N frames after it (alone: not with gltrace_at / gltrace_pixel / gltrace_place)
 sub("""/* gltrace_place: a line about a draw, if any of its first corners is inside the rectangle (or the rectangle inside them). */
@@ -130,7 +130,7 @@ sub("""/* gltrace_place: a line about a draw, if any of its first corners is ins
 static unsigned punch_frames, punch_after = 1;
 
 static void
-punch_check(struct eagl *e, GLsizei count)
+punch_check(struct eagl *e, GLenum type, const void *indices, GLint first, GLsizei count)
 {
 	GLint view[4] = { 0, 0, 0, 0 }, source = -1, target = -1;
 
@@ -143,7 +143,23 @@ punch_check(struct eagl *e, GLsizei count)
 		return;
 	}
 	glGetIntegerv(GL_VIEWPORT, view);
-	if (view[2] < 1000 || view[3] < 2000 || --punch_after != 0) {
+	if (view[2] < 1000 || view[3] < 2000 || e->arrays[0].pointer == NULL || e->arrays[0].type != GL_FLOAT) {
+		return;
+	}
+	float low[2] = { 1e9f, 1e9f }, high[2] = { -1e9f, -1e9f };      /* (a big layer: a menu, not an icon) */
+	for (GLsizei i = 0; i < count; i++) {
+		unsigned vertex = indices == NULL ? (unsigned)(first + i) : type == GL_UNSIGNED_SHORT ?
+		    ((const uint16_t *)indices)[i] : type == GL_UNSIGNED_BYTE ? ((const uint8_t *)indices)[i] :
+		    ((const uint32_t *)indices)[i];
+		float place[2];
+
+		memcpy(place, (const uint8_t *)e->arrays[0].pointer + (size_t)vertex * (size_t)e->arrays[0].stride, sizeof(place));
+		for (unsigned axis = 0; axis < 2; axis++) {
+			low[axis] = place[axis] < low[axis] ? place[axis] : low[axis];
+			high[axis] = place[axis] > high[axis] ? place[axis] : high[axis];
+		}
+	}
+	if (high[0] - low[0] < 500 || high[1] - low[1] < 500 || --punch_after != 0) {
 		return;
 	}
 	say("redwood-gl: gltrace_punch: frame %u draw %u into %u (program %u): the next %u frames are traced@NL@", e->frames + 1,
@@ -157,7 +173,7 @@ punch_check(struct eagl *e, GLsizei count)
 for first in ['0, NULL, first, count', 'type, indices, 0, count']:
     sub("""	if (trace_placing) {
 		trace_placed_draw(e, mode, """ + first + """);""", """	if (punch_frames) {
-		punch_check(e, count);  /* lavender: patch_pixeltrace.py */
+		punch_check(e, """ + first + """);    /* lavender: patch_pixeltrace.py */
 	}
 	if (trace_placing) {
 		trace_placed_draw(e, mode, """ + first + """);""")
