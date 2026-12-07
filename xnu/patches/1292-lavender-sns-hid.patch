@@ -1,6 +1,6 @@
-From 6ad95dd826978d4774f1e19afdf38db76886c498 Mon Sep 17 00:00:00 2001
+From c2b63c1b63217302b7f9c6ef75b775dc3815befe Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 02:59:26 +0000
+Date: Mon, 7 Dec 2026 03:15:26 +0000
 Subject: [PATCH] lavender 1292 sns hid
 
 Accelerometer, gyroscope, compass, ambient light, proximity and orientation HID services fed by the ADSP sensor manager; lv_sns_hid (xnu/src/mk_snshid.py).
@@ -8,9 +8,9 @@ Accelerometer, gyroscope, compass, ambient light, proximity and orientation HID 
  iokit/Kernel/arm/TopazAudio.cpp               | 120 +++++--
  iokit/Kernel/arm/hid/IOHIDEventService.h      |   2 +
  .../arm/hid/IOHIDEventServiceUserClient.cpp   |   2 +-
- iokit/Kernel/arm/hid/SweetHID.cpp             | 319 ++++++++++++++++++
+ iokit/Kernel/arm/hid/SweetHID.cpp             | 323 ++++++++++++++++++
  iokit/KernelConfigTables.cpp                  |   5 +
- 5 files changed, 423 insertions(+), 25 deletions(-)
+ 5 files changed, 427 insertions(+), 25 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
 index 49e67c6..13fad14 100644
@@ -222,7 +222,7 @@ index 256a977..a388a2c 100644
  
  
 diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
-index bbab826..fe3e122 100644
+index bbab826..afe6da9 100644
 --- a/iokit/Kernel/arm/hid/SweetHID.cpp
 +++ b/iokit/Kernel/arm/hid/SweetHID.cpp
 @@ -249,6 +249,12 @@ IOHIDEventService::setProperties(OSObject *properties)
@@ -238,7 +238,7 @@ index bbab826..fe3e122 100644
  UInt32
  IOHIDEventService::getPrimaryUsagePage()
  {
-@@ -710,6 +716,319 @@ SweetHIDThermal::start(IOService *provider)
+@@ -710,6 +716,323 @@ SweetHIDThermal::start(IOService *provider)
  	return true;
  }
  
@@ -317,13 +317,17 @@ index bbab826..fe3e122 100644
 +		uint32_t h = fKind <= LVS_MAG ? 0 : lv_sns_map[fKind].def_hz;
 +		for (unsigned j = 0; j < 8; j++) {
 +			if (fCli[j] != NULL && fCli[j] == data->client) {
-+				h = fCliUs[j] == 0 ? 0 : (fCliUs[j] >= 1000000 ? 1 : 1000000 / fCliUs[j]);
++				/* 0: off for motion and orientation (locationd switches orientation with 1/0 us); CoreBrightness
++				 * sets 0 on the ALS once and nothing else (run sh3), so light and prox keep their default */
++				h = fCliUs[j] != 0 ? (fCliUs[j] >= 1000000 ? 1 : 1000000 / fCliUs[j]) :
++				    (fKind <= LVS_MAG || fKind == LVS_ORIENT ? 0 : lv_sns_map[fKind].def_hz);
 +			}
 +		}
 +		hz = h > hz ? h : hz;
 +	}
 +	for (unsigned j = 0; j < 8 && _clients->getCount() != 0; j++) {
 +		if (fCli[j] == this && fCliUs[j] != 0) {        /* set on the service itself, while anyone has it open */
++			/* (an interval set this way only adds; 0 here changes nothing) */
 +			uint32_t h = fCliUs[j] >= 1000000 ? 1 : 1000000 / fCliUs[j];
 +			hz = h > hz ? h : hz;
 +		}

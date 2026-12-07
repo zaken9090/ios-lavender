@@ -303,13 +303,17 @@ SweetHIDSensor::wantHz()
 		uint32_t h = fKind <= LVS_MAG ? 0 : lv_sns_map[fKind].def_hz;
 		for (unsigned j = 0; j < 8; j++) {
 			if (fCli[j] != NULL && fCli[j] == data->client) {
-				h = fCliUs[j] == 0 ? 0 : (fCliUs[j] >= 1000000 ? 1 : 1000000 / fCliUs[j]);
+				/* 0: off for motion and orientation (locationd switches orientation with 1/0 us); CoreBrightness
+				 * sets 0 on the ALS once and nothing else (run sh3), so light and prox keep their default */
+				h = fCliUs[j] != 0 ? (fCliUs[j] >= 1000000 ? 1 : 1000000 / fCliUs[j]) :
+				    (fKind <= LVS_MAG || fKind == LVS_ORIENT ? 0 : lv_sns_map[fKind].def_hz);
 			}
 		}
 		hz = h > hz ? h : hz;
 	}
 	for (unsigned j = 0; j < 8 && _clients->getCount() != 0; j++) {
 		if (fCli[j] == this && fCliUs[j] != 0) {        /* set on the service itself, while anyone has it open */
+			/* (an interval set this way only adds; 0 here changes nothing) */
 			uint32_t h = fCliUs[j] >= 1000000 ? 1 : 1000000 / fCliUs[j];
 			hz = h > hz ? h : hz;
 		}
