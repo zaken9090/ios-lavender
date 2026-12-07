@@ -137,6 +137,16 @@ and brings up SMGR 0x100 and the SAM services. SMGR lists ACCEL+GYRO (ICM20607),
 (stk3x3x); a 5 Hz REPORT streams real data (run sp3: accel 0.07/9.00/-4.21 m/s2, gyro bias 0.02 rad/s, light 42 lux).
 Next: hand the samples to iOS (rotation, auto-brightness, proximity, compass).
 
+2026-12-07, **sensors reach iOS** (xnu 1292, mk_snshid.py, kernel run-47784153409, run pwi5): six HID services
+(accelerometer, gyroscope, compass, ambient light, proximity, orientation) fed by SMGR BUFFERING reports (msg 0x21,
+one per sensor, like Android's sensors.ssc.so). Accel 10-50 Hz and gyro up to 100 Hz follow the iOS clients'
+ReportInterval; light and prox run at a fixed lv_sns_lphz (5 Hz) from SMGR's start, because SMGR takes them only in
+the client's first burst right behind an accel add (later adds are refused or silent, LEFTOVERS). Light reads 24-42 lux
+indoors with ALS_FACTOR (registry item 106) set to 100 by tools/mksnsreg.py (0 gave 0 lux); backboardd logs
+"ALS first event" and "Proximity first event". PROX_LIGHT missing from the ADSP's list (1 boot in 6) is asked again.
+Open: SpringBoard looks up an "als" IOName (ADT node) and finds none; auto-brightness, rotation and the call
+proximity need the user's check (MANUAL-CHECKS item 10); ADSP power with light/prox always on not measured.
+
 ## P3 - GPU stability
 
 - A hang the soft reset does not recover: power-cycle the GPU and start the CP again.
