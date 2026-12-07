@@ -224,11 +224,13 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
   -[NUDevice_iOS initWithName:] asserts "Failed to obtain default Metal device" (+[NUFactory sharedFactory]). In
   most runs (bf1, bf2, th3, sy1, rw3) it starts once and does not ask, so the trigger is something else; with
   lv_metal_procs=...,PhotosPosterProvider (run mp1) no crash either. Not changed.
-- 2026-12-06, SpringBoard exit(1) at unlock (black screen + spinner): ProactiveSupport's SQLite error handler
-  exits on SQLITE_CORRUPT in AppPredictionClient's ATXInformationStore (written by duetexpertd). Cause 1 fixed:
-  lv:fastboot / lv:reset now sync the file systems first (xnu 1283, lv:sync measured 27 ms). Still seen once after
-  a synced reboot (power runs pmM/pmMWB/rw1: crash loop, duetexpertd relaunching too), then healed by itself
-  (rw2, rw3, sy1 clean). conboot logs duetexpertd's exit now (lv_exitlog=...,duetexpertd) to catch the writer.
+- 2026-12-06/07, SpringBoard exit(1) at unlock (black screen + spinner): FIXED in xnu 1289. It was SQLITE_FULL,
+  not SQLITE_CORRUPT: the crash return address sits after `bl exit` of -[_PASSqliteDefaultErrorHandler
+  _handle_SQLITE_FULL:...] ("Exiting due to SQLITE_FULL error"), so it symbolicates to the next function. The HFS
+  image is 16 GiB (mkiosroot.sh) in the 52 GiB userdata partition; every boot logged "set VeryLowDisk ...
+  freeblks:34000-85000, dangerlimit:131072" and the crashes sat at the low points (pmM, rw1, wi1). 1289 grows the
+  root volume to the partition with hfs_extendfs once it is read-write (run hg1: 16384 -> 52087 MiB, 9.1 M of 13.3 M
+  blocks free, VeryLowDisk cleared; hg2 boots clean). The 1283 sync before lv:fastboot stays (right anyway).
 
 ## Clean up first
 

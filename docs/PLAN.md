@@ -123,6 +123,11 @@ the cable stays there) it came out near -3.6 V and every poll fell back to the f
 found by the new failure log). Unsigned now: run bf2 measured from the first poll (100 %, 4362 mV, 37 C). Failed
 polls are logged with the reason, and after a good sample the last values stay for lv_batt_hold polls (30 = 5 min).
 
+2026-12-07, **black screen with the spinner at unlock = full disk** (xnu 1289, mk_hfsgrow.py, kernel run-47717999899):
+SpringBoard and duetexpertd exited on SQLITE_FULL (ProactiveSupport) because the 16 GiB HFS image filled up
+(VeryLowDisk every boot) while the userdata partition is 52 GiB. Once the root volume is read-write the kernel grows
+it to the partition with hfs_extendfs (run hg1: 52087 MiB, ~35 GiB free; hg2 clean). lv_hfs_grow=0: off.
+
 ## P3 - GPU stability
 
 - A hang the soft reset does not recover: power-cycle the GPU and start the CP again.
