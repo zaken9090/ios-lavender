@@ -72,12 +72,17 @@ lv_sns_want(unsigned kind, uint32_t hz)
 			it[3] = 2;                      /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
 			cnt++;
 		}
-	}''', '''	for (unsigned k = 0; action == 1 && k < SNS_KINDS; k++) {
+	}''', '''	/* SMGR wants the primary data type of a sensor in the report with its secondary one (run sh1: light alone was
+	 * refused, reason 0x10): prox (40/0) goes in before light (40/1) whenever light is wanted */
+	static const uint8_t order[SNS_KINDS] = { 0, 1, 2, 4, 3 };
+	for (unsigned j = 0; action == 1 && j < SNS_KINDS; j++) {
+		unsigned k = order[j];
 		bool found = false;
 		for (uint32_t i = 0; i < sp_n; i++) {
 			found = found || sp_ids[i] == sns_kind_id[k];
 		}
-		if (!found || sns_want_hz[k] == 0) {
+		uint32_t hz = sns_want_hz[k] != 0 ? sns_want_hz[k] : (k == 4 ? sns_want_hz[3] : 0);
+		if (!found || hz == 0) {
 			continue;
 		}
 		uint8_t *it = q + ip + cnt * 19;
@@ -85,7 +90,7 @@ lv_sns_want(unsigned kind, uint32_t hz)
 		it[0] = sns_kind_id[k];
 		it[1] = sns_kind_dt[k];
 		it[3] = 2;                              /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
-		rate = (uint16_t)MAX((uint32_t)rate, MIN(sns_want_hz[k], 100u));
+		rate = (uint16_t)MAX((uint32_t)rate, MIN(hz, 100u));
 		cnt++;
 	}
 	if (action == 1 && cnt == 0) {
@@ -371,22 +376,22 @@ lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z)
 		break;
 	}
 	case LVS_GYRO:
-		if (s != NULL) {
+		if (s != NULL && s->isOpen()) {
 			s->post(IOHIDEvent::gyroEvent(ts, x, y, z));
 		}
 		break;
 	case LVS_MAG:
-		if (s != NULL) {
+		if (s != NULL && s->isOpen()) {
 			s->post(IOHIDEvent::compassEvent(ts, x * 100, y * 100, z * 100));
 		}
 		break;
 	case LVS_LIGHT:
-		if (s != NULL) {
+		if (s != NULL && s->isOpen()) {
 			s->post(IOHIDEvent::ambientLightSensorEvent(ts, (UInt32)(x < 0 ? 0 : x >> 16)));
 		}
 		break;
 	case LVS_PROX:
-		if (s != NULL) {
+		if (s != NULL && s->wantHz() != 0) {    /* also sampled for the light sensor */
 			s->post(IOHIDEvent::proximityEvent(ts, (IOHIDProximityDetectionMask)(x != 0 ? 0x40 : 0),
 			    (UInt32)(y < 0 ? 0 : y >> 16)));
 		}

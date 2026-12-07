@@ -1,17 +1,17 @@
-From 86bc391cedbafe9cc42ee102993637e431bcb206 Mon Sep 17 00:00:00 2001
+From 0b8582df07ed0eafee5cc8b3015df4e6f924624a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 02:30:45 +0000
+Date: Mon, 7 Dec 2026 02:41:36 +0000
 Subject: [PATCH] lavender 1292 sns hid
 
 Accelerometer, gyroscope, compass, ambient light, proximity and orientation HID services fed by the ADSP sensor manager; lv_sns_hid (xnu/src/mk_snshid.py).
 ---
- iokit/Kernel/arm/TopazAudio.cpp   |  85 +++++++---
+ iokit/Kernel/arm/TopazAudio.cpp   |  90 +++++++---
  iokit/Kernel/arm/hid/SweetHID.cpp | 270 ++++++++++++++++++++++++++++++
  iokit/KernelConfigTables.cpp      |   5 +
- 3 files changed, 341 insertions(+), 19 deletions(-)
+ 3 files changed, 346 insertions(+), 19 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index 49e67c6..530c7f7 100644
+index 49e67c6..963e8ef 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
 @@ -1178,6 +1178,24 @@ static uint8_t sp_ids[4], sp_n;
@@ -48,7 +48,7 @@ index 49e67c6..530c7f7 100644
  
  	n = qm_tlv(q, n, 1, &one, 1);
  	n = qm_tlv(q, n, 2, &action, 1);
-@@ -1228,15 +1246,24 @@ smgr_report(uint8_t action)
+@@ -1228,15 +1246,29 @@ smgr_report(uint8_t action)
  	n = qm_tlv(q, n, 4, &zero, 1);
  	q[n] = 5;
  	ip = n + 4;
@@ -60,20 +60,25 @@ index 49e67c6..530c7f7 100644
 -			it[1] = dt;
 -			it[3] = 2;                      /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
 -			cnt++;
-+	for (unsigned k = 0; action == 1 && k < SNS_KINDS; k++) {
++	/* SMGR wants the primary data type of a sensor in the report with its secondary one (run sh1: light alone was
++	 * refused, reason 0x10): prox (40/0) goes in before light (40/1) whenever light is wanted */
++	static const uint8_t order[SNS_KINDS] = { 0, 1, 2, 4, 3 };
++	for (unsigned j = 0; action == 1 && j < SNS_KINDS; j++) {
++		unsigned k = order[j];
 +		bool found = false;
 +		for (uint32_t i = 0; i < sp_n; i++) {
 +			found = found || sp_ids[i] == sns_kind_id[k];
- 		}
-+		if (!found || sns_want_hz[k] == 0) {
-+			continue;
 +		}
++		uint32_t hz = sns_want_hz[k] != 0 ? sns_want_hz[k] : (k == 4 ? sns_want_hz[3] : 0);
++		if (!found || hz == 0) {
++			continue;
+ 		}
 +		uint8_t *it = q + ip + cnt * 19;
 +		bzero(it, 19);
 +		it[0] = sns_kind_id[k];
 +		it[1] = sns_kind_dt[k];
 +		it[3] = 2;                              /* SNS_SMGR_DECIMATION_RECENT_SAMPLE */
-+		rate = (uint16_t)MAX((uint32_t)rate, MIN(sns_want_hz[k], 100u));
++		rate = (uint16_t)MAX((uint32_t)rate, MIN(hz, 100u));
 +		cnt++;
 +	}
 +	if (action == 1 && cnt == 0) {
@@ -81,7 +86,7 @@ index 49e67c6..530c7f7 100644
  	}
  	*(uint16_t *)(q + n + 1) = (uint16_t)(1 + cnt * 19);
  	q[n + 3] = (uint8_t)cnt;
-@@ -1254,10 +1281,7 @@ smgr_ind(const uint8_t *d, uint32_t len)
+@@ -1254,10 +1286,7 @@ smgr_ind(const uint8_t *d, uint32_t len)
  	const uint8_t *v = qm_find(d, len, 4, &l);
  
  	sp_inds++;
@@ -93,7 +98,7 @@ index 49e67c6..530c7f7 100644
  		uint32_t isz = (uint32_t)(l - 1) / v[0];
  		for (uint32_t i = 0; i < v[0] && isz >= 14; i++) {
  			const uint8_t *it = v + 1 + i * isz;
-@@ -1265,13 +1289,19 @@ smgr_ind(const uint8_t *d, uint32_t len)
+@@ -1265,13 +1294,19 @@ smgr_ind(const uint8_t *d, uint32_t len)
  			memcpy(&x, it + 2, 4);
  			memcpy(&y, it + 6, 4);
  			memcpy(&z, it + 10, 4);
@@ -118,7 +123,7 @@ index 49e67c6..530c7f7 100644
  }
  
  static void
-@@ -1301,7 +1331,8 @@ smgr_rx(const uint8_t *d, uint32_t len)
+@@ -1301,7 +1336,8 @@ smgr_rx(const uint8_t *d, uint32_t len)
  			}
  			o += 2 + nl;
  		}
@@ -128,7 +133,7 @@ index 49e67c6..530c7f7 100644
  	} else if (msg == 0x02) {
  		smgr_hex("report", d, len);
  	} else {
-@@ -1418,6 +1449,22 @@ qrtr_poll(void)
+@@ -1418,6 +1454,22 @@ qrtr_poll(void)
  		q_announced = true;
  		LOG("t=%u.%03u announced pd-mapper 0x40", T);
  	}
@@ -152,7 +157,7 @@ index 49e67c6..530c7f7 100644
  		(void)PE_parse_boot_argn("lv_sns_reg", &sr_on, sizeof(sr_on));
  		if (sr_on != 0) {
 diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
-index bbab826..54ff0b2 100644
+index bbab826..75755ab 100644
 --- a/iokit/Kernel/arm/hid/SweetHID.cpp
 +++ b/iokit/Kernel/arm/hid/SweetHID.cpp
 @@ -710,6 +710,276 @@ SweetHIDThermal::start(IOService *provider)
@@ -361,22 +366,22 @@ index bbab826..54ff0b2 100644
 +		break;
 +	}
 +	case LVS_GYRO:
-+		if (s != NULL) {
++		if (s != NULL && s->isOpen()) {
 +			s->post(IOHIDEvent::gyroEvent(ts, x, y, z));
 +		}
 +		break;
 +	case LVS_MAG:
-+		if (s != NULL) {
++		if (s != NULL && s->isOpen()) {
 +			s->post(IOHIDEvent::compassEvent(ts, x * 100, y * 100, z * 100));
 +		}
 +		break;
 +	case LVS_LIGHT:
-+		if (s != NULL) {
++		if (s != NULL && s->isOpen()) {
 +			s->post(IOHIDEvent::ambientLightSensorEvent(ts, (UInt32)(x < 0 ? 0 : x >> 16)));
 +		}
 +		break;
 +	case LVS_PROX:
-+		if (s != NULL) {
++		if (s != NULL && s->wantHz() != 0) {    /* also sampled for the light sensor */
 +			s->post(IOHIDEvent::proximityEvent(ts, (IOHIDProximityDetectionMask)(x != 0 ? 0x40 : 0),
 +			    (UInt32)(y < 0 ? 0 : y >> 16)));
 +		}
