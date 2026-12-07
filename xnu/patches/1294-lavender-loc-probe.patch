@@ -1,6 +1,6 @@
-From 1d1b4706b145535cfa24276d789938f54fcadd5c Mon Sep 17 00:00:00 2001
+From 17474d5fafe3d225a371d7809943b538a8787c25 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 10:29:59 +0000
+Date: Mon, 7 Dec 2026 10:55:36 +0000
 Subject: [PATCH] lavender 1294 loc probe
 
 Probe of the modem's GNSS over QMI LOC: register events, a periodic session for lv_loc_probe s, log SVs, engine state and positions (xnu/src/mk_locprobe.py).
@@ -9,7 +9,7 @@ Probe of the modem's GNSS over QMI LOC: register events, a periodic session for 
  1 file changed, 232 insertions(+)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index 19a53ed..f0e4c85 100644
+index 485fc65..7b9c720 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
 @@ -577,6 +577,7 @@ static uint32_t g_asm_len;
@@ -275,7 +275,7 @@ index 19a53ed..f0e4c85 100644
  /* ---------------------------------------------------------------- QMUX bridge (xnu/src/mk_qmux.py) */
  #define PORT_QMUX           0x6000
  #define QMUX_CLIENTS        96
-@@ -5868,6 +6096,10 @@ svc_rx(uint32_t src_node, uint32_t src_port, uint32_t dst_port, const uint8_t *d
+@@ -5870,6 +6098,10 @@ svc_rx(uint32_t src_node, uint32_t src_port, uint32_t dst_port, const uint8_t *d
  		    len > 13 ? data[13] : 0, len > 14 ? data[14] : 0, len > 15 ? data[15] : 0, len > 16 ? data[16] : 0, len > 17 ? data[17] : 0);
  		return true;
  	}

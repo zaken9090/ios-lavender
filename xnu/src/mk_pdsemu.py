@@ -8,7 +8,7 @@ locationd stayed without a GNSS device.
 
 Step 1 (this patch): with lv_pds=1 the bridge grants PDS clients as an emulated service (like BSP, mk_bsp.py),
 lists PDS 1.x in GET_VERSION_INFO, logs every PDS request (message id, size, first TLV bytes; first lv_pds_log=200)
-and answers each with plain success, so the order and content of locationd's requests can be read. Step 2 will
+and answers each with plain success (or lv_pds_err=E for message lv_pds_errmsg, 0xffff = all), so the order and content of locationd's requests can be read. Step 2 will
 answer them from QMI LOC on the modem. Default 0 until it answers for real.
 
 usage: python mk_pdsemu.py XNU_TREE   (after mk_bsp.py)
@@ -30,7 +30,7 @@ patch(tm, '''static void
 qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
 {''', '''/* lavender (mk_pdsemu.py): QMI PDS (0x06) played by the kernel for locationd, lv_pds=1; step 1 logs and acks */
 #define QMI_SVC_PDS         0x06
-static uint32_t lv_pds = 2, lv_pds_log = 200;
+static uint32_t lv_pds = 2, lv_pds_log = 200, lv_pds_err = 0, lv_pds_errmsg = 0xffff;   /* error for errmsg (0xffff all) */
 
 static bool
 pds_on(void)
@@ -39,6 +39,8 @@ pds_on(void)
 		lv_pds = 0;
 		PE_parse_boot_argn("lv_pds", &lv_pds, sizeof(lv_pds));
 		PE_parse_boot_argn("lv_pds_log", &lv_pds_log, sizeof(lv_pds_log));
+		PE_parse_boot_argn("lv_pds_err", &lv_pds_err, sizeof(lv_pds_err));
+		PE_parse_boot_argn("lv_pds_errmsg", &lv_pds_errmsg, sizeof(lv_pds_errmsg));
 	}
 	return lv_pds != 0;
 }
@@ -83,9 +85,9 @@ pds_request(unsigned chan, uint8_t cid, const uint8_t *sdu, uint32_t len)
 			snprintf(hex + 2 * k, 3, "%02x", sdu[i]);
 		}
 		hex[2 * k] = 0;
-		LOG("qmux%u: PDS request %#x txn %u (%u B TLVs): %s", chan + 1, msg, txn, body, hex);
+		LOG("t=%u ms: qmux%u: PDS request %#x txn %u (%u B TLVs): %s", g_ms, chan + 1, msg, txn, body, hex);
 	}
-	pds_reply(chan, cid, txn, msg, 0, NULL, 0);
+	pds_reply(chan, cid, txn, msg, lv_pds_errmsg == 0xffff || lv_pds_errmsg == msg ? (uint16_t)lv_pds_err : 0, NULL, 0);
 }
 
 static void
@@ -108,7 +110,7 @@ patch(tm, '''		if (svc == QMI_SVC_BSP && srv < 0 && slot >= 0 && bsp_on()) {   /
 			qmux_cl[slot].port = 0;
 			out[0] = svc;
 			out[1] = cid;
-			LOG("qmux%u: service %#x (PDS) client %u = played by the kernel", chan + 1, svc, cid);
+			LOG("t=%u ms: qmux%u: service %#x (PDS) client %u = played by the kernel", g_ms, chan + 1, svc, cid);
 			qmux_ctl_reply(chan, txn, msg, 0, 1, out, 2);
 			break;
 		}

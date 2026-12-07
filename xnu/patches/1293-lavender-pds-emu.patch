@@ -1,24 +1,24 @@
-From b59926808520ef233116c3c1469b40db73d3ec27 Mon Sep 17 00:00:00 2001
+From f07fb5527b7f9038845b6a795c5a167a4167e27b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 09:33:00 +0000
+Date: Mon, 7 Dec 2026 10:55:35 +0000
 Subject: [PATCH] lavender 1293 pds emu
 
 QMI PDS (0x06) played by the kernel for locationd's GNSS, step 1: grant, log and ack requests; lv_pds (xnu/src/mk_pdsemu.py).
 ---
- iokit/Kernel/arm/TopazModem.cpp | 88 ++++++++++++++++++++++++++++++++-
- 1 file changed, 86 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/TopazModem.cpp | 90 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 88 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index e939b19..19a53ed 100644
+index e939b19..485fc65 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
-@@ -5466,6 +5466,66 @@ bsp_request(unsigned chan, uint8_t cid, const uint8_t *sdu, uint32_t len)
+@@ -5466,6 +5466,68 @@ bsp_request(unsigned chan, uint8_t cid, const uint8_t *sdu, uint32_t len)
  	}
  }
  
 +/* lavender (mk_pdsemu.py): QMI PDS (0x06) played by the kernel for locationd, lv_pds=1; step 1 logs and acks */
 +#define QMI_SVC_PDS         0x06
-+static uint32_t lv_pds = 2, lv_pds_log = 200;
++static uint32_t lv_pds = 2, lv_pds_log = 200, lv_pds_err = 0, lv_pds_errmsg = 0xffff;   /* error for errmsg (0xffff all) */
 +
 +static bool
 +pds_on(void)
@@ -27,6 +27,8 @@ index e939b19..19a53ed 100644
 +		lv_pds = 0;
 +		PE_parse_boot_argn("lv_pds", &lv_pds, sizeof(lv_pds));
 +		PE_parse_boot_argn("lv_pds_log", &lv_pds_log, sizeof(lv_pds_log));
++		PE_parse_boot_argn("lv_pds_err", &lv_pds_err, sizeof(lv_pds_err));
++		PE_parse_boot_argn("lv_pds_errmsg", &lv_pds_errmsg, sizeof(lv_pds_errmsg));
 +	}
 +	return lv_pds != 0;
 +}
@@ -71,15 +73,15 @@ index e939b19..19a53ed 100644
 +			snprintf(hex + 2 * k, 3, "%02x", sdu[i]);
 +		}
 +		hex[2 * k] = 0;
-+		LOG("qmux%u: PDS request %#x txn %u (%u B TLVs): %s", chan + 1, msg, txn, body, hex);
++		LOG("t=%u ms: qmux%u: PDS request %#x txn %u (%u B TLVs): %s", g_ms, chan + 1, msg, txn, body, hex);
 +	}
-+	pds_reply(chan, cid, txn, msg, 0, NULL, 0);
++	pds_reply(chan, cid, txn, msg, lv_pds_errmsg == 0xffff || lv_pds_errmsg == msg ? (uint16_t)lv_pds_err : 0, NULL, 0);
 +}
 +
  static void
  qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
  {
-@@ -5506,6 +5566,13 @@ qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
+@@ -5506,6 +5568,13 @@ qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
  			memcpy(v + 4 + 5 * count, &minor, 2);
  			count++;
  		}
@@ -93,7 +95,7 @@ index e939b19..19a53ed 100644
  		if (bsp_on() && count < 64) {               /* lavender (mk_bsp.py) */
  			uint16_t major = 1, minor = 0;
  			v[1 + 5 * count] = QMI_SVC_BSP;
-@@ -5535,6 +5602,19 @@ qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
+@@ -5535,6 +5604,19 @@ qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
  				slot = (int)i;
  			}
  		}
@@ -106,14 +108,14 @@ index e939b19..19a53ed 100644
 +			qmux_cl[slot].port = 0;
 +			out[0] = svc;
 +			out[1] = cid;
-+			LOG("qmux%u: service %#x (PDS) client %u = played by the kernel", chan + 1, svc, cid);
++			LOG("t=%u ms: qmux%u: service %#x (PDS) client %u = played by the kernel", g_ms, chan + 1, svc, cid);
 +			qmux_ctl_reply(chan, txn, msg, 0, 1, out, 2);
 +			break;
 +		}
  		if (svc == QMI_SVC_BSP && srv < 0 && slot >= 0 && bsp_on()) {   /* lavender (mk_bsp.py) */
  			qmux_cl[slot].used = true;
  			qmux_cl[slot].chan = (uint8_t)chan;
-@@ -5629,8 +5709,12 @@ qmux_pump(void)
+@@ -5629,8 +5711,12 @@ qmux_pump(void)
  				bool sent = false;
  				for (unsigned i = 0; i < QMUX_CLIENTS; i++) {
  					if (qmux_cl[i].used && qmux_cl[i].chan == chan && qmux_cl[i].svc == svc && qmux_cl[i].cid == cid) {
