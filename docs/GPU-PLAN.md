@@ -1264,3 +1264,13 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
      boot to boot - tpreq per frame ~1.4x on those boots with the same instructions run (see the heavy GPU mode).
   4. The bench's "Mpx/frame" is the cache's count of what CoreAnimation asked for, before anything is left out -
      not what the GPU drew.
+
+## Rounded layers over a backdrop: black corners (2026-12-08, userland 47936736612)
+- Long-press menu (and any rounded layer that CoreAnimation cuts out of the target) had black corners outside
+  its rounded shape. CoreAnimation draws the layer square, copies what is behind the corners into a scratch
+  texture, cuts the corners out (blend GL_ZERO, GL_SRC_ALPHA with the corner mask) and adds the copy back
+  (blend GL_ONE, GL_ONE) times one minus the mask. Its OpenGL ES shader for that last draw clamps the mask's
+  coordinates with `coord_arg`, which it never declares: the shader did not compile, the draw drew nothing.
+- userland/gpu/patch_coordarg.py declares `uniform highp vec4 coord_arg` for such shaders (zero = no clamp);
+  glcoordarg=0: as before. Run lp17: corners show the blurred background.
+- Found with patch_pixeltrace.py (gltrace_pixel / gltrace_punch, diagnostic).
