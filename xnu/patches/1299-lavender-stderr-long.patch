@@ -1,0 +1,40 @@
+From 4f1d73cfb467069af2ef659139b859d8af305f9c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 7 Dec 2026 14:56:32 +0000
+Subject: [PATCH] lavender 1299 stderr long
+
+sweetstderr prints long writes whole, in 480-byte pieces (xnu/src/mk_stderrlong.py, diagnostics).
+---
+ bsd/kern/sys_generic.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/bsd/kern/sys_generic.c b/bsd/kern/sys_generic.c
+index 2e62db1..bdd165b 100644
+--- a/bsd/kern/sys_generic.c
++++ b/bsd/kern/sys_generic.c
+@@ -738,6 +738,22 @@ sweet_stderr_tap(struct proc *p, user_addr_t buf, user_size_t len, int whole)
+ 		}
+ 	}
+ 	printf("|%s| %s\n", p->p_comm, line);
++	/* lavender (mk_stderrlong.py): the rest of a long write, in pieces of 480 bytes, up to 4 KB */
++	for (user_size_t off = sizeof(line) - 1; off < len && off < 4096; ) {
++		char more[481];
++		size_t m = len - off < sizeof(more) - 1 ? (size_t)(len - off) : sizeof(more) - 1;
++		if (copyin(buf + off, more, m) != 0) {
++			break;
++		}
++		more[m] = 0;
++		for (size_t i = 0; i < m; i++) {
++			if ((unsigned char)more[i] < 0x20) {
++				more[i] = ' ';
++			}
++		}
++		printf("|%s|+ %s\n", p->p_comm, more);
++		off += m;
++	}
+ 	return 1;
+ }
+ 
+-- 
+2.53.0
+
