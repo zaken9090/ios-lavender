@@ -1,22 +1,30 @@
-From 6c27e79f08c0cbed0a375f22dd886540b1a32c7c Mon Sep 17 00:00:00 2001
+From 768e80d7afe1630ad2af32747957def08e2e4c68 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 04:14:03 +0000
+Date: Mon, 7 Dec 2026 04:31:01 +0000
 Subject: [PATCH] lavender 1292 sns hid
 
 Accelerometer, gyroscope, compass, ambient light, proximity and orientation HID services fed by the ADSP sensor manager; lv_sns_hid (xnu/src/mk_snshid.py).
 ---
- iokit/Kernel/arm/TopazAudio.cpp               | 211 ++++++++++--
+ iokit/Kernel/arm/TopazAudio.cpp               | 219 ++++++++++--
  iokit/Kernel/arm/hid/IOHIDEventService.h      |   2 +
  .../arm/hid/IOHIDEventServiceUserClient.cpp   |   2 +-
  iokit/Kernel/arm/hid/SweetHID.cpp             | 323 ++++++++++++++++++
  iokit/KernelConfigTables.cpp                  |   5 +
- 5 files changed, 514 insertions(+), 29 deletions(-)
+ 5 files changed, 519 insertions(+), 32 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index 49e67c6..412719f 100644
+index 49e67c6..2e51680 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
-@@ -1176,7 +1176,60 @@ static uint16_t sp_txn;
+@@ -889,6 +889,7 @@ enum {
+ #define PORT_SNSREG         0x4002
+ #define SVC_SMGR            0x100               /* lavender (mk_snsprobe.py): SNS_SMGR_SVC, IDL v1 */
+ #define PORT_SMGRC          0x4003              /* our client port */
++#define PORT_SMGRB          0x4004              /* lavender (mk_snshid.py): second client, BUFFERING (light, prox) */
+ #define QMI_REQ             0
+ #define QMI_RESP            2
+ 
+@@ -1176,7 +1177,61 @@ static uint16_t sp_txn;
  static bool sp_asked;
  static uint8_t sp_ids[4], sp_n;
  static uint32_t sp_inds;
@@ -48,8 +56,9 @@ index 49e67c6..412719f 100644
 +	return MIN(sns_want_hz[k], k >= 3 ? 15u : 100u);
 +}
 +
-+/* SMGR sometimes refuses the light/prox BUFFERING report right after boot (run pwc0: NAK, err 5; the same request
-+ * was accepted in pwb1): ask again after 1, 2, ... 10 s */
++/* SMGR refuses (NAK, err 5) a BUFFERING report from a client that already has an active periodic REPORT (runs
++ * pwc0/pwd0; pwb1 got in before the REPORT was up), so BUFFERING goes from a second client port, PORT_SMGRB; a NAK
++ * is still asked again after 1, 2, ... 10 s */
 +static uint32_t sns_retry_at[4], sns_naks[4];
 +
 +static void
@@ -78,7 +87,16 @@ index 49e67c6..412719f 100644
  
  static void
  smgr_req(uint16_t msg, const uint8_t *tlvs, uint32_t tlen)
-@@ -1215,34 +1268,87 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
+@@ -1193,7 +1248,7 @@ smgr_req(uint16_t msg, const uint8_t *tlvs, uint32_t tlen)
+ 	if (tlen != 0) {
+ 		memcpy(m + 7, tlvs, tlen);
+ 	}
+-	qrtr_send(QRTR_TYPE_DATA, PORT_SMGRC, sp_node, sp_port, m, 7 + tlen);
++	qrtr_send(QRTR_TYPE_DATA, msg == 0x21 ? PORT_SMGRB : PORT_SMGRC, sp_node, sp_port, m, 7 + tlen);
+ }
+ 
+ static void
+@@ -1215,34 +1270,87 @@ smgr_hex(const char *what, const uint8_t *d, uint32_t len)
   * (2 = recent sample), u16 MinSampleRate, 5 x u8 (stationary/threshold options), s32 ThresholdMinMax[2] } };
   * all primary data types plus the secondary of PROX_LIGHT (light) */
  static void
@@ -179,7 +197,7 @@ index 49e67c6..412719f 100644
  }
  
  /* REPORT_IND (0x03): 0x01 ReportId, 0x02 status, 0x03 CurrentRate u16, 0x04 { u8 n, 21-byte items (type 2)
-@@ -1254,23 +1360,26 @@ smgr_ind(const uint8_t *d, uint32_t len)
+@@ -1254,23 +1362,26 @@ smgr_ind(const uint8_t *d, uint32_t len)
  	const uint8_t *v = qm_find(d, len, 4, &l);
  
  	sp_inds++;
@@ -219,7 +237,7 @@ index 49e67c6..412719f 100644
  	}
  }
  
-@@ -1301,7 +1410,18 @@ smgr_rx(const uint8_t *d, uint32_t len)
+@@ -1301,7 +1412,18 @@ smgr_rx(const uint8_t *d, uint32_t len)
  			}
  			o += 2 + nl;
  		}
@@ -239,7 +257,19 @@ index 49e67c6..412719f 100644
  	} else if (msg == 0x02) {
  		smgr_hex("report", d, len);
  	} else {
-@@ -1418,6 +1538,41 @@ qrtr_poll(void)
+@@ -1381,9 +1503,9 @@ qrtr_rx(const uint8_t *p, uint32_t len)
+ 		}
+ 		if (dst_port == PORT_PDM && size >= 7 && p[hlen] == QMI_REQ) {
+ 			pdm_rx(src_node, src_port, *(const uint16_t *)(p + hlen + 1), *(const uint16_t *)(p + hlen + 3), p + hlen, size);
+-		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == QMI_RESP) {
++		} else if ((dst_port == PORT_SMGRC || dst_port == PORT_SMGRB) && size >= 7 && p[hlen] == QMI_RESP) {
+ 			smgr_rx(p + hlen, size);
+-		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == 4) {     /* QMI indication */
++		} else if ((dst_port == PORT_SMGRC || dst_port == PORT_SMGRB) && size >= 7 && p[hlen] == 4) {     /* QMI indication */
+ 			smgr_ind(p + hlen, size);
+ 		} else if (dst_port == PORT_SNSREG && size >= 7 && p[hlen] == QMI_REQ) {
+ 			snsreg_rx(src_node, src_port, *(const uint16_t *)(p + hlen + 1), *(const uint16_t *)(p + hlen + 3), p + hlen, size);
+@@ -1418,6 +1540,41 @@ qrtr_poll(void)
  		q_announced = true;
  		LOG("t=%u.%03u announced pd-mapper 0x40", T);
  	}

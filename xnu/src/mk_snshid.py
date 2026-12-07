@@ -15,7 +15,8 @@ per user client (setClientProperties: locationd and backboardd share the acceler
 a sensor runs at the fastest rate its open clients ask for; a client that set none counts as 0 for the motion
 sensors and as the default (light/prox 5 Hz, orientation 10 Hz) for the others; orientation keeps the accelerometer
 at >= 10 Hz. TopazAudio (SMGR client from 1291) keeps report 1 = motion (periodic REPORT) and reports 2 = prox and
-3 = light (BUFFERING 0x21, one item each, as the Android HAL sensors.ssc.so does; a periodic REPORT refused them),
+3 = light (BUFFERING 0x21, one item each, as the Android HAL sensors.ssc.so does; a periodic REPORT refused them;
+from a second client port 0x4004: SMGR refuses BUFFERING from a client with an active REPORT),
 re-sent from its poll loop when their rates change (lv_sns_want), and hands every sample to lv_sns_sample. Axes: SMGR uses the Android frame (+9.8 m/s2 on z face up); iOS reports -1 g, so
 the accelerometer is negated and scaled to g; magnetometer Gauss -> uT (x100).
 
@@ -38,6 +39,16 @@ def patch(path, pairs):
 
 
 patch(f'{tree}/iokit/Kernel/arm/TopazAudio.cpp', [(
+    '''#define PORT_SMGRC          0x4003              /* our client port */
+''', '''#define PORT_SMGRC          0x4003              /* our client port */
+#define PORT_SMGRB          0x4004              /* lavender (mk_snshid.py): second client, BUFFERING (light, prox) */
+'''), (
+    '''	qrtr_send(QRTR_TYPE_DATA, PORT_SMGRC, sp_node, sp_port, m, 7 + tlen);''',
+    '''	qrtr_send(QRTR_TYPE_DATA, msg == 0x21 ? PORT_SMGRB : PORT_SMGRC, sp_node, sp_port, m, 7 + tlen);'''), (
+    '''		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == QMI_RESP) {''',
+    '''		} else if ((dst_port == PORT_SMGRC || dst_port == PORT_SMGRB) && size >= 7 && p[hlen] == QMI_RESP) {'''), (
+    '''		} else if (dst_port == PORT_SMGRC && size >= 7 && p[hlen] == 4) {''',
+    '''		} else if ((dst_port == PORT_SMGRC || dst_port == PORT_SMGRB) && size >= 7 && p[hlen] == 4) {'''), (
     '''static uint32_t sp_inds;
 static void smgr_report(uint8_t action);
 ''', '''static uint32_t sp_inds;
@@ -68,8 +79,9 @@ sns_hz(unsigned k)
 	return MIN(sns_want_hz[k], k >= 3 ? 15u : 100u);
 }
 
-/* SMGR sometimes refuses the light/prox BUFFERING report right after boot (run pwc0: NAK, err 5; the same request
- * was accepted in pwb1): ask again after 1, 2, ... 10 s */
+/* SMGR refuses (NAK, err 5) a BUFFERING report from a client that already has an active periodic REPORT (runs
+ * pwc0/pwd0; pwb1 got in before the REPORT was up), so BUFFERING goes from a second client port, PORT_SMGRB; a NAK
+ * is still asked again after 1, 2, ... 10 s */
 static uint32_t sns_retry_at[4], sns_naks[4];
 
 static void
