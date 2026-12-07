@@ -1,16 +1,16 @@
 """lavender: lv:wait NAME over USB (patch 1296, diagnostics).
 
 A hung app shows no CPU and no log (Settings' Privacy & Security page, 2026-12-07): "lv:wait NAME" prints for
-every thread of every process named NAME (p_comm) what it waits on, with stackshot's own helpers (the switch of
-stackshot_thread_wait_owner_info, without the port-label lookup that needs a stackshot buffer, plus the waiting
-turnstile's inheritor), the user PC/LR and a frame-pointer backtrace (up to 12 frames, read with
+every thread of every process named NAME (p_comm) what it waits on, with the waiting turnstile's inheritor chain (a
+thread = the owner; at the end of the chain the sync-IPC port's receiver task; stackshot's kdp_ helpers panic
+outside the debugger), the user PC/LR and a frame-pointer backtrace (up to 12 frames, read with
 vm_map_read_user), and the dyld shared cache slide of the task, for symbolication on the host:
 
   LV WAIT NAME pid P: N threads, shared cache slide 0x...
-  LV WAIT tid T state S hint H event E | owner O ctx C | ts flags F ctx X hops K | pc 0x.. lr 0x.. | bt 0x.. 0x..
+  LV WAIT tid T state S hint H event E | owner NAME pid P tid T (ts type Y flags F hops K) | pc .. lr .. | bt ..
 
 hint = block_hint (kThreadWait*: 1 port receive, 2 port send, 9 user lock, 10 pthread mutex, 13 workloop sync
-wait, ...). The helpers read without locks (made for the debugger), so a value may be stale; diagnostics only.
+wait, ...). Read without locks, so a value may be stale; diagnostics only.
 
 usage: python mk_lvwait.py XNU_TREE   (after mk_lvkill.py)
 """
@@ -30,6 +30,10 @@ K = f'{tree}/osfmk/kern/kern_stackshot.c'
 s = open(K, newline='').read()
 s += '''
 /* lavender (mk_lvwait.py): lv:wait NAME - what every thread of a process waits on (diagnostics) */
+#include <ipc/ipc_port.h>
+#include <ipc/ipc_space.h>
+#include <kern/turnstile.h>
+extern void proc_name(int pid, char *buf, int size);
 void lv_wait_dump(task_t task, int pid, const char *name);
 
 void
@@ -55,48 +59,44 @@ lv_wait_dump(task_t task, int pid, const char *name)
 	task_unlock(task);
 	printf("LV WAIT %s pid %d: %u threads, shared cache slide %#x\\n", name, pid, total, slide);
 	for (unsigned i = 0; i < n; i++) {
-		thread_waitinfo_v2_t wi = {};
-		thread_waitinfo_t *w1 = (thread_waitinfo_t *)&wi;
-		thread_turnstileinfo_v2_t tsi = {};
-		struct ipc_service_port_label *ispl = NULL;
-		uint64_t pc = 0, lr = 0, fp = 0, bt[12] = {};
-		unsigned nb = 0;
+		uint64_t pc = 0, lr = 0, fp = 0, bt[12] = {}, otid = 0;
+		unsigned nb = 0, hops = 0, oflags = 0, ttype = 0;
+		int opid = -1;
+		char oname[MAXCOMLEN + 1] = "-";
 
 		th = list[i];
-		wi.waiter = thread_tid(th);
-		wi.wait_type = th->block_hint;
 		if (th->state & TH_WAIT) {
-			switch (wi.wait_type) {
-			case kThreadWaitKernelMutex:
-				kdp_lck_mtx_find_owner(th->waitq.wq_q, th->wait_event, w1);
-				break;
-			case kThreadWaitPortReceive:
-				kdp_mqueue_recv_find_owner(th->waitq.wq_q, th->wait_event, &wi, &ispl);
-				break;
-			case kThreadWaitPortSend:
-				kdp_mqueue_send_find_owner(th->waitq.wq_q, th->wait_event, &wi, &ispl);
-				break;
-			case kThreadWaitSemaphore:
-				kdp_sema_find_owner(th->waitq.wq_q, th->wait_event, w1);
-				break;
-			case kThreadWaitUserLock:
-				kdp_ulock_find_owner(th->waitq.wq_q, th->wait_event, w1);
-				break;
-			case kThreadWaitPThreadMutex:
-			case kThreadWaitPThreadRWLockRead:
-			case kThreadWaitPThreadRWLockWrite:
-			case kThreadWaitPThreadCondVar:
-				kdp_pthread_find_owner(th, w1);
-				break;
-			case kThreadWaitWorkloopSyncWait:
-				kdp_workloop_sync_wait_find_owner(th, th->wait_event, w1);
-				break;
-			default:
+			/* the waiting turnstile's inheritor chain: a thread (the owner), or the port's receiver at its end */
+			struct turnstile *ts = thread_get_waiting_turnstile(th), *last = ts;
+			while (ts != NULL && hops < 8) {
+				void *inh = (void *)ts->ts_inheritor;
+				oflags = ts->ts_inheritor_flags;
+				last = ts;
+				if ((oflags & TURNSTILE_INHERITOR_THREAD) && inh != NULL) {
+					thread_t ot = (thread_t)inh;
+					otid = thread_tid(ot);
+					opid = task_pid(get_threadtask(ot));
+					break;
+				}
+				if ((oflags & TURNSTILE_INHERITOR_TURNSTILE) && inh != NULL) {
+					ts = (struct turnstile *)inh;
+					hops++;
+					continue;
+				}
 				break;
 			}
-			struct turnstile *ts = thread_get_waiting_turnstile(th);
-			if (ts != NULL) {
-				kdp_turnstile_fill_tsinfo(ts, &tsi, &ispl);
+			if (last != NULL) {
+				ttype = atomic_load_explicit(&last->ts_type_gencount, memory_order_relaxed) & 0xff;
+			}
+			if (opid < 0 && last != NULL && ttype == TURNSTILE_SYNC_IPC && last->ts_proprietor != 0) {
+				ipc_port_t port = (ipc_port_t)last->ts_proprietor;
+				ipc_space_t sp = ip_get_receiver(port);
+				if (sp != NULL && sp->is_task != NULL) {
+					opid = task_pid(sp->is_task);
+				}
+			}
+			if (opid >= 0) {
+				proc_name(opid, oname, sizeof(oname));
 			}
 		}
 		if (th->machine.upcb != NULL) {
@@ -115,10 +115,10 @@ lv_wait_dump(task_t task, int pid, const char *name)
 			}
 			fp = fr[0];
 		}
-		printf("LV WAIT tid %llu state %#x hint %d event %#llx | owner %#llx ctx %#llx | ts flags %#llx ctx %#llx hops %u | "
+		printf("LV WAIT tid %llu state %#x hint %d event %#llx | owner %s pid %d tid %llu (ts type %u flags %#x hops %u) | "
 		    "pc %#llx lr %#llx | bt %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\\n",
-		    wi.waiter, th->state, wi.wait_type, (uint64_t)th->wait_event, wi.owner, wi.context, tsi.turnstile_flags,
-		    tsi.turnstile_context, tsi.number_of_hops, pc & 0x0000007fffffffffULL, lr & 0x0000007fffffffffULL,
+		    thread_tid(th), th->state, th->block_hint, (uint64_t)th->wait_event, oname, opid, otid, ttype, oflags, hops,
+		    pc & 0x0000007fffffffffULL, lr & 0x0000007fffffffffULL,
 		    bt[0], bt[1], bt[2], bt[3], bt[4], bt[5], bt[6], bt[7], bt[8], bt[9], bt[10], bt[11]);
 		thread_deallocate(th);
 	}
