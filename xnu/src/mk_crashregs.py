@@ -30,7 +30,7 @@ patch(E, '''	if (sig == 11 || sig == 10) {
 			for (int k = r; k < r + 4 && k < 29; k++) {
 				n += snprintf(line + n, sizeof(line) - n, " 0x%llx", saved_state64(ss)->x[k]);
 			}
-			printf("%s\n", line);
+			printf("%s\\n", line);
 		}
 	}
 	if (sig == 11 || sig == 10) {

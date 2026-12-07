@@ -1,18 +1,18 @@
-From 71e29eaf22f809beb4c7ad649fbbe3a902bb3d9c Mon Sep 17 00:00:00 2001
+From 773aa61526abfe244377be138c6e0253e278f99f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 16:48:35 +0000
+Date: Mon, 7 Dec 2026 17:03:11 +0000
 Subject: [PATCH] lavender 1304 crash regs
 
 x0-x28 in the CRASH report for SIGSEGV/SIGBUS (xnu/src/mk_crashregs.py).
 ---
- osfmk/kern/exception.c | 11 +++++++++++
- 1 file changed, 11 insertions(+)
+ osfmk/kern/exception.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
 
 diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
-index 846214e..cf3aeb8 100644
+index 846214e..92b3039 100644
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -874,6 +874,17 @@ sweet_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subc
+@@ -874,6 +874,16 @@ sweet_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subc
  	}
  	printf("%s\n", line);
  
@@ -23,8 +23,7 @@ index 846214e..cf3aeb8 100644
 +			for (int k = r; k < r + 4 && k < 29; k++) {
 +				n += snprintf(line + n, sizeof(line) - n, " 0x%llx", saved_state64(ss)->x[k]);
 +			}
-+			printf("%s
-+", line);
++			printf("%s\n", line);
 +		}
 +	}
  	if (sig == 11 || sig == 10) {
