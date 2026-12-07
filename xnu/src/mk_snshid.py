@@ -57,7 +57,7 @@ static void smgr_buffer(uint8_t action, uint8_t id);
 
 /* one BUFFERING report per sensor kind, id = kind + 1, like the Android HAL (sensors.ssc.so). Light and prox run
  * from the first pass at a fixed lv_sns_lphz (SMGR takes them only then, see qrtr_poll) */
-static uint32_t sns_lp_hz = 5;
+static uint32_t sns_lp_hz = 5, sns_lists, sns_list_at;
 
 static bool
 sns_in(unsigned k, uint8_t id)
@@ -251,15 +251,30 @@ smgr_buffer(uint8_t action, uint8_t id)
 		}
 		smgr_report(1);''', '''			o += 2 + nl;
 		}
-		(void)PE_parse_boot_argn("lv_sns_lphz", &sns_lp_hz, sizeof(sns_lp_hz));
-		sns_lp_hz = MIN(MAX(sns_lp_hz, 1u), 15u);
-		sns_ready = true;                       /* lavender (mk_snshid.py): reports follow the HID clients */
-		sns_dirty = true;'''), (
+		bool pl = false;                        /* lavender (mk_snshid.py) */
+		for (uint32_t i = 0; i < sp_n; i++) {
+			pl = pl || sp_ids[i] == 40;
+		}
+		if (!pl && sns_lists++ < 10) {          /* PROX_LIGHT missing on ~1 boot in 6: ask again, light/prox */
+			sns_list_at = ms() + 1000;          /* must come in the first burst (qrtr_poll) */
+			LOG("t=%u.%03u smgr: no PROX_LIGHT yet, asking again in 1 s", T);
+		} else {
+			(void)PE_parse_boot_argn("lv_sns_lphz", &sns_lp_hz, sizeof(sns_lp_hz));
+			sns_lp_hz = MIN(MAX(sns_lp_hz, 1u), 15u);
+			sns_ready = true;                   /* reports follow the HID clients */
+			sns_dirty = true;
+		}'''), (
     '''	if (q_hello_rx && !sr_announced) {''', '''	for (uint8_t id = 1; id <= SNS_KINDS; id++) { /* lavender (mk_snshid.py) */
 		if (sns_retry_at[id] != 0 && ms() >= sns_retry_at[id]) {
 			sns_retry_at[id] = 0;
 			sns_dirty = true;
 		}
+	}
+	if (sns_list_at != 0 && ms() >= sns_list_at) {
+		sns_list_at = 0;
+		sp_n = 0;
+		smgr_req(0x05, NULL, 0);
+		LOG("t=%u.%03u smgr: asked for all sensors again (%u)", T, sns_lists);
 	}
 	if (sns_ready && sns_dirty) {
 		sns_dirty = false;
