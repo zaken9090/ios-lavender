@@ -88,7 +88,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1076 uim-provisioning | FIX (emul.) | |
 | 1079 abp-abort-reads | FIX | "built but not yet seen in a reset" |
 
-## Wi-Fi (17)
+## Wi-Fi (18)
 
 | Patch | Class | Evidence / note |
 |---|---|---|
@@ -109,6 +109,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1299 stderr-long | DIAG | long stderr writes printed whole (`sweetstderr`) |
 | 1300 wlan-ht | FIX | HT20 + WMM join (`lv_wlan_ht`, default 1): fast.com 7.5 -> 30 Mbit/s (wf5) |
 | 1301 wlan-country | FIX | COUNTRY_CODE get/set + PHY_MODE get: wifid stops retrying the locale every second |
+| 1302 wlan-lqm | FIX | RSSI_CHANGED (39) link-quality events while joined (`lv_wlan_lqm`, `lv_wlan_lqm_ms`) + LQM_CONFIG: status-bar Wi-Fi bars |
 
 ## Bluetooth (39)
 

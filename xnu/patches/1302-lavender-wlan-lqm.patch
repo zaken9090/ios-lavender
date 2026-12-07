@@ -1,0 +1,169 @@
+From dd1af980f0dcbd8c0d4aa32e3d09a4dd39e0c6a8 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 7 Dec 2026 15:45:49 +0000
+Subject: [PATCH] lavender 1302 wlan lqm
+
+Apple80211 RSSI_CHANGED link-quality events while joined + LQM_CONFIG (xnu/src/mk_wlanlqm.py).
+---
+ bsd/dev/redwood_apple80211.c | 117 +++++++++++++++++++++++++++++++++++
+ 1 file changed, 117 insertions(+)
+
+diff --git a/bsd/dev/redwood_apple80211.c b/bsd/dev/redwood_apple80211.c
+index e7923f5..81af4c0 100644
+--- a/bsd/dev/redwood_apple80211.c
++++ b/bsd/dev/redwood_apple80211.c
+@@ -33,6 +33,8 @@
+  */
+ #include <kern/kalloc.h>
+ #include <kern/locks.h>
++#include <kern/clock.h>
++#include <kern/thread_call.h>
+ #include <libkern/libkern.h>
+ #include <pexpert/pexpert.h>
+ #include <sys/errno.h>
+@@ -204,6 +206,80 @@ static unsigned result_next;                    /* which of what the last scan h
+ static char country[3];                         /* what wifid set as the country (mk_wlancc.py) */
+ extern int lv_wlan_joined_ht;                   /* (TopazModem.cpp, mk_wlancc.py) */
+ static void post(uint32_t code, const void *data, uint32_t length);
++
++/* ---- link quality (mk_wlanlqm.py): APPLE80211_M_RSSI_CHANGED while joined ---- */
++static thread_call_t lqm_call;
++static uint32_t lqm_ms = 5000, lqm_said;
++static uint8_t lqm_config[64];                  /* LQM_CONFIG (337) as wifid set it */
++static int lqm_mode = -1, lqm_forced_ms;
++
++static bool
++lqm_on(void)
++{
++	if (lqm_mode < 0) {
++		lqm_mode = 1;
++		(void)PE_parse_boot_argn("lv_wlan_lqm", &lqm_mode, sizeof(lqm_mode));
++		(void)PE_parse_boot_argn("lv_wlan_lqm_ms", &lqm_forced_ms, sizeof(lqm_forced_ms));
++	}
++	return lqm_mode != 0;
++}
++
++static void
++lqm_arm(void)
++{
++	uint64_t deadline;
++	uint32_t ms = lqm_forced_ms > 0 ? (uint32_t)lqm_forced_ms : lqm_ms;
++
++	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &deadline);
++	thread_call_enter_delayed(lqm_call, deadline);
++}
++
++static void
++lqm_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
++{
++	struct redwood_sta_state *state = kalloc_data(sizeof(*state), Z_WAITOK | Z_ZERO);
++	uint8_t *d = kalloc_data(0xB4, Z_WAITOK | Z_ZERO);
++	int32_t noise = 95, rate = 72, rssi, v;
++	int16_t s16;
++
++	if (state == NULL || d == NULL) {
++		goto out;
++	}
++	redwood_sta_state(state);
++	if (state->phase != REDWOOD_STA_JOINED) {
++		goto out;                               /* not joined: stop until the next link up */
++	}
++	(void)PE_parse_boot_argn("lv_wlan_noise", &noise, sizeof(noise));
++	(void)PE_parse_boot_argn("lv_wlan_rate", &rate, sizeof(rate));
++	rssi = state->bss.rssi;
++	d[0x00] = 1;
++	memcpy(d + 0x04, &rssi, 4);
++	d[0x0B] = 1;
++	s16 = (int16_t)(rssi + noise);
++	memcpy(d + 0x0C, &s16, 2);
++	d[0x0E] = 1;
++	s16 = (int16_t)-noise;
++	memcpy(d + 0x10, &s16, 2);
++	memcpy(d + 0x40, &rate, 4);
++	memcpy(d + 0x44, &rate, 4);
++	memcpy(d + 0x48, &rate, 4);
++	v = 0;
++	memcpy(d + 0x14, &v, 4);
++	if (lqm_said < 3) {
++		lqm_said++;
++		printf("apple80211: link quality: rssi %d dBm, snr %d, every %u ms\n", rssi, rssi + noise,
++		    lqm_forced_ms > 0 ? (uint32_t)lqm_forced_ms : lqm_ms);
++	}
++	post(39, d, 0xB4);                              /* APPLE80211_M_RSSI_CHANGED */
++	lqm_arm();
++out:
++	if (state != NULL) {
++		kfree_data(state, sizeof(*state));
++	}
++	if (d != NULL) {
++		kfree_data(d, 0xB4);
++	}
++}
+ static uint32_t join_result;                    /* of the last join asked for: 0 while it runs, then Apple80211's number */
+ 
+ /* ---- channels ---------------------------------------------------------------------------------------- */
+@@ -368,6 +444,19 @@ get(struct apple80211req *request)
+ 		kfree_data(answer, sizeof(*answer));
+ 		return error;
+ 	}
++	case 337: {                             /* LQM_CONFIG, as wifid set it (mk_wlanlqm.py) */
++		uint8_t config[sizeof(lqm_config)];
++
++		lck_mtx_lock(&apple80211_lock);
++		memcpy(config, lqm_config, sizeof(config));
++		lck_mtx_unlock(&apple80211_lock);
++		if (config[0] == 0 && config[4] == 0 && config[5] == 0) {
++			uint32_t one = 1;
++			memcpy(config, &one, 4);
++			memcpy(config + 4, &lqm_ms, 4);
++		}
++		return give(request, config, sizeof(config));
++	}
+ 	case 51: {                              /* the country, as set (mk_wlancc.py) */
+ 		struct {
+ 			uint32_t version;
+@@ -643,6 +732,25 @@ set(const struct apple80211req *request, char *said, size_t said_size)
+ 	}
+ 	case 10:
+ 		return set_scan(request, said, said_size);
++	case 337: {                             /* LQM_CONFIG (mk_wlanlqm.py): the event interval, ms at +4 */
++		uint8_t asked[sizeof(lqm_config)] = {};
++		size_t n = request->req_len < sizeof(asked) ? request->req_len : sizeof(asked);
++		uint32_t ms;
++		int error;
++
++		if (n < 8 || (error = copyin(request->req_data, asked, n)) != 0) {
++			return n < 8 ? EINVAL : error;
++		}
++		memcpy(&ms, asked + 4, 4);
++		lck_mtx_lock(&apple80211_lock);
++		memcpy(lqm_config, asked, n);
++		if (ms >= 500 && ms <= 60000) {
++			lqm_ms = ms;
++		}
++		lck_mtx_unlock(&apple80211_lock);
++		snprintf(said, said_size, " (link quality every %u ms)", ms);
++		return 0;
++	}
+ 	case 51: {                              /* the country (mk_wlancc.py): kept, the firmware keeps its own */
+ 		uint8_t asked[8] = {};
+ 		size_t n = request->req_len < sizeof(asked) ? request->req_len : sizeof(asked);
+@@ -726,6 +834,15 @@ redwood_apple80211_event(enum redwood_sta_event event, int status)
+ 		post(EVENT_SSID_CHANGED, NULL, 0);
+ 		post(EVENT_BSSID_CHANGED, NULL, 0);
+ 		post(EVENT_LINK_CHANGED, &link, sizeof(link));
++		if (status == 1 && lqm_on()) {          /* link quality from now on (mk_wlanlqm.py) */
++			if (lqm_call == NULL) {
++				lqm_call = thread_call_allocate(lqm_tick, NULL);
++			}
++			if (lqm_call != NULL) {
++				thread_call_cancel(lqm_call);
++				thread_call_enter(lqm_call);
++			}
++		}
+ 		break;
+ 	}
+ 	}
+-- 
+2.53.0
+
