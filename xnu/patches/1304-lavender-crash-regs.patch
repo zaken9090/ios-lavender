@@ -1,0 +1,35 @@
+From 71e29eaf22f809beb4c7ad649fbbe3a902bb3d9c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 7 Dec 2026 16:48:35 +0000
+Subject: [PATCH] lavender 1304 crash regs
+
+x0-x28 in the CRASH report for SIGSEGV/SIGBUS (xnu/src/mk_crashregs.py).
+---
+ osfmk/kern/exception.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 846214e..cf3aeb8 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -874,6 +874,17 @@ sweet_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subc
+ 	}
+ 	printf("%s\n", line);
+ 
++	if (sig == 11 || sig == 10) {
++		/* lavender (mk_crashregs.py): the general registers, four a line */
++		for (int r = 0; r < 29; r += 4) {
++			n = snprintf(line, sizeof(line), "CRASH %s x%d", name, r);
++			for (int k = r; k < r + 4 && k < 29; k++) {
++				n += snprintf(line + n, sizeof(line) - n, " 0x%llx", saved_state64(ss)->x[k]);
++			}
++			printf("%s
++", line);
++		}
++	}
+ 	if (sig == 11 || sig == 10) {
+ 		/* Which mapping the faulting address is in, or which two it falls between. */
+ 		uint64_t far = (uint64_t)saved_state64(ss)->far;
+-- 
+2.53.0
+

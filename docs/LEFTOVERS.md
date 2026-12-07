@@ -12,7 +12,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 **WORKAROUND** stubs/disables/masks an iOS or hardware function instead of fixing the cause.
 "emul." = deliberate emulation of iPhone hardware (by design, not a workaround).
 
-## Display / GPU (27)
+## Display / GPU (28)
 
 | Patch | Class | Evidence / note |
 |---|---|---|
@@ -43,6 +43,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1032 sampler-timing | DIAG | |
 | 1033 cpu-by-process | DIAG | SMC line, sampler default-on |
 | 1034 lock-offset | TUNABLE | `sweetfb_lock_us` (300): where in the panel's frame the tick falls; in use since 1173 |
+| 1303 fb-planealign | FIX | DisplayPipePlaneBaseAlignment as {PlaneBaseAlignmentLinear}: VideoToolbox threw `-[__NSCFNumber objectForKey:]` and killed mediaserverd on every video (`lv_fb_planealign`, default 64) |
 
 ## Touch (3), power (2), storage (1)
 
