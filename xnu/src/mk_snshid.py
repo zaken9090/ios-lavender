@@ -20,7 +20,8 @@ re-sent from its poll loop when their rates change (lv_sns_want), and hands ever
 the accelerometer is negated and scaled to g; magnetometer Gauss -> uT (x100).
 
 boot-args: lv_sns_hid=0: no HID services (the 1291 boot list stays); lv_sns_prox=1: proximity runs while open even
-with ProxDetectionMode 0; lv_sns_alscal=N: calibration of the light item (0 full = default, 1 factory, 2 raw).
+with ProxDetectionMode 0; lv_sns_alscal=N: calibration of the light item (0 full = default, 1 factory, 2 raw);
+lv_sns_lpgap=MS: pause between taking the motion reports down and adding light/prox (default 500).
 
 usage: python mk_snshid.py XNU_TREE   (after mk_snsprobe.py)
 """
@@ -70,7 +71,7 @@ sns_hz(unsigned k)
 }
 
 /* a refused (NAK) BUFFERING report is asked again after 1, 2, ... 10 s */
-static uint32_t sns_retry_at[SNS_KINDS + 1], sns_naks[SNS_KINDS + 1];
+static uint32_t sns_retry_at[SNS_KINDS + 1], sns_naks[SNS_KINDS + 1], sns_lp_at;
 
 static void
 sns_nak(uint8_t id)
@@ -257,12 +258,17 @@ smgr_buffer(uint8_t action, uint8_t id)
 			sns_dirty = true;
 		}
 	}
-	if (sns_ready && sns_dirty) {
+	if (sns_lp_at != 0 && ms() >= sns_lp_at) {
+		sns_lp_at = 0;
+		sns_dirty = true;
+	}
+	if (sns_ready && sns_dirty && sns_lp_at == 0) {
 		sns_dirty = false;
-		/* SMGR streams light/prox only when they are added right after an accel add: added first they are
-		   acked but silent, added while accel is already running they are refused (AckNak 4). So a light/prox
-		   (re)add takes the motion reports down and adds accel first (briefly, if nobody wants it). */
-		bool lp = false, kick = false;
+		/* SMGR takes light/prox only in one burst with an accel add while the motion sensors are off (runs
+		   pwf0, pwg1): added while accel streams - even right after deleting it - they are refused (AckNak 4),
+		   added before accel they are acked but silent. So a light/prox (re)add takes the motion reports
+		   down, waits lv_sns_lpgap ms, then adds accel (briefly, if nobody wants it), prox and light. */
+		bool lp = false, kick = false, moving = false;
 		for (unsigned k = 3; k < SNS_KINDS; k++) {
 			lp = lp || (sns_hz(k) != 0 && sns_hz(k) != sns_sent_hz[k]);
 		}
@@ -270,10 +276,17 @@ smgr_buffer(uint8_t action, uint8_t id)
 			if (sns_active[m]) {
 				smgr_buffer(2, m);
 				sns_active[m] = false;
+				moving = true;
 			}
 			sns_sent_hz[m - 1] = ~0u;
 		}
-		for (uint8_t j = 1; j <= SNS_KINDS; j++) {
+		if (moving) {
+			uint32_t gap = 500;
+			(void)PE_parse_boot_argn("lv_sns_lpgap", &gap, sizeof(gap));
+			sns_lp_at = MAX(ms() + gap, 1u);
+			sns_dirty = true;
+		}
+		for (uint8_t j = 1; !moving && j <= SNS_KINDS; j++) {
 			uint8_t id = j == 1 ? 1 : j <= 3 ? 7 - j : j - 2;   /* accel (1), prox (5), light (4), gyro, mag */
 			bool any = false, same = true;
 			for (unsigned k = 0; k < SNS_KINDS; k++) {

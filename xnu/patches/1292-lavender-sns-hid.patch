@@ -1,19 +1,19 @@
-From 1e0e713cb75f520a803f851c220a0baabf4c79b4 Mon Sep 17 00:00:00 2001
+From 7c8004a0323a39ad2a9fabb64b1c04c1d8389e4a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 08:11:31 +0000
+Date: Mon, 7 Dec 2026 08:27:21 +0000
 Subject: [PATCH] lavender 1292 sns hid
 
 Accelerometer, gyroscope, compass, ambient light, proximity and orientation HID services fed by the ADSP sensor manager; lv_sns_hid (xnu/src/mk_snshid.py).
 ---
- iokit/Kernel/arm/TopazAudio.cpp               | 241 +++++++++++--
+ iokit/Kernel/arm/TopazAudio.cpp               | 253 ++++++++++++--
  iokit/Kernel/arm/hid/IOHIDEventService.h      |   2 +
  .../arm/hid/IOHIDEventServiceUserClient.cpp   |   2 +-
  iokit/Kernel/arm/hid/SweetHID.cpp             | 323 ++++++++++++++++++
  iokit/KernelConfigTables.cpp                  |   5 +
- 5 files changed, 544 insertions(+), 29 deletions(-)
+ 5 files changed, 556 insertions(+), 29 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index 49e67c6..99bf224 100644
+index 49e67c6..89458f8 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
 @@ -1176,7 +1176,60 @@ static uint16_t sp_txn;
@@ -50,7 +50,7 @@ index 49e67c6..99bf224 100644
 +}
 +
 +/* a refused (NAK) BUFFERING report is asked again after 1, 2, ... 10 s */
-+static uint32_t sns_retry_at[SNS_KINDS + 1], sns_naks[SNS_KINDS + 1];
++static uint32_t sns_retry_at[SNS_KINDS + 1], sns_naks[SNS_KINDS + 1], sns_lp_at;
 +
 +static void
 +sns_nak(uint8_t id)
@@ -247,7 +247,7 @@ index 49e67c6..99bf224 100644
  	} else if (msg == 0x02) {
  		smgr_hex("report", d, len);
  	} else {
-@@ -1418,6 +1546,63 @@ qrtr_poll(void)
+@@ -1418,6 +1546,75 @@ qrtr_poll(void)
  		q_announced = true;
  		LOG("t=%u.%03u announced pd-mapper 0x40", T);
  	}
@@ -257,12 +257,17 @@ index 49e67c6..99bf224 100644
 +			sns_dirty = true;
 +		}
 +	}
-+	if (sns_ready && sns_dirty) {
++	if (sns_lp_at != 0 && ms() >= sns_lp_at) {
++		sns_lp_at = 0;
++		sns_dirty = true;
++	}
++	if (sns_ready && sns_dirty && sns_lp_at == 0) {
 +		sns_dirty = false;
-+		/* SMGR streams light/prox only when they are added right after an accel add: added first they are
-+		   acked but silent, added while accel is already running they are refused (AckNak 4). So a light/prox
-+		   (re)add takes the motion reports down and adds accel first (briefly, if nobody wants it). */
-+		bool lp = false, kick = false;
++		/* SMGR takes light/prox only in one burst with an accel add while the motion sensors are off (runs
++		   pwf0, pwg1): added while accel streams - even right after deleting it - they are refused (AckNak 4),
++		   added before accel they are acked but silent. So a light/prox (re)add takes the motion reports
++		   down, waits lv_sns_lpgap ms, then adds accel (briefly, if nobody wants it), prox and light. */
++		bool lp = false, kick = false, moving = false;
 +		for (unsigned k = 3; k < SNS_KINDS; k++) {
 +			lp = lp || (sns_hz(k) != 0 && sns_hz(k) != sns_sent_hz[k]);
 +		}
@@ -270,10 +275,17 @@ index 49e67c6..99bf224 100644
 +			if (sns_active[m]) {
 +				smgr_buffer(2, m);
 +				sns_active[m] = false;
++				moving = true;
 +			}
 +			sns_sent_hz[m - 1] = ~0u;
 +		}
-+		for (uint8_t j = 1; j <= SNS_KINDS; j++) {
++		if (moving) {
++			uint32_t gap = 500;
++			(void)PE_parse_boot_argn("lv_sns_lpgap", &gap, sizeof(gap));
++			sns_lp_at = MAX(ms() + gap, 1u);
++			sns_dirty = true;
++		}
++		for (uint8_t j = 1; !moving && j <= SNS_KINDS; j++) {
 +			uint8_t id = j == 1 ? 1 : j <= 3 ? 7 - j : j - 2;   /* accel (1), prox (5), light (4), gyro, mag */
 +			bool any = false, same = true;
 +			for (unsigned k = 0; k < SNS_KINDS; k++) {
