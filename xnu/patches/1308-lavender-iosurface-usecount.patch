@@ -1,0 +1,162 @@
+From aefaa5f1953de72b9c99db012d847730b63d9484 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 7 Dec 2026 19:11:39 +0000
+Subject: [PATCH] lavender 1308 iosurface use counts
+
+IOSurface use counts per view, sum in the state page (xnu/src/mk_surfuse.py).
+---
+ iokit/Kernel/arm/SweetSurface.cpp | 90 +++++++++++++++++++++++++++++--
+ 1 file changed, 87 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index c0c82ab..f5b8aee 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -102,6 +102,7 @@ enum {
+ #define SWEET_SURFACE_ROW_ALIGN         64
+ #define SWEET_SURFACE_TIMESTAMPS        0x800   /* offset in the state page */
+ #define SWEET_SURFACE_STATE_SEED        0xc     /* u32 in the state page */
++#define SWEET_SURFACE_STATE_USE         0x18    /* lavender (mk_surfuse.py): u32 use count per category (2) */
+ #define SWEET_SURFACE_STATE_ACCEL       0x8     /* u16 accelerator id, u16 sub id */
+ #define SWEET_SURFACE_STATE_VSEED       0x20    /* u32 values seed */
+ #define SWEET_SURFACE_STATE_YCBCR       0x24    /* u32 */
+@@ -887,13 +888,30 @@ public:
+ 	uint32_t      count;
+ 	bool          detached;     /* trap 4 seen: the framework is releasing this view */
+ 	bool          released;     /* released: only its state page stays mapped (fZombies) */
++	uint32_t      use[2];       /* lavender (mk_surfuse.py): this view's part of the use count, per category */
+ 
+-	bool init() APPLE_KEXT_OVERRIDE { detached = false; released = false; return OSObject::init(); }
++	bool init() APPLE_KEXT_OVERRIDE { detached = false; released = false; use[0] = use[1] = 0; return OSObject::init(); }
+ 	void free() APPLE_KEXT_OVERRIDE;
+ };
+ 
+ OSDefineMetaClassAndStructors(SweetSurfaceRef, OSObject);
+ 
++/* lavender (mk_surfuse.py): a view going away takes its part of the surface's use count back */
++static void
++lv_use_drop(SweetSurfaceRef *ref)
++{
++	if (ref->surface == NULL || ref->surface->state == NULL) {
++		return;
++	}
++	uint8_t *st = (uint8_t *)ref->surface->state->getBytesNoCopy();
++	for (int c = 0; c < 2; c++) {
++		if (ref->use[c] != 0) {
++			OSAddAtomic(-(SInt32)ref->use[c], (volatile SInt32 *)(st + SWEET_SURFACE_STATE_USE + 4 * c));
++			ref->use[c] = 0;
++		}
++	}
++}
++
+ void
+ SweetSurfaceRef::free()
+ {
+@@ -908,6 +926,7 @@ SweetSurfaceRef::free()
+ 			    (unsigned long long)state->getAddress(), data ? (unsigned long long)data->getAddress() : 0ULL, count, detached);
+ 		}
+ 	}
++	lv_use_drop(this);      /* lavender: mk_surfuse.py */
+ 	OSSafeReleaseNULL(data);
+ 	OSSafeReleaseNULL(state);
+ 	if (surface != NULL) {
+@@ -969,6 +988,9 @@ public:
+ 	IOExternalTrap *getTargetAndTrapForIndex(IOService **targetP, UInt32 index) APPLE_KEXT_OVERRIDE;
+ 
+ 	IOReturn trapUseCount(void *id, void *category, void *, void *, void *, void *);
++	IOReturn trapUseInc(void *id, void *category, void *, void *, void *, void *);     /* lavender: mk_surfuse.py */
++	IOReturn trapUseDec(void *id, void *category, void *, void *, void *, void *);
++	IOReturn useCount(uint32_t id, uint32_t category, int delta);
+ 	IOReturn trapLock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapUnlock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapRelease(void *id, void *, void *, void *, void *, void *);
+@@ -1915,6 +1937,67 @@ IOSurfaceRootUserClient::trapUseCount(__unused void *id, __unused void *category
+ 	return kIOReturnSuccess;
+ }
+ 
++/*
++ * lavender (mk_surfuse.py): the framework traps on its client's use count going 0->1 (increment) and
++ * 1->0 (decrement). The view of the surface in this task counts them; the state page holds the sum
++ * over all views, which IOSurfaceIsInUse reads (CVPixelBufferPool reuses only surfaces not in use).
++ */
++static uint32_t lv_use_on = 99, lv_use_told;
++
++IOReturn
++IOSurfaceRootUserClient::useCount(uint32_t id, uint32_t category, int delta)
++{
++	if (lv_use_on == 99) {
++		lv_use_on = 1;
++		(void)PE_parse_boot_argn("lv_surf_usecount", &lv_use_on, sizeof(lv_use_on));
++		IOLog("SWEET SURF: use counts %s (lv_surf_usecount)\n", lv_use_on ? "on" : "off");
++	}
++	if (!lv_use_on) {
++		return kIOReturnSuccess;
++	}
++	if (category >= 2) {
++		return kIOReturnBadArgument;
++	}
++	IOLockLock(fLock);
++	SweetSurfaceRef *ref = findRef(id, NULL);
++	if (ref == NULL) {
++		ref = findRef(id, NULL, true);
++	}
++	if (ref == NULL || ref->surface == NULL || ref->surface->state == NULL) {
++		IOLockUnlock(fLock);
++		return kIOReturnNotFound;
++	}
++	volatile SInt32 *global = (volatile SInt32 *)((uint8_t *)ref->surface->state->getBytesNoCopy() +
++	    SWEET_SURFACE_STATE_USE + 4 * category);
++	bool odd = false;
++	if (delta > 0) {
++		ref->use[category]++;
++		OSIncrementAtomic(global);
++	} else if (ref->use[category] != 0) {
++		ref->use[category]--;
++		OSDecrementAtomic(global);
++	} else {
++		odd = true;
++	}
++	IOLockUnlock(fLock);
++	if (odd && lv_use_told++ < 8) {
++		IOLog("SWEET SURF: use count decrement without increment: surface %u category %u\n", id, category);
++	}
++	return kIOReturnSuccess;
++}
++
++IOReturn
++IOSurfaceRootUserClient::trapUseInc(void *id, void *category, void *, void *, void *, void *)
++{
++	return useCount((uint32_t)(uintptr_t)id, (uint32_t)(uintptr_t)category, 1);
++}
++
++IOReturn
++IOSurfaceRootUserClient::trapUseDec(void *id, void *category, void *, void *, void *, void *)
++{
++	return useCount((uint32_t)(uintptr_t)id, (uint32_t)(uintptr_t)category, -1);
++}
++
+ static IOReturn
+ sweet_surface_seed_out(SweetSurface *s, void *seedOut, bool bump)
+ {
+@@ -2147,6 +2230,7 @@ IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, v
+ 		 * backboardd in IOSurfaceClientGetSeed. The last 256 released views keep
+ 		 * their page (16 KB each), the oldest goes first.
+ 		 */
++		lv_use_drop(ref);       /* lavender: mk_surfuse.py */
+ 		OSSafeReleaseNULL(ref->data);
+ 		sweet_surface_put(ref->surface);
+ 		/*
+@@ -2170,8 +2254,8 @@ IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, v
+ }
+ 
+ static IOExternalTrap sweet_surface_traps[] = {
+-	[kSweetSurfaceTrapIncrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
+-	[kSweetSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
++	[kSweetSurfaceTrapIncrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseInc },      /* lavender: mk_surfuse.py */
++	[kSweetSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseDec },
+ 	[kSweetSurfaceTrapLock]          = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapLock },
+ 	[kSweetSurfaceTrapUnlock]        = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnlock },
+ 	/*
+-- 
+2.53.0
+
