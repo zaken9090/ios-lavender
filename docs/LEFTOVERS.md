@@ -12,7 +12,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 **WORKAROUND** stubs/disables/masks an iOS or hardware function instead of fixing the cause.
 "emul." = deliberate emulation of iPhone hardware (by design, not a workaround).
 
-## Display / GPU (28)
+## Display / GPU (29)
 
 | Patch | Class | Evidence / note |
 |---|---|---|
@@ -44,6 +44,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1033 cpu-by-process | DIAG | SMC line, sampler default-on |
 | 1034 lock-offset | TUNABLE | `sweetfb_lock_us` (300): where in the panel's frame the tick falls; in use since 1173 |
 | 1303 fb-planealign | FIX | DisplayPipePlaneBaseAlignment as {PlaneBaseAlignmentLinear}: VideoToolbox threw `-[__NSCFNumber objectForKey:]` and killed mediaserverd on every video (`lv_fb_planealign`, default 64) |
+| 1305 surface-plane-stride | FIX | IOSurface plane record: bytes per row at +0x10 (was +0x08, read by nobody): multi-plane surfaces had stride 0, H264SW wrote 4 GB past the frame |
 
 ## Touch (3), power (2), storage (1)
 
@@ -147,7 +148,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1236 / 1237 bt-rx-sync | TRY-FAILED, replaced | count clamped to / freed from the FIFO's words: lost bytes / read past the FIFO; replaced by 1238 + 1241-1243 |
 | 1239 / 1240 bt-rx-arm | TRY-FAILED, removed (1244) | `bt_rearm`: no DMRX write after a batch - the stale event for the last bytes never came |
 
-## Other (12)
+## Other (13)
 
 | Patch | Class | Evidence / note |
 |---|---|---|
@@ -175,6 +176,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1255 energy | FIX | energy model: small utility / background threads prefer Silver when they fit, Silver has room and it is cheaper (lv_em=1; bench current -8 %) |
 | 1211 stall-watchdog | DIAG | `lv_stall=N` (default 0): CPU records + log tail to pstore RAM, restart into fastboot; silent panics too. Found the 1212 cause |
 | 1214 mix-user (phase D) | TRY-FAILED, inactive | `lv_mix_e=1`: daemons on Silver through 4 KiB user shadows; correct (verify bad 0) but slow home -10 % (ab series); mechanism alone free (an1/an2). Default 0 |
+| 1304 crash-regs | DIAG | x0-x28 in the CRASH report for SIGSEGV/SIGBUS (found the H264SW stride 0 of 1305); costs nothing until a crash |
 
 ## iOS image and boot-args (outside the patches)
 
