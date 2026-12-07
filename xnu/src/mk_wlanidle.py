@@ -7,7 +7,9 @@ copy engines, no WMI at all). Knobs to find the cause:
                      not started gets PS on, "firmware consumes more power than necessary if PS is disabled");
   lv_wlan_pset1..3   extra PDEV_SET_PARAM after idle_ps_config, (param << 16) | value, e.g. 0x350001 =
                      POWER_COLLAPSE_ENABLE 1, 0x190001 = DSLEEP_ENABLE 1;
-  lv_wlan_nomission  with wifi=0 the firmware is not put into mission mode (nothing uses it): 1 = default.
+  lv_wlan_nomission  with wifi=0 the firmware is not put into mission mode (nothing uses it): 1 = default;
+  lv_wlan_suspend=N  test only: N s after the radio is ready, WMI_PDEV_SUSPEND (0x11001, TLV 0x73, opt 1) - does
+                     the modem sleep once the firmware is suspended? (Wi-Fi does not work after it.)
 
 usage: python mk_wlanidle.py XNU_TREE   (after mk_wlfwstage.py)
 """

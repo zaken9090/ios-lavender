@@ -1,6 +1,6 @@
-From 139e179028ce593d0eca776e604777d9ebb971ae Mon Sep 17 00:00:00 2001
+From 3ee94ae143bfd1716c5284ed7696cdcb007b9b37 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 6 Dec 2026 23:44:03 +0000
+Date: Mon, 7 Dec 2026 00:06:32 +0000
 Subject: [PATCH] lavender 1289 hfs grow
 
 The root HFS volume grows to the end of the userdata partition once it is read-write; lv_hfs_grow (xnu/src/mk_hfsgrow.py).
