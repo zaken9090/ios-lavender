@@ -1,0 +1,48 @@
+From acae27238222b1bcc1f88951c275a42332b230ab Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 7 Dec 2026 18:25:15 +0000
+Subject: [PATCH] lavender 1307 wlan scan rssi
+
+Scan signal only from frames heard on the network channel (xnu/src/mk_wlanrssi.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 54543a1..ba4c4d2 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3410,6 +3410,7 @@ wlan_mac_set(const uint8_t *m)
+ 
+ struct bss {
+ 	uint8_t bssid[6]; char ssid[33]; uint8_t chan; int8_t rssi; uint16_t seen;
++	bool rssi_off; uint32_t rssi_ms;        /* lavender (mk_wlanrssi.py): rssi heard off the network's channel, when */
+ 	uint8_t raw_ssid[32], raw_ssid_len; uint16_t freq, bintval, capab, ie_len; uint32_t last_ms; uint8_t ie[768];
+ };
+ static struct bss bss[64];
+@@ -3797,7 +3798,21 @@ scan_mgmt_rx(const uint8_t *t, uint32_t len)
+ 		fresh = true;
+ 	}
+ 	b->seen++;
+-	b->rssi = (int8_t)rssi;
++	/* lavender (mk_wlanrssi.py): the signal from a frame heard on the network's own channel; one heard
++	 * on an overlapping channel only while there is no such signal, or it is older than 30 s */
++	static int rssiany = -1;
++	if (rssiany < 0) {
++		uint32_t v = 0;
++		(void)PE_parse_boot_argn("lv_wlan_rssiany", &v, sizeof(v));
++		rssiany = v != 0;
++	}
++	uint32_t mhz = chan == 14 ? 2484 : chan < 14 ? 2407 + 5 * chan : 5000 + 5 * chan;
++	bool onchan = hdr[0] == chan || hdr[0] == mhz || rssiany;     /* the receive channel: a number (or MHz) */
++	if (fresh || onchan || b->rssi_off || g_ms - b->rssi_ms > 30000) {
++		b->rssi = (int8_t)rssi;
++		b->rssi_off = !onchan;
++		b->rssi_ms = g_ms;
++	}
+ 	b->chan = (uint8_t)chan;
+ 	b->freq = (uint16_t)(chan == 14 ? 2484 : chan < 14 ? 2407 + 5 * chan : 5000 + 5 * chan);
+ 	b->last_ms = g_ms;
+-- 
+2.53.0
+
