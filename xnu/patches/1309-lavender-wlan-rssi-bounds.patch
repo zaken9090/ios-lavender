@@ -1,0 +1,34 @@
+From 156cc3c680493b9f5aa8fcdc0a9ee9a951fe2f98 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 7 Dec 2026 19:14:32 +0000
+Subject: [PATCH] lavender 1309 wlan rssi bounds
+
+Wi-Fi driver answers RSSI_BOUNDS (auto-join threshold) (xnu/src/mk_wlanbounds.py).
+---
+ bsd/dev/redwood_apple80211.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/bsd/dev/redwood_apple80211.c b/bsd/dev/redwood_apple80211.c
+index 81af4c0..bc5e12a 100644
+--- a/bsd/dev/redwood_apple80211.c
++++ b/bsd/dev/redwood_apple80211.c
+@@ -444,6 +444,16 @@ get(struct apple80211req *request)
+ 		kfree_data(answer, sizeof(*answer));
+ 		return error;
+ 	}
++	case 106: {                             /* RSSI_BOUNDS (mk_wlanbounds.py): wifid's auto-join minimum is the threshold */
++		uint32_t aj = 80;
++		(void)PE_parse_boot_argn("lv_wlan_ajrssi", &aj, sizeof(aj));
++		struct {
++			uint32_t version;
++			int32_t min, max, threshold;
++		} answer = { .version = 1, .min = -100, .max = -20, .threshold = -(int32_t)aj };
++
++		return aj == 0 || aj > 100 ? EOPNOTSUPP : give(request, &answer, sizeof(answer));
++	}
+ 	case 337: {                             /* LQM_CONFIG, as wifid set it (mk_wlanlqm.py) */
+ 		uint8_t config[sizeof(lqm_config)];
+ 
+-- 
+2.53.0
+
