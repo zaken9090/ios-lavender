@@ -1,18 +1,18 @@
-From f07fb5527b7f9038845b6a795c5a167a4167e27b Mon Sep 17 00:00:00 2001
+From 499fcbaa8addb0996c32afa3681bc0d196869b0e Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 10:55:35 +0000
+Date: Mon, 7 Dec 2026 11:25:32 +0000
 Subject: [PATCH] lavender 1293 pds emu
 
 QMI PDS (0x06) played by the kernel for locationd's GNSS, step 1: grant, log and ack requests; lv_pds (xnu/src/mk_pdsemu.py).
 ---
- iokit/Kernel/arm/TopazModem.cpp | 90 ++++++++++++++++++++++++++++++++-
- 1 file changed, 88 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/TopazModem.cpp | 116 +++++++++++++++++++++++++++++++-
+ 1 file changed, 114 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index e939b19..485fc65 100644
+index e939b19..4d3ca9e 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
-@@ -5466,6 +5466,68 @@ bsp_request(unsigned chan, uint8_t cid, const uint8_t *sdu, uint32_t len)
+@@ -5466,6 +5466,94 @@ bsp_request(unsigned chan, uint8_t cid, const uint8_t *sdu, uint32_t len)
  	}
  }
  
@@ -75,13 +75,39 @@ index e939b19..485fc65 100644
 +		hex[2 * k] = 0;
 +		LOG("t=%u ms: qmux%u: PDS request %#x txn %u (%u B TLVs): %s", g_ms, chan + 1, msg, txn, body, hex);
 +	}
-+	pds_reply(chan, cid, txn, msg, lv_pds_errmsg == 0xffff || lv_pds_errmsg == msg ? (uint16_t)lv_pds_err : 0, NULL, 0);
++	static uint8_t gps_on;                          /* QMI_PDS_SET_GPS_SERVICE_STATE (0x21) TLV 0x01 */
++	static uint64_t gps_mask;                       /* and its TLV 0x10 */
++	uint8_t t[16];
++	uint16_t tn = 0;
++	for (uint32_t o = 7; o + 3 <= len; ) {          /* request TLVs */
++		uint16_t tl;
++		memcpy(&tl, sdu + o + 1, 2);
++		if (o + 3 + tl > len) {
++			break;
++		}
++		if (msg == 0x21 && sdu[o] == 0x01 && tl >= 1) {
++			gps_on = sdu[o + 3];
++		}
++		if (msg == 0x21 && sdu[o] == 0x10 && tl >= 8) {
++			memcpy(&gps_mask, sdu + o + 3, 8);
++		}
++		o += 3 + tl;
++	}
++	if (msg == 0x36) {                              /* GET_GPS_SERVICE_VERSION: TLV 1 = major, minor (u8) */
++		t[0] = 0x01; t[1] = 2; t[2] = 0; t[3] = 1; t[4] = 0;
++		tn = 5;
++	} else if (msg == 0x20) {                       /* GET_GPS_SERVICE_STATE: TLV 1 = on, tracking state; 0x10 = mask */
++		t[0] = 0x01; t[1] = 2; t[2] = 0; t[3] = gps_on; t[4] = 1;   /* tracking 1 = inactive */
++		t[5] = 0x10; t[6] = 8; t[7] = 0; memcpy(t + 8, &gps_mask, 8);
++		tn = 16;
++	}
++	pds_reply(chan, cid, txn, msg, lv_pds_errmsg == 0xffff || lv_pds_errmsg == msg ? (uint16_t)lv_pds_err : 0, tn != 0 ? t : NULL, tn);
 +}
 +
  static void
  qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
  {
-@@ -5506,6 +5568,13 @@ qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
+@@ -5506,6 +5594,13 @@ qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
  			memcpy(v + 4 + 5 * count, &minor, 2);
  			count++;
  		}
@@ -95,7 +121,7 @@ index e939b19..485fc65 100644
  		if (bsp_on() && count < 64) {               /* lavender (mk_bsp.py) */
  			uint16_t major = 1, minor = 0;
  			v[1 + 5 * count] = QMI_SVC_BSP;
-@@ -5535,6 +5604,19 @@ qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
+@@ -5535,6 +5630,19 @@ qmux_ctl(unsigned chan, const uint8_t *sdu, uint32_t len)
  				slot = (int)i;
  			}
  		}
@@ -115,7 +141,7 @@ index e939b19..485fc65 100644
  		if (svc == QMI_SVC_BSP && srv < 0 && slot >= 0 && bsp_on()) {   /* lavender (mk_bsp.py) */
  			qmux_cl[slot].used = true;
  			qmux_cl[slot].chan = (uint8_t)chan;
-@@ -5629,8 +5711,12 @@ qmux_pump(void)
+@@ -5629,8 +5737,12 @@ qmux_pump(void)
  				bool sent = false;
  				for (unsigned i = 0; i < QMUX_CLIENTS; i++) {
  					if (qmux_cl[i].used && qmux_cl[i].chan == chan && qmux_cl[i].svc == svc && qmux_cl[i].cid == cid) {

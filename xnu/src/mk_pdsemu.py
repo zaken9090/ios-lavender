@@ -87,7 +87,33 @@ pds_request(unsigned chan, uint8_t cid, const uint8_t *sdu, uint32_t len)
 		hex[2 * k] = 0;
 		LOG("t=%u ms: qmux%u: PDS request %#x txn %u (%u B TLVs): %s", g_ms, chan + 1, msg, txn, body, hex);
 	}
-	pds_reply(chan, cid, txn, msg, lv_pds_errmsg == 0xffff || lv_pds_errmsg == msg ? (uint16_t)lv_pds_err : 0, NULL, 0);
+	static uint8_t gps_on;                          /* QMI_PDS_SET_GPS_SERVICE_STATE (0x21) TLV 0x01 */
+	static uint64_t gps_mask;                       /* and its TLV 0x10 */
+	uint8_t t[16];
+	uint16_t tn = 0;
+	for (uint32_t o = 7; o + 3 <= len; ) {          /* request TLVs */
+		uint16_t tl;
+		memcpy(&tl, sdu + o + 1, 2);
+		if (o + 3 + tl > len) {
+			break;
+		}
+		if (msg == 0x21 && sdu[o] == 0x01 && tl >= 1) {
+			gps_on = sdu[o + 3];
+		}
+		if (msg == 0x21 && sdu[o] == 0x10 && tl >= 8) {
+			memcpy(&gps_mask, sdu + o + 3, 8);
+		}
+		o += 3 + tl;
+	}
+	if (msg == 0x36) {                              /* GET_GPS_SERVICE_VERSION: TLV 1 = major, minor (u8) */
+		t[0] = 0x01; t[1] = 2; t[2] = 0; t[3] = 1; t[4] = 0;
+		tn = 5;
+	} else if (msg == 0x20) {                       /* GET_GPS_SERVICE_STATE: TLV 1 = on, tracking state; 0x10 = mask */
+		t[0] = 0x01; t[1] = 2; t[2] = 0; t[3] = gps_on; t[4] = 1;   /* tracking 1 = inactive */
+		t[5] = 0x10; t[6] = 8; t[7] = 0; memcpy(t + 8, &gps_mask, 8);
+		tn = 16;
+	}
+	pds_reply(chan, cid, txn, msg, lv_pds_errmsg == 0xffff || lv_pds_errmsg == msg ? (uint16_t)lv_pds_err : 0, tn != 0 ? t : NULL, tn);
 }
 
 static void
