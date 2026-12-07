@@ -78,5 +78,27 @@ sub('''		if (w_stop_at(7, "wlan_cfg")) {                  /* lavender: mk_wlfwst
 				break;
 			}
 		}''')
+sub('''	if (api_ready) {
+		w_join_poll();
+		w_tx_pump();
+	}''', '''	if (api_ready) {
+		w_join_poll();
+		w_tx_pump();
+		/* lavender (mk_wlanidle.py): test - suspend the firmware's pdev N s after ready; lv_wlan_suspend */
+		static uint32_t susp_s = 0xffffffffu, susp_at;
+		if (susp_s == 0xffffffffu) {
+			susp_s = 0;
+			(void)PE_parse_boot_argn("lv_wlan_suspend", &susp_s, sizeof(susp_s));
+			susp_at = susp_s ? g_ms + susp_s * 1000 : 0;
+		}
+		if (susp_at != 0 && g_ms >= susp_at) {
+			susp_at = 0;
+			uint8_t pm[12], *pc = wmi_put_tlv(pm, 0x73, 8);   /* PDEV_SUSPEND_CMD */
+			pc = put32(pc, 0);
+			put32(pc, 1);                                     /* WMI_PDEV_SUSPEND */
+			bool pok = wmi_send(0x11001, pm, sizeof(pm));
+			LOG("t=%u ms: Wi-Fi pdev suspend (test, lv_wlan_suspend): %s", g_ms, pok ? "sent" : "NOT sent");
+		}
+	}''')
 open(path, 'w', newline='\n').write(s)
 print('ok')

@@ -1,15 +1,15 @@
-From 44ff66c642ca2555203cfde48aa438c9ddfcd25a Mon Sep 17 00:00:00 2001
+From 6e4f0009e7c544adb6e60b3c104d8fb3c47022bf Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 00:06:32 +0000
+Date: Mon, 7 Dec 2026 00:23:07 +0000
 Subject: [PATCH] lavender 1288 wlan idle
 
 WLAN idle tests: lv_wlan_vdevps, lv_wlan_pset1..3, lv_wlan_nomission, lv_wlan_suspend (xnu/src/mk_wlanidle.py).
 ---
- iokit/Kernel/arm/TopazModem.cpp | 36 +++++++++++++++++++++++++++++++++
- 1 file changed, 36 insertions(+)
+ iokit/Kernel/arm/TopazModem.cpp | 51 +++++++++++++++++++++++++++++++++
+ 1 file changed, 51 insertions(+)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index d26e58f..9c7a78f 100644
+index d26e58f..10f1052 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
 @@ -2628,6 +2628,16 @@ wlfw_rx(const uint8_t *d, uint32_t len)
@@ -69,6 +69,28 @@ index d26e58f..9c7a78f 100644
  	scanning = scan_send_start();
  	LOG("t=%u ms: scan: chan list (%u ch) %s, vdev %s, passive scan %s", g_ms, NFREQ, a ? "ok" : "FAILED",
  	    b ? "ok" : "FAILED", scanning ? "requested" : "FAILED");
+@@ -5190,6 +5226,21 @@ radio_poll(unsigned ms)
+ 	if (api_ready) {
+ 		w_join_poll();
+ 		w_tx_pump();
++		/* lavender (mk_wlanidle.py): test - suspend the firmware's pdev N s after ready; lv_wlan_suspend */
++		static uint32_t susp_s = 0xffffffffu, susp_at;
++		if (susp_s == 0xffffffffu) {
++			susp_s = 0;
++			(void)PE_parse_boot_argn("lv_wlan_suspend", &susp_s, sizeof(susp_s));
++			susp_at = susp_s ? g_ms + susp_s * 1000 : 0;
++		}
++		if (susp_at != 0 && g_ms >= susp_at) {
++			susp_at = 0;
++			uint8_t pm[12], *pc = wmi_put_tlv(pm, 0x73, 8);   /* PDEV_SUSPEND_CMD */
++			pc = put32(pc, 0);
++			put32(pc, 1);                                     /* WMI_PDEV_SUSPEND */
++			bool pok = wmi_send(0x11001, pm, sizeof(pm));
++			LOG("t=%u ms: Wi-Fi pdev suspend (test, lv_wlan_suspend): %s", g_ms, pok ? "sent" : "NOT sent");
++		}
+ 	}
+ 	if (scan_started && !scanning && api_scan_asked && (s_state == S_IDLE || s_state == S_UP)) {
+ 		api_scan_asked = false;
 -- 
 2.53.0
 
