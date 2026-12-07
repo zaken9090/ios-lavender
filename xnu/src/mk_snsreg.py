@@ -2,18 +2,21 @@
 
 On SDM660 the sensors (SSC v1) run in the ADSP and talk QMI over QRTR. Android's sensors.qti hosts the registry
 service SNS_REG2_SVC (service 0x10f, IDL major 2) on the apps processor; the ADSP SSC reads its configuration from
-it before the sensor manager (SMGR, service 0x100) comes up. Without it the ADSP announces DIAG/TIME/OEM/SYNC
-services but never 0x100.
+it (GROUP_READ of the SSI groups 0xce4..0xd01, the SAM/SMGR groups) before the sensor manager (SMGR, service
+0x100) comes up. Without it the ADSP announces DIAG/TIME/OEM/SYNC services but never 0x100.
 
-This step announces 0x10f on the ADSP QRTR link, logs every request (message id and TLVs) and answers:
-  0x01 VERSION     -> success, interface version, max message id 6
-  all others       -> failure (result 1, error 5) so the SSC falls back to its built-in defaults
+The kernel announces 0x10f on the ADSP QRTR link and serves the registry image sns.reg from the payload's
+firmware archive (tools/mksnsreg.py builds it locally from the vendor's sensors.qti layout and
+sensor_def_qcomdev.conf; never from persist). Writes go to a RAM copy (not kept across boots).
+  0x01 VERSION       -> success, interface version 1, max message id 6
+  0x02 SINGLE_READ   req 0x01 item u16           -> 0x03 item u16, 0x04 { u8 len, data[8] }
+  0x03 SINGLE_WRITE  req 0x01 item, 0x02 { u8 len, data }
+  0x04 GROUP_READ    req 0x01 group u16          -> 0x03 group u16, 0x04 { u16 len, data[256] }
+  0x05 GROUP_WRITE   req 0x01 group, 0x02 { u16 len, data }
+  others, unknown ids, no sns.reg -> failure (result 1, error 5)
+Common resp TLV 0x02 is { u8 result, u8 error } (IDL in libsensor1.so, SNS_REG2_SVC_qmi_idl_service_object_v02).
 
-IDL (libsensor1.so, SNS_REG2_SVC_qmi_idl_service_object_v02): messages 0..6; common resp TLV 0x02 is {u8 result,
-u8 error}; SINGLE_READ 0x02 (req 0x01 item u16), SINGLE_WRITE 0x03, GROUP_READ 0x04 (req 0x01 group u16, resp
-0x03 group u16 + 0x04 u16 len + data[256]), GROUP_WRITE 0x05.
-
-boot-arg lv_sns_reg: 1 = default (announce + answer), 0 = off.
+boot-arg lv_sns_reg: 1 = default (announce + serve), 0 = off.
 
 usage: python mk_snsreg.py XNU_TREE
 """
@@ -37,49 +40,144 @@ sub('''#define PORT_PDM            0x4001
 
 sub('''static void
 qrtr_rx(const uint8_t *p, uint32_t len)
-{''', '''static uint32_t sr_on = 1, sr_reqs;
-static bool sr_announced;
+{''', '''/* ---- lavender (mk_snsreg.py): sensors registry for the ADSP SSC, image sns.reg from tools/mksnsreg.py */
+extern "C" const uint8_t *lavender_fw(const char *name, uint32_t *size);
 
-/* lavender (mk_snsreg.py): sensors registry for the ADSP SSC; logs the requests, answers VERSION, fails the rest */
+static uint32_t sr_on = 1, sr_reqs, sr_fails, sr_writes;
+static bool sr_announced;
+static uint8_t *sr_file;                        /* RAM copy of sns.reg */
+static uint32_t sr_ng, sr_ni, sr_doff, sr_dsize;
+
+static void
+snsreg_load(void)
+{
+	uint32_t sz = 0, h[4];
+	const uint8_t *f = lavender_fw("sns.reg", &sz);
+
+	if (f == NULL || sz < 24 || memcmp(f, "LVSNSREG", 8) != 0) {
+		LOG("t=%u.%03u sns_reg: no sns.reg in the firmware archive (tools/mksnsreg.py): all reads fail", T);
+		return;
+	}
+	memcpy(h, f + 8, sizeof(h));
+	if (h[2] > sz || h[3] > sz - h[2] || 24 + ((uint64_t)h[0] + h[1]) * 8 > h[2]) {
+		LOG("t=%u.%03u sns_reg: sns.reg is malformed (%u B)", T, sz);
+		return;
+	}
+	if ((sr_file = (uint8_t *)IOMalloc(sz)) == NULL) {
+		return;
+	}
+	memcpy(sr_file, f, sz);
+	sr_ng = h[0];
+	sr_ni = h[1];
+	sr_doff = h[2];
+	sr_dsize = h[3];
+	LOG("t=%u.%03u sns_reg: %u groups, %u items, %u B image", T, sr_ng, sr_ni, sr_dsize);
+}
+
+/* group (or item) id -> data pointer and size, NULL if unknown */
+static uint8_t *
+snsreg_find(bool group, uint16_t id, uint32_t *size)
+{
+	if (sr_file == NULL) {
+		return NULL;
+	}
+	const uint8_t *t = sr_file + 24 + (group ? 0 : sr_ng * 8);
+	for (uint32_t i = 0, n = group ? sr_ng : sr_ni; i < n; i++, t += 8) {
+		uint16_t tid, tsz;
+		uint32_t off;
+		memcpy(&tid, t, 2);
+		memcpy(&tsz, t + 2, 2);
+		memcpy(&off, t + 4, 4);
+		if (tid == id && off <= sr_dsize && tsz <= sr_dsize - off) {
+			*size = tsz;
+			return sr_file + sr_doff + off;
+		}
+	}
+	return NULL;
+}
+
 static void
 snsreg_rx(uint32_t node, uint32_t port, uint16_t txn, uint16_t msg, const uint8_t *d, uint32_t len)
 {
-	uint8_t m[64];
-	char tl[96];
-	uint32_t n = 7, o = 7, tn = 0;
+	uint8_t m[300];
 	uint8_t r[2] = { 0, 0 };
+	uint16_t id = 0, l = 0;
+	uint32_t n = 7, sz = 0;
+	const uint8_t *v;
+	uint8_t *data = NULL;
+	bool ok = false;
 
-	tl[0] = 0;
-	while (o + 3 <= len && tn < sizeof(tl) - 24) {
-		uint16_t l = *(const uint16_t *)(d + o + 1);
-		uint32_t v = 0;
-		if (o + 3 + l > len) {
-			break;
-		}
-		memcpy(&v, d + o + 3, MIN((uint32_t)l, 4u));
-		tn += (uint32_t)snprintf(tl + tn, sizeof(tl) - tn, " t%x/%u=%x", d[o], l, v);
-		o += 3 + l;
-	}
-	sr_reqs++;
-	if (sr_reqs <= 200) {
-		LOG("t=%u.%03u sns_reg: req #%u msg %x txn %x len %u%s", T, sr_reqs, msg, txn, len, tl);
+	if ((v = qm_find(d, len, 1, &l)) != NULL && l >= 2) {
+		memcpy(&id, v, 2);
 	}
 	m[0] = QMI_RESP;
 	*(uint16_t *)(m + 1) = txn;
 	*(uint16_t *)(m + 3) = msg;
-	if (msg == 0x01) {                          /* VERSION */
+	switch (msg) {
+	case 0x01: {                                /* VERSION */
 		uint32_t ver = 1;
 		uint16_t maxid = 6;
 		n = qm_tlv(m, n, 2, r, 2);
 		n = qm_tlv(m, n, 0x10, &ver, 4);
 		n = qm_tlv(m, n, 0x11, &maxid, 2);
-	} else {
+		ok = true;
+		break;
+	}
+	case 0x02:                                  /* SINGLE_READ */
+	case 0x04:                                  /* GROUP_READ */
+		data = snsreg_find(msg == 0x04, id, &sz);
+		if (data == NULL || sz > (msg == 0x04 ? 256u : 8u)) {
+			break;
+		}
+		n = qm_tlv(m, n, 2, r, 2);
+		n = qm_tlv(m, n, 3, &id, 2);
+		m[n] = 4;
+		if (msg == 0x04) {
+			*(uint16_t *)(m + n + 1) = (uint16_t)(2 + sz);
+			*(uint16_t *)(m + n + 3) = (uint16_t)sz;
+			memcpy(m + n + 5, data, sz);
+			n += 5 + sz;
+		} else {
+			*(uint16_t *)(m + n + 1) = (uint16_t)(1 + sz);
+			m[n + 3] = (uint8_t)sz;
+			memcpy(m + n + 4, data, sz);
+			n += 4 + sz;
+		}
+		ok = true;
+		break;
+	case 0x03:                                  /* SINGLE_WRITE */
+	case 0x05:                                  /* GROUP_WRITE */
+		data = snsreg_find(msg == 0x05, id, &sz);
+		if (data == NULL || (v = qm_find(d, len, 2, &l)) == NULL) {
+			break;
+		}
+		if (msg == 0x05 && l >= 2) {
+			uint16_t dl;
+			memcpy(&dl, v, 2);
+			memcpy(data, v + 2, MIN((uint32_t)MIN(dl, (uint16_t)(l - 2)), sz));
+		} else if (msg == 0x03 && l >= 1) {
+			memcpy(data, v + 1, MIN((uint32_t)MIN(v[0], (uint8_t)(l - 1)), sz));
+		}
+		sr_writes++;
+		n = qm_tlv(m, n, 2, r, 2);
+		ok = true;
+		break;
+	default:
+		break;
+	}
+	if (!ok) {
 		r[0] = 1;                               /* SNS_RESULT_FAILURE */
 		r[1] = 5;                               /* SNS_ERR_FAILED */
-		n = qm_tlv(m, n, 2, r, 2);
+		n = qm_tlv(m, 7, 2, r, 2);
+		sr_fails++;
 	}
 	*(uint16_t *)(m + 5) = (uint16_t)(n - 7);
 	qrtr_send(QRTR_TYPE_DATA, PORT_SNSREG, node, port, m, n);
+	sr_reqs++;
+	if (sr_reqs <= 120 || !ok) {
+		LOG("t=%u.%03u sns_reg: #%u msg %x id %x -> %s %u B (fails %u, writes %u)", T, sr_reqs, msg, id,
+		    ok ? "ok" : "FAIL", sz, sr_fails, sr_writes);
+	}
 }
 
 static void
@@ -90,7 +188,7 @@ sub('''			send_ctrl(QRTR_TYPE_NEW_SERVER, src_node, src_port, SVC_PDM, 0x101, QR
 		}
 		send_ctrl(QRTR_TYPE_NEW_SERVER, src_node, src_port, 0, 0, 0, 0);''', '''			send_ctrl(QRTR_TYPE_NEW_SERVER, src_node, src_port, SVC_PDM, 0x101, QRTR_NODE_APPS, PORT_PDM);
 		}
-		if (sr_on != 0 && (c.a == 0 || c.a == SVC_SNSREG)) {
+		if (sr_on != 0 && sr_announced && (c.a == 0 || c.a == SVC_SNSREG)) {
 			send_ctrl(QRTR_TYPE_NEW_SERVER, src_node, src_port, SVC_SNSREG, 2, QRTR_NODE_APPS, PORT_SNSREG);
 		}
 		send_ctrl(QRTR_TYPE_NEW_SERVER, src_node, src_port, 0, 0, 0, 0);''')
@@ -107,12 +205,13 @@ sub('''		q_announced = true;
 		LOG("t=%u.%03u announced pd-mapper 0x40", T);
 	}
 	if (q_hello_rx && !sr_announced) {
-		sr_announced = true;
 		(void)PE_parse_boot_argn("lv_sns_reg", &sr_on, sizeof(sr_on));
 		if (sr_on != 0) {
+			snsreg_load();
 			send_ctrl(QRTR_TYPE_NEW_SERVER, q_node, QRTR_PORT_CTRL, SVC_SNSREG, 2, QRTR_NODE_APPS, PORT_SNSREG);
 			LOG("t=%u.%03u announced sensors registry 0x10f (lv_sns_reg)", T);
 		}
+		sr_announced = true;
 	}''')
 
 open(path, 'w', newline='\n').write(s)

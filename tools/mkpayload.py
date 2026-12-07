@@ -120,7 +120,8 @@ def flatten_kernel(path):
     return bytes(image), image_va, memsize, entry
 
 
-FW_FILES = ("a512_zap.mdt", "a512_zap.b00", "a512_zap.b01", "a512_zap.b02", "a530_pm4.fw", "a530_pfp.fw")
+FW_FILES = ("a512_zap.mdt", "a512_zap.b00", "a512_zap.b01", "a512_zap.b02", "a530_pm4.fw", "a530_pfp.fw",
+            "sns.reg")   # sns.reg: sensors registry for the ADSP (tools/mksnsreg.py, local only, xnu 1290)
 FW_ZAPMEM = 0x10000
 
 
