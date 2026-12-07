@@ -16,7 +16,7 @@ Now, when the AP's beacon has HT Capabilities (and WMM for QoS):
 - w_rx_native skips a QoS control field if the firmware leaves one in the native wifi header.
 Boot-arg lv_wlan_ht (default 1; 0 = legacy 11g as before). The join line logs "ht N wmm N".
 
-usage: python mk_wlanht.py XNU_TREE   (after mk_wlanreorder.py)
+usage: python mk_wlanht.py XNU_TREE   (after mk_wlanstat.py)
 """
 import sys
 

@@ -1,6 +1,6 @@
-From 1ff232eee3464c370f9c8131748e7d1753060712 Mon Sep 17 00:00:00 2001
+From 401a0e3ca99cfa483f37bd91ce15b1c5cfb123c1 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 7 Dec 2026 15:15:40 +0000
+Date: Mon, 7 Dec 2026 15:39:06 +0000
 Subject: [PATCH] lavender 1300 wlan ht
 
 Wi-Fi joins as HT20 with WMM: HT Capabilities + WMM IEs in the association request, HT20 phy mode and HT fields in vdev start / peer assoc, TID 0 data (xnu/src/mk_wlanht.py).
@@ -9,10 +9,10 @@ Wi-Fi joins as HT20 with WMM: HT Capabilities + WMM IEs in the association reque
  1 file changed, 81 insertions(+), 11 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index 7ca7259..c728d32 100644
+index f1efa45..0b5cf6c 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
-@@ -4377,6 +4377,9 @@ void (*topaz_wlan_link_hook)(bool up);
+@@ -4233,6 +4233,9 @@ void (*topaz_wlan_link_hook)(bool up);
  static uint8_t *w_p32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); return p + 4; }
  static uint8_t *w_pmac(uint8_t *p, const uint8_t *mac) { bzero(p, 8); memcpy(p, mac, 6); return p + 8; }
  
@@ -22,7 +22,7 @@ index 7ca7259..c728d32 100644
  static uint8_t *
  w_channel(uint8_t *p, uint32_t freq)
  {
-@@ -4384,7 +4387,7 @@ w_channel(uint8_t *p, uint32_t freq)
+@@ -4240,7 +4243,7 @@ w_channel(uint8_t *p, uint32_t freq)
  	c = w_p32(c, freq);
  	c = w_p32(c, freq);
  	c = w_p32(c, 0);
@@ -31,7 +31,7 @@ index 7ca7259..c728d32 100644
  	c = w_p32(c, (40u << 8) | (40u << 16));
  	return w_p32(c, 40u << 8);
  }
-@@ -4400,6 +4403,27 @@ w_find_ie(const uint8_t *ies, uint32_t len, uint8_t id)
+@@ -4256,6 +4259,27 @@ w_find_ie(const uint8_t *ies, uint32_t len, uint8_t id)
  	return NULL;
  }
  
@@ -59,7 +59,7 @@ index 7ca7259..c728d32 100644
  /* ---- HTT data TX (ath10k_htt_tx_64, native wifi) */
  #define TX_SLOTS        256                 /* at most; lv_wlan_txslots (mk_wlanstat.py) */
  #define TX_SLOT_SIZE    2048
-@@ -4455,7 +4479,7 @@ htt_tx_frame(const uint8_t *f, uint32_t len, bool clear)
+@@ -4311,7 +4335,7 @@ htt_tx_frame(const uint8_t *f, uint32_t len, bool clear)
  	bzero(m, sizeof(m));
  	*p++ = H2T_TX_FRM;
  	*p++ = (uint8_t)(TXF0_MAC_HDR | TXF0_NATIVE | (clear ? TXF0_NO_ENCRYPT : 0));
@@ -68,7 +68,7 @@ index 7ca7259..c728d32 100644
  	p = put16(p, (uint16_t)len);
  	p = put16(p, (uint16_t)id);
  	p = put64(p, htt_bank_pa + (uint64_t)id * HTT_EXT_DESC_SIZE);
-@@ -4623,33 +4647,59 @@ w_ap_rates(uint8_t *out)
+@@ -4479,33 +4503,59 @@ w_ap_rates(uint8_t *out)
  static bool
  w_peer_assoc(uint32_t caps)
  {
@@ -136,7 +136,7 @@ index 7ca7259..c728d32 100644
  }
  
  static bool
-@@ -4725,6 +4775,26 @@ w_build_assoc_req(void)
+@@ -4581,6 +4631,26 @@ w_build_assoc_req(void)
  		memcpy(p, s_rsn_ie, sizeof(s_rsn_ie));
  		p += sizeof(s_rsn_ie);
  	}
@@ -163,7 +163,7 @@ index 7ca7259..c728d32 100644
  	s_assoc_req_len = (uint32_t)(p - f);
  }
  
-@@ -5114,7 +5184,7 @@ w_rx_native(const uint8_t *f, uint32_t len)
+@@ -4970,7 +5040,7 @@ w_rx_native(const uint8_t *f, uint32_t len)
  	if (len < 24 + 8 || (f[0] & 0x0C) != 0x08) {
  		return;                                 /* data frames only */
  	}

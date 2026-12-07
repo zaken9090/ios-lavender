@@ -88,7 +88,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1076 uim-provisioning | FIX (emul.) | |
 | 1079 abp-abort-reads | FIX | "built but not yet seen in a reset" |
 
-## Wi-Fi (13)
+## Wi-Fi (17)
 
 | Patch | Class | Evidence / note |
 |---|---|---|
@@ -105,6 +105,10 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1082 wlan-mac-names | SUPERSEDED + DIAG | lists persist file names every wifi boot |
 | 1083 wlan-mac-nv | FIX | NV 4678 (works with 1084) |
 | 1084 diag-handshake | FIX | |
+| 1297 wlan-stat | FIX + DIAG | watch loop stays at 1 ms while Wi-Fi is busy (`lv_wlan_busy`), 256 HTT TX slots (`lv_wlan_txslots`), NOISE/RATE answers; `lv_wlan_stat=1` LVW/LVN lines |
+| 1299 stderr-long | DIAG | long stderr writes printed whole (`sweetstderr`) |
+| 1300 wlan-ht | FIX | HT20 + WMM join (`lv_wlan_ht`, default 1): fast.com 7.5 -> 30 Mbit/s (wf5) |
+| 1301 wlan-country | FIX | COUNTRY_CODE get/set + PHY_MODE get: wifid stops retrying the locale every second |
 
 ## Bluetooth (39)
 
@@ -181,7 +185,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | SpringBoard `BKNoWatchdogs`, `FBLaunchWatchdogExceptions` | sweet-root-tweaks prefs | WORKAROUND | watchdog kills off "one slow CPU path" |
 | Setup/migration/mini-buddy skipped, no cloud-config UI | sweet-root-tweaks prefs | WORKAROUND (bring-up) | acceptable until activation is solved |
 | `BT_HCI_TRANSPORT=H4BC:POSIX:...` on bluetoothd | local launchd.plist | WORKAROUND | avoids the Skywalk control `com.apple.uart.sk.bluetooth` |
-| `OS_ACTIVITY_DT_MODE=YES` on CommCenter, CommCenter-noncellular, BlueTool, bluetoothd (+`OS_ACTIVITY_ENABLE_DYNAMIC`) | local launchd.plist | DIAG, always on | log mirroring overhead |
+| `OS_ACTIVITY_DT_MODE=YES` on CommCenter, CommCenter-noncellular, BlueTool, bluetoothd, wifid (2026-12-07, auto-join + status icon) (+`OS_ACTIVITY_ENABLE_DYNAMIC`) | local launchd.plist | DIAG, always on | log mirroring overhead |
 | `wdt=-1 wdt_test=no_user_checkin`, `sweetbattery=0 sweetchg=0`, `sweetfb_stayon=1` | e7 boot-args (base) | WORKAROUND | watchdog off, battery/charger off, display-off ignored |
 
 ## Counts (113 kernel patches, primary class)
@@ -303,6 +307,7 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 | 2026-12-06 | xnu 1266 cpuidle (lv_cpuidle, lv:idle): idle through PSCI CPU_SUSPEND core retention (power_state 2) instead of WFI | all 8 cores suspended, 0 refusals; on battery, screen off, A/B in one boot: 400 / 398 mA against 382 / 384 with WFI, cpu 8 -> 18 % | removed (power-collapse states would need GIC/timer restore and a broadcast timer) |
 | 2026-12-06 | xnu 1270 wlanidleps (lv_wlan_idleps): station power save on the created, not started vdev, as ath10k forces it | scans unchanged (21-23 networks); on battery, screen off, panel asleep: 866 / 875 mW on, 867 / 874 mW off (one off run 971 = outlier); Wi-Fi unjoined still ~116 mW (865 vs 749 with wifi=0) | removed |
 | 2026-12-07 | xnu 1288 tries: why the modem DSP never sleeps once the WLAN firmware is in mission mode (RPM master stats, 1286; bisected with modem_wlfw 4/6/7, 1287: asleep up to wlan_cfg, awake from WLAN_MODE mission, also with wifi=0) | MPSS active ~98 % of the seconds with each: lv_wlan_vdevps (PS on the idle vdev, wi1), lv_wlan_pset1=0x350001 (POWER_COLLAPSE_ENABLE, wi2), lv_wlan_suspend (WMI_PDEV_SUSPEND after scan 1, wi6), modem_qdss=0 (wq1; the modem boots fine without the qdss vote) | knobs removed; kept: lv_wlan_nomission (wifi=0 skips mission: wi3 active 2 of 104 s). Open: mission + wifi=1 |
+| 2026-12-07 | xnu 1298 wlanreorder (lv_wlan_reorder): host reorder per TID (window 64) before w_rx_native, as mac80211 does for ath10k | 11g link (1297): no QoS frames, seen 0; HT20+WMM link (1300, wf5): 3000+ QoS frames/s, ahead 0 held 0 - the firmware's in-order indications are already in order; TCP out-of-order 24-97/s remains (fast.com 30 Mbit/s) | removed |
 
 ## New open items (2026-11-27 night: cores and clocks, docs/HARDWARE.md "CPU clocks, voltages, sensors")
 

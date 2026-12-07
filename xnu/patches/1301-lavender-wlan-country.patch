@@ -1,0 +1,109 @@
+From ac17458d508ffa4fb1b6da1210640f551a471e07 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 7 Dec 2026 15:39:07 +0000
+Subject: [PATCH] lavender 1301 wlan country
+
+Apple80211 COUNTRY_CODE get/set and PHY_MODE get (xnu/src/mk_wlancc.py).
+---
+ bsd/dev/redwood_apple80211.c    | 50 +++++++++++++++++++++++++++++++++
+ iokit/Kernel/arm/TopazModem.cpp |  2 ++
+ 2 files changed, 52 insertions(+)
+
+diff --git a/bsd/dev/redwood_apple80211.c b/bsd/dev/redwood_apple80211.c
+index 6017bc6..e7923f5 100644
+--- a/bsd/dev/redwood_apple80211.c
++++ b/bsd/dev/redwood_apple80211.c
+@@ -201,6 +201,9 @@ static const char interface_name[16] = "en0";   /* (bsd/dev/redwood_net.c makes
+ static LCK_GRP_DECLARE(apple80211_lock_group, "redwood-apple80211");
+ static LCK_MTX_DECLARE(apple80211_lock, &apple80211_lock_group);
+ static unsigned result_next;                    /* which of what the last scan heard a SCAN_RESULT request gets next */
++static char country[3];                         /* what wifid set as the country (mk_wlancc.py) */
++extern int lv_wlan_joined_ht;                   /* (TopazModem.cpp, mk_wlancc.py) */
++static void post(uint32_t code, const void *data, uint32_t length);
+ static uint32_t join_result;                    /* of the last join asked for: 0 while it runs, then Apple80211's number */
+ 
+ /* ---- channels ---------------------------------------------------------------------------------------- */
+@@ -365,6 +368,34 @@ get(struct apple80211req *request)
+ 		kfree_data(answer, sizeof(*answer));
+ 		return error;
+ 	}
++	case 51: {                              /* the country, as set (mk_wlancc.py) */
++		struct {
++			uint32_t version;
++			char code[3], unused;
++		} answer = { .version = 1 };
++
++		lck_mtx_lock(&apple80211_lock);
++		memcpy(answer.code, country, sizeof(country));
++		lck_mtx_unlock(&apple80211_lock);
++		return request->req_len < sizeof(answer) - 1 ? give(request, answer.code, sizeof(answer.code)) :
++		       give(request, &answer, sizeof(answer));
++	}
++	case 14: {                              /* PHY mode: supported 11a/b/g/n; active 11n on an HT join (mk_wlancc.py) */
++		struct redwood_sta_state *joined = kalloc_data(sizeof(*joined), Z_WAITOK | Z_ZERO);
++		struct {
++			uint32_t version, supported, active;
++		} answer = { .version = 1, .supported = 0x2 | 0x4 | 0x8 | 0x10 };
++
++		if (joined == NULL) {
++			return ENOMEM;
++		}
++		redwood_sta_state(joined);
++		if (joined->phase == REDWOOD_STA_JOINED) {
++			answer.active = lv_wlan_joined_ht ? 0x10 : joined->bss.frequency < 4000 ? 0x8 : 0x2;
++		}
++		kfree_data(joined, sizeof(*joined));
++		return give(request, &answer, sizeof(answer));
++	}
+ 	case 21:                                /* how the last join went (0: not over yet) */
+ 		lck_mtx_lock(&apple80211_lock);
+ 		request->req_val = (int32_t)join_result;
+@@ -612,6 +643,25 @@ set(const struct apple80211req *request, char *said, size_t said_size)
+ 	}
+ 	case 10:
+ 		return set_scan(request, said, said_size);
++	case 51: {                              /* the country (mk_wlancc.py): kept, the firmware keeps its own */
++		uint8_t asked[8] = {};
++		size_t n = request->req_len < sizeof(asked) ? request->req_len : sizeof(asked);
++		const uint8_t *code = n >= 7 ? asked + 4 : asked;
++		int error;
++
++		if (n < 2 || (error = copyin(request->req_data, asked, n)) != 0) {
++			return n < 2 ? EINVAL : error;
++		}
++		lck_mtx_lock(&apple80211_lock);
++		bool changed = memcmp(country, code, sizeof(country)) != 0;
++		memcpy(country, code, sizeof(country));
++		lck_mtx_unlock(&apple80211_lock);
++		snprintf(said, said_size, " (country %c%c)", code[0] >= 0x20 ? code[0] : '?', code[1] >= 0x20 ? code[1] : '?');
++		if (changed) {
++			post(11, NULL, 0);              /* APPLE80211_M_COUNTRY_CODE_CHANGED */
++		}
++		return 0;
++	}
+ 	default:
+ 		return EOPNOTSUPP;
+ 	}
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 0b5cf6c..54543a1 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -4235,6 +4235,7 @@ static uint8_t *w_pmac(uint8_t *p, const uint8_t *mac) { bzero(p, 8); memcpy(p,
+ 
+ static bool w_ht_check(void);                /* lavender (mk_wlanht.py) */
+ static bool s_ht, s_wmm;
++extern "C" { int lv_wlan_joined_ht; }        /* the join is HT (for Apple80211 PHY_MODE, mk_wlancc.py) */
+ 
+ static uint8_t *
+ w_channel(uint8_t *p, uint32_t freq)
+@@ -4555,6 +4556,7 @@ w_peer_assoc(uint32_t caps)
+ 	wmi_put_tlv(p, TAG_VHT_RATE_SET, 16);
+ 	LOG("t=%u ms: join: ht %u wmm %u mcs %u caps 0x%x ampdu %u/%u us", g_ms, ht != NULL, s_wmm, nmcs, htcaps, maxmpdu,
+ 	    density);
++	lv_wlan_joined_ht = ht != NULL;
+ 	return wmi_send(CMD_PEER_ASSOC, m, 4 + 76 + 4 + rl + 4 + hl + 4 + 16);
+ }
+ 
+-- 
+2.53.0
+
