@@ -39,7 +39,35 @@ static struct {
 	uint32_t cmds;
 	uint64_t rd, wr;                /* bytes */
 	uint64_t busy, wait;            /* absolute time */
+	struct {
+		char name[17];
+		uint32_t kb;
+	} who[12];                      /* who asked for the I/O (the strategy caller), "other" past 12 */
+	uint32_t other_kb;
 } lv_io;
+
+extern void proc_selfname(char *buf, int size);
+
+/* under the driver lock: count count bytes for the calling process */
+static void
+lv_io_who(uint32_t count)
+{
+	if (!lv_emmc_log) {
+		return;
+	}
+	char me[17];
+	proc_selfname(me, sizeof(me));
+	for (unsigned i = 0; i < 12; i++) {
+		if (lv_io.who[i].name[0] == 0) {
+			strlcpy(lv_io.who[i].name, me, sizeof(lv_io.who[i].name));
+		}
+		if (strcmp(lv_io.who[i].name, me) == 0) {
+			lv_io.who[i].kb += count >> 10;
+			return;
+		}
+	}
+	lv_io.other_kb += count >> 10;
+}
 
 /* after a transfer, outside the driver lock: one line a second while there is I/O */
 static void
@@ -51,16 +79,39 @@ lv_io_say(void)
 		return;
 	}
 	lck_mtx_lock(&sweet_ufs_lock);
+	absolutetime_to_nanoseconds(now - lv_io.t0, &ns);
+	if (ns < NSEC_PER_SEC) {
+		lck_mtx_unlock(&sweet_ufs_lock);         /* another thread just said it */
+		return;
+	}
 	uint64_t busy = 0, wait = 0;
 	absolutetime_to_nanoseconds(lv_io.busy, &busy);
 	absolutetime_to_nanoseconds(lv_io.wait, &wait);
 	uint32_t cmds = lv_io.cmds;
 	uint64_t rd = lv_io.rd, wr = lv_io.wr;
+	char top[160];
+	top[0] = 0;
+	for (unsigned k = 0; k < 4; k++) {                /* the 4 biggest */
+		unsigned best = 12;
+		for (unsigned i = 0; i < 12; i++) {
+			if (lv_io.who[i].name[0] && lv_io.who[i].kb > 0 &&
+			    (best == 12 || lv_io.who[i].kb > lv_io.who[best].kb)) {
+				best = i;
+			}
+		}
+		if (best == 12) {
+			break;
+		}
+		char one[40];
+		snprintf(one, sizeof(one), " %s %u", lv_io.who[best].name, lv_io.who[best].kb);
+		strlcat(top, one, sizeof(top));
+		lv_io.who[best].kb = 0;
+	}
 	bzero(&lv_io, sizeof(lv_io));
 	lv_io.t0 = now;
 	lck_mtx_unlock(&sweet_ufs_lock);
-	printf("LVIO %llu ms: cmds %u | read %llu KB | write %llu KB | busy %llu ms | lock wait %llu ms\\n",
-	    ns / NSEC_PER_MSEC, cmds, rd >> 10, wr >> 10, busy / NSEC_PER_MSEC, wait / NSEC_PER_MSEC);
+	printf("LVIO %llu ms: cmds %u | read %llu KB | write %llu KB | busy %llu ms | lock wait %llu ms | KB by%s\\n",
+	    ns / NSEC_PER_MSEC, cmds, rd >> 10, wr >> 10, busy / NSEC_PER_MSEC, wait / NSEC_PER_MSEC, top);
 }
 ''')
 
@@ -120,6 +171,7 @@ rep('''	lck_mtx_lock(&sweet_ufs_lock);
 	for (uint32_t done = 0; done < count;) {''', '''	uint64_t lv_w = mach_absolute_time();
 	lck_mtx_lock(&sweet_ufs_lock);
 	lv_io.wait += mach_absolute_time() - lv_w;   /* lavender: mk_emmcwait.py */
+	lv_io_who(count);
 	for (uint32_t done = 0; done < count;) {''')
 rep('''	lck_mtx_unlock(&sweet_ufs_lock);
 	buf_unmap(bp);

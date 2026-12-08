@@ -11,7 +11,10 @@ The chain is checked before use: at start the driver reads 512 KiB of the user a
 (old single-descriptor commands, then one chained command) and compares. Any error or
 difference: back to 60 KiB, logged.
 
-boot-args: lv_emmc_kb=60..1024 (default 60 = as before while this is tested); lv_emmc_adesc=12|16.
+Run ec2x (1024 KiB): reads 95-105 MB/s instead of 60-68, the same 1.8 GB of boot reads, seconds
+with the card >80 % busy 28 -> 16.
+
+boot-args: lv_emmc_kb=60..1024 (default 1024; 60 = as before); lv_emmc_adesc=12|16.
 
 usage: python mk_emmcadma.py XNU_TREE   (after mk_emmcwait.py)
 """
@@ -95,7 +98,7 @@ sweet_ufs_init(void)
 static void
 lv_emmc_chain_check(void)
 {
-	uint32_t kb = 60;
+	uint32_t kb = 1024;
 	PE_parse_boot_argn("lv_emmc_kb", &kb, sizeof(kb));
 	PE_parse_boot_argn("lv_emmc_adesc", &lv_emmc_adesc, sizeof(lv_emmc_adesc));
 	if (lv_emmc_adesc != 16) {
