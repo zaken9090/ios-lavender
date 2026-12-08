@@ -1,0 +1,123 @@
+From cc9ca4ec3efff0cccc8b5c43ef67e70950578f2f Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 8 Dec 2026 09:43:59 +0000
+Subject: [PATCH] lavender 1314 rename swap
+
+renamex_np RENAME_SWAP by three renames when the file system answers ENOTSUP (HFS); lv_renameswap=0 as before, lv_swaplog=N (xnu/src/mk_renameswap.py).
+---
+ bsd/vfs/vfs_syscalls.c | 92 +++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 90 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index fd38dbc..34bc97e 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -9683,6 +9683,83 @@ rename(__unused proc_t p, struct rename_args *uap, __unused int32_t *retval)
+ 	           AT_FDCWD, uap->to, UIO_USERSPACE, 0);
+ }
+ 
++/* lavender (xnu/src/mk_renameswap.py): RENAME_SWAP by three renames where the file system has none (HFS) */
++static uint32_t lv_renameswap = 1, lv_swaplog;
++static int lv_renameswap_read;
++static uint32_t lv_swapseq;
++
++static int
++lv_rename_swap(int fromfd, user_addr_t from, int tofd, user_addr_t to, u_int flags)
++{
++	vfs_context_t ctx = vfs_context_current();
++	u_int keep = flags & RENAME_NOFOLLOW_ANY;
++	char *f = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_ZERO);
++	char *t = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_ZERO);
++	char *tmp = kalloc_data(MAXPATHLEN, Z_WAITOK | Z_ZERO);
++	size_t len = 0;
++	int error, e2;
++
++	if (f == NULL || t == NULL || tmp == NULL) {
++		error = ENOMEM;
++		goto out;
++	}
++	if ((error = copyinstr(from, f, MAXPATHLEN, &len)) != 0 ||
++	    (error = copyinstr(to, t, MAXPATHLEN, &len)) != 0) {
++		goto out;
++	}
++	len = strlen(f);
++	while (len > 1 && f[len - 1] == '/') {      /* "dir/" -> "dir": the temporary name goes beside it */
++		f[--len] = 0;
++	}
++	if (len == 0 || snprintf(tmp, MAXPATHLEN, "%s.lvswap.%d.%u", f, proc_selfpid(),
++	    os_atomic_inc_orig(&lv_swapseq, relaxed)) >= MAXPATHLEN) {
++		error = ENAMETOOLONG;
++		goto out;
++	}
++	/* 1: from -> tmp (exclusive; fails as the swap would when from is missing) */
++	error = renameat_internal(ctx, fromfd, CAST_USER_ADDR_T(f), fromfd, CAST_USER_ADDR_T(tmp),
++	    UIO_SYSSPACE, RENAME_EXCL | keep);
++	if (error) {
++		goto out;
++	}
++	/* 2: to -> from */
++	error = renameat_internal(ctx, tofd, CAST_USER_ADDR_T(t), fromfd, CAST_USER_ADDR_T(f),
++	    UIO_SYSSPACE, RENAME_EXCL | keep);
++	if (error) {
++		(void)renameat_internal(ctx, fromfd, CAST_USER_ADDR_T(tmp), fromfd, CAST_USER_ADDR_T(f),
++		    UIO_SYSSPACE, keep);
++		goto out;
++	}
++	/* 3: tmp -> to */
++	error = renameat_internal(ctx, fromfd, CAST_USER_ADDR_T(tmp), tofd, CAST_USER_ADDR_T(t),
++	    UIO_SYSSPACE, RENAME_EXCL | keep);
++	if (error) {
++		e2 = renameat_internal(ctx, fromfd, CAST_USER_ADDR_T(f), tofd, CAST_USER_ADDR_T(t),
++		    UIO_SYSSPACE, keep);
++		if (e2 == 0) {
++			(void)renameat_internal(ctx, fromfd, CAST_USER_ADDR_T(tmp), fromfd, CAST_USER_ADDR_T(f),
++			    UIO_SYSSPACE, keep);
++		}
++	}
++out:
++	if (lv_swaplog) {
++		char me[17];
++		lv_swaplog--;
++		proc_selfname(me, sizeof(me));
++		printf("LV SWAP %s: %s <-> %s -> %d\n", me, f ? f : "?", t ? t : "?", error);
++	}
++	if (f) {
++		kfree_data(f, MAXPATHLEN);
++	}
++	if (t) {
++		kfree_data(t, MAXPATHLEN);
++	}
++	if (tmp) {
++		kfree_data(tmp, MAXPATHLEN);
++	}
++	return error;
++}
++
+ int
+ renameatx_np(__unused proc_t p, struct renameatx_np_args *uap, __unused int32_t *retval)
+ {
+@@ -9694,8 +9771,19 @@ renameatx_np(__unused proc_t p, struct renameatx_np_args *uap, __unused int32_t
+ 		return EINVAL;
+ 	}
+ 
+-	return renameat_internal(vfs_context_current(), uap->fromfd, uap->from,
+-	           uap->tofd, uap->to, UIO_USERSPACE, uap->flags);
++	int error = renameat_internal(vfs_context_current(), uap->fromfd, uap->from,
++	    uap->tofd, uap->to, UIO_USERSPACE, uap->flags);
++	if (error == ENOTSUP && (uap->flags & RENAME_SWAP)) {
++		if (!lv_renameswap_read) {
++			PE_parse_boot_argn("lv_renameswap", &lv_renameswap, sizeof(lv_renameswap));
++			PE_parse_boot_argn("lv_swaplog", &lv_swaplog, sizeof(lv_swaplog));
++			lv_renameswap_read = 1;
++		}
++		if (lv_renameswap) {
++			error = lv_rename_swap(uap->fromfd, uap->from, uap->tofd, uap->to, uap->flags);
++		}
++	}
++	return error;
+ }
+ 
+ int
+-- 
+2.53.0
+
