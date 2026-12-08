@@ -218,9 +218,20 @@ Open:
   tile session; not looked into).
 - Twice (va2, va3) the phone stopped answering USB commands some minutes after a video and a sleep. iOS itself
   kept running. Runs va4 (video, then 150 s of sleep) and va5 (1677 frames, then 600 s of sleep) did not
-  show it. Known-good kernel: run-48183548420 (xnu 1325-1327).
-- No interrupt yet (polling), Venus clocks stay on with no session, HEVC and 1080p playback not measured,
-  screenshots of a playing video tear (lv:shot reads the panel over several frames).
+  show it.
+- Venus clocks stay on with no session, HEVC and 1080p playback not measured, screenshots of a playing video
+  tear (lv:shot reads the panel over several frames).
+
+### The Venus interrupt (xnu 1328, mk_venusirq.py, 2026-12-09)
+
+The message pump polled every 1 ms while a session lived. Now SPI 287 (INTID 319, level; the stock vidc node)
+wakes it: the handler does what Linux's venus_isr() does (status read, CPU_CS_A2HSOFTINTCLR, WRAPPER_INTR_CLEAR)
+and the pump sleeps until it, a waiter, or a safety look (`lv_venus_irq_ms`, 100 ms with a session, 1 s
+without). `lv_venus_irq=0` polls as before; an interrupt storm or 20 messages with no interrupt fall back to
+the poll by themselves. Run vq1 (kernel run-48186350389, the same YouTube video): 1661 frames, 0 errors,
+5128 us per frame (5372 with the poll); 5006 messages, 4983 interrupts, 6824 pump wake-ups in 143 s (the poll
+woke about 1000 times a second for the life of the session).
+Known-good kernel: run-48186350389 (xnu 1325-1328).
 
 ## Plan
 
