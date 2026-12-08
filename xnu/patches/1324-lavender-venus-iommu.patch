@@ -1,15 +1,15 @@
-From 5a4c146a8928eadf9cf9162395d117e9d508aa96 Mon Sep 17 00:00:00 2001
+From e0f240159be2cf7871bff86c45767f62d7225e6b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 19:55:19 +0000
+Date: Tue, 8 Dec 2026 20:06:48 +0000
 Subject: [PATCH] lavender 1324 venus iommu
 
 lv_venus_iommu=1: the Venus SMMU bank translates (identity 0-3 GB, a page window 3-4 GB); the test decode writes ordinary kernel pages through it (xnu/src/mk_venus3.py).
 ---
- iokit/Kernel/arm/LavenderVenus.cpp | 177 ++++++++++++++++++++++++++++-
- 1 file changed, 175 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/LavenderVenus.cpp | 183 ++++++++++++++++++++++++++++-
+ 1 file changed, 181 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
-index 237c174..8a870a2 100644
+index 237c174..90620e5 100644
 --- a/iokit/Kernel/arm/LavenderVenus.cpp
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
 @@ -5,6 +5,8 @@
@@ -29,7 +29,7 @@ index 237c174..8a870a2 100644
  
  #define MMCC_PA             0x0C8C0000ull
  #define VENUS_PA            0x0CC00000ull
-@@ -411,6 +414,134 @@ out:
+@@ -411,6 +414,140 @@ out:
  	return ok;
  }
  
@@ -46,8 +46,8 @@ index 237c174..8a870a2 100644
 +#define PTE_BLOCK           1ull
 +#define PTE_TABLE           3ull
 +
-+static volatile uint64_t *pt_l1, *pt_l2, *pt_l3[512];
-+static uint64_t pt_l1_pa;
++static volatile uint64_t *pt_l0, *pt_l1, *pt_l2, *pt_l3[512];
++static uint64_t pt_l0_pa, pt_l1_pa;
 +static uint32_t s_cbp, s_iova_next = IOVA_WIN;
 +static bool s_iommu;
 +static IOLock *s_iommu_lock;
@@ -81,9 +81,10 @@ index 237c174..8a870a2 100644
 +iommu_enable(uint32_t cbp)
 +{
 +	uint64_t l2_pa = 0;
++	pt_l0 = pt_page(&pt_l0_pa);
 +	pt_l1 = pt_page(&pt_l1_pa);
 +	pt_l2 = pt_page(&l2_pa);
-+	if (pt_l1 == NULL || pt_l2 == NULL) {
++	if (pt_l0 == NULL || pt_l1 == NULL || pt_l2 == NULL) {
 +		LOG("IOMMU: no pool memory for the tables");
 +		return false;
 +	}
@@ -91,13 +92,18 @@ index 237c174..8a870a2 100644
 +		pt_l1[g] = (g << 30) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_BLOCK;
 +	}
 +	pt_l1[3] = l2_pa | PTE_TABLE;
++	/*
++	 * vi2: with the walk from level 1 every access took a translation fault reported at level 0 (FSR 0x402,
++	 * FSYNR0 PLVL 0): this SMMU walks from level 0 whatever T0SZ says. Level 0 entry 0 covers 512 GB.
++	 */
++	pt_l0[0] = pt_l1_pa | PTE_TABLE;
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +	s_cbp = cbp;
 +	s_iommu_lock = IOLockAlloc();
 +	sw(cbp + 0x38, 0x44);                   /* MAIR0: attr0 Normal NC */
 +	sw(cbp + 0x3c, 0);
-+	sw(cbp + 0x20, (uint32_t)pt_l1_pa);     /* TTBR0 */
-+	sw(cbp + 0x24, (uint32_t)(pt_l1_pa >> 32));
++	sw(cbp + 0x20, (uint32_t)pt_l0_pa);     /* TTBR0 */
++	sw(cbp + 0x24, (uint32_t)(pt_l0_pa >> 32));
 +	sw(cbp + 0x10, 1);                      /* TCR2: PASize 36 bits */
 +	/*
 +	 * TCR: T0SZ 32, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB in the AArch64 layout and
@@ -111,9 +117,9 @@ index 237c174..8a870a2 100644
 +	 */
 +	sw(cbp + 0x0, 0x61);
 +	uint32_t sctlr = sr(cbp), ttbr = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
-+	LOG("IOMMU: tables at %#llx; SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", pt_l1_pa, sctlr, ttbr, tcr, tcr2, mair);
++	LOG("IOMMU: level 0 table at %#llx; SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", pt_l0_pa, sctlr, ttbr, tcr, tcr2, mair);
 +	LOG("IOMMU: CBA2R %#x CBAR %#x", sr(0x1000 + 0x800 + 4 * ((cbp >> 12) - 32)), sr(0x1000 + 4 * ((cbp >> 12) - 32)));
-+	return sctlr == 0x61 && ttbr == (uint32_t)pt_l1_pa;
++	return sctlr == 0x61 && ttbr == (uint32_t)pt_l0_pa;
 +}
 +
 +/* map size bytes of md at a fresh window IOVA (one guard page after); 0 on failure */
@@ -164,7 +170,7 @@ index 237c174..8a870a2 100644
  /* ---------------------------------------------------------------- MMSS SMMU */
  
  static const uint16_t venus_sids[] = {
-@@ -501,6 +632,20 @@ smmu_setup(bool program)
+@@ -501,6 +638,20 @@ smmu_setup(bool program)
  	sw(psize + 0x800 + 4 * cb, 1);          /* CBA2R: AArch64 */
  	sw(psize + 0x000 + 4 * cb, 0x0001f000); /* CBAR: S1 bank, S2 bypass, MemAttr WB */
  	sw(cbp + 0x0, 0xe0);                    /* SCTLR: CFCFG|CFIE|CFRE, M off */
@@ -185,7 +191,7 @@ index 237c174..8a870a2 100644
  	/*
  	 * vn4: SMR1-18 (sids 0x400..0x42d) were written fine; writing the next (sid 0x411 into SMR19) hung the
  	 * phone - the hypervisor's limit on HLOS entries or a stream it keeps. lv_venus_nsid=N: the first N
-@@ -802,6 +947,7 @@ hfi_start(void)
+@@ -802,6 +953,7 @@ hfi_start(void)
  		drain();
  	}
  	if (!got_init) {
@@ -193,7 +199,7 @@ index 237c174..8a870a2 100644
  		LOG("t=%u no SYS_INIT answer (cmd rd %u wr %u, msg rd %u wr %u, arg0 %#x)", ms(), qh(0)->read_idx,
  		    qh(0)->write_idx, qh(1)->read_idx, qh(1)->write_idx, rd(vb, CPU_CS_ARG0));
  		sfr_log();
-@@ -1126,6 +1272,9 @@ fbd(const uint32_t *p, uint32_t dw)
+@@ -1126,6 +1278,9 @@ fbd(const uint32_t *p, uint32_t dw)
  	uint32_t crc = 0, ycrc = 0;
  	unsigned n = s_fbd;
  	if (idx >= 0 && filled >= T_FRAME) {
@@ -203,7 +209,7 @@ index 237c174..8a870a2 100644
  		crc = crc32b(s_out_va[idx], T_FRAME);
  		ycrc = crc32b(s_out_va[idx], T_W * T_H);
  	}
-@@ -1339,7 +1488,26 @@ test_decode(const struct tstream *ts)
+@@ -1339,7 +1494,26 @@ test_decode(const struct tstream *ts)
  	settle(20);
  
  	/* output and input buffers */
@@ -231,7 +237,7 @@ index 237c174..8a870a2 100644
  		s_out_va[i] = dma_alloc(s_out_size, rout->align, &s_out_pa[i]);
  		if (s_out_va[i] == NULL) {
  			LOG("no pool memory for output buffer %u", i);
-@@ -1393,6 +1561,7 @@ test_decode(const struct tstream *ts)
+@@ -1393,6 +1567,7 @@ test_decode(const struct tstream *ts)
  		LOG("t=%u ETB %u (%u bytes, flags %#x): %s after %u us", ms(), i, len, flags, s_ebd != before ? "EBD" : "NO EBD",
  		    us_since(s_t_etb[MIN(i, (unsigned)T_FRAMES + 1)]));
  		if (s_ebd == before) {
@@ -239,7 +245,7 @@ index 237c174..8a870a2 100644
  			sfr_log();
  			break;
  		}
-@@ -1409,7 +1578,11 @@ test_decode(const struct tstream *ts)
+@@ -1409,7 +1584,11 @@ test_decode(const struct tstream *ts)
  	(void)(sess_cmd(stop, 0x221003, true, "STOP") && sess_cmd(rel, 0x22100a, true, "RELEASE_RESOURCES"));
  	(void)sess_cmd(end, 0x20007, true, "SESSION_END");
  	sfr_log();

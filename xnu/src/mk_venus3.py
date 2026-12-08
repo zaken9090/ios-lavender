@@ -4,7 +4,7 @@ docs/VIDEO-PLAN.md step 3. iOS hands the decoder its output IOSurfaces: ordinary
 above 4 GB. Venus can write them in place only through a translating SMMU context. Stage 1 gave the Venus
 streams an identity bank (CB16, SCTLR.M=0); lv_venus_iommu=1 turns it into a translating one:
 
-  AArch64 stage 1, 4 KB granule, 32-bit IOVA (T0SZ 32, walk from level 1, 4 entries), 36-bit output (TCR2
+  AArch64 stage 1, 4 KB granule, 32-bit IOVA (T0SZ 32; this SMMU walks from level 0 anyway), 36-bit output (TCR2
   PASize 1; IDR2 OAS is 36 bits), table walks and mappings Normal non-cacheable (MAIR attr0 0x44: Venus is not
   IO-coherent), TTBR1 off.
     IOVA 0x00000000..0xBFFFFFFF  identity, 1 GB blocks: firmware, HFI region and modem-pool buffers keep the
@@ -46,8 +46,8 @@ IOMMU = r'''/* ---------------------------------------------------------------- 
 #define PTE_BLOCK           1ull
 #define PTE_TABLE           3ull
 
-static volatile uint64_t *pt_l1, *pt_l2, *pt_l3[512];
-static uint64_t pt_l1_pa;
+static volatile uint64_t *pt_l0, *pt_l1, *pt_l2, *pt_l3[512];
+static uint64_t pt_l0_pa, pt_l1_pa;
 static uint32_t s_cbp, s_iova_next = IOVA_WIN;
 static bool s_iommu;
 static IOLock *s_iommu_lock;
@@ -81,9 +81,10 @@ static bool
 iommu_enable(uint32_t cbp)
 {
 	uint64_t l2_pa = 0;
+	pt_l0 = pt_page(&pt_l0_pa);
 	pt_l1 = pt_page(&pt_l1_pa);
 	pt_l2 = pt_page(&l2_pa);
-	if (pt_l1 == NULL || pt_l2 == NULL) {
+	if (pt_l0 == NULL || pt_l1 == NULL || pt_l2 == NULL) {
 		LOG("IOMMU: no pool memory for the tables");
 		return false;
 	}
@@ -91,13 +92,18 @@ iommu_enable(uint32_t cbp)
 		pt_l1[g] = (g << 30) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_BLOCK;
 	}
 	pt_l1[3] = l2_pa | PTE_TABLE;
+	/*
+	 * vi2: with the walk from level 1 every access took a translation fault reported at level 0 (FSR 0x402,
+	 * FSYNR0 PLVL 0): this SMMU walks from level 0 whatever T0SZ says. Level 0 entry 0 covers 512 GB.
+	 */
+	pt_l0[0] = pt_l1_pa | PTE_TABLE;
 	__asm__ volatile ("dsb sy" ::: "memory");
 	s_cbp = cbp;
 	s_iommu_lock = IOLockAlloc();
 	sw(cbp + 0x38, 0x44);                   /* MAIR0: attr0 Normal NC */
 	sw(cbp + 0x3c, 0);
-	sw(cbp + 0x20, (uint32_t)pt_l1_pa);     /* TTBR0 */
-	sw(cbp + 0x24, (uint32_t)(pt_l1_pa >> 32));
+	sw(cbp + 0x20, (uint32_t)pt_l0_pa);     /* TTBR0 */
+	sw(cbp + 0x24, (uint32_t)(pt_l0_pa >> 32));
 	sw(cbp + 0x10, 1);                      /* TCR2: PASize 36 bits */
 	/*
 	 * TCR: T0SZ 32, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB in the AArch64 layout and
@@ -111,9 +117,9 @@ iommu_enable(uint32_t cbp)
 	 */
 	sw(cbp + 0x0, 0x61);
 	uint32_t sctlr = sr(cbp), ttbr = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
-	LOG("IOMMU: tables at %#llx; SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", pt_l1_pa, sctlr, ttbr, tcr, tcr2, mair);
+	LOG("IOMMU: level 0 table at %#llx; SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", pt_l0_pa, sctlr, ttbr, tcr, tcr2, mair);
 	LOG("IOMMU: CBA2R %#x CBAR %#x", sr(0x1000 + 0x800 + 4 * ((cbp >> 12) - 32)), sr(0x1000 + 4 * ((cbp >> 12) - 32)));
-	return sctlr == 0x61 && ttbr == (uint32_t)pt_l1_pa;
+	return sctlr == 0x61 && ttbr == (uint32_t)pt_l0_pa;
 }
 
 /* map size bytes of md at a fresh window IOVA (one guard page after); 0 on failure */
