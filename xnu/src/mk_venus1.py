@@ -756,8 +756,18 @@ static bool
 hfi_start(void)
 {
 	if (mem_pa == 0) {
-		uc = (volatile uint8_t *)topaz_pool_alloc(UC_SIZE, &mem_pa);    /* Normal NC, zeroed */
-		LOG("t=%u HFI region from the modem pool: %#llx", ms(), mem_pa);
+		/*
+		 * vn5b: the firmware refused a 4 KB aligned UC region (boot status 4, 0x9614a000); Linux's IOVAs
+		 * for it are aligned to their size order. lv_venus_ucalign (default 1 MB).
+		 */
+		uint64_t align = 0x100000, pa = 0;
+		PE_parse_boot_argn("lv_venus_ucalign", &align, sizeof(align));
+		uint8_t *va = (uint8_t *)topaz_pool_alloc(UC_SIZE + align, &pa);     /* Normal NC, zeroed */
+		if (va != NULL) {
+			mem_pa = (pa + align - 1) & ~(align - 1);
+			uc = (volatile uint8_t *)(va + (mem_pa - pa));
+		}
+		LOG("t=%u HFI region from the modem pool: %#llx (aligned %#llx)", ms(), mem_pa, align);
 	} else {
 		LOG("t=%u HFI region %#llx: map", ms(), mem_pa);
 		IOSleep(300);
