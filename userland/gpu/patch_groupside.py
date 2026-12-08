@@ -12,18 +12,23 @@ coverage in the group, and the matrix is put over what is behind when the group 
 but only with EXT_shader_framebuffer_fetch, which the a5xx does not have (every run has glfetch=0), so
 the plates went through patch_vibrantcopy.py's copy of what is behind: of the empty group.
 
+Run sc4 (gltrace_place on a tile) showed where: while the page moves, CoreAnimation draws the whole page -
+plates and icons - into one group (1125 x 2128) and lays that over the background with a blur whose radius
+varies (the feather under the search field). The plates' vcm draws go into that group, over its nothing.
+
 Here, with no fetch, the same is done beside the group:
-  - a vcm draw into a group that holds nothing yet (cleared) draws its coverage (the layer's opacity
-    times its mask, group_cover_fragment) into a texture of ours of the group's size, "the side", and
-    keeps the matrix; what else is drawn into the group (the icons) goes into the group as before;
-  - when CoreAnimation lays that group over a picture (its functions "img"/"cim"), the plate is drawn
-    first with the same draw: the matrix over a copy of what is behind (the box of the draw's corners
-    through CoreAnimation's matrix, within its viewport and scissor), by the side's coverage times the
-    draw's colour (the group's opacity) - then the group itself, as CoreAnimation draws it.
-That is what the screen gets when the tile is drawn straight onto it (no group). Cost: one copy of the
-tile's box and one more draw per laid tile while the page moves.
-Not handled (as before: without the plate): a group with a plate read any other way than laid, a vcm drawn
-into a group that already holds something, a group laid into another group that holds nothing yet.
+  - a vcm draw into a group also draws its coverage (the layer's opacity times its mask) into a texture of
+    ours of the group's size, "the side" - only where the group holds nothing (a copy of the group's box
+    says where; where it holds something the draw is made there, as before) - and keeps the matrix;
+    what else is drawn into the group (the icons) goes into the group as before;
+  - when CoreAnimation draws that group onto something (any program of its own reading it on unit 0), the
+    plates are drawn first with the same draw: the matrix over a copy of what is behind (the box of the
+    draw's corners through CoreAnimation's matrix, within its viewport and scissor), by the side's
+    coverage times the draw's colour (the group's opacity) - then the group, as CoreAnimation draws it.
+  - the side starts anew with the first vcm draw into the group after it was cleared or laid.
+That is what the screen gets when the page is drawn straight onto it. Cost while the page moves: a copy of
+each plate's box, and a copy of the laid group's box with one more draw. The plates are not blurred with
+the page under the search field's feather (the icons are).
 
 Boot-arg glgroupside=0: as before. Log: "groupside: ..." the first times a plate is kept beside a group,
 laid, or missed.
@@ -48,7 +53,8 @@ sub('''enum { GROUP_NONE, GROUP_FRESH, GROUP_VIBRANT };''',
 sub('''	GLfloat colours[20];            /* ... and that layer's colour matrix */''',
     '''	GLfloat colours[20];            /* ... and that layer's colour matrix */
 	GLuint side;                    /* lavender (patch_groupside.py): GROUP_SIDE - the layer's coverage, a texture of ours */
-	GLint side_w, side_h;''')
+	GLint side_w, side_h;
+	uint8_t side_laid;              /* ... drawn onto something since its coverage was started (the next vcm draw starts it anew) */''')
 
 # memo: a group with a plate beside it is not replayed (its lay is two draws)
 sub('''	    e->groups[b0].state == GROUP_VIBRANT) {
@@ -66,7 +72,7 @@ sub('''		if (into != NULL) {
 			if (into->state == GROUP_VIBRANT) {
 				group_flatten(e, e->colour, into);
 			}
-			into->state = into->state == GROUP_SIDE ? GROUP_SIDE : GROUP_NONE;    /* (lavender: patch_groupside.py) */
+			into->state = into->state == GROUP_SIDE && !into->side_laid ? GROUP_SIDE : GROUP_NONE;     /* (lavender: patch_groupside.py) */
 		}
 		return 0;''')
 
@@ -97,14 +103,19 @@ group_draw_end(struct eagl *e, const GLint enabled[4])
 {''', '''static void
 group_draw_end(struct eagl *e, const GLint enabled[4])
 {
-	if (gside_end == 1) {
+	if (gside_end & 1) {
 		/* lavender (patch_groupside.py): CoreAnimation's framebuffer again */
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)gside_read);
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)gside_draw);
-	} else if (gside_end == 2) {
-		/* lavender (patch_groupside.py): the group on unit 0 again, unit 7 as it was */
+	}
+	if (gside_end & 2) {
+		/* lavender (patch_groupside.py): the group on unit 0 again */
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, e->bound[0]);
+		glActiveTexture(GL_TEXTURE0 + e->unit);
+	}
+	if (gside_end & 4) {
+		/* lavender (patch_groupside.py): unit 7 as it was */
 		glActiveTexture(GL_TEXTURE0 + GSIDE_UNIT);
 		(glBindTexture)(GL_TEXTURE_2D, (GLuint)gside_unit7);
 		glActiveTexture(GL_TEXTURE0 + e->unit);
@@ -119,10 +130,10 @@ GSIDE = r'''/*
 static int gside_on = 1;                /* boot-arg glgroupside=0 */
 static struct eagl *gside_e;
 static GLuint gside_cover, gside_over, gside_fb, gside_copy;
-static GLint gside_cover_matrix, gside_cover_texmat, gside_over_matrix, gside_over_texmat, gside_over_colours, gside_over_behind,
+static GLint gside_cover_matrix, gside_cover_texmat, gside_cover_behind, gside_cover_origin, gside_over_matrix, gside_over_texmat, gside_over_colours, gside_over_behind,
     gside_over_origin, gside_copy_w, gside_copy_h;
 static bool gside_failed;
-static int gside_end;                   /* what group_draw_end() puts back: 1 the framebuffers, 2 units 0 and 7 */
+static int gside_end;                   /* what group_draw_end() puts back: 1 the framebuffers, 2 unit 0, 4 unit 7 */
 static GLint gside_read, gside_draw, gside_unit7;
 static int gside_grouped;               /* group_draw_begin()'s answer for the draw at hand */
 static const void *gside_indices;       /* ... and the draw (set by the draw functions) */
@@ -130,6 +141,19 @@ static GLenum gside_type;
 static GLint gside_first;
 static GLsizei gside_count;
 static unsigned gside_kept, gside_laid, gside_missed;
+static const char gside_cover_fragment[] =
+    "#version 300 es\n"
+    "uniform lowp sampler2D texture0;\n"
+    "uniform highp vec4 texmat;\n"
+    "uniform highp sampler2D behind_tex;\n"
+    "uniform highp vec2 behind_origin;\n"
+    "in lowp vec4 color;\n"
+    "in highp vec2 texcoord;\n"
+    "out lowp vec4 result;\n"
+    "void main() {\n"
+    "  ivec2 at = clamp(ivec2(gl_FragCoord.xy - behind_origin), ivec2(0), textureSize(behind_tex, 0) - 1);\n"
+    "  result = texelFetch(behind_tex, at, 0).a > 0. ? vec4(0.) : color * texture(texture0, texcoord * texmat.xy + texmat.zw);\n"
+    "}\n";
 static char gside_over_fragment[] =     /* (writable: glvcmover=0, patch_vcmover.py) */
     "#version 300 es\n"
     "uniform lowp sampler2D texture0;\n"
@@ -165,7 +189,7 @@ gside_programs(struct eagl *e)
 	if (gside_failed || gside_cover != 0) {
 		return !gside_failed;
 	}
-	gside_cover = plain_program(group_cover_fragment, "a vibrant layer's coverage, beside its group");
+	gside_cover = plain_program(gside_cover_fragment, "a vibrant layer's coverage, beside its group, where the group holds nothing");
 	gside_over = plain_program(gside_over_fragment, "a group's vibrant layer over a copy of what is behind it");
 	glGetProgramiv(gside_cover, GL_LINK_STATUS, &good);
 	glGetProgramiv(gside_over, GL_LINK_STATUS, &good2);
@@ -176,6 +200,8 @@ gside_programs(struct eagl *e)
 	}
 	gside_cover_matrix = glGetUniformLocation(gside_cover, "vertex_matrix");
 	gside_cover_texmat = glGetUniformLocation(gside_cover, "texmat");
+	gside_cover_behind = glGetUniformLocation(gside_cover, "behind_tex");
+	gside_cover_origin = glGetUniformLocation(gside_cover, "behind_origin");
 	gside_over_matrix = glGetUniformLocation(gside_over, "vertex_matrix");
 	gside_over_texmat = glGetUniformLocation(gside_over, "texmat");
 	gside_over_colours = glGetUniformLocation(gside_over, "colours");
@@ -228,47 +254,119 @@ gside_bounds(struct eagl *e, const GLfloat *m, const GLint view[4], int *x0, int
 	*y1 = (int)high[1] + 3 < *y1 ? (int)high[1] + 3 : *y1;
 }
 
-/* (diagnostic) a vcm draw into something smaller than the display: what eagl knows of it */
+/* (diagnostic) the first vcm draws into groups: what eagl knows of them */
 static void
 gside_why(struct eagl *e, unsigned function, struct group_texture *into)
 {
 	GLint view[4] = { 0, 0, 0, 0 };
 	static unsigned why_said;
 
-
-	if (e->program == 0 && function == FUNCTION_VIBRANT_MATRIX && why_said < 16) {
+	if (e->program == 0 && function == FUNCTION_VIBRANT_MATRIX && into != NULL && why_said < 8) {
+		why_said++;
 		glGetIntegerv(GL_VIEWPORT, view);
-		if (view[2] < 1000 || view[3] < 2000) {
-			why_said++;
-			say("redwood-gl: groupside: frame %u draw %u: vcm into %u (framebuffer %u, viewport %dx%d): %s, state %d, given %u, "
-			    "layer %u@NL@", e->frames + 1, e->draws, e->colour, e->framebuffer, view[2], view[3], into != NULL ? "a group" :
-			    image_of(e, e->colour) != NULL ? "a picture of a surface" : "not a group", into != NULL ? into->state : -1,
-			    function_given[function], e->bound[0]);
-		}
+		say("redwood-gl: groupside: frame %u draw %u: vcm into group %u (framebuffer %u, viewport %dx%d), state %d%s, given %u, "
+		    "layer %u@NL@", e->frames + 1, e->draws, e->colour, e->framebuffer, view[2], view[3], into->state,
+		    into->side_laid ? " (laid)" : "", function_given[function], e->bound[0]);
 	}
 }
 
+/* A copy of the box x0,y0..x1,y1 of what is drawn into, into gside_copy on unit 7 (unit 7's texture kept in gside_unit7). */
+static void
+gside_copy_box(struct eagl *e, int x0, int y0, int x1, int y1)
+{
+	GLint read = 0, draw = 0;
+	GLboolean boxed = glIsEnabled(GL_SCISSOR_TEST);
+
+	glActiveTexture(GL_TEXTURE0 + GSIDE_UNIT);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &gside_unit7);
+	if (gside_copy == 0 || x1 - x0 > gside_copy_w || y1 - y0 > gside_copy_h) {
+		GLsizei w = x1 - x0 > gside_copy_w ? (GLsizei)((x1 - x0 + 63) & ~63) : gside_copy_w;
+		GLsizei h = y1 - y0 > gside_copy_h ? (GLsizei)((y1 - y0 + 63) & ~63) : gside_copy_h;
+
+		if (gside_copy == 0) {
+			glGenTextures(1, &gside_copy);
+		}
+		(glBindTexture)(GL_TEXTURE_2D, gside_copy);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+		glTexParameteri(GL_TEXTURE_2D, 0x2801, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, 0x2800, GL_NEAREST);
+		glTexParameteri(GL_TEXTURE_2D, 0x2802, 0x812f);
+		glTexParameteri(GL_TEXTURE_2D, 0x2803, 0x812f);
+		gside_copy_w = w;
+		gside_copy_h = h;
+	} else {
+		(glBindTexture)(GL_TEXTURE_2D, gside_copy);
+	}
+	glActiveTexture(GL_TEXTURE0 + e->unit);
+	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)draw);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, gside_fb);
+	(glFramebufferTexture2D)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gside_copy, 0);
+	if (boxed) {
+		glDisable(GL_SCISSOR_TEST);
+	}
+	glBlitFramebuffer(x0, y0, x1, y1, 0, 0, x1 - x0, y1 - y0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	if (boxed) {
+		glEnable(GL_SCISSOR_TEST);
+	}
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
+}
+
+/* The box a draw at hand covers: its viewport, its scissor and its corners (through m, if any). False if empty. */
+static bool
+gside_box(struct eagl *e, const GLfloat *m, int *x0, int *y0, int *x1, int *y1)
+{
+	GLint view[4] = { 0, 0, 0, 0 }, box[4] = { 0, 0, 0, 0 };
+
+	glGetIntegerv(GL_VIEWPORT, view);
+	*x0 = view[0] > 0 ? view[0] : 0;
+	*y0 = view[1] > 0 ? view[1] : 0;
+	*x1 = view[0] + view[2];
+	*y1 = view[1] + view[3];
+	if (glIsEnabled(GL_SCISSOR_TEST)) {
+		glGetIntegerv(GL_SCISSOR_BOX, box);
+		*x0 = box[0] > *x0 ? box[0] : *x0;
+		*y0 = box[1] > *y0 ? box[1] : *y0;
+		*x1 = box[0] + box[2] < *x1 ? box[0] + box[2] : *x1;
+		*y1 = box[1] + box[3] < *y1 ? box[1] + box[3] : *y1;
+	}
+	if (m != NULL) {
+		gside_bounds(e, m, view, x0, y0, x1, y1);
+	}
+	return *x1 > *x0 && *y1 > *y0;
+}
+
 /*
- * group_draw_begin() with no fetch: -1 for a draw that is none of ours (the rest of group_draw_begin() then),
- * 1 for the coverage of a vcm draw into a group (drawn into the side, group_draw_end() after), 2 for a group with
- * a plate beside it laid over a picture (the plate drawn now with our program, group_draw_end(), then the draw
- * as CoreAnimation makes it).
+ * group_draw_begin() with no fetch: -1 for a draw that is none of ours (the rest of group_draw_begin() then), 2 for
+ * one of ours: our draw is made now with CoreAnimation's arrays, group_draw_end() after it, and then CoreAnimation's
+ * own draw as it would have been made - for a vcm draw into a group, its coverage into the side first; for a group
+ * with a side drawn onto something, its plates over what is behind first.
  */
 static int
 gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint enabled[4])
 {
 	static const GLfloat identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+	static uint8_t said_function[256];
 	struct group_texture *from = NULL;
 	GLfloat matrix[16], texmat[4] = { 1, 1, 0, 0 };
-	GLint view[4] = { 0, 0, 0, 0 }, box[4] = { 0, 0, 0, 0 };
-	GLboolean boxed;
+	int x0, y0, x1, y1;
+
 	if (e->program == 0 && function == FUNCTION_VIBRANT_MATRIX && function_given[function] == 20 && e->bound[0] != 0 &&
-	    e->bound[0] != e->colour && into != NULL && (into->state == GROUP_FRESH || (into->state == GROUP_SIDE &&
-	    memcmp(into->colours, function_values[function], sizeof(into->colours)) == 0))) {
-		/* a vibrant layer drawn into a group: its coverage, beside it */
+	    e->bound[0] != e->colour && into != NULL) {
+		/* a vibrant layer drawn into a group: its coverage, beside it, where the group holds nothing */
 		GLint width = 1, height = 1, tw = 0, th = 0, binding = 0;
 		GLfloat clear[4] = { 0, 0, 0, 0 };
+		bool anew = into->state != GROUP_SIDE || into->side_laid;
 
+		if (!anew && memcmp(into->colours, function_values[function], sizeof(into->colours)) != 0) {
+			if (gside_missed++ < 4) {
+				say("redwood-gl: groupside: frame %u: group %u gets vibrant layers of two matrices: the second as before@NL@",
+				    e->frames + 1, e->colour);
+			}
+			return -1;
+		}
 		if (!gside_programs(e)) {
 			return -1;
 		}
@@ -292,19 +390,23 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 			glTexParameteri(GL_TEXTURE_2D, 0x2803, 0x812f);
 			into->side_w = tw;
 			into->side_h = th;
+			anew = true;
 		}
 		(glBindTexture)(GL_TEXTURE_2D, (GLuint)binding);
 		glActiveTexture(GL_TEXTURE0 + e->unit);
-		if (tw <= 0 || th <= 0 || into->side == 0) {
+		if (tw <= 0 || th <= 0 || into->side == 0 || !gside_box(e, e->matrix, &x0, &y0, &x1, &y1)) {
 			return -1;
 		}
 		clear_now(e);
+		/* where the group holds something: a copy of its box */
+		gside_copy_box(e, x0, y0, x1, y1);
 		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &gside_read);
 		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &gside_draw);
 		glBindFramebuffer(GL_FRAMEBUFFER, gside_fb);
 		(glFramebufferTexture2D)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, into->side, 0);
-		if (into->state == GROUP_FRESH) {
-			boxed = glIsEnabled(GL_SCISSOR_TEST);
+		if (anew) {
+			GLboolean boxed = glIsEnabled(GL_SCISSOR_TEST);
+
 			glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
 			glDisable(GL_SCISSOR_TEST);
 			glClearColor(0, 0, 0, 0);
@@ -314,12 +416,15 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 				glEnable(GL_SCISSOR_TEST);
 			}
 			memcpy(into->colours, function_values[function], sizeof(into->colours));
+			into->side_laid = 0;
 		}
 		texmat[0] = 1.f / (GLfloat)(width > 0 ? width : 1);
 		texmat[1] = 1.f / (GLfloat)(height > 0 ? height : 1);
 		glUseProgram(gside_cover);
 		glUniformMatrix4fv(gside_cover_matrix, 1, 0, e->matrix != NULL ? e->matrix : identity);
 		glUniform4fv(gside_cover_texmat, 1, texmat);
+		glUniform1i(gside_cover_behind, GSIDE_UNIT);
+		glUniform2f(gside_cover_origin, (GLfloat)x0, (GLfloat)y0);
 		e->group_blend = glIsEnabled(GL_BLEND);
 		glGetIntegerv(GL_BLEND_SRC_RGB, &e->group_blend_func[0]);
 		glGetIntegerv(GL_BLEND_DST_RGB, &e->group_blend_func[1]);
@@ -328,84 +433,38 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 		glEnable(GL_BLEND);
 		glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 		if (gside_kept++ < 4) {
-			say("redwood-gl: groupside: frame %u: a vibrant layer drawn into group %u (%dx%d): its coverage kept beside it@NL@",
-			    e->frames + 1, e->colour, tw, th);
+			say("redwood-gl: groupside: frame %u: a vibrant layer drawn into group %u (%dx%d): its coverage kept beside it%s@NL@",
+			    e->frames + 1, e->colour, tw, th, anew ? " (started)" : "");
 		}
 		into->state = GROUP_SIDE;
-		gside_end = 1;
+		gside_end = 1 | 4;
 	} else if (e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL &&
 	    from->state == GROUP_SIDE && from->side != 0) {
-		/* a group with a plate beside it, laid over something: the plate first */
-		GLint read = 0, draw = 0;
-		int x0, y0, x1, y1;
-
-		if (!(function == 1 || function == 3) || !group_uniform(e, "vertex_matrix", matrix) || !gside_programs(e)) {
+		/* a group with a side drawn onto something: its plates first */
+		if (!group_uniform(e, "vertex_matrix", matrix) || !gside_programs(e)) {
 			if (gside_missed++ < 4) {
-				say("redwood-gl: groupside: frame %u: group %u, with a vibrant layer beside it, read by function %u: without "
-				    "that layer@NL@", e->frames + 1, e->bound[0], function);
+				say("redwood-gl: groupside: frame %u: group %u, with vibrant layers beside it, drawn by program %u (function %u) "
+				    "with no vertex_matrix: without them@NL@", e->frames + 1, e->bound[0], e->program, function);
 			}
 			return -1;
+		}
+		if (function < 256 && !said_function[function]) {
+			said_function[function] = 1;
+			say("redwood-gl: groupside: a group with vibrant layers beside it is drawn with function %u (program %u): the layers "
+			    "first@NL@", function, e->program);
 		}
 		if (!group_uniform(e, "texmat0", texmat)) {
 			texmat[0] = texmat[1] = 1;
 		}
-		glGetIntegerv(GL_VIEWPORT, view);
-		x0 = view[0] > 0 ? view[0] : 0;
-		y0 = view[1] > 0 ? view[1] : 0;
-		x1 = view[0] + view[2];
-		y1 = view[1] + view[3];
-		boxed = glIsEnabled(GL_SCISSOR_TEST);
-		if (boxed) {
-			glGetIntegerv(GL_SCISSOR_BOX, box);
-			x0 = box[0] > x0 ? box[0] : x0;
-			y0 = box[1] > y0 ? box[1] : y0;
-			x1 = box[0] + box[2] < x1 ? box[0] + box[2] : x1;
-			y1 = box[1] + box[3] < y1 ? box[1] + box[3] : y1;
-		}
-		gside_bounds(e, matrix, view, &x0, &y0, &x1, &y1);
-		if (x1 <= x0 || y1 <= y0) {
+		if (!gside_box(e, matrix, &x0, &y0, &x1, &y1)) {
 			return -1;              /* (nothing of it is drawn) */
 		}
 		clear_now(e);
-		/* the copy of what is behind, on unit 7 */
-		glActiveTexture(GL_TEXTURE0 + GSIDE_UNIT);
-		glGetIntegerv(GL_TEXTURE_BINDING_2D, &gside_unit7);
-		if (gside_copy == 0 || x1 - x0 > gside_copy_w || y1 - y0 > gside_copy_h) {
-			GLsizei w = x1 - x0 > gside_copy_w ? (GLsizei)((x1 - x0 + 63) & ~63) : gside_copy_w;
-			GLsizei h = y1 - y0 > gside_copy_h ? (GLsizei)((y1 - y0 + 63) & ~63) : gside_copy_h;
-
-			if (gside_copy == 0) {
-				glGenTextures(1, &gside_copy);
-			}
-			(glBindTexture)(GL_TEXTURE_2D, gside_copy);
-			glTexImage2D(GL_TEXTURE_2D, 0, GL_BGRA, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
-			glTexParameteri(GL_TEXTURE_2D, 0x2801, GL_NEAREST);
-			glTexParameteri(GL_TEXTURE_2D, 0x2800, GL_NEAREST);
-			glTexParameteri(GL_TEXTURE_2D, 0x2802, 0x812f);
-			glTexParameteri(GL_TEXTURE_2D, 0x2803, 0x812f);
-			gside_copy_w = w;
-			gside_copy_h = h;
-		} else {
-			(glBindTexture)(GL_TEXTURE_2D, gside_copy);
-		}
+		gside_copy_box(e, x0, y0, x1, y1);
 		/* the side on unit 0, for this draw */
 		glActiveTexture(GL_TEXTURE0);
 		(glBindTexture)(GL_TEXTURE_2D, from->side);
 		glActiveTexture(GL_TEXTURE0 + e->unit);
-		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
-		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)draw);
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, gside_fb);
-		(glFramebufferTexture2D)(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gside_copy, 0);
-		if (boxed) {
-			glDisable(GL_SCISSOR_TEST);
-		}
-		glBlitFramebuffer(x0, y0, x1, y1, 0, 0, x1 - x0, y1 - y0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-		if (boxed) {
-			glEnable(GL_SCISSOR_TEST);
-		}
-		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
-		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)draw);
 		glUseProgram(gside_over);
 		glUniformMatrix4fv(gside_over_matrix, 1, 0, matrix);
 		glUniform4fv(gside_over_texmat, 1, texmat);
@@ -419,13 +478,14 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 		glGetIntegerv(GL_BLEND_DST_ALPHA, &e->group_blend_func[3]);
 		glDisable(GL_BLEND);            /* (the program blends) */
 		if (gside_laid++ < 4) {
-			say("redwood-gl: groupside: frame %u: group %u laid into %u, its vibrant layer first over a copy of %d,%d %dx%d@NL@",
+			say("redwood-gl: groupside: frame %u: group %u drawn into %u, its vibrant layers first over a copy of %d,%d %dx%d@NL@",
 			    e->frames + 1, e->bound[0], e->colour, x0, y0, x1 - x0, y1 - y0);
 		}
+		from->side_laid = 1;
 		if (into != NULL && into->state != GROUP_SIDE) {
 			into->state = GROUP_NONE;       /* (something is drawn into it now) */
 		}
-		gside_end = 2;
+		gside_end = 2 | 4;
 	} else {
 		return -1;
 	}
@@ -435,7 +495,7 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 			glEnableVertexAttribArray(i);
 		}
 	}
-	return gside_end;
+	return 2;
 }
 
 '''.replace('@NL@', NL)
