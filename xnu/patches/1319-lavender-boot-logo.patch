@@ -1,15 +1,15 @@
-From 1b5e7e2b6235660fbcdbc5b7d8cce1b7b9c56d97 Mon Sep 17 00:00:00 2001
+From 98e607092b986f7412b6e2b69928ded94be2eddf Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 12:16:13 +0000
+Date: Tue, 8 Dec 2026 12:32:07 +0000
 Subject: [PATCH] lavender 1319 boot logo until the wallpaper
 
 The boot splash stays on the panel from the first display-on until a presented frame has the wallpaper (6 of 9 grid points lit) or lv_bootlogo ms (8000); lv_wakegrid=1 logs grid colours of wake frames (xnu/src/mk_bootlogo.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 101 ++++++++++++++++++++++++++
- 1 file changed, 101 insertions(+)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 110 ++++++++++++++++++++++++++
+ 1 file changed, 110 insertions(+)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index a18c440..be756a1 100644
+index a18c440..a2d1454 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -710,6 +710,51 @@ lv_wake_say(void)
@@ -80,39 +80,46 @@ index a18c440..be756a1 100644
  	bool flush = fb->fDirty && (count % fb->fFlushTicks) == 0;
  	uint8_t *rec = NULL;
  	SweetSurface *taken[4] = {};
-@@ -931,6 +985,31 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
- 		}
- 		fb->present(rec);
- 		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
-+		/* lavender (mk_bootlogo.py): the wake grid; the boot logo until a frame has the wallpaper */
-+		if (lv_shown_va != NULL && (lv_logo_state == 1 || (lv_wakegrid && lv_wakelog_left > 0))) {
-+			char g[160];
-+			int lit = lv_grid(lv_shown_va, lv_shown_stride, fb->fWidth, fb->fHeight, g, sizeof(g));
-+			if (lv_wakegrid && lv_wake_say()) {
-+				IOLog("LV WAKE +%u ms: grid%s\n", lv_wake_ms(), g);
-+			}
-+			if (lv_logo_state == 1) {
-+				if (lit >= 6) {
-+					lv_logo_state = 2;
-+					lv_logo_over = false;
-+					IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\n", lv_wake_ms(), lit);
-+				} else {
-+					if (!lv_logo_over) {
-+						IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\n", lv_wake_ms(), lit);
-+					}
-+					lv_logo_pa = fb->fScanPhys;
-+					lv_logo_stride = fb->fScanStride;
-+					lv_logo_scale = fb->fScaleOn;
-+					fb->fScaleWant = false;
-+					fb->scanFrom(fb->fBootSrc, fb->fBootStride);
-+					lv_logo_over = true;
-+				}
-+			}
-+		}
- 		IOLockLock(fb->fLock);
- 		memcpy(fb->fRetireHold, fb->fShowHold, sizeof(taken));
- 		memcpy(fb->fShowHold, taken, sizeof(taken));
-@@ -2028,7 +2107,12 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -2012,6 +2066,38 @@ AppleCLCD::directPresent(const uint8_t *rec)
+ 	return ok;
+ }
+ 
++/* after every presented frame (the swap path and the timer): the wake grid; the logo until the wallpaper */
++static void
++lv_logo_after(AppleCLCD *fb)
++{
++	if (lv_shown_va == NULL || !(lv_logo_state == 1 || (lv_wakegrid && lv_wakelog_left > 0))) {
++		return;
++	}
++	char g[160];
++	int lit = lv_grid(lv_shown_va, lv_shown_stride, fb->fWidth, fb->fHeight, g, sizeof(g));
++	if (lv_wakegrid && lv_wake_say()) {
++		IOLog("LV WAKE +%u ms: grid%s\n", lv_wake_ms(), g);
++	}
++	if (lv_logo_state != 1) {
++		return;
++	}
++	if (lit >= 6) {
++		lv_logo_state = 2;
++		lv_logo_over = false;
++		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\n", lv_wake_ms(), lit);
++		return;
++	}
++	if (!lv_logo_over) {
++		IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\n", lv_wake_ms(), lit);
++	}
++	lv_logo_pa = fb->fScanPhys;
++	lv_logo_stride = fb->fScanStride;
++	lv_logo_scale = fb->fScaleOn;
++	fb->fScaleWant = false;
++	fb->scanFrom(fb->fBootSrc, fb->fBootStride);
++	lv_logo_over = true;
++}
++
+ void
+ AppleCLCD::present(const uint8_t *rec)
+ {
+@@ -2028,7 +2114,13 @@ AppleCLCD::present(const uint8_t *rec)
  		return;
  	}
  	fConsShown = false;
@@ -122,10 +129,11 @@ index a18c440..be756a1 100644
 +		lv_shown_va = fLastVA;
 +		lv_shown_stride = fLastStride;
 +		IOLockUnlock(fLock);
++		lv_logo_after(this);
  		if (!fConsolePaused) {
  			int quiet = 0;
  			fConsolePaused = true;
-@@ -2145,6 +2229,8 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -2145,11 +2237,14 @@ AppleCLCD::present(const uint8_t *rec)
  		}
  		s->release();
  	}
@@ -134,7 +142,13 @@ index a18c440..be756a1 100644
  	if (fFlip[0] != NULL) {
  		flipBack();
  	} else if (fVig0 != NULL && fScanPhys != fBootSrc) {
-@@ -2340,6 +2426,21 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 		scanFrom(fBootSrc, fBootStride);        /* lavender: the composed frame, complete */
+ 	}
++	lv_logo_after(this);
+ }
+ 
+ bool
+@@ -2340,6 +2435,21 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  					lv_ramp_state = 1;
  					ramp = true;
  				}

@@ -96,7 +96,45 @@ rep('''				if (lv_wake_say()) {
 				if (lv_wake_say()) {
 					IOLog("LV WAKE: display %s, %s\\n", off ? "off" : "on",''')
 
-# present(): remember what was shown (direct and copy paths), the wake grid
+# present(): remember what was shown (direct and copy paths), then the check
+rep('''void
+AppleCLCD::present(const uint8_t *rec)
+{''', '''/* after every presented frame (the swap path and the timer): the wake grid; the logo until the wallpaper */
+static void
+lv_logo_after(AppleCLCD *fb)
+{
+	if (lv_shown_va == NULL || !(lv_logo_state == 1 || (lv_wakegrid && lv_wakelog_left > 0))) {
+		return;
+	}
+	char g[160];
+	int lit = lv_grid(lv_shown_va, lv_shown_stride, fb->fWidth, fb->fHeight, g, sizeof(g));
+	if (lv_wakegrid && lv_wake_say()) {
+		IOLog("LV WAKE +%u ms: grid%s\\n", lv_wake_ms(), g);
+	}
+	if (lv_logo_state != 1) {
+		return;
+	}
+	if (lit >= 6) {
+		lv_logo_state = 2;
+		lv_logo_over = false;
+		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\\n", lv_wake_ms(), lit);
+		return;
+	}
+	if (!lv_logo_over) {
+		IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\\n", lv_wake_ms(), lit);
+	}
+	lv_logo_pa = fb->fScanPhys;
+	lv_logo_stride = fb->fScanStride;
+	lv_logo_scale = fb->fScaleOn;
+	fb->fScaleWant = false;
+	fb->scanFrom(fb->fBootSrc, fb->fBootStride);
+	lv_logo_over = true;
+}
+
+void
+AppleCLCD::present(const uint8_t *rec)
+{''')
+
 rep('''	fConsShown = false;
 	if (directPresent(rec)) {''', '''	fConsShown = false;
 	lv_shown_va = NULL;                     /* lavender: mk_bootlogo.py */
@@ -104,7 +142,8 @@ rep('''	fConsShown = false;
 		IOLockLock(fLock);
 		lv_shown_va = fLastVA;
 		lv_shown_stride = fLastStride;
-		IOLockUnlock(fLock);''')
+		IOLockUnlock(fLock);
+		lv_logo_after(this);''')
 
 rep('''	if (fFlip[0] != NULL) {
 		flipBack();
@@ -118,37 +157,8 @@ rep('''	if (fFlip[0] != NULL) {
 	} else if (fVig0 != NULL && fScanPhys != fBootSrc) {
 		scanFrom(fBootSrc, fBootStride);        /* lavender: the composed frame, complete */
 	}
+	lv_logo_after(this);
 }''')
-
-# vsync: after a present, logo or frame; the time limit
-rep('''		fb->present(rec);
-		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);''', '''		fb->present(rec);
-		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
-		/* lavender (mk_bootlogo.py): the wake grid; the boot logo until a frame has the wallpaper */
-		if (lv_shown_va != NULL && (lv_logo_state == 1 || (lv_wakegrid && lv_wakelog_left > 0))) {
-			char g[160];
-			int lit = lv_grid(lv_shown_va, lv_shown_stride, fb->fWidth, fb->fHeight, g, sizeof(g));
-			if (lv_wakegrid && lv_wake_say()) {
-				IOLog("LV WAKE +%u ms: grid%s\\n", lv_wake_ms(), g);
-			}
-			if (lv_logo_state == 1) {
-				if (lit >= 6) {
-					lv_logo_state = 2;
-					lv_logo_over = false;
-					IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\\n", lv_wake_ms(), lit);
-				} else {
-					if (!lv_logo_over) {
-						IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\\n", lv_wake_ms(), lit);
-					}
-					lv_logo_pa = fb->fScanPhys;
-					lv_logo_stride = fb->fScanStride;
-					lv_logo_scale = fb->fScaleOn;
-					fb->fScaleWant = false;
-					fb->scanFrom(fb->fBootSrc, fb->fBootStride);
-					lv_logo_over = true;
-				}
-			}
-		}''')
 
 rep('''	if (lv_ramp_state == 1 && now > lv_ramp_deadline) {
 		lv_ramp_frame(true);            /* lavender (mk_wakeramp.py): no frames: light the panel anyway */
