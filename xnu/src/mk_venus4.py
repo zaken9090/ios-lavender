@@ -48,6 +48,38 @@ def patch(path, old, new):
     open(path, 'w', newline='\n').write(s)
 
 
+# ---------------------------------------------------------------- SweetSurface: a device wrote the pixels
+# va2: GL keeps texture copies of IOSurfaces by (id, seed); Venus' writes left the seed alone, so recycled pool
+# buffers showed old frames in bands. A decoded frame moves the seed as a CPU unlock after a write does.
+SURF = f'{tree}/iokit/Kernel/arm/SweetSurface.cpp'
+SURFH = f'{tree}/iokit/Kernel/arm/SweetSurface.h'
+patch(SURF, '''static uint32_t *
+sweet_surface_seed(SweetSurface *s)
+{
+	return (uint32_t *)((uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_SEED);
+}
+''', '''static uint32_t *
+sweet_surface_seed(SweetSurface *s)
+{
+	return (uint32_t *)((uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_SEED);
+}
+
+/* lavender: a device wrote the pixels (Venus, xnu/src/mk_venus4.py): a new seed, as an unlock after a write */
+void
+sweet_surface_touch(SweetSurface *s)
+{
+	if (s != NULL && s->state != NULL) {
+		(void)OSIncrementAtomic((volatile SInt32 *)sweet_surface_seed(s));
+	}
+}
+''')
+patch(SURFH, '''SweetSurface *sweet_surface_copy(uint32_t id);
+''', '''SweetSurface *sweet_surface_copy(uint32_t id);
+
+/* A device wrote the pixels: move the seed (mk_venus4.py). */
+void sweet_surface_touch(SweetSurface *s);
+''')
+
 # ---------------------------------------------------------------- includes, level
 patch(VENUS, '#include <IOKit/IOLocks.h>\n',
       '#include <IOKit/IOLocks.h>\n#include <IOKit/IOService.h>\n#include <IOKit/IOPlatformExpert.h>\n#include <IOKit/IOUserClient.h>\n'
@@ -623,6 +655,7 @@ d5_msg(const uint32_t *p, uint32_t dw)
 		} else {
 			d5_copy_out(s, b);
 		}
+		sweet_surface_touch(b->surf);       /* GL's texture copies of it are stale now */
 		if (!b->held) {
 			d5_release(s, (unsigned)idx);
 		}
