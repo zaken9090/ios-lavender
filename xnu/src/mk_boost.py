@@ -5,14 +5,21 @@ poster extensions run at the default priority (31; utility 20), like most of the
 them. The sweetprof run-queue numbers (patch 1317, run pr1p) for PosterBoard over its first 14 s:
 runnable 11.6 s, on a CPU 3.1 s, ready but without a CPU 8.6 s. The black lock-screen wallpaper after boot
 waits for exactly this work (store walk, extension descriptors, CollectionsPoster decode).
+The iOS 16.7.16 kernelcache of the iPhone X uses the same AMP scheduler; the user-space priorities are the
+same files. What the phone lacks is the A11's faster cores and AppleT8015CLPC, which steers thread groups.
 
-For the first lv_boost_s seconds after kernel start, threads of the processes named in lv_boost get a base
+A/B (runs bo0*/bo1*, PosterBoard,CollectionsPoster at 37): PosterBoard -> CollectionsPoster exec 10/11/17 s
+without, 8/8/7 s with; the first lit wallpaper frame 5.3-6.2 s after display on with it, none before the
+display went off (~8 s) without it.
+
+For the first lv_boost_s seconds after kernel start, threads of the processes matched by lv_boost get a base
 priority of at least lv_boost_pri (thread_recompute_priority; QoS, clamps and max_priority still apply on
 top). Sync IPC and locks they wait on are pushed by the normal turnstile inheritance. When the window ends
 a thread call recomputes their priorities, so nothing changes after boot.
 
 boot-args:
-  lv_boost=NAME,NAME   process names (default PosterBoard,CollectionsPoster); lv_boost=0 turns it off
+  lv_boost=PART,PART   processes whose name contains a PART (default "Poster": PosterBoard and all poster
+                       extensions - CollectionsPoster, GradientPosterExtension, ...); lv_boost=0 turns it off
   lv_boost_s=S         window in seconds after kernel start (default 60)
   lv_boost_pri=P       priority floor (default 37, user-initiated)
 
@@ -39,7 +46,7 @@ thread_recompute_priority(''', '''extern boolean_t vps_dynamic_priority_enabled;
 /* lavender (xnu/src/mk_boost.py): priority floor for the wallpaper processes during boot */
 #include <kern/startup.h>
 #include <kern/thread_call.h>
-TUNABLE_STR(lv_boost_names, 96, "lv_boost", "PosterBoard,CollectionsPoster");
+TUNABLE_STR(lv_boost_names, 96, "lv_boost", "Poster");
 TUNABLE(uint32_t, lv_boost_s, "lv_boost_s", 60);
 TUNABLE(uint32_t, lv_boost_pri, "lv_boost_pri", 37);
 static uint64_t lv_boost_until;
@@ -65,8 +72,12 @@ lv_boost_task(task_t task)
 		while (*e && *e != ',') {
 			e++;
 		}
-		if ((size_t)(e - l) == n && strncmp(l, nm, n) == 0) {
-			return 1;
+		/* an entry matches when it is part of the name: "Poster" = PosterBoard and every poster extension */
+		size_t k = (size_t)(e - l);
+		for (size_t i = 0; k != 0 && i + k <= n; i++) {
+			if (strncmp(nm + i, l, k) == 0) {
+				return 1;
+			}
 		}
 		l = *e ? e + 1 : e;
 	}

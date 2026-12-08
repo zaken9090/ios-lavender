@@ -1,25 +1,25 @@
-From 8ebf73065898f00f5984405bd9fa257dbaea4a97 Mon Sep 17 00:00:00 2001
+From 2141322c9020a2a4adf78ace0a6af83d37bc47d5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 10:59:24 +0000
+Date: Tue, 8 Dec 2026 11:19:30 +0000
 Subject: [PATCH] lavender 1318 boot priority floor
 
-Threads of the wallpaper processes (lv_boost, default PosterBoard,CollectionsPoster) get base priority >= lv_boost_pri (37) for lv_boost_s (60) s after kernel start (xnu/src/mk_boost.py).
+Threads of the wallpaper processes (lv_boost, default Poster: PosterBoard and all poster extensions) get base priority >= lv_boost_pri (37) for lv_boost_s (60) s after kernel start (xnu/src/mk_boost.py).
 ---
- osfmk/kern/thread_policy.c | 95 ++++++++++++++++++++++++++++++++++++++
- 1 file changed, 95 insertions(+)
+ osfmk/kern/thread_policy.c | 99 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 99 insertions(+)
 
 diff --git a/osfmk/kern/thread_policy.c b/osfmk/kern/thread_policy.c
-index 1073c7e..3d0db0d 100644
+index 1073c7e..481c518 100644
 --- a/osfmk/kern/thread_policy.c
 +++ b/osfmk/kern/thread_policy.c
-@@ -1044,6 +1044,97 @@ thread_update_qos_cpu_time(thread_t thread)
+@@ -1044,6 +1044,101 @@ thread_update_qos_cpu_time(thread_t thread)
   */
  extern boolean_t vps_dynamic_priority_enabled;
  
 +/* lavender (xnu/src/mk_boost.py): priority floor for the wallpaper processes during boot */
 +#include <kern/startup.h>
 +#include <kern/thread_call.h>
-+TUNABLE_STR(lv_boost_names, 96, "lv_boost", "PosterBoard,CollectionsPoster");
++TUNABLE_STR(lv_boost_names, 96, "lv_boost", "Poster");
 +TUNABLE(uint32_t, lv_boost_s, "lv_boost_s", 60);
 +TUNABLE(uint32_t, lv_boost_pri, "lv_boost_pri", 37);
 +static uint64_t lv_boost_until;
@@ -45,8 +45,12 @@ index 1073c7e..3d0db0d 100644
 +		while (*e && *e != ',') {
 +			e++;
 +		}
-+		if ((size_t)(e - l) == n && strncmp(l, nm, n) == 0) {
-+			return 1;
++		/* an entry matches when it is part of the name: "Poster" = PosterBoard and every poster extension */
++		size_t k = (size_t)(e - l);
++		for (size_t i = 0; k != 0 && i + k <= n; i++) {
++			if (strncmp(nm + i, l, k) == 0) {
++				return 1;
++			}
 +		}
 +		l = *e ? e + 1 : e;
 +	}
@@ -110,7 +114,7 @@ index 1073c7e..3d0db0d 100644
  void
  thread_recompute_priority(
  	thread_t                thread)
-@@ -1116,6 +1207,10 @@ thread_recompute_priority(
+@@ -1116,6 +1211,10 @@ thread_recompute_priority(
  		priority = MAX(priority, MAXPRI_USER);
  	}
  
