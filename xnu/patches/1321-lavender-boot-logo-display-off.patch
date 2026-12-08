@@ -1,18 +1,18 @@
-From 69a7e68d022fbc4be3b39c5cd4edf1562f239466 Mon Sep 17 00:00:00 2001
+From db413fe0f537395f523ebbcdd4545a8d66b60e04 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 15:11:18 +0000
+Date: Tue, 8 Dec 2026 15:30:46 +0000
 Subject: [PATCH] lavender 1321 boot logo through the display-off
 
 A display-off from iOS while the boot logo is held and before the first lock-screen frame is deferred until the hold ends; lv_bootlogo_max defaults to 60000; lv_bootlogo_off=0 turns it off (xnu/src/mk_logooff.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 49 +++++++++++++++++++++++++--
- 1 file changed, 47 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 53 +++++++++++++++++++++++++--
+ 1 file changed, 50 insertions(+), 3 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 5da2596..3570b24 100644
+index 5da2596..bbb60e1 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -711,7 +711,9 @@ lv_wake_say(void)
+@@ -711,7 +711,10 @@ lv_wake_say(void)
  }
  
  /* lavender (xnu/src/mk_bootlogo.py): iOS's logo until the wallpaper; lv_wakegrid */
@@ -20,10 +20,11 @@ index 5da2596..3570b24 100644
 +static int lv_logo_ms = -1, lv_logo_max = 60000, lv_wakegrid;
 +static int lv_logo_offkeep = 1;         /* lavender (mk_logooff.py): lv_bootlogo_off */
 +static volatile UInt32 lv_logo_offwait; /* 1: iOS asked for display off during the hold, not done yet */
++static bool lv_logo_lock;               /* a lock-screen frame came (one with a lit grid point) */
  static volatile int lv_logo_state;      /* 0 armed (boot), 1 holding the logo, 2 done */
  static bool lv_logo_over;               /* VIG0 scans the logo instead of iOS's frame */
  static uint64_t lv_logo_t0, lv_logo_until, lv_logo_armed_until;
-@@ -730,6 +732,7 @@ lv_logo_args(void)
+@@ -730,6 +733,7 @@ lv_logo_args(void)
  		lv_logo_ms = 6000;
  		PE_parse_boot_argn("lv_bootlogo", &lv_logo_ms, sizeof(lv_logo_ms));
  		PE_parse_boot_argn("lv_bootlogo_max", &lv_logo_max, sizeof(lv_logo_max));
@@ -31,7 +32,7 @@ index 5da2596..3570b24 100644
  		PE_parse_boot_argn("lv_wakegrid", &lv_wakegrid, sizeof(lv_wakegrid));
  	}
  }
-@@ -806,11 +809,16 @@ lv_logo_capture(AppleCLCD *fb)
+@@ -806,11 +810,16 @@ lv_logo_capture(AppleCLCD *fb)
  	return ok;
  }
  
@@ -49,7 +50,18 @@ index 5da2596..3570b24 100644
  	IOSleep(100);                           /* VIG0 has left the logo buffer */
  	if (fb->fScanPhys != lv_logo_phys && lv_logo_buf != NULL) {
  		OSSafeReleaseNULL(lv_logo_buf);
-@@ -2232,6 +2240,33 @@ lv_logo_after(AppleCLCD *fb)
+@@ -2213,8 +2222,9 @@ lv_logo_after(AppleCLCD *fb)
+ 		lv_logo_over = false;           /* iOS's logo itself */
+ 		return;
+ 	}
+-	if (lv_logo_pa == 0) {
++	if (!lv_logo_lock && lit > 0) {
+ 		uint64_t wait = 0, until;       /* the first lock-screen frame: lv_bootlogo ms from now at most */
++		lv_logo_lock = true;            /* lavender (mk_logooff.py): an all-black frame is not one */
+ 		nanoseconds_to_absolutetime((uint64_t)lv_logo_ms * 1000000ull, &wait);
+ 		until = mach_absolute_time() + wait;
+ 		if (until < lv_logo_until) {
+@@ -2232,6 +2242,33 @@ lv_logo_after(AppleCLCD *fb)
  	lv_logo_over = true;
  }
  
@@ -83,11 +95,11 @@ index 5da2596..3570b24 100644
  void
  AppleCLCD::present(const uint8_t *rec)
  {
-@@ -2548,9 +2583,19 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -2548,9 +2585,19 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  					nanoseconds_to_absolutetime(120000000000ull, &win);
  					lv_logo_armed_until = mach_absolute_time() + win;
  				}
-+			} else if (off && lv_logo_state == 1 && lv_logo_pa == 0 && lv_logo_offkeep) {
++			} else if (off && lv_logo_state == 1 && !lv_logo_lock && lv_logo_offkeep) {
 +				/* lavender (mk_logooff.py): before the lock screen: the logo stays on, the off waits */
 +				if (OSCompareAndSwap(0, 1, &lv_logo_offwait)) {
 +					IOLog("LV LOGO +%u ms: display off before the lock screen, the logo stays on until the wallpaper\n",

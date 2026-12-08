@@ -7,7 +7,8 @@ for ~35 s, and the next display-on showed the lock screen without its wallpaper:
 ended at that display-off. In the other boots the display-on comes later (52-59 s) and the logo stays.
 An iPhone keeps the Apple logo on the panel until the lock screen; now the framebuffer does the same here:
 - a display-off while the logo is held and before the first lock-screen frame is deferred: the panel stays
-  on and keeps scanning the logo ("SWEET FB: display off deferred (boot logo)");
+  on and keeps scanning the logo ("SWEET FB: display off deferred (boot logo)"); an all-black frame
+  (iOS going dark for that off, run lf1) is held under the logo too but is not taken as the lock screen;
 - the next display-on from iOS just clears the deferred off (the panel is on already);
 - when the hold ends (the wallpaper, lv_bootlogo or lv_bootlogo_max) and the deferred off is still
   pending, the display goes off then, the same way as a display-off from iOS.
@@ -34,7 +35,16 @@ def rep(old, new):
 rep('''static int lv_logo_ms = -1, lv_logo_max = 40000, lv_wakegrid;''',
     '''static int lv_logo_ms = -1, lv_logo_max = 60000, lv_wakegrid;
 static int lv_logo_offkeep = 1;         /* lavender (mk_logooff.py): lv_bootlogo_off */
-static volatile UInt32 lv_logo_offwait; /* 1: iOS asked for display off during the hold, not done yet */''')
+static volatile UInt32 lv_logo_offwait; /* 1: iOS asked for display off during the hold, not done yet */
+static bool lv_logo_lock;               /* a lock-screen frame came (one with a lit grid point) */''')
+
+# an all-black frame (iOS going dark for the display-off, run lf1: 0 of 9 lit) is not the lock screen: the
+# logo stays over it, but the lv_bootlogo timer does not start and a display-off is still deferred
+rep('''	if (lv_logo_pa == 0) {
+		uint64_t wait = 0, until;       /* the first lock-screen frame: lv_bootlogo ms from now at most */''',
+    '''	if (!lv_logo_lock && lit > 0) {
+		uint64_t wait = 0, until;       /* the first lock-screen frame: lv_bootlogo ms from now at most */
+		lv_logo_lock = true;            /* lavender (mk_logooff.py): an all-black frame is not one */''')
 
 rep('''		PE_parse_boot_argn("lv_bootlogo_max", &lv_logo_max, sizeof(lv_logo_max));''',
     '''		PE_parse_boot_argn("lv_bootlogo_max", &lv_logo_max, sizeof(lv_logo_max));
@@ -95,7 +105,7 @@ AppleCLCD::present(const uint8_t *rec)
 rep('''			} else if (off && lv_logo_state == 1) {
 				IOLog("LV LOGO +%u ms: display off during the hold, it ends\\n", lv_logo_since());
 				lv_logo_end(fFB);
-			}''', '''			} else if (off && lv_logo_state == 1 && lv_logo_pa == 0 && lv_logo_offkeep) {
+			}''', '''			} else if (off && lv_logo_state == 1 && !lv_logo_lock && lv_logo_offkeep) {
 				/* lavender (mk_logooff.py): before the lock screen: the logo stays on, the off waits */
 				if (OSCompareAndSwap(0, 1, &lv_logo_offwait)) {
 					IOLog("LV LOGO +%u ms: display off before the lock screen, the logo stays on until the wallpaper\\n",
