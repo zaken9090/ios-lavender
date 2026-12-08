@@ -2,7 +2,7 @@
 
 The display came on with a fade (patch 1311: the backlight dark until a new frame, then up in 250 ms) but
 went off in one step: setPanelOn(false) switched the WLED off at once (the user: "an abrupt off"). Now every
-display-off first takes the backlight down from the level it has to dark in lv_sleepramp_ms (16 ms steps,
+display-off first takes the backlight down from the level it has to dark in lv_sleepramp_ms (lv_ramp_step_ms steps,
 the mirror of the fade-in's curve: fast at the bright end, slow at the dark one), then the panel goes off
 as before. Nothing happens when the level is dark already (with sweetbl=1 CoreBrightness has faded it
 before iOS asks for display-off).
@@ -12,7 +12,13 @@ before iOS asks for display-off).
 - The late display-off of the first lock screen (patch 1326) fades over the bright frame; a display-on
   during that fade stops it and the level iOS wants is back.
 
+Both fades now take steps of lv_ramp_step_ms (default 10: 30 steps out, 25 in; they were 16 ms and, with the
+~5 ms a WLED level takes to send, 21 ms apart) and keep to their whole time: a step waits for its own
+moment, not a fixed nap after the send.
+
 boot-args: lv_sleepramp_ms=MS (default 300; 0 = off in one step, as before);
+           lv_ramp_step_ms=MS (default 10, at least 2): the step of the fade-out and of the fade-in
+           (lv_wakeramp_ms, patch 1311);
            lv_wledlog_ms=MS (default 250): the shortest gap between "LV WLED" lines (0 = every level); the
            lines now carry the time since boot, to read fades from the log.
 
@@ -78,11 +84,8 @@ lv_sleep_ramp(AppleCLCD *fb, volatile UInt32 *still)
 	IOLockUnlock(fb->fLock);
 	bool done = true;
 	if (on && from > 8) {
-		uint32_t steps = (uint32_t)lv_sleepramp_ms / 16;
-		uint64_t hold = 0;
-		if (steps < 1) {
-			steps = 1;
-		}
+		uint32_t steps = lv_ramp_steps(lv_sleepramp_ms);
+		uint64_t hold = 0, t0 = mach_absolute_time();
 		nanoseconds_to_absolutetime(((uint64_t)lv_sleepramp_ms + 1000) * 1000000ull, &hold);
 		lv_sleep_hold = mach_absolute_time() + hold;
 		for (uint32_t i = 1; i <= steps; i++) {
@@ -97,7 +100,7 @@ lv_sleep_ramp(AppleCLCD *fb, volatile UInt32 *still)
 			}
 			fb->fBlSent = level;
 			fb->setPanelLevel(level);
-			IOSleep((uint32_t)lv_sleepramp_ms / steps);
+			lv_ramp_nap(t0, i, steps, lv_sleepramp_ms);
 		}
 		if (!done) {
 			lv_sleep_hold = 0;
@@ -114,6 +117,54 @@ lv_sleep_ramp(AppleCLCD *fb, volatile UInt32 *still)
 }
 
 /* a new frame since display on (force: none came in time): the fade starts */''')
+
+# the step of both fades: lv_ramp_step_ms; the fade-in (mk_wakeramp.py) on it
+rep('''static void
+lv_ramp_work(thread_call_param_t p0, __unused thread_call_param_t p1)
+{
+	AppleCLCD *fb = (AppleCLCD *)p0;
+	uint32_t steps = (uint32_t)lv_wakeramp_ms / 16;
+	if (steps < 1) {
+		steps = 1;
+	}
+''', '''/* lavender (mk_sleepramp.py): how many steps a fade of ms takes (lv_ramp_step_ms each) */
+static int lv_ramp_step_ms = -1;
+
+static uint32_t
+lv_ramp_steps(int ms)
+{
+	if (lv_ramp_step_ms < 0) {
+		lv_ramp_step_ms = 10;
+		PE_parse_boot_argn("lv_ramp_step_ms", &lv_ramp_step_ms, sizeof(lv_ramp_step_ms));
+		if (lv_ramp_step_ms < 2) {
+			lv_ramp_step_ms = 2;
+		}
+	}
+	uint32_t n = (uint32_t)ms / (uint32_t)lv_ramp_step_ms;
+	return n < 1 ? 1 : n;
+}
+
+/* after step i of steps: wait until its share of ms since t0 has passed (the send itself took some of it) */
+static void
+lv_ramp_nap(uint64_t t0, uint32_t i, uint32_t steps, int ms)
+{
+	uint64_t ns = 0, want = (uint64_t)ms * 1000000ull * i / steps;
+	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+	if (want > ns + 1000000ull) {
+		IOSleep((uint32_t)((want - ns) / 1000000ull));
+	}
+}
+
+static void
+lv_ramp_work(thread_call_param_t p0, __unused thread_call_param_t p1)
+{
+	AppleCLCD *fb = (AppleCLCD *)p0;
+	uint32_t steps = lv_ramp_steps(lv_wakeramp_ms);
+	uint64_t t0 = mach_absolute_time();
+''')
+rep('''			IOSleep((uint32_t)lv_wakeramp_ms / steps);
+''', '''			lv_ramp_nap(t0, i, steps, lv_wakeramp_ms);
+''')
 
 # a deferred display-off (patches 1321, 1326)
 rep('''lv_logo_offnow(AppleCLCD *fb)

@@ -1,15 +1,15 @@
-From 4afd6c71533654537da9942e109adbe248ef06c2 Mon Sep 17 00:00:00 2001
+From aa472c6f72bf5808dd70aee9a5a8b44d9642fc61 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 22:53:40 +0000
+Date: Tue, 8 Dec 2026 23:07:19 +0000
 Subject: [PATCH] lavender 1327 sleep ramp
 
 The backlight fades out in lv_sleepramp_ms (default 300) before every display-off (xnu/src/mk_sleepramp.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 85 ++++++++++++++++++++++++++-
- 1 file changed, 82 insertions(+), 3 deletions(-)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 118 ++++++++++++++++++++++++--
+ 1 file changed, 110 insertions(+), 8 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index c77347d..2952af0 100644
+index c77347d..6c8ba0a 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -981,11 +981,14 @@ lv_lock_tick(AppleCLCD *fb)
@@ -27,7 +27,61 @@ index c77347d..2952af0 100644
  	bool off = OSCompareAndSwap(1, 0, &lv_logo_offwait);
  	lv_lock_end(fb, off ? "the late display off" : "display on again", off);
  	if (off) {
-@@ -1099,6 +1102,71 @@ lv_ramp_init(AppleCLCD *fb)
+@@ -1030,14 +1033,40 @@ static uint64_t lv_ramp_deadline;       /* no frames by then: fade in anyway */
+ static thread_call_t lv_ramp_call;
+ static IOLock *lv_ramp_lock;            /* a ramp step and a display change never overlap */
+ 
++/* lavender (mk_sleepramp.py): how many steps a fade of ms takes (lv_ramp_step_ms each) */
++static int lv_ramp_step_ms = -1;
++
++static uint32_t
++lv_ramp_steps(int ms)
++{
++	if (lv_ramp_step_ms < 0) {
++		lv_ramp_step_ms = 10;
++		PE_parse_boot_argn("lv_ramp_step_ms", &lv_ramp_step_ms, sizeof(lv_ramp_step_ms));
++		if (lv_ramp_step_ms < 2) {
++			lv_ramp_step_ms = 2;
++		}
++	}
++	uint32_t n = (uint32_t)ms / (uint32_t)lv_ramp_step_ms;
++	return n < 1 ? 1 : n;
++}
++
++/* after step i of steps: wait until its share of ms since t0 has passed (the send itself took some of it) */
++static void
++lv_ramp_nap(uint64_t t0, uint32_t i, uint32_t steps, int ms)
++{
++	uint64_t ns = 0, want = (uint64_t)ms * 1000000ull * i / steps;
++	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++	if (want > ns + 1000000ull) {
++		IOSleep((uint32_t)((want - ns) / 1000000ull));
++	}
++}
++
+ static void
+ lv_ramp_work(thread_call_param_t p0, __unused thread_call_param_t p1)
+ {
+ 	AppleCLCD *fb = (AppleCLCD *)p0;
+-	uint32_t steps = (uint32_t)lv_wakeramp_ms / 16;
+-	if (steps < 1) {
+-		steps = 1;
+-	}
++	uint32_t steps = lv_ramp_steps(lv_wakeramp_ms);
++	uint64_t t0 = mach_absolute_time();
+ 	uint32_t level = 0;
+ 	if (lv_wakelog) {
+ 		IOLog("LV WAKE +%u ms: backlight fades in, %u steps\n", lv_wake_ms(), steps);
+@@ -1064,7 +1093,7 @@ lv_ramp_work(thread_call_param_t p0, __unused thread_call_param_t p1)
+ 			return;
+ 		}
+ 		if (i < steps) {
+-			IOSleep((uint32_t)lv_wakeramp_ms / steps);
++			lv_ramp_nap(t0, i, steps, lv_wakeramp_ms);
+ 		}
+ 	}
+ 	IOLockLock(fb->fLock);
+@@ -1099,6 +1128,68 @@ lv_ramp_init(AppleCLCD *fb)
  	}
  }
  
@@ -61,11 +115,8 @@ index c77347d..2952af0 100644
 +	IOLockUnlock(fb->fLock);
 +	bool done = true;
 +	if (on && from > 8) {
-+		uint32_t steps = (uint32_t)lv_sleepramp_ms / 16;
-+		uint64_t hold = 0;
-+		if (steps < 1) {
-+			steps = 1;
-+		}
++		uint32_t steps = lv_ramp_steps(lv_sleepramp_ms);
++		uint64_t hold = 0, t0 = mach_absolute_time();
 +		nanoseconds_to_absolutetime(((uint64_t)lv_sleepramp_ms + 1000) * 1000000ull, &hold);
 +		lv_sleep_hold = mach_absolute_time() + hold;
 +		for (uint32_t i = 1; i <= steps; i++) {
@@ -80,7 +131,7 @@ index c77347d..2952af0 100644
 +			}
 +			fb->fBlSent = level;
 +			fb->setPanelLevel(level);
-+			IOSleep((uint32_t)lv_sleepramp_ms / steps);
++			lv_ramp_nap(t0, i, steps, lv_sleepramp_ms);
 +		}
 +		if (!done) {
 +			lv_sleep_hold = 0;
@@ -99,7 +150,7 @@ index c77347d..2952af0 100644
  /* a new frame since display on (force: none came in time): the fade starts */
  static void
  lv_ramp_frame(bool force)
-@@ -1927,9 +1995,16 @@ AppleCLCD::wledLevel(uint32_t level)
+@@ -1927,9 +2018,16 @@ AppleCLCD::wledLevel(uint32_t level)
  	static uint64_t last_log;
  	uint64_t now = mach_absolute_time(), ns = 0;
  	absolutetime_to_nanoseconds(now - last_log, &ns);
@@ -118,7 +169,7 @@ index c77347d..2952af0 100644
  	}
  }
  
-@@ -2045,7 +2120,7 @@ AppleCLCD::blWork(thread_call_param_t p0, __unused thread_call_param_t p1)
+@@ -2045,7 +2143,7 @@ AppleCLCD::blWork(thread_call_param_t p0, __unused thread_call_param_t p1)
  		}
  	}
  	IOLockUnlock(fb->fLock);
@@ -127,7 +178,7 @@ index c77347d..2952af0 100644
  		fb->fBlSent = level;
  		fb->setPanelLevel(level);
  	}
-@@ -2436,6 +2511,7 @@ lv_logo_after(AppleCLCD *fb)
+@@ -2436,6 +2534,7 @@ lv_logo_after(AppleCLCD *fb)
  static void
  lv_logo_offnow(AppleCLCD *fb)
  {
@@ -135,7 +186,7 @@ index c77347d..2952af0 100644
  	IOLockLock(fb->fLock);
  	bool changed = !fb->fPowerOff;
  	if (changed) {
-@@ -2822,6 +2898,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -2822,6 +2921,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  				break;
  			}
  			lv_ramp_init(fFB);                      /* lavender: mk_wakeramp.py */
