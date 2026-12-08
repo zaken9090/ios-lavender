@@ -182,6 +182,45 @@ What it took:
 - Without those settings, runs vi2-vi6 faulted on every walk, including the SMMU's own ATS1PR (PAR 0x203). That happened whatever the tables held, wherever they were, and from either start level. Which of the settings matters was not isolated.
 - Faults must terminate, never stall (CFCFG 0). In vi1 a stalled Venus access held the MMSS bus, and iOS never reached SpringBoard.
 
+## Stage 3b result: AppleD5500 on Venus (xnu 1325, mk_venus4.py, 2026-12-09)
+
+`lv_venus=7` publishes an IOService `AppleD5500` (user client `AppleD5500UserClient`, property `HEVCSupported`).
+H264H8.videodecoder in mediaserverd finds it and VideoToolbox decodes through Venus.
+
+Run va4 (kernel run-48172067156): a YouTube video in Safari, H.264 360x640.
+- 1646 frames in, 1646 done, 0 errors, 0 pool index mismatches, none copied (all written in place).
+- 5.4 ms per frame from the decode call to the answer. That includes the 1 ms polling of the message queue.
+- The user watched it: normal speed, the right colours.
+
+How it works:
+- The pool pixel buffers have Venus' own NV12 layout. Selector 0 answers the coded size as stride 128-aligned
+  and lines 32-aligned, the plugin turns that into the buffers' extended pixels, and CoreVideo lays the planes
+  out the same way as Venus (run va2: Y bytes per row 384, UV plane right after 640 lines; Y starts at 4096).
+  The surfaces are mapped into the IOMMU window and Venus writes them in place. A surface with another layout
+  gets a private buffer that is copied over (never needed so far).
+- The plugin's pool size comes from Venus' output count (18 for 360x640: DPB answer 15).
+- One Venus output is queued per decode call, so the picture lands in the buffer the plugin sent with that frame.
+- READONLY outputs stay references. Venus' RELEASE_BUFFER_REFERENCE events put them on the next frame's
+  release list; the rest are listed in the reply of selector 1.
+- A decoded frame moves the IOSurface's seed (`sweet_surface_touch`). GL keeps texture copies by (id, seed):
+  without the new seed the recycled pool buffers showed old frames (run va2, "frames changing very fast").
+- Cache: the ring sample and the response record are cleaned/invalidated around the kernel's access, the
+  output planes before Venus gets them and after it wrote them.
+- A pump thread drains the message queue: every 1 ms while a session lives, every 1 s otherwise.
+- The IOMMU window has an allocator now (1 MB granules, unmap with a TLB flush).
+
+Refused at selector 0, so VideoToolbox stays on its software decoder:
+- Anything that is not 4:2:0 8-bit: H.264 profiles other than 66/77/88/100, HEVC other than Main / Main Still.
+- The wallpaper's HEIC tiles are HEVC profile 4 (range extensions): refused, decoded in software as before.
+
+Open:
+- One HEVC 512x512 Main session per boot is created and closed by mediaserverd with no frame (a probe or a
+  tile session; not looked into).
+- Twice (va2, va3) the phone stopped answering USB commands some minutes after a video and a sleep. iOS itself
+  kept running. Run va4 (video, then 150 s of sleep) did not show it.
+- No interrupt yet (polling), Venus clocks stay on with no session, HEVC and 1080p playback not measured,
+  screenshots of a playing video tear (lv:shot reads the panel over several frames).
+
 ## Plan
 
 1. **Venus bring-up in the kernel** (xnu patch, boot-arg `lv_venus`, default 0 until it works): GDSCs (venus,
