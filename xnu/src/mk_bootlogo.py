@@ -7,17 +7,19 @@ is late), the wallpaper, then at +6.8 s the dimming before sleep: iOS's idle tim
 display-on, so the finished lock screen was seen for about 1.5 s. An iPhone keeps the Apple logo until the
 lock screen is complete, and the lock screen then has its full time. Now the framebuffer does the same:
 - once after boot, the first frame iOS presents that is the logo (the centre point white, the other 8
-  points of a 3x3 grid dark) is copied into a buffer of the kernel's own;
+  points of a 3x3 grid dark) is copied into a buffer of the kernel's own (iOS itself keeps its logo
+  while SpringBoard starts, run lo2: more than 8 s);
 - after it, every frame iOS presents with fewer than 6 of the 9 points lit (no wallpaper yet) is not
-  scanned: VIG0 keeps scanning the logo. The first frame with 6 lit points, or lv_bootlogo ms after the
-  logo, ends it for good;
+  scanned: VIG0 keeps scanning the logo. The first frame with 6 lit points, lv_bootlogo ms after the first
+  such frame, or lv_bootlogo_max ms after the logo ends it for good;
 - then a short tap on an empty spot of the lock screen (lv_bootlogo_tap) restarts iOS's idle time, so the
   complete lock screen stays as long as after any wake.
 A display-off during the hold ends it (no tap). No logo within 120 s of the first display-on: the buffer is
 freed and nothing happens.
 
 boot-args:
-  lv_bootlogo=MS      the longest hold, ms from the logo frame (default 8000); 0 turns it off
+  lv_bootlogo=MS      the longest hold over the lock screen without its wallpaper, ms (default 6000); 0 = off
+  lv_bootlogo_max=MS  the longest hold from iOS's logo frame, ms (default 40000)
   lv_bootlogo_tap=Y   the tap at panel point (width/2, Y) after the hold (default 1100); 0 = no tap
   lv_wakegrid=1       with lv_wakelog: every frame after a display change also logs its grid colours
                       ("LV WAKE +N ms: grid r,g,b x9 (top row first)") - for wake/lock fades
@@ -39,7 +41,7 @@ def rep(old, new):
 
 rep('''/* lavender: lv_wakeramp (xnu/src/mk_wakeramp.py) */
 static int lv_wakeramp_ms''', '''/* lavender (xnu/src/mk_bootlogo.py): iOS's logo until the wallpaper; lv_wakegrid */
-static int lv_logo_ms = -1, lv_logo_tap = 1100, lv_wakegrid;
+static int lv_logo_ms = -1, lv_logo_max = 40000, lv_logo_tap = 1100, lv_wakegrid;
 static volatile int lv_logo_state;      /* 0 armed (boot), 1 holding the logo, 2 done */
 static bool lv_logo_over;               /* VIG0 scans the logo instead of iOS's frame */
 static bool lv_logo_tapit;              /* the hold ended on the lock screen: tap */
@@ -57,8 +59,9 @@ static void
 lv_logo_args(void)
 {
 	if (lv_logo_ms < 0) {
-		lv_logo_ms = 8000;
+		lv_logo_ms = 6000;
 		PE_parse_boot_argn("lv_bootlogo", &lv_logo_ms, sizeof(lv_logo_ms));
+		PE_parse_boot_argn("lv_bootlogo_max", &lv_logo_max, sizeof(lv_logo_max));
 		PE_parse_boot_argn("lv_bootlogo_tap", &lv_logo_tap, sizeof(lv_logo_tap));
 		PE_parse_boot_argn("lv_wakegrid", &lv_wakegrid, sizeof(lv_wakegrid));
 	}
@@ -220,12 +223,13 @@ lv_logo_after(AppleCLCD *fb)
 		if (lv_logo_capture(fb)) {
 			uint64_t wait = 0;
 			lv_logo_t0 = mach_absolute_time();
-			nanoseconds_to_absolutetime((uint64_t)lv_logo_ms * 1000000ull, &wait);
+			nanoseconds_to_absolutetime((uint64_t)lv_logo_max * 1000000ull, &wait);
 			lv_logo_until = lv_logo_t0 + wait;
 			lv_logo_pa = 0;
 			lv_logo_over = false;
 			lv_logo_state = 1;
-			IOLog("LV LOGO: iOS's logo copied, it stays until the wallpaper (%d ms at most)\\n", lv_logo_ms);
+			IOLog("LV LOGO: iOS's logo copied, it stays until the wallpaper (%d ms at most, %d over the lock screen)\\n",
+			    lv_logo_max, lv_logo_ms);
 		}
 		return;
 	}
@@ -241,6 +245,14 @@ lv_logo_after(AppleCLCD *fb)
 	if (logo) {
 		lv_logo_over = false;           /* iOS's logo itself */
 		return;
+	}
+	if (lv_logo_pa == 0) {
+		uint64_t wait = 0, until;       /* the first lock-screen frame: lv_bootlogo ms from now at most */
+		nanoseconds_to_absolutetime((uint64_t)lv_logo_ms * 1000000ull, &wait);
+		until = mach_absolute_time() + wait;
+		if (until < lv_logo_until) {
+			lv_logo_until = until;
+		}
 	}
 	if (!lv_logo_over) {
 		IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\\n", lv_logo_since(), lit);
