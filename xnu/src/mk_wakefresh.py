@@ -6,7 +6,7 @@ frame swapped while the panel was off. Users saw the background dark blue, black
 after waking.
 
 boot-arg lv_wakefresh (default 1): on display on the panel keeps the kernel's black frame until
-backboardd's first frame after waking; only if none comes in lv_wakefresh_ms (default 300) is the
+backboardd's first frame after waking; only if none comes in lv_wakefresh_ms (default 1000) is the
 pending one shown, as before. lv_wakefresh=0: old way.
 boot-arg lv_wakelog=N: the first N frames after each display change say how they went to the
 panel ("LV WAKE" lines; direct frames with the colour at 1000,800).
@@ -30,7 +30,7 @@ def rep(old, new, count=1):
 rep('''void
 AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 {''', '''/* lavender: lv_wakefresh / lv_wakelog (xnu/src/mk_wakefresh.py) */
-static int lv_wakefresh = -1, lv_wakefresh_ms = 300, lv_wakelog;
+static int lv_wakefresh = -1, lv_wakefresh_ms = 1000, lv_wakelog;
 static int lv_wakelog_left;
 static uint64_t lv_wake_t0;     /* the last display change */
 static uint64_t lv_wake_wait;   /* display on, no new frame yet: when to show the pending one */

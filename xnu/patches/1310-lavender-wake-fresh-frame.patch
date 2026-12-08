@@ -1,6 +1,6 @@
-From 8f684fa6f0d7328c3bd7f47ae20d97e862200c4c Mon Sep 17 00:00:00 2001
+From a30db1dd13cce35f2e50dec4e3b30f4de00f9a60 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 00:39:51 +0000
+Date: Tue, 8 Dec 2026 01:24:20 +0000
 Subject: [PATCH] lavender 1310 wake fresh frame
 
 Display on: the panel waits for a new frame instead of the stale pending one (xnu/src/mk_wakefresh.py).
@@ -9,7 +9,7 @@ Display on: the panel waits for a new frame instead of the stale pending one (xn
  1 file changed, 77 insertions(+)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 52c57d9..4a77786 100644
+index 52c57d9..ab1983d 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -675,6 +675,41 @@ AppleCLCD::start(IOService *provider)
@@ -17,7 +17,7 @@ index 52c57d9..4a77786 100644
  }
  
 +/* lavender: lv_wakefresh / lv_wakelog (xnu/src/mk_wakefresh.py) */
-+static int lv_wakefresh = -1, lv_wakefresh_ms = 300, lv_wakelog;
++static int lv_wakefresh = -1, lv_wakefresh_ms = 1000, lv_wakelog;
 +static int lv_wakelog_left;
 +static uint64_t lv_wake_t0;     /* the last display change */
 +static uint64_t lv_wake_wait;   /* display on, no new frame yet: when to show the pending one */
