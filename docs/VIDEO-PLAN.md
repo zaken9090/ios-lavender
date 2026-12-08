@@ -37,6 +37,24 @@ POC/timestamps, error flags), and what SetParameter/GetParameter (`kAppleD5500Se
 Tools: scratchpad `stubres.py` resolves dyld-cache stub islands (ipsw `dyld disass` runs out of memory),
 `sites.py` lists the IOKit call sites with their selector and sizes.
 
+## Stage 1 result (xnu 1322, mk_venus1.py, kernel run-48126537067, 2026-12-08)
+
+`lv_venus=5` (default 0): run vn5c - "HFI up: VENUS READY", firmware `VIDEO.VE.4.4-00066` (PROD, built
+Nov 28 2019), hw version 0x30330501, SYS_INIT done with error 0 and 83 properties; CODEC_SUPPORTED decoders
+0x73fe (H.264 0x2 and HEVC 0x2000 among them). iOS boots normally next to it. What it took:
+- The venus GDSC is on at boot; core0 GDSC, the video branches and the vcodec0 handoff as in Linux; the core
+  clock root is left as found (XO).
+- No Venus register may be read before the firmware runs (vn2 hung on the wrapper/CPU_CS reads).
+- PAS 9: init_image, mem_setup (0x98000000 + 0x500000, image relocatable), auth_and_reset, VIDEO_VAR all 0;
+  set_remote_state(resume) gives -48, as Linux expects on the first start.
+- MMSS SMMU (0x0CD00000): 52 SMRs, 17 CBs, only SMR0 in use, unmatched streams fault. 18 Venus streams
+  (0x400..0x42d) on an identity bank (CB16, M=0) work; the plain-ldr/str rule holds here too.
+- HFI memory: 0x98800000 hung the phone on the first access (vn5; not reserved in the DT, cause unknown); the
+  modem pool works. The UC region must be aligned: 4 KB aligned gave boot status 4 (refused), 1 MB works.
+- Polling only; the debug queue gives the firmware's own log lines ("fw:").
+Open: the SFR page reads "CPUSS WD Timeout or Unknown Exception" right after a clean init (stale text or
+the firmware's default; watch it in stage 2).
+
 ## Plan
 
 1. **Venus bring-up in the kernel** (xnu patch, boot-arg `lv_venus`, default 0 until it works): GDSCs (venus,
