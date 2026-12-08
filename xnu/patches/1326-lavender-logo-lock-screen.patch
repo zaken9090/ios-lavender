@@ -1,0 +1,107 @@
+From cf32913445caad72e4c92131edb8bc9f3accfb4a Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 8 Dec 2026 22:21:00 +0000
+Subject: [PATCH] lavender 1326 logo lock screen
+
+The first display-off after the boot logo is done lv_bootlogo_lock ms late (default 4000): the lock screen stays visible that long (xnu/src/mk_logolock.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 45 ++++++++++++++++++++++++++-
+ 1 file changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index bbb60e1..cd06a99 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -723,6 +723,10 @@ static uint32_t lv_logo_stride;
+ static bool lv_logo_scale;
+ static IOBufferMemoryDescriptor *lv_logo_buf;
+ static thread_call_t lv_logo_call;
++static int lv_lock_ms = 4000;           /* lavender (mk_logolock.py): lv_bootlogo_lock */
++static thread_call_t lv_lock_call;      /* does the late display-off */
++static uint64_t lv_lock_window;         /* until then a display-off from iOS is done late */
++static bool lv_lock_done;               /* once per boot */
+ static const uint8_t *lv_shown_va;      /* the frame present() just showed */
+ static uint32_t lv_shown_stride;
+ 
+@@ -734,6 +738,7 @@ lv_logo_args(void)
+ 		PE_parse_boot_argn("lv_bootlogo", &lv_logo_ms, sizeof(lv_logo_ms));
+ 		PE_parse_boot_argn("lv_bootlogo_max", &lv_logo_max, sizeof(lv_logo_max));
+ 		PE_parse_boot_argn("lv_bootlogo_off", &lv_logo_offkeep, sizeof(lv_logo_offkeep));
++		PE_parse_boot_argn("lv_bootlogo_lock", &lv_lock_ms, sizeof(lv_lock_ms));
+ 		PE_parse_boot_argn("lv_wakegrid", &lv_wakegrid, sizeof(lv_wakegrid));
+ 	}
+ }
+@@ -817,7 +822,17 @@ static void
+ lv_logo_work(thread_call_param_t p0, __unused thread_call_param_t p1)
+ {
+ 	AppleCLCD *fb = (AppleCLCD *)p0;
+-	if (OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
++	uint64_t win = 0;
++	nanoseconds_to_absolutetime(60000000000ull, &win);
++	lv_lock_window = mach_absolute_time() + win;
++	if (lv_logo_offwait && lv_lock_ms > 0 && lv_lock_call != NULL && !lv_lock_done) {
++		/* lavender (mk_logolock.py): the lock screen first, the deferred off lv_bootlogo_lock ms later */
++		uint64_t wait = 0;
++		lv_lock_done = true;
++		nanoseconds_to_absolutetime((uint64_t)lv_lock_ms * 1000000ull, &wait);
++		thread_call_enter_delayed(lv_lock_call, mach_absolute_time() + wait);
++		IOLog("LV LOGO +%u ms: the deferred display off waits %d ms more (the lock screen)\n", lv_logo_since(), lv_lock_ms);
++	} else if (OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
+ 		lv_logo_offnow(fb);
+ 	}
+ 	IOSleep(100);                           /* VIG0 has left the logo buffer */
+@@ -827,6 +842,15 @@ lv_logo_work(thread_call_param_t p0, __unused thread_call_param_t p1)
+ 	}
+ }
+ 
++/* lavender (mk_logolock.py): the late display-off, unless a display-on dropped it */
++static void
++lv_lock_work(thread_call_param_t p0, __unused thread_call_param_t p1)
++{
++	if (OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
++		lv_logo_offnow((AppleCLCD *)p0);
++	}
++}
++
+ /* the hold ends: iOS's frame (if VIG0 scans the logo) back, then lv_logo_work */
+ static void
+ lv_logo_end(AppleCLCD *fb)
+@@ -2576,6 +2600,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 				lv_logo_buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+ 				    kIODirectionInOut | kIOMemoryPhysicallyContiguous, (vm_size_t)fFB->fRowBytes * fFB->fHeight, 0x00000000fffff000ull);
+ 				lv_logo_call = thread_call_allocate(lv_logo_work, fFB);
++				lv_lock_call = thread_call_allocate(lv_lock_work, fFB);        /* mk_logolock.py */
+ 				if (lv_logo_buf == NULL || lv_logo_call == NULL) {
+ 					OSSafeReleaseNULL(lv_logo_buf);
+ 					lv_logo_state = 2;
+@@ -2595,9 +2620,27 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 				break;
+ 			} else if (off && lv_logo_state == 1) {
+ 				IOLog("LV LOGO +%u ms: display off during the hold, it ends\n", lv_logo_since());
++				if (lv_lock_ms > 0 && lv_lock_call != NULL && !lv_lock_done) {
++					/* lavender (mk_logolock.py): iOS's frame first, the off lv_bootlogo_lock ms later (lv_logo_work) */
++					(void)OSCompareAndSwap(0, 1, &lv_logo_offwait);
++					lv_logo_end(fFB);
++					break;
++				}
+ 				lv_logo_end(fFB);
+ 			} else if (!off && OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
+ 				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\n", lv_logo_since());
++			} else if (off && lv_logo_state == 2 && lv_lock_ms > 0 && lv_lock_call != NULL && !lv_lock_done &&
++			    !fFB->fPowerOff && mach_absolute_time() < lv_lock_window) {
++				/* lavender (mk_logolock.py): the first sleep after the logo: the lock screen stays a little */
++				lv_lock_done = true;
++				if (OSCompareAndSwap(0, 1, &lv_logo_offwait)) {
++					uint64_t wait = 0;
++					nanoseconds_to_absolutetime((uint64_t)lv_lock_ms * 1000000ull, &wait);
++					thread_call_enter_delayed(lv_lock_call, mach_absolute_time() + wait);
++					IOLog("LV LOGO +%u ms: display off asked, the lock screen stays %d ms more\n", lv_logo_since(),
++					    lv_lock_ms);
++				}
++				break;
+ 			}
+ 			int stayon = 0;
+ 			int lvsleep = 0;
+-- 
+2.53.0
+

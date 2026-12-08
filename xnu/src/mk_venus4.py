@@ -664,6 +664,10 @@ d5_msg(const uint32_t *p, uint32_t dw)
 		if ((unsigned)idx != t->idx) {
 			s->mism++;
 		}
+		if (s->fbds % 300 == 0) {
+			LOG("t=%u D5 %s: %u frames in, %u done, %u errors, %u index mismatches, %u us per frame", ms(), s->who,
+			    s->frames, s->done, s->errs, s->mism, (unsigned)(s->dec_us / s->fbds));
+		}
 		if (s->logged < s_d5_log || (p[5] != 0 && s->errs < 20)) {
 			s->logged++;
 			LOG("t=%u D5 %s: frame %u -> pool %d (queued with %u) flags %#x pic %#x error %#x, %u us", ms(), s->who,

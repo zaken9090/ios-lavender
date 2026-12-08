@@ -1,17 +1,17 @@
-From ef847efd7ce65caf9cbb635e028740a41578d34e Mon Sep 17 00:00:00 2001
+From 38ca9a523069d11c8086a132af5a4263c1df9fb2 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 22:02:56 +0000
+Date: Tue, 8 Dec 2026 22:20:59 +0000
 Subject: [PATCH] lavender 1325 venus d5500
 
 lv_venus=7: an AppleD5500 service whose user client runs the VideoToolbox hardware decoder ABI on Venus sessions (xnu/src/mk_venus4.py).
 ---
- iokit/Kernel/arm/LavenderVenus.cpp | 1083 +++++++++++++++++++++++++++-
+ iokit/Kernel/arm/LavenderVenus.cpp | 1087 +++++++++++++++++++++++++++-
  iokit/Kernel/arm/SweetSurface.cpp  |    9 +
  iokit/Kernel/arm/SweetSurface.h    |    3 +
- 3 files changed, 1080 insertions(+), 15 deletions(-)
+ 3 files changed, 1084 insertions(+), 15 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
-index e4742ae..645f6c4 100644
+index e4742ae..bdda9dd 100644
 --- a/iokit/Kernel/arm/LavenderVenus.cpp
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
 @@ -2,11 +2,19 @@
@@ -193,7 +193,7 @@ index e4742ae..645f6c4 100644
  	PE_parse_boot_argn("lv_venus_dbg", &dbg, sizeof(dbg));
  	const uint32_t sys_init[] = { 12, 0x10001, 1 };                         /* arch OX */
  	const uint32_t sys_dbg[] = { 24, 0x10005, 1, 0x1, dbg, 1 };             /* DEBUG_CONFIG, queue mode */
-@@ -1611,12 +1677,996 @@ test_decode(const struct tstream *ts)
+@@ -1611,12 +1677,1000 @@ test_decode(const struct tstream *ts)
  	return s_ok == T_FRAMES;
  }
  
@@ -626,6 +626,10 @@ index e4742ae..645f6c4 100644
 +		s->dec_us += us;
 +		if ((unsigned)idx != t->idx) {
 +			s->mism++;
++		}
++		if (s->fbds % 300 == 0) {
++			LOG("t=%u D5 %s: %u frames in, %u done, %u errors, %u index mismatches, %u us per frame", ms(), s->who,
++			    s->frames, s->done, s->errs, s->mism, (unsigned)(s->dec_us / s->fbds));
 +		}
 +		if (s->logged < s_d5_log || (p[5] != 0 && s->errs < 20)) {
 +			s->logged++;
@@ -1190,7 +1194,7 @@ index e4742ae..645f6c4 100644
  	t0 = mach_absolute_time();
  	PE_parse_boot_argn("lv_venus_fw", &fw_pa, sizeof(fw_pa));
  	PE_parse_boot_argn("lv_venus_mem", &mem_pa, sizeof(mem_pa));
-@@ -1662,7 +2712,7 @@ venus_thread(void *arg __unused, wait_result_t wr_ __unused)
+@@ -1662,7 +2716,7 @@ venus_thread(void *arg __unused, wait_result_t wr_ __unused)
  	if (!hfi_start() || level < 6) {
  		return;
  	}
@@ -1199,7 +1203,7 @@ index e4742ae..645f6c4 100644
  	PE_parse_boot_argn("lv_venus_codec", &codecs, sizeof(codecs));
  	for (unsigned k = 0; k < 2; k++) {
  		if (codecs & (1u << k)) {
-@@ -1670,6 +2720,9 @@ venus_thread(void *arg __unused, wait_result_t wr_ __unused)
+@@ -1670,6 +2724,9 @@ venus_thread(void *arg __unused, wait_result_t wr_ __unused)
  			(void)test_decode(&tstreams[k]);
  		}
  	}
