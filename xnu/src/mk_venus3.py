@@ -99,12 +99,21 @@ iommu_enable(uint32_t cbp)
 	sw(cbp + 0x20, (uint32_t)pt_l1_pa);     /* TTBR0 */
 	sw(cbp + 0x24, (uint32_t)(pt_l1_pa >> 32));
 	sw(cbp + 0x10, 1);                      /* TCR2: PASize 36 bits */
-	sw(cbp + 0x30, 32u | (1u << 23));       /* TCR: T0SZ 32, NC non-shareable walks, 4 KB, EPD1 */
+	/*
+	 * TCR: T0SZ 32, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB in the AArch64 layout and
+	 * EAE in the AArch32 one, where T0SZ [2:0] = 0 means the same 32-bit input: the tables read the same.
+	 */
+	sw(cbp + 0x30, 32u | (1u << 23) | (1u << 31));
 	iommu_tlb_flush();
-	sw(cbp + 0x0, 0xe1);                    /* SCTLR: CFCFG|CFIE|CFRE|M */
+	/*
+	 * SCTLR: M, CFIE, CFRE; CFCFG 0 = a faulting transaction is terminated, not stalled. vi1 (stage 1's 0xe0
+	 * plus M, CFCFG 1): Venus' first access stalled and iOS never reached SpringBoard (MMSS bus held).
+	 */
+	sw(cbp + 0x0, 0x61);
 	uint32_t sctlr = sr(cbp), ttbr = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
 	LOG("IOMMU: tables at %#llx; SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", pt_l1_pa, sctlr, ttbr, tcr, tcr2, mair);
-	return sctlr == 0xe1 && ttbr == (uint32_t)pt_l1_pa && tcr == (32u | (1u << 23));
+	LOG("IOMMU: CBA2R %#x CBAR %#x", sr(0x1000 + 0x800 + 4 * ((cbp >> 12) - 32)), sr(0x1000 + 4 * ((cbp >> 12) - 32)));
+	return sctlr == 0x61 && ttbr == (uint32_t)pt_l1_pa;
 }
 
 /* map size bytes of md at a fresh window IOVA (one guard page after); 0 on failure */
@@ -178,6 +187,10 @@ patch(VENUS, '''	sw(cbp + 0x0, 0xe0);                    /* SCTLR: CFCFG|CFIE|CF
 			sw(cbp + 0x0, 0xe0);
 		}
 	}
+	if (iommu && s_iommu) {
+		LOG("t=%u IOMMU: idle 1 s", ms());
+		IOSleep(1000);
+	}
 ''')
 # test decode: output buffers from ordinary kernel pages through the window
 patch(VENUS, '''	for (unsigned i = 0; i < s_nout; i++) {
@@ -204,6 +217,8 @@ patch(VENUS, '''	for (unsigned i = 0; i < s_nout; i++) {
 	for (unsigned i = 0; i < s_nout && !s_iommu; i++) {
 		s_out_va[i] = dma_alloc(s_out_size, rout->align, &s_out_pa[i]);
 ''')
+patch(VENUS, '''		LOG("t=%u no SYS_INIT answer (cmd rd %u wr %u, msg rd %u wr %u, arg0 %#x)", ms(), qh(0)->read_idx,''', '''		iommu_fault_log("SYS_INIT");
+		LOG("t=%u no SYS_INIT answer (cmd rd %u wr %u, msg rd %u wr %u, arg0 %#x)", ms(), qh(0)->read_idx,''')
 patch(VENUS, '''	if (idx >= 0 && filled >= T_FRAME) {
 		crc = crc32b(s_out_va[idx], T_FRAME);''', '''	if (idx >= 0 && filled >= T_FRAME) {
 		if (s_iommu) {
