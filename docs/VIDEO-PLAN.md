@@ -217,7 +217,8 @@ Open:
 - One HEVC 512x512 Main session per boot is created and closed by mediaserverd with no frame (a probe or a
   tile session; not looked into).
 - Twice (va2, va3) the phone stopped answering USB commands some minutes after a video and a sleep. iOS itself
-  kept running. Run va4 (video, then 150 s of sleep) did not show it.
+  kept running. Runs va4 (video, then 150 s of sleep) and va5 (1677 frames, then 600 s of sleep) did not
+  show it. Known-good kernel: run-48181224771 (xnu 1325-1327).
 - No interrupt yet (polling), Venus clocks stay on with no session, HEVC and 1080p playback not measured,
   screenshots of a playing video tear (lv:shot reads the panel over several frames).
 
