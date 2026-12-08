@@ -16,7 +16,8 @@ The stage-2 test decode then takes its output buffers from ordinary cacheable ke
 anywhere in RAM), maps them into the window, and cleans/invalidates the CPU cache around Venus' writes. Same
 CRC check: bit-exact output through the window proves the translation.
 
-boot-args: lv_venus_iommu=1 (default 0: the identity bank of stage 1).
+boot-args: lv_venus_iommu=1 (default 0: the identity bank of stage 1); lv_venus_t0sz=N (default 16: walk from
+           level 0; 25..32: TTBR0 at the level 1 table).
 
 usage: python mk_venus3.py XNU_TREE
 """
@@ -137,27 +138,35 @@ iommu_enable(uint32_t cbp)
 	 * TTBR0 as one 64-bit write. vi2/vi3: written as two 32-bit halves it read back right, yet every walk
 	 * faulted at level 0 whatever the table held: the hypervisor's copy, not the hardware's.
 	 */
-	sw64(cbp + 0x20, pt_l0_pa);
+	/*
+	 * lv_venus_t0sz (default 16: 48-bit IOVA, the walk starts at level 0 by any reading of the rules; IOVAs stay
+	 * below 4 GB). 25..32 start at level 1: TTBR0 then points at the level 1 table.
+	 */
+	uint32_t t0sz = 16;
+	PE_parse_boot_argn("lv_venus_t0sz", &t0sz, sizeof(t0sz));
+	uint64_t ttbr = t0sz <= 24 ? pt_l0_pa : pt_l1_pa;
+	sw64(cbp + 0x20, ttbr);
 	sw(cbp + 0x10, 1);                      /* TCR2: PASize 36 bits */
 	/*
-	 * TCR: T0SZ 32, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB in the AArch64 layout and
-	 * EAE in the AArch32 one, where T0SZ [2:0] = 0 means the same 32-bit input: the tables read the same.
+	 * TCR: T0SZ, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB (EAE in the AArch32 layout).
+	 * vi4: with T0SZ 32 the SMMU's own ATS1PR faulted too (PAR 0x203), whichever level the table started at.
 	 */
-	sw(cbp + 0x30, 32u | (1u << 23) | (1u << 31));
+	sw(cbp + 0x30, t0sz | (1u << 23) | (1u << 31));
 	iommu_tlb_flush();
 	/*
 	 * SCTLR: M, CFIE, CFRE; CFCFG 0 = a faulting transaction is terminated, not stalled. vi1 (stage 1's 0xe0
 	 * plus M, CFCFG 1): Venus' first access stalled and iOS never reached SpringBoard (MMSS bus held).
 	 */
 	sw(cbp + 0x0, 0x61);
-	uint32_t sctlr = sr(cbp), ttbr = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
-	LOG("IOMMU: level 0 table at %#llx; SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", pt_l0_pa, sctlr, ttbr, tcr, tcr2, mair);
+	uint64_t ttbr64 = ttbr;
+	uint32_t sctlr = sr(cbp), ttbr_rd = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
+	LOG("IOMMU: TTBR0 table at %#llx (T0SZ %u); SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", ttbr64, t0sz, sctlr, ttbr_rd, tcr, tcr2, mair);
 	LOG("IOMMU: CBA2R %#x CBAR %#x TTBR0 (64-bit read) %#llx", sr(0x1000 + 0x800 + 4 * ((cbp >> 12) - 32)),
 	    sr(0x1000 + 4 * ((cbp >> 12) - 32)), sr64(cbp + 0x20));
 	iommu_ats(0x96200000u);
 	iommu_ats(IOVA_WIN);
 	sw(cbp + 0x58, 0xffffffff);             /* FSR clear */
-	return sctlr == 0x61 && ttbr == (uint32_t)pt_l0_pa;
+	return sctlr == 0x61 && ttbr_rd == (uint32_t)ttbr64;
 }
 
 /* map size bytes of md at a fresh window IOVA (one guard page after); 0 on failure */
