@@ -1,0 +1,150 @@
+From 8f684fa6f0d7328c3bd7f47ae20d97e862200c4c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 8 Dec 2026 00:39:51 +0000
+Subject: [PATCH] lavender 1310 wake fresh frame
+
+Display on: the panel waits for a new frame instead of the stale pending one (xnu/src/mk_wakefresh.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 77 +++++++++++++++++++++++++++
+ 1 file changed, 77 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 52c57d9..4a77786 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -675,6 +675,41 @@ AppleCLCD::start(IOService *provider)
+ 	return true;
+ }
+ 
++/* lavender: lv_wakefresh / lv_wakelog (xnu/src/mk_wakefresh.py) */
++static int lv_wakefresh = -1, lv_wakefresh_ms = 300, lv_wakelog;
++static int lv_wakelog_left;
++static uint64_t lv_wake_t0;     /* the last display change */
++static uint64_t lv_wake_wait;   /* display on, no new frame yet: when to show the pending one */
++
++static void
++lv_wake_args(void)
++{
++	if (lv_wakefresh < 0) {
++		lv_wakefresh = 1;
++		PE_parse_boot_argn("lv_wakefresh", &lv_wakefresh, sizeof(lv_wakefresh));
++		PE_parse_boot_argn("lv_wakefresh_ms", &lv_wakefresh_ms, sizeof(lv_wakefresh_ms));
++		PE_parse_boot_argn("lv_wakelog", &lv_wakelog, sizeof(lv_wakelog));
++	}
++}
++
++static uint32_t
++lv_wake_ms(void)
++{
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(mach_absolute_time() - lv_wake_t0, &ns);
++	return (uint32_t)(ns / 1000000);
++}
++
++static bool
++lv_wake_say(void)
++{
++	if (lv_wakelog_left <= 0) {
++		return false;
++	}
++	lv_wakelog_left--;
++	return true;
++}
++
+ void
+ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ {
+@@ -766,6 +801,13 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		sender->setTimeoutUS(SWEET_FB_VSYNC_US);
+ 		return;
+ 	}
++	if (lv_wake_wait != 0 && mach_absolute_time() > lv_wake_wait) {
++		lv_wake_wait = 0;               /* lavender: no frame since display on: the pending one after all */
++		fb->fDirty = true;
++		if (lv_wake_say()) {
++			IOLog("LV WAKE +%u ms: no new frame, the pending one\n", lv_wake_ms());
++		}
++	}
+ 	bool flush = fb->fDirty && (count % fb->fFlushTicks) == 0;
+ 	uint8_t *rec = NULL;
+ 	SweetSurface *taken[4] = {};
+@@ -788,6 +830,10 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		fb->flipBack();
+ 	}
+ 	if (rec != NULL) {
++		if (lv_wake_say()) {
++			IOLog("LV WAKE +%u ms: the timer shows the pending frame (surfaces %u %u)\n", lv_wake_ms(),
++			    ((const uint32_t *)(const void *)rec)[0x54 / 4], ((const uint32_t *)(const void *)rec)[0x58 / 4]);
++		}
+ 		fb->present(rec);
+ 		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
+ 		IOLockLock(fb->fLock);
+@@ -1174,6 +1220,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+ 		memcpy(dropped, fPendHold, sizeof(dropped));
+ 		bzero(fPendHold, sizeof(fPendHold));
+ 		fDirty = false;                                 /* (anything older not shown at all) */
++		lv_wake_wait = 0;                               /* lavender: mk_wakefresh.py */
+ 		IOLockUnlock(fLock);
+ 		sweet_hold_set(dropped, false);
+ 		/* lavender: a screenshot is going out: the frame on the panel stays (xnu/src/mk_shotfreeze.py) */
+@@ -1249,6 +1296,13 @@ AppleCLCD::showPending(const uint8_t *rec, SweetSurface **heldIn)
+ 	IOLockLock(fLock);
+ 	memcpy(fPending, rec, SWEET_FB_SWAP_REC_SIZE);
+ 	fDirty = true;
++	if (!fPowerOff) {
++		lv_wake_wait = 0;                       /* lavender: mk_wakefresh.py */
++	}
++	if (lv_wake_say()) {
++		IOLog("LV WAKE +%u ms: a frame the copy way%s (surfaces %u %u)\n", lv_wake_ms(), fPowerOff ? ", display off" : "",
++		    get32(rec, 0x54), get32(rec, 0x58));
++	}
+ 	SweetSurface *dropped[4];
+ 	memcpy(dropped, fPendHold, sizeof(dropped));      /* replaced before shown */
+ 	memcpy(fPendHold, held, sizeof(held));
+@@ -1724,6 +1778,9 @@ void
+ AppleCLCD::flipBack(void)
+ {
+ 	uint32_t idx = fFlipIdx ^ 1;
++	if (lv_wake_say()) {
++		IOLog("LV WAKE +%u ms: a kernel frame\n", lv_wake_ms());   /* lavender: mk_wakefresh.py */
++	}
+ 	sweet_dcache_clean((vm_offset_t)(uintptr_t)fFlip[idx]->getBytesNoCopy(), (unsigned)fFlip[idx]->getLength());
+ 	scanFrom(fFlipPhys[idx], fRowBytes);
+ 	fFlipIdx = idx;
+@@ -1813,6 +1870,11 @@ AppleCLCD::directPresent(const uint8_t *rec)
+ 				} else if (s->gpuPool) {
+ 					/* GPU pool memory (write-combined): the MDP scans the surface itself, no copy */
+ 					fScaleWant = scaled;
++					if (lv_wake_say() && s->height > 800 && s->width > 1000) {
++						const volatile uint8_t *p = (const volatile uint8_t *)(va + s->offset + 800ull * s->bytesPerRow + 1000ull * 4);
++						IOLog("LV WAKE +%u ms: direct surface %u (%s) at 1000,800 %u %u %u\n", lv_wake_ms(), s->id, s->creator,
++						    p[2], p[1], p[0]);
++					}
+ 					scanFrom(pa, s->bytesPerRow);
+ 					/* lavender: no console text left in the splash for when VIG0 returns to it (mk_splashclear.py) */
+ 					static uint32_t direct_frames;
+@@ -2157,6 +2219,21 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 				fFB->fPowerOff = off;
+ 				fFB->fFadeStep = 0;
+ 				fFB->fDirty = true;     /* on: redraw the latest frame */
++				/* lavender (mk_wakefresh.py): on: a new frame, the pending one only if none comes */
++				lv_wake_args();
++				lv_wake_t0 = mach_absolute_time();
++				lv_wakelog_left = lv_wakelog;
++				lv_wake_wait = 0;
++				if (!off && lv_wakefresh) {
++					uint64_t wait = 0;
++					fFB->fDirty = false;
++					nanoseconds_to_absolutetime((uint64_t)lv_wakefresh_ms * 1000000ull, &wait);
++					lv_wake_wait = lv_wake_t0 + wait;
++				}
++				if (lv_wake_say()) {
++					IOLog("LV WAKE: display %s, %s\n", off ? "off" : "on",
++					    off ? "" : lv_wakefresh ? "waiting for a new frame" : "the pending frame at the next tick");
++				}
+ 			}
+ 			uint32_t level = fFB->fBlLevel;
+ 			IOLockUnlock(fFB->fLock);
+-- 
+2.53.0
+
