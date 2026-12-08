@@ -25,7 +25,9 @@ Sequence (Linux mainline drivers/media/platform/qcom/venus + msm-4.4 msm_vidc fo
 
 boot-args:
   lv_venus=N     0 off (default), 1 read-only probe (clocks, GDSCs, SMMU, firmware files), 2 + power
-                 and wrapper registers, 3 + firmware, 4 + SMMU and HFI SYS_INIT
+                 (no Venus register read before the firmware runs), 3 + firmware, 4 + SMMU (then 3 s
+                 idle), 5 + HFI SYS_INIT; steps sleep after their log line so the USB log gets out
+                 before a hang (vn4/vn4b hung somewhere after the SMMU writes, the tail of the log lost)
   lv_venus_fw=PA, lv_venus_mem=PA, lv_venus_rcg=CFG, lv_venus_smmu=0|1|2, lv_venus_dbg=MASK (0x3f)
 Log lines start with "LV VENUS".
 
@@ -584,6 +586,7 @@ smmu_setup(bool program)
 		IODelay(1);
 	}
 	LOG("SMMU: %u stream entries written and valid", done);
+	IOSleep(500);
 	return done > 0;
 }
 
@@ -779,6 +782,8 @@ hfi_start(void)
 	*(volatile uint32_t *)(uc + SFR_OFF) = 0x1000;  /* sfr->buf_size */
 	__asm__ volatile ("dsb sy" ::: "memory");
 
+	LOG("t=%u HFI region ready; VBIF presets", ms());
+	IOSleep(500);
 	wr(vb, 0x80010, 0x001f001f);            /* VBIF presets (DT qcom,reg-presets) */
 	wr(vb, 0x80018, 0x00000156);
 	wr(vb, 0x8001c, 0x00000156);
@@ -789,6 +794,7 @@ hfi_start(void)
 	wr(vb, CPU_CS_SFR_ADDR, (uint32_t)(mem_pa + SFR_OFF));
 	wr(vb, WRAPPER_INTR_MASK, 0x8);         /* mask only the vcodec interrupt */
 	LOG("t=%u CTRL_INIT (UC region %#llx + %#x)", ms(), mem_pa, UC_SIZE);
+	IOSleep(500);
 	wr(vb, CPU_CS_CTRL_INIT, 1);
 	uint32_t st = 0;
 	int n;
@@ -809,6 +815,8 @@ hfi_start(void)
 	const uint32_t sys_init[] = { 12, 0x10001, 1 };                         /* arch OX */
 	const uint32_t sys_dbg[] = { 24, 0x10005, 1, 0x1, dbg, 1 };             /* DEBUG_CONFIG, queue mode */
 	const uint32_t sys_ver[] = { 16, 0x10006, 1, 0x6 };                     /* IMAGE_VERSION */
+	LOG("t=%u SYS_INIT", ms());
+	IOSleep(500);
 	cmd_write(sys_init);
 	for (n = 0; n < 1000 && !got_init; n++) {
 		IOSleep(2);
@@ -869,10 +877,19 @@ venus_thread(void *arg __unused, wait_result_t wr_ __unused)
 	if (level < 4) {
 		return;
 	}
+	LOG("t=%u SMMU next", ms());
+	IOSleep(500);
 	if (!smmu_setup(true)) {
 		LOG("SMMU not ready for Venus: HFI not started");
 		return;
 	}
+	LOG("t=%u SMMU done; idle 3 s", ms());
+	IOSleep(3000);
+	LOG("t=%u still alive after the SMMU", ms());
+	if (level < 5) {
+		return;
+	}
+	IOSleep(500);
 	(void)hfi_start();
 }
 

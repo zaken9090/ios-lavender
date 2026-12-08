@@ -1,22 +1,22 @@
-From 005b67c9ea60fdf3b59b44e9722fd9575c09e075 Mon Sep 17 00:00:00 2001
+From 3fba1f2ce46324b3869b457e9d8f88dd8c160de0 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 17:29:59 +0000
+Date: Tue, 8 Dec 2026 17:47:08 +0000
 Subject: [PATCH] lavender 1322 venus stage 1
 
 Venus 4.4 bring-up: power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI SYS_INIT; boot-arg lv_venus=1..4, default 0 (xnu/src/mk_venus1.py).
 ---
- iokit/Kernel/arm/LavenderVenus.cpp | 847 +++++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderVenus.cpp | 862 +++++++++++++++++++++++++++++
  iokit/Kernel/arm/TopazModem.cpp    |   2 +
  iokit/conf/files.arm64             |   1 +
- 3 files changed, 850 insertions(+)
+ 3 files changed, 865 insertions(+)
  create mode 100644 iokit/Kernel/arm/LavenderVenus.cpp
 
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
 new file mode 100644
-index 0000000..a08adeb
+index 0000000..76d4da9
 --- /dev/null
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
-@@ -0,0 +1,847 @@
+@@ -0,0 +1,862 @@
 +/*
 + * lavender: Qualcomm Venus 4.4 (SDM660 video codec) bring-up, stage 1 (xnu/src/mk_venus1.py).
 + * Power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI 3xx SYS_INIT.
@@ -558,6 +558,7 @@ index 0000000..a08adeb
 +		IODelay(1);
 +	}
 +	LOG("SMMU: %u stream entries written and valid", done);
++	IOSleep(500);
 +	return done > 0;
 +}
 +
@@ -753,6 +754,8 @@ index 0000000..a08adeb
 +	*(volatile uint32_t *)(uc + SFR_OFF) = 0x1000;  /* sfr->buf_size */
 +	__asm__ volatile ("dsb sy" ::: "memory");
 +
++	LOG("t=%u HFI region ready; VBIF presets", ms());
++	IOSleep(500);
 +	wr(vb, 0x80010, 0x001f001f);            /* VBIF presets (DT qcom,reg-presets) */
 +	wr(vb, 0x80018, 0x00000156);
 +	wr(vb, 0x8001c, 0x00000156);
@@ -763,6 +766,7 @@ index 0000000..a08adeb
 +	wr(vb, CPU_CS_SFR_ADDR, (uint32_t)(mem_pa + SFR_OFF));
 +	wr(vb, WRAPPER_INTR_MASK, 0x8);         /* mask only the vcodec interrupt */
 +	LOG("t=%u CTRL_INIT (UC region %#llx + %#x)", ms(), mem_pa, UC_SIZE);
++	IOSleep(500);
 +	wr(vb, CPU_CS_CTRL_INIT, 1);
 +	uint32_t st = 0;
 +	int n;
@@ -783,6 +787,8 @@ index 0000000..a08adeb
 +	const uint32_t sys_init[] = { 12, 0x10001, 1 };                         /* arch OX */
 +	const uint32_t sys_dbg[] = { 24, 0x10005, 1, 0x1, dbg, 1 };             /* DEBUG_CONFIG, queue mode */
 +	const uint32_t sys_ver[] = { 16, 0x10006, 1, 0x6 };                     /* IMAGE_VERSION */
++	LOG("t=%u SYS_INIT", ms());
++	IOSleep(500);
 +	cmd_write(sys_init);
 +	for (n = 0; n < 1000 && !got_init; n++) {
 +		IOSleep(2);
@@ -843,10 +849,19 @@ index 0000000..a08adeb
 +	if (level < 4) {
 +		return;
 +	}
++	LOG("t=%u SMMU next", ms());
++	IOSleep(500);
 +	if (!smmu_setup(true)) {
 +		LOG("SMMU not ready for Venus: HFI not started");
 +		return;
 +	}
++	LOG("t=%u SMMU done; idle 3 s", ms());
++	IOSleep(3000);
++	LOG("t=%u still alive after the SMMU", ms());
++	if (level < 5) {
++		return;
++	}
++	IOSleep(500);
 +	(void)hfi_start();
 +}
 +
