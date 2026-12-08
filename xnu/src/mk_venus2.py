@@ -10,15 +10,21 @@ so nothing is downloaded). Each decoded NV12 frame is CRC32-checked against ffmp
 same stream (full frame and Y plane), and the decode time per frame is logged.
 
 HFI 3xx session (Linux mainline venus vdec + hfi_cmds for 3xx):
-  SYS_SESSION_INIT (decoder, H.264) -> FRAME_SIZE in/out, UNCOMPRESSED_FORMAT_SELECT out NV12,
-  [BUFFER_ALLOC_MODE out dynamic] -> GET_PROPERTY buffer requirements -> BUFFER_COUNT_ACTUAL in/out,
+  SYS_SESSION_INIT (decoder, H.264) -> FRAME_SIZE in (out: "unsupported buffer type"), UNCOMPRESSED_FORMAT_SELECT
+  out NV12, BUFFER_ALLOC_MODE out dynamic -> GET_PROPERTY buffer requirements -> BUFFER_COUNT_ACTUAL in/out,
   BUFFER_SIZE_ACTUAL out -> SET_BUFFERS for every internal buffer (scratch/persist) and, static mode,
   the output buffers -> LOAD_RESOURCES -> START -> FTB all outputs -> ETB SPS+PPS (CODECCONFIG), one ETB
   per frame (ENDOFFRAME), an empty EOS ETB -> FBDs (re-queued) -> STOP, RELEASE_RESOURCES, SESSION_END.
-  A "sequence changed, sufficient resources" event gets SESSION_CONTINUE (as Linux after a reconfig).
+  The SESSION_SEQUENCE_CHANGED event (data: sufficient resources) gets SESSION_CONTINUE (as Linux after a
+  reconfig); the firmware holds the first frame until then.
+Stage-1 defaults changed by what the decode needed (runs vd1-vd4): the decode core's GDSC stays under software
+control (lv_venus_hwctl=0: with HW_CONTROL, as Linux has it, the firmware hung at its first core job), the core
+clock root goes to GPLL0/4.5 = 133 MHz (lv_venus_rcg=0x508, Linux's lowest step; 0 leaves XO), and all 20 Venus
+streams get an SMR (lv_venus_nsid=20).
   All buffers come from the modem pool (Normal NC, below 4 GB, identity SMMU bank of stage 1).
 
-boot-args: lv_venus=6; lv_venus_dyn=1 dynamic output buffer mode (default 0: static, SET_BUFFERS);
+boot-args: lv_venus=6; lv_venus_dyn=0 static output buffers (SET_BUFFERS; the firmware says "Invalid 2 buffer"),
+           default 1 dynamic;
            lv_venus_cont=0 no SESSION_CONTINUE on the sequence event (default 1).
 
 usage: python mk_venus2.py XNU_TREE
@@ -115,7 +121,7 @@ static struct vreq s_req[12];
 static unsigned s_nreq, s_nout, s_ebd, s_fbd, s_ok, s_events;
 static uint32_t s_want, s_herr, s_out_pa[MAX_OUT], s_out_size;
 static uint8_t *s_out_va[MAX_OUT];
-static bool s_hit, s_eos, s_cont = true, s_requeue = true;
+static bool s_hit, s_eos, s_cont = true, s_requeue;   /* 18 outputs for 4 frames: no re-queue (references) */
 static uint64_t s_t_etb[T_FRAMES + 2], s_t_start;
 
 static uint32_t
@@ -218,10 +224,12 @@ sess_msg(const uint32_t *p, uint32_t dw)
 		LOG("t=%u session EVENT %#x data %#x %#x ext %08x %08x %08x %08x %08x %08x", ms(), p[3], p[4], p[5],
 		    dw > 6 ? p[6] : 0, dw > 7 ? p[7] : 0, dw > 8 ? p[8] : 0, dw > 9 ? p[9] : 0, dw > 10 ? p[10] : 0,
 		    dw > 11 ? p[11] : 0);
-		if (p[3] == 0x1000001 && s_cont) {
+		/* SESSION_SEQUENCE_CHANGED, data 1 = sufficient (0x1000001) or not: the firmware waits for CONTINUE */
+		if (p[3] == 0x1000003 && s_cont) {
 			uint32_t c[3] = { 12, 0x21100d, VSID };
 			cmd_write(c);
-			LOG("t=%u SESSION_CONTINUE sent", ms());
+			LOG("t=%u sequence changed (%s resources): SESSION_CONTINUE sent", ms(),
+			    p[4] == 0x1000001 ? "sufficient" : "INSUFFICIENT");
 		}
 		break;
 	default:
@@ -306,7 +314,7 @@ req_of(uint32_t type)
 static bool
 test_decode(void)
 {
-	uint32_t dyn = 0, cont = 1;
+	uint32_t dyn = 1, cont = 1;
 	PE_parse_boot_argn("lv_venus_dyn", &dyn, sizeof(dyn));
 	PE_parse_boot_argn("lv_venus_cont", &cont, sizeof(cont));
 	s_cont = cont != 0;
@@ -319,7 +327,6 @@ test_decode(void)
 		return false;
 	}
 	setprop(0x1001, 1, T_W, T_H, 3);            /* FRAME_SIZE, input */
-	setprop(0x1001, 2, T_W, T_H, 3);            /* FRAME_SIZE, output */
 	setprop(0x1003, 2, 0x2, 0, 2);              /* UNCOMPRESSED_FORMAT_SELECT: output NV12 */
 	if (dyn) {
 		setprop(0x201008, 2, 0x1000003, 0, 2);  /* BUFFER_ALLOC_MODE: output dynamic */
@@ -438,7 +445,6 @@ test_decode(void)
 	LOG("t=%u TEST DECODE: %u of %u frames MATCH ffmpeg (%u FBDs, %u EBDs, %u events, eos %u), %u us in all", ms(), s_ok,
 	    T_FRAMES, s_fbd, s_ebd, s_events, s_eos, us_since(s_t_start));
 
-	s_requeue = false;
 	const uint32_t stop[] = { 12, 0x211003, VSID }, rel[] = { 12, 0x21100c, VSID }, end[] = { 12, 0x10008, VSID };
 	(void)(sess_cmd(stop, 0x221003, true, "STOP") && sess_cmd(rel, 0x22100a, true, "RELEASE_RESOURCES"));
 	(void)sess_cmd(end, 0x20007, true, "SESSION_END");
@@ -451,6 +457,12 @@ STAGE2 = (STAGE2.replace('@ROWS@', rows).replace('@CHUNKS@', chunks)
           .replace('@CRC@', ', '.join(f'{c:#010x}' for c in CRC)).replace('@YCRC@', ', '.join(f'{c:#010x}' for c in YCRC)))
 
 # session messages go to sess_msg; drain is above the stage-2 code, so declare it first
+patch(VENUS, '''	uint32_t hwctl = 1;''', '''	uint32_t hwctl = 0;     /* vd1-vd3: HW_CONTROL (as Linux) hung the firmware at the first core job */''')
+patch(VENUS, '''	uint32_t cfg = 0;
+	if (PE_parse_boot_argn("lv_venus_rcg", &cfg, sizeof(cfg)) && cfg != 0) {''', '''	uint32_t cfg = 0x508;   /* GPLL0 / 4.5 = 133 MHz, Linux's lowest; 0 = leave the boot's (XO) */
+	PE_parse_boot_argn("lv_venus_rcg", &cfg, sizeof(cfg));
+	if (cfg != 0) {''')
+patch(VENUS, '''	uint32_t nsid = 18;''', '''	uint32_t nsid = 20;     /* all of them: vd2-vd4 with 20 were fine (the vn4 hang was elsewhere) */''')
 patch(VENUS, '''static uint32_t pkt[3072];
 static bool got_init, got_version;
 ''', '''static uint32_t pkt[3072];

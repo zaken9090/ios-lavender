@@ -1,15 +1,15 @@
-From 7cc03ef4b174e3fec62334274f92634f83ba6758 Mon Sep 17 00:00:00 2001
+From baff99d839a7f6e7e4eaa8a13f7cd8ff978f3bf4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 18:29:42 +0000
+Date: Tue, 8 Dec 2026 18:54:36 +0000
 Subject: [PATCH] lavender 1323 venus stage 2 test decode
 
 lv_venus=6: one H.264 decode session on a built-in 128x128 stream, NV12 CRC-checked against ffmpeg; lv_venus_dyn, lv_venus_cont (xnu/src/mk_venus2.py).
 ---
- iokit/Kernel/arm/LavenderVenus.cpp | 494 ++++++++++++++++++++++++++++-
- 1 file changed, 493 insertions(+), 1 deletion(-)
+ iokit/Kernel/arm/LavenderVenus.cpp | 503 ++++++++++++++++++++++++++++-
+ 1 file changed, 498 insertions(+), 5 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
-index 05c77eb..51ab18d 100644
+index 05c77eb..bff0065 100644
 --- a/iokit/Kernel/arm/LavenderVenus.cpp
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
 @@ -1,6 +1,7 @@
@@ -20,7 +20,37 @@ index 05c77eb..51ab18d 100644
   */
  #include <IOKit/IOLib.h>
  #include <IOKit/IOMemoryDescriptor.h>
-@@ -630,6 +631,8 @@ log_text(const char *what, const uint8_t *p, uint32_t n)
+@@ -225,8 +226,9 @@ power_on(void)
+ 		wr(mmcc, cxcs[i], rd(mmcc, cxcs[i]) | (1u << 14) | (1u << 13));        /* RETAIN_MEM | RETAIN_PERIPH */
+ 	}
+ 	IODelay(1);
+-	uint32_t cfg = 0;
+-	if (PE_parse_boot_argn("lv_venus_rcg", &cfg, sizeof(cfg)) && cfg != 0) {
++	uint32_t cfg = 0x508;   /* GPLL0 / 4.5 = 133 MHz, Linux's lowest; 0 = leave the boot's (XO) */
++	PE_parse_boot_argn("lv_venus_rcg", &cfg, sizeof(cfg));
++	if (cfg != 0) {
+ 		wr(mmcc, VIDEO_CORE_RCG + 4, cfg);
+ 		wr(mmcc, VIDEO_CORE_RCG, rd(mmcc, VIDEO_CORE_RCG) | 1u);           /* UPDATE */
+ 		for (int i = 0; i < 500 && (rd(mmcc, VIDEO_CORE_RCG) & 1u); i++) {
+@@ -253,7 +255,7 @@ power_on(void)
+ 	wr(vb, WRAPPER_VDEC_POWER, 0);
+ 	(void)branch_on(VIDEO_SUBCORE0_CBCR, "subcore0", false);   /* BRANCH_HALT_SKIP */
+ 	wr(vb, WRAPPER_VDEC_POWER, 1);
+-	uint32_t hwctl = 1;
++	uint32_t hwctl = 0;     /* vd1-vd3: HW_CONTROL (as Linux) hung the firmware at the first core job */
+ 	PE_parse_boot_argn("lv_venus_hwctl", &hwctl, sizeof(hwctl));
+ 	if (hwctl) {
+ 		wr(mmcc, VENUS_CORE0_GDSC, rd(mmcc, VENUS_CORE0_GDSC) | 2u);       /* HW_CONTROL */
+@@ -504,7 +506,7 @@ smmu_setup(bool program)
+ 	 * phone - the hypervisor's limit on HLOS entries or a stream it keeps. lv_venus_nsid=N: the first N
+ 	 * Venus streams of the DT list (default 18).
+ 	 */
+-	uint32_t nsid = 18;
++	uint32_t nsid = 20;     /* all of them: vd2-vd4 with 20 were fine (the vn4 hang was elsewhere) */
+ 	PE_parse_boot_argn("lv_venus_nsid", &nsid, sizeof(nsid));
+ 	unsigned done = 0, want = mode == 2 ? 1 : MIN(nsid, (uint32_t)(sizeof(venus_sids) / sizeof(venus_sids[0])));
+ 	for (unsigned k = 0; k < want; k++) {
+@@ -630,6 +632,8 @@ log_text(const char *what, const uint8_t *p, uint32_t n)
  
  static uint32_t pkt[3072];
  static bool got_init, got_version;
@@ -29,7 +59,7 @@ index 05c77eb..51ab18d 100644
  
  static void
  drain(void)
-@@ -658,6 +661,9 @@ drain(void)
+@@ -658,6 +662,9 @@ drain(void)
  		if (dw == 0) {
  			break;
  		}
@@ -39,7 +69,7 @@ index 05c77eb..51ab18d 100644
  		switch (pkt[1]) {
  		case 0x20001:                           /* SYS_INIT done: error, num properties, data */
  			got_init = true;
-@@ -814,6 +820,488 @@ hfi_start(void)
+@@ -814,6 +821,488 @@ hfi_start(void)
  	return got_version;
  }
  
@@ -193,7 +223,7 @@ index 05c77eb..51ab18d 100644
 +static unsigned s_nreq, s_nout, s_ebd, s_fbd, s_ok, s_events;
 +static uint32_t s_want, s_herr, s_out_pa[MAX_OUT], s_out_size;
 +static uint8_t *s_out_va[MAX_OUT];
-+static bool s_hit, s_eos, s_cont = true, s_requeue = true;
++static bool s_hit, s_eos, s_cont = true, s_requeue;   /* 18 outputs for 4 frames: no re-queue (references) */
 +static uint64_t s_t_etb[T_FRAMES + 2], s_t_start;
 +
 +static uint32_t
@@ -296,10 +326,12 @@ index 05c77eb..51ab18d 100644
 +		LOG("t=%u session EVENT %#x data %#x %#x ext %08x %08x %08x %08x %08x %08x", ms(), p[3], p[4], p[5],
 +		    dw > 6 ? p[6] : 0, dw > 7 ? p[7] : 0, dw > 8 ? p[8] : 0, dw > 9 ? p[9] : 0, dw > 10 ? p[10] : 0,
 +		    dw > 11 ? p[11] : 0);
-+		if (p[3] == 0x1000001 && s_cont) {
++		/* SESSION_SEQUENCE_CHANGED, data 1 = sufficient (0x1000001) or not: the firmware waits for CONTINUE */
++		if (p[3] == 0x1000003 && s_cont) {
 +			uint32_t c[3] = { 12, 0x21100d, VSID };
 +			cmd_write(c);
-+			LOG("t=%u SESSION_CONTINUE sent", ms());
++			LOG("t=%u sequence changed (%s resources): SESSION_CONTINUE sent", ms(),
++			    p[4] == 0x1000001 ? "sufficient" : "INSUFFICIENT");
 +		}
 +		break;
 +	default:
@@ -384,7 +416,7 @@ index 05c77eb..51ab18d 100644
 +static bool
 +test_decode(void)
 +{
-+	uint32_t dyn = 0, cont = 1;
++	uint32_t dyn = 1, cont = 1;
 +	PE_parse_boot_argn("lv_venus_dyn", &dyn, sizeof(dyn));
 +	PE_parse_boot_argn("lv_venus_cont", &cont, sizeof(cont));
 +	s_cont = cont != 0;
@@ -397,7 +429,6 @@ index 05c77eb..51ab18d 100644
 +		return false;
 +	}
 +	setprop(0x1001, 1, T_W, T_H, 3);            /* FRAME_SIZE, input */
-+	setprop(0x1001, 2, T_W, T_H, 3);            /* FRAME_SIZE, output */
 +	setprop(0x1003, 2, 0x2, 0, 2);              /* UNCOMPRESSED_FORMAT_SELECT: output NV12 */
 +	if (dyn) {
 +		setprop(0x201008, 2, 0x1000003, 0, 2);  /* BUFFER_ALLOC_MODE: output dynamic */
@@ -516,7 +547,6 @@ index 05c77eb..51ab18d 100644
 +	LOG("t=%u TEST DECODE: %u of %u frames MATCH ffmpeg (%u FBDs, %u EBDs, %u events, eos %u), %u us in all", ms(), s_ok,
 +	    T_FRAMES, s_fbd, s_ebd, s_events, s_eos, us_since(s_t_start));
 +
-+	s_requeue = false;
 +	const uint32_t stop[] = { 12, 0x211003, VSID }, rel[] = { 12, 0x21100c, VSID }, end[] = { 12, 0x10008, VSID };
 +	(void)(sess_cmd(stop, 0x221003, true, "STOP") && sess_cmd(rel, 0x22100a, true, "RELEASE_RESOURCES"));
 +	(void)sess_cmd(end, 0x20007, true, "SESSION_END");
@@ -528,7 +558,7 @@ index 05c77eb..51ab18d 100644
  /* ---------------------------------------------------------------- start */
  
  static void
-@@ -862,7 +1350,11 @@ venus_thread(void *arg __unused, wait_result_t wr_ __unused)
+@@ -862,7 +1351,11 @@ venus_thread(void *arg __unused, wait_result_t wr_ __unused)
  		return;
  	}
  	IOSleep(500);
