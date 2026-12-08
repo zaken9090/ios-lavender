@@ -28,7 +28,8 @@ boot-args:
                  (no Venus register read before the firmware runs), 3 + firmware, 4 + SMMU (then 3 s
                  idle), 5 + HFI SYS_INIT; steps sleep after their log line so the USB log gets out
                  before a hang (vn4/vn4b hung somewhere after the SMMU writes, the tail of the log lost)
-  lv_venus_fw=PA, lv_venus_mem=PA, lv_venus_rcg=CFG, lv_venus_smmu=0|1|2, lv_venus_dbg=MASK (0x3f)
+  lv_venus_fw=PA, lv_venus_mem=PA (default 0: 3 MB from the modem pool, 0x96000000 + ...; vn5 hung
+                 at once mapping/zeroing 0x98800000), lv_venus_rcg=CFG, lv_venus_smmu=0|1|2, lv_venus_dbg=MASK (0x3f)
 Log lines start with "LV VENUS".
 
 usage: python mk_venus1.py XNU_TREE
@@ -127,7 +128,7 @@ struct vn_phdr {
 } __attribute__((packed));
 
 static volatile uint8_t *mmcc, *vb, *msmmu, *uc;
-static uint64_t fw_pa = 0x98000000ull, mem_pa = 0x98800000ull;
+static uint64_t fw_pa = 0x98000000ull, mem_pa;   /* mem_pa 0: from the modem pool */
 static uint64_t t0;
 
 static unsigned
@@ -754,13 +755,22 @@ sfr_log(void)
 static bool
 hfi_start(void)
 {
-	uc = (volatile uint8_t *)ml_io_map_wcomb(mem_pa, UC_SIZE);
-	if (uc == NULL) {
-		LOG("map of the HFI region %#llx failed", mem_pa);
-		return false;
+	if (mem_pa == 0) {
+		uc = (volatile uint8_t *)topaz_pool_alloc(UC_SIZE, &mem_pa);    /* Normal NC, zeroed */
+		LOG("t=%u HFI region from the modem pool: %#llx", ms(), mem_pa);
+	} else {
+		LOG("t=%u HFI region %#llx: map", ms(), mem_pa);
+		IOSleep(300);
+		uc = (volatile uint8_t *)ml_io_map_wcomb(mem_pa, UC_SIZE);
+		LOG("t=%u HFI region mapped at %p; zeroing", ms(), uc);
+		IOSleep(300);
+		for (uint32_t i = 0; uc != NULL && i < UC_SIZE; i += 4) {
+			*(volatile uint32_t *)(uc + i) = 0;
+		}
 	}
-	for (uint32_t i = 0; i < UC_SIZE; i += 4) {
-		*(volatile uint32_t *)(uc + i) = 0;
+	if (uc == NULL) {
+		LOG("no HFI region");
+		return false;
 	}
 	volatile uint32_t *tbl = (volatile uint32_t *)uc;
 	tbl[0] = 0;                             /* version */

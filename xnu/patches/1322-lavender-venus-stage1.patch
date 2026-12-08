@@ -1,22 +1,22 @@
-From 3fba1f2ce46324b3869b457e9d8f88dd8c160de0 Mon Sep 17 00:00:00 2001
+From f9b4565b1b9d2e2577ab50357259ee8aa493b4aa Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 17:47:08 +0000
+Date: Tue, 8 Dec 2026 17:59:53 +0000
 Subject: [PATCH] lavender 1322 venus stage 1
 
 Venus 4.4 bring-up: power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI SYS_INIT; boot-arg lv_venus=1..4, default 0 (xnu/src/mk_venus1.py).
 ---
- iokit/Kernel/arm/LavenderVenus.cpp | 862 +++++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderVenus.cpp | 871 +++++++++++++++++++++++++++++
  iokit/Kernel/arm/TopazModem.cpp    |   2 +
  iokit/conf/files.arm64             |   1 +
- 3 files changed, 865 insertions(+)
+ 3 files changed, 874 insertions(+)
  create mode 100644 iokit/Kernel/arm/LavenderVenus.cpp
 
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
 new file mode 100644
-index 0000000..76d4da9
+index 0000000..e4bcf27
 --- /dev/null
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
-@@ -0,0 +1,862 @@
+@@ -0,0 +1,871 @@
 +/*
 + * lavender: Qualcomm Venus 4.4 (SDM660 video codec) bring-up, stage 1 (xnu/src/mk_venus1.py).
 + * Power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI 3xx SYS_INIT.
@@ -99,7 +99,7 @@ index 0000000..76d4da9
 +} __attribute__((packed));
 +
 +static volatile uint8_t *mmcc, *vb, *msmmu, *uc;
-+static uint64_t fw_pa = 0x98000000ull, mem_pa = 0x98800000ull;
++static uint64_t fw_pa = 0x98000000ull, mem_pa;   /* mem_pa 0: from the modem pool */
 +static uint64_t t0;
 +
 +static unsigned
@@ -726,13 +726,22 @@ index 0000000..76d4da9
 +static bool
 +hfi_start(void)
 +{
-+	uc = (volatile uint8_t *)ml_io_map_wcomb(mem_pa, UC_SIZE);
-+	if (uc == NULL) {
-+		LOG("map of the HFI region %#llx failed", mem_pa);
-+		return false;
++	if (mem_pa == 0) {
++		uc = (volatile uint8_t *)topaz_pool_alloc(UC_SIZE, &mem_pa);    /* Normal NC, zeroed */
++		LOG("t=%u HFI region from the modem pool: %#llx", ms(), mem_pa);
++	} else {
++		LOG("t=%u HFI region %#llx: map", ms(), mem_pa);
++		IOSleep(300);
++		uc = (volatile uint8_t *)ml_io_map_wcomb(mem_pa, UC_SIZE);
++		LOG("t=%u HFI region mapped at %p; zeroing", ms(), uc);
++		IOSleep(300);
++		for (uint32_t i = 0; uc != NULL && i < UC_SIZE; i += 4) {
++			*(volatile uint32_t *)(uc + i) = 0;
++		}
 +	}
-+	for (uint32_t i = 0; i < UC_SIZE; i += 4) {
-+		*(volatile uint32_t *)(uc + i) = 0;
++	if (uc == NULL) {
++		LOG("no HFI region");
++		return false;
 +	}
 +	volatile uint32_t *tbl = (volatile uint32_t *)uc;
 +	tbl[0] = 0;                             /* version */
