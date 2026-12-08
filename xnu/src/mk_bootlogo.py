@@ -1,23 +1,24 @@
 """lavender: iOS's Apple logo stays on the panel until the lock screen has its wallpaper; a colour grid for
 wake frames (patch 1319).
 
-Boot on the panel was: the kernel splash, iOS's Apple logo (backboardd turns the display on and draws it),
-~15 s of black (backboardd turns the display off again while SpringBoard starts), then the lock screen with
-the clock on black until the poster delivered the wallpaper. An iPhone keeps the Apple logo until the
-lock screen is complete. Now the framebuffer does the same:
-- the display-off that follows the first display-on within a few seconds (the boot one) is not done: the
-  frame shown then (iOS's logo) is copied into a buffer of the kernel's own and VIG0 scans it;
-- when iOS turns the display on again, every frame it presents is checked at a 3x3 grid of points; while
-  fewer than 6 are lit (the wallpaper not there yet) VIG0 keeps scanning the logo. The first frame with 6
-  lit points, or lv_bootlogo ms after display on, ends it for good;
-- iOS's idle timer for the lock screen started at its display-on, so a short tap on an empty spot of the
-  lock screen (lv_bootlogo_tap) after the hold gives the lock screen its normal time before it sleeps;
-- iOS still off after lv_bootlogo_max ms: the display goes off as it asked, the buffer is freed.
+After boot the panel showed (run lo1, from the display-on of the lock screen): iOS's own Apple logo from
++1.5 s to +3.7 s (backboardd draws it), the lock screen without its wallpaper until +5.4 s (the poster
+is late), the wallpaper, then at +6.8 s the dimming before sleep: iOS's idle timer runs from the
+display-on, so the finished lock screen was seen for about 1.5 s. An iPhone keeps the Apple logo until the
+lock screen is complete, and the lock screen then has its full time. Now the framebuffer does the same:
+- once after boot, the first frame iOS presents that is the logo (the centre point white, the other 8
+  points of a 3x3 grid dark) is copied into a buffer of the kernel's own;
+- after it, every frame iOS presents with fewer than 6 of the 9 points lit (no wallpaper yet) is not
+  scanned: VIG0 keeps scanning the logo. The first frame with 6 lit points, or lv_bootlogo ms after the
+  logo, ends it for good;
+- then a short tap on an empty spot of the lock screen (lv_bootlogo_tap) restarts iOS's idle time, so the
+  complete lock screen stays as long as after any wake.
+A display-off during the hold ends it (no tap). No logo within 120 s of the first display-on: the buffer is
+freed and nothing happens.
 
 boot-args:
-  lv_bootlogo=MS      the longest hold after iOS's display-on, ms (default 8000); 0 turns all of it off
-  lv_bootlogo_max=MS  the longest hold from the boot display-off, ms (default 40000)
-  lv_bootlogo_tap=Y   the tap at panel point 540,Y after the hold (default 1100); 0 = no tap
+  lv_bootlogo=MS      the longest hold, ms from the logo frame (default 8000); 0 turns it off
+  lv_bootlogo_tap=Y   the tap at panel point (width/2, Y) after the hold (default 1100); 0 = no tap
   lv_wakegrid=1       with lv_wakelog: every frame after a display change also logs its grid colours
                       ("LV WAKE +N ms: grid r,g,b x9 (top row first)") - for wake/lock fades
 
@@ -38,11 +39,11 @@ def rep(old, new):
 
 rep('''/* lavender: lv_wakeramp (xnu/src/mk_wakeramp.py) */
 static int lv_wakeramp_ms''', '''/* lavender (xnu/src/mk_bootlogo.py): iOS's logo until the wallpaper; lv_wakegrid */
-static int lv_logo_ms = -1, lv_logo_max = 40000, lv_logo_tap = 1100, lv_wakegrid;
-static int lv_logo_state;               /* 0 armed, 1 holding the logo, 2 done */
+static int lv_logo_ms = -1, lv_logo_tap = 1100, lv_wakegrid;
+static volatile int lv_logo_state;      /* 0 armed (boot), 1 holding the logo, 2 done */
 static bool lv_logo_over;               /* VIG0 scans the logo instead of iOS's frame */
-static bool lv_logo_ios_on;             /* iOS turned the display on again during the hold */
-static uint64_t lv_logo_t0, lv_logo_until, lv_logo_on1;
+static bool lv_logo_tapit;              /* the hold ended on the lock screen: tap */
+static uint64_t lv_logo_t0, lv_logo_until, lv_logo_armed_until;
 static uint64_t lv_logo_pa, lv_logo_phys;
 static uint32_t lv_logo_stride;
 static bool lv_logo_scale;
@@ -58,7 +59,6 @@ lv_logo_args(void)
 	if (lv_logo_ms < 0) {
 		lv_logo_ms = 8000;
 		PE_parse_boot_argn("lv_bootlogo", &lv_logo_ms, sizeof(lv_logo_ms));
-		PE_parse_boot_argn("lv_bootlogo_max", &lv_logo_max, sizeof(lv_logo_max));
 		PE_parse_boot_argn("lv_bootlogo_tap", &lv_logo_tap, sizeof(lv_logo_tap));
 		PE_parse_boot_argn("lv_wakegrid", &lv_wakegrid, sizeof(lv_wakegrid));
 	}
@@ -72,12 +72,13 @@ lv_logo_since(void)
 	return (uint32_t)(ns / 1000000);
 }
 
-/* how many of 3x3 grid points are lit (r+g+b > 60); their colours into out */
+/* how many of 3x3 grid points are lit (r+g+b > 60); their colours into out; *logo: the centre white, the rest dark */
 static int
-lv_grid(const uint8_t *va, uint32_t stride, uint32_t w, uint32_t h, char *out, size_t outlen)
+lv_grid(const uint8_t *va, uint32_t stride, uint32_t w, uint32_t h, char *out, size_t outlen, bool *logo)
 {
 	int lit = 0;
 	size_t o = 0;
+	bool white = false;
 	if (out != NULL && outlen != 0) {
 		out[0] = 0;
 	}
@@ -89,27 +90,25 @@ lv_grid(const uint8_t *va, uint32_t stride, uint32_t w, uint32_t h, char *out, s
 			if (r + g + b > 60) {
 				lit++;
 			}
+			if (gx == 1 && gy == 1 && r + g + b > 600) {
+				white = true;
+			}
 			if (out != NULL && o + 16 < outlen) {
 				o += (size_t)snprintf(out + o, outlen - o, " %u,%u,%u", r, g, b);
 			}
 		}
 	}
+	if (logo != NULL) {
+		*logo = white && lit == 1;
+	}
 	return lit;
 }
 
-/* the frame on the panel now (iOS's logo) into a contiguous buffer of our own, panel-sized */
+/* the frame on the panel now (iOS's logo) into our buffer, panel-sized */
 static bool
 lv_logo_capture(AppleCLCD *fb)
 {
 	vm_size_t sz = (vm_size_t)fb->fRowBytes * fb->fHeight;
-	if (lv_logo_buf == NULL) {
-		lv_logo_buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, sz, 0x00000000fffff000ull);
-		if (lv_logo_buf == NULL) {
-			return false;
-		}
-		lv_logo_phys = lv_logo_buf->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
-	}
 	uint8_t *dst = (uint8_t *)lv_logo_buf->getBytesNoCopy();
 	bool ok = true;
 	IOLockLock(fb->fLock);
@@ -128,7 +127,7 @@ lv_logo_capture(AppleCLCD *fb)
 			}
 		}
 	} else {
-		ok = false;                     /* no iOS frame shown yet */
+		ok = false;
 	}
 	IOLockUnlock(fb->fLock);
 	if (ok) {
@@ -137,21 +136,13 @@ lv_logo_capture(AppleCLCD *fb)
 	return ok;
 }
 
-/* after the hold: the display off iOS still wants, or a tap for the lock screen's idle timer; the buffer freed */
+/* after the hold: a tap for the lock screen's idle time; the buffer freed */
 static void
 lv_logo_work(thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	AppleCLCD *fb = (AppleCLCD *)p0;
 	IOSleep(100);                           /* VIG0 has left the logo buffer */
-	if (!lv_logo_ios_on) {
-		IOLockLock(fb->fLock);
-		fb->fPowerOff = true;
-		fb->fFadeStep = 0;
-		IOLockUnlock(fb->fLock);
-		fb->setPanelOn(false);
-		lavender_ddr_screen(false);
-		IOLog("LV LOGO +%u ms: iOS still wants the display off: off\\n", lv_logo_since());
-	} else if (lv_logo_tap > 0) {
+	if (lv_logo_tapit && lv_logo_tap > 0) {
 		IOSleep(300);
 		sweet_hid_touch(9, 1, (int)fb->fWidth / 2, lv_logo_tap);
 		IOSleep(80);
@@ -165,53 +156,45 @@ lv_logo_work(thread_call_param_t p0, __unused thread_call_param_t p1)
 	}
 }
 
+/* the hold ends: iOS's frame (if VIG0 scans the logo) back, then lv_logo_work */
+static void
+lv_logo_end(AppleCLCD *fb, bool tap)
+{
+	lv_logo_state = 2;
+	lv_logo_tapit = tap;
+	if (lv_logo_over) {
+		lv_logo_over = false;
+		if (lv_logo_pa != 0) {
+			fb->fScaleWant = lv_logo_scale;
+			fb->scanFrom(lv_logo_pa, lv_logo_stride);
+		}
+	}
+	thread_call_enter(lv_logo_call);
+}
+
 /* lavender: lv_wakeramp (xnu/src/mk_wakeramp.py) */
 static int lv_wakeramp_ms''')
 
-# display on / off requests
+# display on: the buffer ready (once); display off during the hold: it ends
 rep('''			int stayon = 0;
-			int lvsleep = 0;''', '''			/* lavender (mk_bootlogo.py): the boot display-off is not done, iOS's logo stays */
-			lv_logo_args();
-			if (lv_logo_ms > 0 && lv_logo_state == 0 && fFB->fVig0 != NULL) {
-				uint64_t now = mach_absolute_time(), win = 0;
-				nanoseconds_to_absolutetime(5000000000ull, &win);
-				if (!off && lv_logo_on1 == 0) {
-					lv_logo_on1 = now;      /* the first display-on: iOS's logo */
-				} else if (off && lv_logo_on1 != 0 && now - lv_logo_on1 < win && !fFB->fPowerOff) {
-					lv_logo_state = 2;      /* one try */
-					if (lv_logo_capture(fFB) && (lv_logo_call = thread_call_allocate(lv_logo_work, fFB)) != NULL) {
-						char g[160];
-						int lit = lv_grid((const uint8_t *)lv_logo_buf->getBytesNoCopy(), fFB->fRowBytes, fFB->fWidth, fFB->fHeight, g, sizeof(g));
-						nanoseconds_to_absolutetime((uint64_t)lv_logo_max * 1000000ull, &win);
-						lv_logo_t0 = now;
-						lv_logo_until = now + win;
-						lv_logo_ios_on = false;
-						lv_logo_pa = 0;
-						fFB->fScaleWant = false;
-						fFB->scanFrom(lv_logo_phys, fFB->fRowBytes);
-						lv_logo_over = true;
-						lv_logo_state = 1;
-						IOLog("LV LOGO: boot display-off not done, iOS's logo stays (grid %d lit:%s)\\n", lit, g);
-						break;
-					}
-					IOLog("LV LOGO: no logo frame to keep\\n");
+			int lvsleep = 0;''', '''			lv_logo_args();                 /* lavender: mk_bootlogo.py */
+			if (!off && lv_logo_state == 0 && lv_logo_ms > 0 && lv_logo_buf == NULL && fFB->fVig0 != NULL) {
+				uint64_t win = 0;
+				lv_logo_buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+				    kIODirectionInOut | kIOMemoryPhysicallyContiguous, (vm_size_t)fFB->fRowBytes * fFB->fHeight, 0x00000000fffff000ull);
+				lv_logo_call = thread_call_allocate(lv_logo_work, fFB);
+				if (lv_logo_buf == NULL || lv_logo_call == NULL) {
+					OSSafeReleaseNULL(lv_logo_buf);
+					lv_logo_state = 2;
+					IOLog("LV LOGO: no buffer, off\\n");
+				} else {
+					lv_logo_phys = lv_logo_buf->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+					nanoseconds_to_absolutetime(120000000000ull, &win);
+					lv_logo_armed_until = mach_absolute_time() + win;
 				}
-			} else if (lv_logo_state == 1) {
-				if (off) {
-					lv_logo_ios_on = false;
-					IOLog("LV LOGO +%u ms: display off not done, the logo stays\\n", lv_logo_since());
-					break;
-				}
-				if (!lv_logo_ios_on) {
-					uint64_t wait = 0, until;
-					nanoseconds_to_absolutetime((uint64_t)lv_logo_ms * 1000000ull, &wait);
-					until = mach_absolute_time() + wait;
-					if (until < lv_logo_until) {
-						lv_logo_until = until;
-					}
-					lv_logo_ios_on = true;
-					IOLog("LV LOGO +%u ms: display on, the logo until the wallpaper (%d ms at most)\\n", lv_logo_since(), lv_logo_ms);
-				}
+			} else if (off && lv_logo_state == 1) {
+				IOLog("LV LOGO +%u ms: display off during the hold, it ends\\n", lv_logo_since());
+				lv_logo_end(fFB, false);
 			}
 			int stayon = 0;
 			int lvsleep = 0;''')
@@ -223,25 +206,43 @@ AppleCLCD::present(const uint8_t *rec)
 static void
 lv_logo_after(AppleCLCD *fb)
 {
-	if (lv_shown_va == NULL || !(lv_logo_state == 1 || (lv_wakegrid && lv_wakelog_left > 0))) {
+	bool armed = lv_logo_state == 0 && lv_logo_buf != NULL;
+	if (lv_shown_va == NULL || !(armed || lv_logo_state == 1 || (lv_wakegrid && lv_wakelog_left > 0))) {
 		return;
 	}
 	char g[160];
-	int lit = lv_grid(lv_shown_va, lv_shown_stride, fb->fWidth, fb->fHeight, g, sizeof(g));
+	bool logo = false;
+	int lit = lv_grid(lv_shown_va, lv_shown_stride, fb->fWidth, fb->fHeight, g, sizeof(g), &logo);
 	if (lv_wakegrid && lv_wake_say()) {
 		IOLog("LV WAKE +%u ms: grid%s\\n", lv_wake_ms(), g);
+	}
+	if (armed && logo) {
+		if (lv_logo_capture(fb)) {
+			uint64_t wait = 0;
+			lv_logo_t0 = mach_absolute_time();
+			nanoseconds_to_absolutetime((uint64_t)lv_logo_ms * 1000000ull, &wait);
+			lv_logo_until = lv_logo_t0 + wait;
+			lv_logo_pa = 0;
+			lv_logo_over = false;
+			lv_logo_state = 1;
+			IOLog("LV LOGO: iOS's logo copied, it stays until the wallpaper (%d ms at most)\\n", lv_logo_ms);
+		}
+		return;
 	}
 	if (lv_logo_state != 1) {
 		return;
 	}
 	if (lit >= 6) {
-		lv_logo_state = 2;              /* this frame is on the panel now */
-		lv_logo_over = false;
+		lv_logo_over = false;           /* this frame is on the panel now */
 		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\\n", lv_logo_since(), lit);
-		thread_call_enter(lv_logo_call);
+		lv_logo_end(fb, true);
 		return;
 	}
-	if (lv_logo_over && lv_logo_pa == 0) {
+	if (logo) {
+		lv_logo_over = false;           /* iOS's logo itself */
+		return;
+	}
+	if (!lv_logo_over) {
 		IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\\n", lv_logo_since(), lit);
 	}
 	lv_logo_pa = fb->fScanPhys;
@@ -287,19 +288,11 @@ rep('''	if (lv_ramp_state == 1 && now > lv_ramp_deadline) {
 		lv_ramp_frame(true);            /* lavender (mk_wakeramp.py): no frames: light the panel anyway */
 	}
 	if (lv_logo_state == 1 && now > lv_logo_until) {
-		lv_logo_state = 2;              /* lavender (mk_bootlogo.py): no wallpaper in time: the frame as it is */
-		IOLog("LV LOGO +%u ms: no wallpaper in time (iOS display %s), the logo goes\\n", lv_logo_since(),
-		    lv_logo_ios_on ? "on" : "off");
-		if (lv_logo_over) {
-			lv_logo_over = false;
-			if (lv_logo_pa != 0) {
-				fb->fScaleWant = lv_logo_scale;
-				fb->scanFrom(lv_logo_pa, lv_logo_stride);
-			} else {
-				fb->scanFrom(fb->fBootSrc, fb->fBootStride);
-			}
-		}
-		thread_call_enter(lv_logo_call);
+		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\\n", lv_logo_since());
+		lv_logo_end(fb, true);          /* lavender (mk_bootlogo.py) */
+	} else if (lv_logo_state == 0 && lv_logo_buf != NULL && now > lv_logo_armed_until) {
+		IOLog("LV LOGO: no logo frame after boot, off\\n");
+		lv_logo_end(fb, false);
 	}''')
 
 open(path, 'w', newline='\n').write(s)
