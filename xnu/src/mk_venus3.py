@@ -52,6 +52,37 @@ static uint32_t s_cbp, s_iova_next = IOVA_WIN;
 static bool s_iommu;
 static IOLock *s_iommu_lock;
 
+/* one plain 64-bit str (TTBR, ATS1PR): the hypervisor may forward only whole-register writes */
+static void
+sw64(uint32_t off, uint64_t v)
+{
+	volatile uint8_t *a = msmmu + off;
+	__asm__ volatile ("dsb sy\n\tstr %0, [%1]\n\tdsb sy" :: "r"(v), "r"(a) : "memory");
+}
+
+static uint64_t
+sr64(uint32_t off)
+{
+	uint64_t v;
+	volatile uint8_t *a = msmmu + off;
+	__asm__ volatile ("dsb sy\n\tldr %0, [%1]" : "=r"(v) : "r"(a) : "memory");
+	return v;
+}
+
+/* the SMMU's own translation of iova (ATS1PR -> PAR), to see what the hardware walks */
+static void
+iommu_ats(uint32_t iova)
+{
+	sw64(s_cbp + 0x800, iova & ~0xfffu);    /* CB_ATS1PR */
+	int n;
+	for (n = 0; n < 10000 && (sr(s_cbp + 0x8f0) & 1); n++) {       /* CB_ATSR active */
+		IODelay(1);
+	}
+	uint64_t par = sr64(s_cbp + 0x50);
+	LOG("IOMMU: ATS1PR %#x -> PAR %#llx (%s, %d us); FSR %#x", iova, par, (par & 1) ? "FAULT" : "ok", n,
+	    sr(s_cbp + 0x58));
+}
+
 static volatile uint64_t *
 pt_page(uint64_t *pa)
 {
@@ -102,8 +133,11 @@ iommu_enable(uint32_t cbp)
 	s_iommu_lock = IOLockAlloc();
 	sw(cbp + 0x38, 0x44);                   /* MAIR0: attr0 Normal NC */
 	sw(cbp + 0x3c, 0);
-	sw(cbp + 0x20, (uint32_t)pt_l0_pa);     /* TTBR0 */
-	sw(cbp + 0x24, (uint32_t)(pt_l0_pa >> 32));
+	/*
+	 * TTBR0 as one 64-bit write. vi2/vi3: written as two 32-bit halves it read back right, yet every walk
+	 * faulted at level 0 whatever the table held: the hypervisor's copy, not the hardware's.
+	 */
+	sw64(cbp + 0x20, pt_l0_pa);
 	sw(cbp + 0x10, 1);                      /* TCR2: PASize 36 bits */
 	/*
 	 * TCR: T0SZ 32, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB in the AArch64 layout and
@@ -118,7 +152,11 @@ iommu_enable(uint32_t cbp)
 	sw(cbp + 0x0, 0x61);
 	uint32_t sctlr = sr(cbp), ttbr = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
 	LOG("IOMMU: level 0 table at %#llx; SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", pt_l0_pa, sctlr, ttbr, tcr, tcr2, mair);
-	LOG("IOMMU: CBA2R %#x CBAR %#x", sr(0x1000 + 0x800 + 4 * ((cbp >> 12) - 32)), sr(0x1000 + 4 * ((cbp >> 12) - 32)));
+	LOG("IOMMU: CBA2R %#x CBAR %#x TTBR0 (64-bit read) %#llx", sr(0x1000 + 0x800 + 4 * ((cbp >> 12) - 32)),
+	    sr(0x1000 + 4 * ((cbp >> 12) - 32)), sr64(cbp + 0x20));
+	iommu_ats(0x96200000u);
+	iommu_ats(IOVA_WIN);
+	sw(cbp + 0x58, 0xffffffff);             /* FSR clear */
 	return sctlr == 0x61 && ttbr == (uint32_t)pt_l0_pa;
 }
 
