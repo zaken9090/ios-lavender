@@ -1,0 +1,144 @@
+From 911650905c226f4eabbf69cb6a4e03ac46166668 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 8 Dec 2026 02:56:37 +0000
+Subject: [PATCH] lavender 1312 emmc wait
+
+The eMMC driver spins lv_emmc_spin_us, then sleeps between polls (ufswait=0: spin as before); lv_emmc_log=1 LVIO stats (xnu/src/mk_emmcwait.py).
+---
+ bsd/dev/sweet_ufs.c | 65 ++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 61 insertions(+), 4 deletions(-)
+
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+index da223de..c630697 100644
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -149,6 +149,37 @@ static struct {
+ static LCK_GRP_DECLARE(sweet_ufs_grp, "sweet_ufs");
+ static LCK_MTX_DECLARE(sweet_ufs_lock, &sweet_ufs_grp);
+ 
++/* lavender: lv_emmc_spin_us / lv_emmc_nap_us / lv_emmc_log (xnu/src/mk_emmcwait.py) */
++static uint32_t lv_emmc_spin_us = 40, lv_emmc_nap_us = 100, lv_emmc_log;
++static struct {
++	uint64_t t0;                    /* start of this interval */
++	uint32_t cmds;
++	uint64_t rd, wr;                /* bytes */
++	uint64_t busy, wait;            /* absolute time */
++} lv_io;
++
++/* after a transfer, outside the driver lock: one line a second while there is I/O */
++static void
++lv_io_say(void)
++{
++	uint64_t now = mach_absolute_time(), ns = 0;
++	absolutetime_to_nanoseconds(now - lv_io.t0, &ns);
++	if (!lv_emmc_log || ns < NSEC_PER_SEC) {
++		return;
++	}
++	lck_mtx_lock(&sweet_ufs_lock);
++	uint64_t busy = 0, wait = 0;
++	absolutetime_to_nanoseconds(lv_io.busy, &busy);
++	absolutetime_to_nanoseconds(lv_io.wait, &wait);
++	uint32_t cmds = lv_io.cmds;
++	uint64_t rd = lv_io.rd, wr = lv_io.wr;
++	bzero(&lv_io, sizeof(lv_io));
++	lv_io.t0 = now;
++	lck_mtx_unlock(&sweet_ufs_lock);
++	printf("LVIO %llu ms: cmds %u | read %llu KB | write %llu KB | busy %llu ms | lock wait %llu ms\n",
++	    ns / NSEC_PER_MSEC, cmds, rd >> 10, wr >> 10, busy / NSEC_PER_MSEC, wait / NSEC_PER_MSEC);
++}
++
+ static inline uint32_t
+ sd_rd(uint32_t off)
+ {
+@@ -180,6 +211,13 @@ sd_wait(uint32_t reg, uint32_t mask, uint32_t want, uint32_t *last)
+ 	deadline += mach_absolute_time();
+ 	bool sleepable = su.wait && su.ready && ml_get_interrupts_enabled() &&
+ 	    !ml_at_interrupt_context() && get_preemption_level() == 0;
++	uint64_t spin_end = 0, nap = 0;
++	if (sleepable) {
++		/* lavender (mk_emmcwait.py): short commands end inside the spin */
++		nanoseconds_to_absolutetime((uint64_t)lv_emmc_spin_us * NSEC_PER_USEC, &spin_end);
++		spin_end += mach_absolute_time();
++		nanoseconds_to_absolutetime((uint64_t)lv_emmc_nap_us * NSEC_PER_USEC, &nap);
++	}
+ 	for (;;) {
+ 		uint32_t v = sd_rd(reg);
+ 		if (last) {
+@@ -195,10 +233,8 @@ sd_wait(uint32_t reg, uint32_t mask, uint32_t want, uint32_t *last)
+ 		if (now > deadline) {
+ 			return ETIMEDOUT;
+ 		}
+-		if (sleepable) {
+-			uint64_t wake;
+-			nanoseconds_to_absolutetime(100 * NSEC_PER_USEC, &wake);
+-			if (assert_wait_deadline((event_t)&su.wait, THREAD_UNINT, now + wake) == THREAD_WAITING) {
++		if (sleepable && now >= spin_end) {
++			if (assert_wait_deadline((event_t)&su.wait, THREAD_UNINT, now + nap) == THREAD_WAITING) {
+ 				thread_block(THREAD_CONTINUE_NULL);
+ 			}
+ 		} else {
+@@ -284,6 +320,12 @@ mmc_rw(bool write, uint64_t sector, uint32_t nsect)
+ 	if (nsect == 0 || nsect * MMC_SECTOR > BOUNCE_SIZE || sector + nsect > su.sectors) {
+ 		return EINVAL;
+ 	}
++	uint64_t lv_t = mach_absolute_time();       /* lavender: mk_emmcwait.py */
++	if (write) {
++		lv_io.wr += (uint64_t)nsect * MMC_SECTOR;
++	} else {
++		lv_io.rd += (uint64_t)nsect * MMC_SECTOR;
++	}
+ 	for (uint32_t done = 0; done < nsect;) {
+ 		uint32_t n = MIN(nsect - done, MMC_MAX_SECTORS);
+ 		uint32_t xfer = XFER_DMA | XFER_BLOCK_COUNT | (write ? 0 : XFER_READ) |
+@@ -294,11 +336,14 @@ mmc_rw(bool write, uint64_t sector, uint32_t nsect)
+ 			/* Programming continues after the transfer: wait for DAT0 to go high again. */
+ 			error = sd_wait(SDHCI_PRESENT, PRESENT_DAT0, PRESENT_DAT0, NULL);
+ 		}
++		lv_io.cmds++;
+ 		if (error) {
++			lv_io.busy += mach_absolute_time() - lv_t;
+ 			return error;
+ 		}
+ 		done += n;
+ 	}
++	lv_io.busy += mach_absolute_time() - lv_t;
+ 	return 0;
+ }
+ 
+@@ -646,7 +691,9 @@ sweet_ufs_strategy(buf_t bp)
+ 		goto done;
+ 	}
+ 
++	uint64_t lv_w = mach_absolute_time();
+ 	lck_mtx_lock(&sweet_ufs_lock);
++	lv_io.wait += mach_absolute_time() - lv_w;   /* lavender: mk_emmcwait.py */
+ 	for (uint32_t done = 0; done < count;) {
+ 		uint64_t pos = off + done;
+ 		uint64_t lba = pos / UFS_BLOCK;
+@@ -677,6 +724,7 @@ sweet_ufs_strategy(buf_t bp)
+ 	}
+ 	lck_mtx_unlock(&sweet_ufs_lock);
+ 	buf_unmap(bp);
++	lv_io_say();                                /* lavender: mk_emmcwait.py */
+ 
+ done:
+ 	if (error) {
+@@ -855,6 +903,15 @@ sweet_ufs_init(void)
+ 	PE_parse_boot_argn("ufscache", &cache, sizeof(cache));
+ 	PE_parse_boot_argn("ufswait", &wait, sizeof(wait));
+ 	su.cache = (cache == 1);
++	wait = 1;                       /* lavender (mk_emmcwait.py): sleep while a command runs; ufswait=0 spins */
++	PE_parse_boot_argn("ufswait", &wait, sizeof(wait));
++	PE_parse_boot_argn("lv_emmc_spin_us", &lv_emmc_spin_us, sizeof(lv_emmc_spin_us));
++	PE_parse_boot_argn("lv_emmc_nap_us", &lv_emmc_nap_us, sizeof(lv_emmc_nap_us));
++	PE_parse_boot_argn("lv_emmc_log", &lv_emmc_log, sizeof(lv_emmc_log));
++	if (lv_emmc_nap_us < 10) {
++		lv_emmc_nap_us = 10;
++	}
++	lv_io.t0 = mach_absolute_time();
+ 	su.wait = (wait == 1);
+ 
+ 	su.regs = ml_io_map(reg[0], reg[1]);
+-- 
+2.53.0
+
