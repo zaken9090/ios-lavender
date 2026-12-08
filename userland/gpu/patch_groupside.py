@@ -21,7 +21,7 @@ Here, with no fetch, the same is done beside the group:
     ours of the group's size, "the side" - only where the group holds nothing (a copy of the group's box
     says where; where it holds something the draw is made there, as before) - and keeps the matrix;
     what else is drawn into the group (the icons) goes into the group as before;
-  - when CoreAnimation draws that group onto something (any program of its own reading it on unit 0), the
+  - when CoreAnimation lays that group onto something (functions "img"/"cim", reading it on unit 0), the
     plates are drawn first with the same draw: the matrix over a copy of what is behind (the box of the
     draw's corners through CoreAnimation's matrix, within its viewport and scissor), by the side's
     coverage times the draw's colour (the group's opacity) - then the group, as CoreAnimation draws it.
@@ -441,10 +441,10 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 	} else if (e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL &&
 	    from->state == GROUP_SIDE && from->side != 0) {
 		/* a group with a side drawn onto something: its plates first */
-		if (!group_uniform(e, "vertex_matrix", matrix) || !gside_programs(e)) {
-			if (gside_missed++ < 4) {
-				say("redwood-gl: groupside: frame %u: group %u, with vibrant layers beside it, drawn by program %u (function %u) "
-				    "with no vertex_matrix: without them@NL@", e->frames + 1, e->bound[0], e->program, function);
+		if (!(function == 1 || function == 3) || !group_uniform(e, "vertex_matrix", matrix) || !gside_programs(e)) {
+			if (gside_missed++ < 8) {
+				say("redwood-gl: groupside: frame %u: group %u, with vibrant layers beside it, drawn by program %u with function %u "
+				    "(not img/cim, or no vertex_matrix): without them@NL@", e->frames + 1, e->bound[0], e->program, function);
 			}
 			return -1;
 		}
@@ -489,11 +489,12 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 	} else {
 		return -1;
 	}
+	/*
+	 * (CoreAnimation's arrays as they are: one it has not enabled is its constant value for our program too - enabling it
+	 * would read whatever its last pointer was; a draw of function 13 crashed in Mesa so)
+	 */
 	for (GLuint i = 0; i < 3; i++) {
-		glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled[i]);
-		if (!enabled[i]) {
-			glEnableVertexAttribArray(i);
-		}
+		enabled[i] = 1;
 	}
 	return 2;
 }
