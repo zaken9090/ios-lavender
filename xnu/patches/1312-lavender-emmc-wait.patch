@@ -1,18 +1,18 @@
-From 168af7db418eeb85a3b8ef609e914d1ee794c63f Mon Sep 17 00:00:00 2001
+From c706e317476c0e4647a921d96e811636d389ea82 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 03:15:19 +0000
+Date: Tue, 8 Dec 2026 03:27:14 +0000
 Subject: [PATCH] lavender 1312 emmc wait
 
 The eMMC driver spins lv_emmc_spin_us, then sleeps between polls (ufswait=0: spin as before); lv_emmc_log=1 LVIO stats with the top processes (xnu/src/mk_emmcwait.py).
 ---
- bsd/dev/sweet_ufs.c | 117 ++++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 113 insertions(+), 4 deletions(-)
+ bsd/dev/sweet_ufs.c | 118 ++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 114 insertions(+), 4 deletions(-)
 
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
-index da223de..4121c14 100644
+index da223de..467bd01 100644
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
-@@ -149,6 +149,88 @@ static struct {
+@@ -149,6 +149,89 @@ static struct {
  static LCK_GRP_DECLARE(sweet_ufs_grp, "sweet_ufs");
  static LCK_MTX_DECLARE(sweet_ufs_lock, &sweet_ufs_grp);
  
@@ -63,8 +63,9 @@ index da223de..4121c14 100644
 +		return;
 +	}
 +	lck_mtx_lock(&sweet_ufs_lock);
++	now = mach_absolute_time();                     /* (t0 may have moved past the first read) */
 +	absolutetime_to_nanoseconds(now - lv_io.t0, &ns);
-+	if (ns < NSEC_PER_SEC) {
++	if (now < lv_io.t0 || ns < NSEC_PER_SEC) {
 +		lck_mtx_unlock(&sweet_ufs_lock);         /* another thread just said it */
 +		return;
 +	}
@@ -101,7 +102,7 @@ index da223de..4121c14 100644
  static inline uint32_t
  sd_rd(uint32_t off)
  {
-@@ -180,6 +262,13 @@ sd_wait(uint32_t reg, uint32_t mask, uint32_t want, uint32_t *last)
+@@ -180,6 +263,13 @@ sd_wait(uint32_t reg, uint32_t mask, uint32_t want, uint32_t *last)
  	deadline += mach_absolute_time();
  	bool sleepable = su.wait && su.ready && ml_get_interrupts_enabled() &&
  	    !ml_at_interrupt_context() && get_preemption_level() == 0;
@@ -115,7 +116,7 @@ index da223de..4121c14 100644
  	for (;;) {
  		uint32_t v = sd_rd(reg);
  		if (last) {
-@@ -195,10 +284,8 @@ sd_wait(uint32_t reg, uint32_t mask, uint32_t want, uint32_t *last)
+@@ -195,10 +285,8 @@ sd_wait(uint32_t reg, uint32_t mask, uint32_t want, uint32_t *last)
  		if (now > deadline) {
  			return ETIMEDOUT;
  		}
@@ -128,7 +129,7 @@ index da223de..4121c14 100644
  				thread_block(THREAD_CONTINUE_NULL);
  			}
  		} else {
-@@ -284,6 +371,12 @@ mmc_rw(bool write, uint64_t sector, uint32_t nsect)
+@@ -284,6 +372,12 @@ mmc_rw(bool write, uint64_t sector, uint32_t nsect)
  	if (nsect == 0 || nsect * MMC_SECTOR > BOUNCE_SIZE || sector + nsect > su.sectors) {
  		return EINVAL;
  	}
@@ -141,7 +142,7 @@ index da223de..4121c14 100644
  	for (uint32_t done = 0; done < nsect;) {
  		uint32_t n = MIN(nsect - done, MMC_MAX_SECTORS);
  		uint32_t xfer = XFER_DMA | XFER_BLOCK_COUNT | (write ? 0 : XFER_READ) |
-@@ -294,11 +387,14 @@ mmc_rw(bool write, uint64_t sector, uint32_t nsect)
+@@ -294,11 +388,14 @@ mmc_rw(bool write, uint64_t sector, uint32_t nsect)
  			/* Programming continues after the transfer: wait for DAT0 to go high again. */
  			error = sd_wait(SDHCI_PRESENT, PRESENT_DAT0, PRESENT_DAT0, NULL);
  		}
@@ -156,7 +157,7 @@ index da223de..4121c14 100644
  	return 0;
  }
  
-@@ -646,7 +742,10 @@ sweet_ufs_strategy(buf_t bp)
+@@ -646,7 +743,10 @@ sweet_ufs_strategy(buf_t bp)
  		goto done;
  	}
  
@@ -167,7 +168,7 @@ index da223de..4121c14 100644
  	for (uint32_t done = 0; done < count;) {
  		uint64_t pos = off + done;
  		uint64_t lba = pos / UFS_BLOCK;
-@@ -677,6 +776,7 @@ sweet_ufs_strategy(buf_t bp)
+@@ -677,6 +777,7 @@ sweet_ufs_strategy(buf_t bp)
  	}
  	lck_mtx_unlock(&sweet_ufs_lock);
  	buf_unmap(bp);
@@ -175,7 +176,7 @@ index da223de..4121c14 100644
  
  done:
  	if (error) {
-@@ -855,6 +955,15 @@ sweet_ufs_init(void)
+@@ -855,6 +956,15 @@ sweet_ufs_init(void)
  	PE_parse_boot_argn("ufscache", &cache, sizeof(cache));
  	PE_parse_boot_argn("ufswait", &wait, sizeof(wait));
  	su.cache = (cache == 1);

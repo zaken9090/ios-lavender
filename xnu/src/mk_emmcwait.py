@@ -79,8 +79,9 @@ lv_io_say(void)
 		return;
 	}
 	lck_mtx_lock(&sweet_ufs_lock);
+	now = mach_absolute_time();                     /* (t0 may have moved past the first read) */
 	absolutetime_to_nanoseconds(now - lv_io.t0, &ns);
-	if (ns < NSEC_PER_SEC) {
+	if (now < lv_io.t0 || ns < NSEC_PER_SEC) {
 		lck_mtx_unlock(&sweet_ufs_lock);         /* another thread just said it */
 		return;
 	}
