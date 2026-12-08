@@ -1,22 +1,22 @@
-From 993cb89a8e620ef0c006946e0252a3a0e96972ba Mon Sep 17 00:00:00 2001
+From 005b67c9ea60fdf3b59b44e9722fd9575c09e075 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 17:16:49 +0000
+Date: Tue, 8 Dec 2026 17:29:59 +0000
 Subject: [PATCH] lavender 1322 venus stage 1
 
 Venus 4.4 bring-up: power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI SYS_INIT; boot-arg lv_venus=1..4, default 0 (xnu/src/mk_venus1.py).
 ---
- iokit/Kernel/arm/LavenderVenus.cpp | 840 +++++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderVenus.cpp | 847 +++++++++++++++++++++++++++++
  iokit/Kernel/arm/TopazModem.cpp    |   2 +
  iokit/conf/files.arm64             |   1 +
- 3 files changed, 843 insertions(+)
+ 3 files changed, 850 insertions(+)
  create mode 100644 iokit/Kernel/arm/LavenderVenus.cpp
 
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
 new file mode 100644
-index 0000000..f9b7b62
+index 0000000..a08adeb
 --- /dev/null
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
-@@ -0,0 +1,840 @@
+@@ -0,0 +1,847 @@
 +/*
 + * lavender: Qualcomm Venus 4.4 (SDM660 video codec) bring-up, stage 1 (xnu/src/mk_venus1.py).
 + * Power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI 3xx SYS_INIT.
@@ -518,7 +518,14 @@ index 0000000..f9b7b62
 +	sw(psize + 0x800 + 4 * cb, 1);          /* CBA2R: AArch64 */
 +	sw(psize + 0x000 + 4 * cb, 0x0001f000); /* CBAR: S1 bank, S2 bypass, MemAttr WB */
 +	sw(cbp + 0x0, 0xe0);                    /* SCTLR: CFCFG|CFIE|CFRE, M off */
-+	unsigned done = 0, want = mode == 2 ? 1 : sizeof(venus_sids) / sizeof(venus_sids[0]);
++	/*
++	 * vn4: SMR1-18 (sids 0x400..0x42d) were written fine; writing the next (sid 0x411 into SMR19) hung the
++	 * phone - the hypervisor's limit on HLOS entries or a stream it keeps. lv_venus_nsid=N: the first N
++	 * Venus streams of the DT list (default 18).
++	 */
++	uint32_t nsid = 18;
++	PE_parse_boot_argn("lv_venus_nsid", &nsid, sizeof(nsid));
++	unsigned done = 0, want = mode == 2 ? 1 : MIN(nsid, (uint32_t)(sizeof(venus_sids) / sizeof(venus_sids[0])));
 +	for (unsigned k = 0; k < want; k++) {
 +		uint32_t sid = venus_sids[k], val = mode == 2 ? ((1u << 31) | (0x3fu << 16) | 0x400) : ((1u << 31) | sid);
 +		uint32_t slot = ~0u;

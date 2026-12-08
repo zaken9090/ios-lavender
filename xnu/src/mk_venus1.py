@@ -544,7 +544,14 @@ smmu_setup(bool program)
 	sw(psize + 0x800 + 4 * cb, 1);          /* CBA2R: AArch64 */
 	sw(psize + 0x000 + 4 * cb, 0x0001f000); /* CBAR: S1 bank, S2 bypass, MemAttr WB */
 	sw(cbp + 0x0, 0xe0);                    /* SCTLR: CFCFG|CFIE|CFRE, M off */
-	unsigned done = 0, want = mode == 2 ? 1 : sizeof(venus_sids) / sizeof(venus_sids[0]);
+	/*
+	 * vn4: SMR1-18 (sids 0x400..0x42d) were written fine; writing the next (sid 0x411 into SMR19) hung the
+	 * phone - the hypervisor's limit on HLOS entries or a stream it keeps. lv_venus_nsid=N: the first N
+	 * Venus streams of the DT list (default 18).
+	 */
+	uint32_t nsid = 18;
+	PE_parse_boot_argn("lv_venus_nsid", &nsid, sizeof(nsid));
+	unsigned done = 0, want = mode == 2 ? 1 : MIN(nsid, (uint32_t)(sizeof(venus_sids) / sizeof(venus_sids[0])));
 	for (unsigned k = 0; k < want; k++) {
 		uint32_t sid = venus_sids[k], val = mode == 2 ? ((1u << 31) | (0x3fu << 16) | 0x400) : ((1u << 31) | sid);
 		uint32_t slot = ~0u;
