@@ -17,7 +17,7 @@ anywhere in RAM), maps them into the window, and cleans/invalidates the CPU cach
 CRC check: bit-exact output through the window proves the translation.
 
 boot-args: lv_venus_iommu=1 (default 0: the identity bank of stage 1); lv_venus_t0sz=N (default 16: walk from
-           level 0; 25..32: TTBR0 at the level 1 table).
+           level 0; 25..32: TTBR0 at the level 1 table); lv_venus_ptmem=0 tables in the modem pool (default 1: iOS RAM).
 
 usage: python mk_venus3.py XNU_TREE
 """
@@ -84,9 +84,28 @@ iommu_ats(uint32_t iova)
 	    sr(s_cbp + 0x58));
 }
 
+/*
+ * Table pages. lv_venus_ptmem=1 (default): iOS RAM, one contiguous page below 4 GB, cacheable, cleaned after
+ * every change (pt_sync). vi2-vi5: tables in the modem pool were never walked (the SMMU's own ATS1PR faulted
+ * at once whatever they held). 0: the modem pool (Normal NC).
+ */
+static uint32_t s_ptmem = 1;
+
 static volatile uint64_t *
 pt_page(uint64_t *pa)
 {
+	if (s_ptmem) {
+		IOBufferMemoryDescriptor *m = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, 4096, 0x00000000fffff000ull);
+		if (m == NULL) {
+			return NULL;
+		}
+		uint8_t *va = (uint8_t *)m->getBytesNoCopy();
+		bzero(va, 4096);
+		sweet_dcache_flush((vm_offset_t)va, 4096);
+		*pa = m->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+		return (volatile uint64_t *)va;
+	}
 	uint64_t p = 0;
 	uint8_t *va = (uint8_t *)topaz_pool_alloc(2 * 4096, &p);       /* zeroed */
 	if (va == NULL) {
@@ -95,6 +114,15 @@ pt_page(uint64_t *pa)
 	uint64_t a = (p + 4095) & ~4095ull;
 	*pa = a;
 	return (volatile uint64_t *)(va + (a - p));
+}
+
+static void
+pt_sync(volatile uint64_t *t)
+{
+	__asm__ volatile ("dsb sy" ::: "memory");
+	if (s_ptmem && t != NULL) {
+		sweet_dcache_flush((vm_offset_t)t, 4096);
+	}
 }
 
 static void
@@ -113,6 +141,7 @@ static bool
 iommu_enable(uint32_t cbp)
 {
 	uint64_t l2_pa = 0;
+	PE_parse_boot_argn("lv_venus_ptmem", &s_ptmem, sizeof(s_ptmem));
 	pt_l0 = pt_page(&pt_l0_pa);
 	pt_l1 = pt_page(&pt_l1_pa);
 	pt_l2 = pt_page(&l2_pa);
@@ -124,12 +153,11 @@ iommu_enable(uint32_t cbp)
 		pt_l1[g] = (g << 30) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_BLOCK;
 	}
 	pt_l1[3] = l2_pa | PTE_TABLE;
-	/*
-	 * vi2: with the walk from level 1 every access took a translation fault reported at level 0 (FSR 0x402,
-	 * FSYNR0 PLVL 0): this SMMU walks from level 0 whatever T0SZ says. Level 0 entry 0 covers 512 GB.
-	 */
+	/* level 0 entry 0 covers 512 GB: the walk from level 0 (T0SZ <= 24) */
 	pt_l0[0] = pt_l1_pa | PTE_TABLE;
-	__asm__ volatile ("dsb sy" ::: "memory");
+	pt_sync(pt_l0);
+	pt_sync(pt_l1);
+	pt_sync(pt_l2);
 	s_cbp = cbp;
 	s_iommu_lock = IOLockAlloc();
 	sw(cbp + 0x38, 0x44);                   /* MAIR0: attr0 Normal NC */
@@ -160,7 +188,7 @@ iommu_enable(uint32_t cbp)
 	sw(cbp + 0x0, 0x61);
 	uint64_t ttbr64 = ttbr;
 	uint32_t sctlr = sr(cbp), ttbr_rd = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
-	LOG("IOMMU: TTBR0 table at %#llx (T0SZ %u); SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", ttbr64, t0sz, sctlr, ttbr_rd, tcr, tcr2, mair);
+	LOG("IOMMU: TTBR0 table at %#llx (T0SZ %u, %s); SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", ttbr64, t0sz, s_ptmem ? "iOS RAM" : "modem pool", sctlr, ttbr_rd, tcr, tcr2, mair);
 	LOG("IOMMU: CBA2R %#x CBAR %#x TTBR0 (64-bit read) %#llx", sr(0x1000 + 0x800 + 4 * ((cbp >> 12) - 32)),
 	    sr(0x1000 + 4 * ((cbp >> 12) - 32)), sr64(cbp + 0x20));
 	iommu_ats(0x96200000u);
@@ -198,6 +226,10 @@ iommu_map_md(IOMemoryDescriptor *md, uint32_t size)
 		}
 		pt_l3[i2][i3] = (pa & ~0xfffull) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_TABLE;
 	}
+	for (uint32_t i2 = (iova - IOVA_WIN) >> 21; i2 <= (iova + size - 1 - IOVA_WIN) >> 21; i2++) {
+		pt_sync(pt_l3[i2]);
+	}
+	pt_sync(pt_l2);
 	s_iova_next = iova + size + 4096;
 	iommu_tlb_flush();
 	IOLockUnlock(s_iommu_lock);
