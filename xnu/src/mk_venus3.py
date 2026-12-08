@@ -174,18 +174,21 @@ iommu_enable(uint32_t cbp)
 	PE_parse_boot_argn("lv_venus_t0sz", &t0sz, sizeof(t0sz));
 	uint64_t ttbr = t0sz <= 24 ? pt_l0_pa : pt_l1_pa;
 	sw64(cbp + 0x20, ttbr);
-	sw(cbp + 0x10, 1);                      /* TCR2: PASize 36 bits */
+	sw(cbp + 0x10, 1u | (7u << 15));        /* TCR2: PASize 36 bits, SEP upstream (as Linux) */
+	uint32_t cb = (cbp >> 12) - 32;
+	sw(0x1000 + 4 * cb, 0x0001f000u | (3u << 8));   /* CBAR: + BPSHCFG non-shareable (as Linux) */
+	sw(cbp + 0x34, 0);                      /* CONTEXTIDR */
 	/*
 	 * TCR: T0SZ, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB (EAE in the AArch32 layout).
 	 * vi4: with T0SZ 32 the SMMU's own ATS1PR faulted too (PAR 0x203), whichever level the table started at.
 	 */
-	sw(cbp + 0x30, t0sz | (1u << 23) | (1u << 31));
+	sw(cbp + 0x30, t0sz | (2u << 12) | (1u << 23) | (1u << 31));     /* + SH0 outer shareable (Linux, NC walks) */
 	iommu_tlb_flush();
 	/*
 	 * SCTLR: M, CFIE, CFRE; CFCFG 0 = a faulting transaction is terminated, not stalled. vi1 (stage 1's 0xe0
 	 * plus M, CFCFG 1): Venus' first access stalled and iOS never reached SpringBoard (MMSS bus held).
 	 */
-	sw(cbp + 0x0, 0x61);
+	sw(cbp + 0x0, 0x67);                    /* + TRE, AFE: Linux's set */
 	uint64_t ttbr64 = ttbr;
 	uint32_t sctlr = sr(cbp), ttbr_rd = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
 	LOG("IOMMU: TTBR0 table at %#llx (T0SZ %u, %s); SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", ttbr64, t0sz, s_ptmem ? "iOS RAM" : "modem pool", sctlr, ttbr_rd, tcr, tcr2, mair);
@@ -194,7 +197,7 @@ iommu_enable(uint32_t cbp)
 	iommu_ats(0x96200000u);
 	iommu_ats(IOVA_WIN);
 	sw(cbp + 0x58, 0xffffffff);             /* FSR clear */
-	return sctlr == 0x61 && ttbr_rd == (uint32_t)ttbr64;
+	return sctlr == 0x67 && ttbr_rd == (uint32_t)ttbr64;
 }
 
 /* map size bytes of md at a fresh window IOVA (one guard page after); 0 on failure */

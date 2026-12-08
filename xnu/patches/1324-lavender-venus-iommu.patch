@@ -1,15 +1,15 @@
-From 6d58d5cba4635f0c8b7eb5f6fde1be4ca15c665a Mon Sep 17 00:00:00 2001
+From a12f0a68dd26122d526bc266946de686f09f2bd8 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 20:46:33 +0000
+Date: Tue, 8 Dec 2026 20:58:05 +0000
 Subject: [PATCH] lavender 1324 venus iommu
 
 lv_venus_iommu=1: the Venus SMMU bank translates (identity 0-3 GB, a page window 3-4 GB); the test decode writes ordinary kernel pages through it (xnu/src/mk_venus3.py).
 ---
- iokit/Kernel/arm/LavenderVenus.cpp | 261 ++++++++++++++++++++++++++++-
- 1 file changed, 259 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/LavenderVenus.cpp | 264 ++++++++++++++++++++++++++++-
+ 1 file changed, 262 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
-index 237c174..187ab3f 100644
+index 237c174..a2f8880 100644
 --- a/iokit/Kernel/arm/LavenderVenus.cpp
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
 @@ -5,6 +5,8 @@
@@ -29,7 +29,7 @@ index 237c174..187ab3f 100644
  
  #define MMCC_PA             0x0C8C0000ull
  #define VENUS_PA            0x0CC00000ull
-@@ -411,6 +414,218 @@ out:
+@@ -411,6 +414,221 @@ out:
  	return ok;
  }
  
@@ -173,18 +173,21 @@ index 237c174..187ab3f 100644
 +	PE_parse_boot_argn("lv_venus_t0sz", &t0sz, sizeof(t0sz));
 +	uint64_t ttbr = t0sz <= 24 ? pt_l0_pa : pt_l1_pa;
 +	sw64(cbp + 0x20, ttbr);
-+	sw(cbp + 0x10, 1);                      /* TCR2: PASize 36 bits */
++	sw(cbp + 0x10, 1u | (7u << 15));        /* TCR2: PASize 36 bits, SEP upstream (as Linux) */
++	uint32_t cb = (cbp >> 12) - 32;
++	sw(0x1000 + 4 * cb, 0x0001f000u | (3u << 8));   /* CBAR: + BPSHCFG non-shareable (as Linux) */
++	sw(cbp + 0x34, 0);                      /* CONTEXTIDR */
 +	/*
 +	 * TCR: T0SZ, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB (EAE in the AArch32 layout).
 +	 * vi4: with T0SZ 32 the SMMU's own ATS1PR faulted too (PAR 0x203), whichever level the table started at.
 +	 */
-+	sw(cbp + 0x30, t0sz | (1u << 23) | (1u << 31));
++	sw(cbp + 0x30, t0sz | (2u << 12) | (1u << 23) | (1u << 31));     /* + SH0 outer shareable (Linux, NC walks) */
 +	iommu_tlb_flush();
 +	/*
 +	 * SCTLR: M, CFIE, CFRE; CFCFG 0 = a faulting transaction is terminated, not stalled. vi1 (stage 1's 0xe0
 +	 * plus M, CFCFG 1): Venus' first access stalled and iOS never reached SpringBoard (MMSS bus held).
 +	 */
-+	sw(cbp + 0x0, 0x61);
++	sw(cbp + 0x0, 0x67);                    /* + TRE, AFE: Linux's set */
 +	uint64_t ttbr64 = ttbr;
 +	uint32_t sctlr = sr(cbp), ttbr_rd = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
 +	LOG("IOMMU: TTBR0 table at %#llx (T0SZ %u, %s); SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", ttbr64, t0sz, s_ptmem ? "iOS RAM" : "modem pool", sctlr, ttbr_rd, tcr, tcr2, mair);
@@ -193,7 +196,7 @@ index 237c174..187ab3f 100644
 +	iommu_ats(0x96200000u);
 +	iommu_ats(IOVA_WIN);
 +	sw(cbp + 0x58, 0xffffffff);             /* FSR clear */
-+	return sctlr == 0x61 && ttbr_rd == (uint32_t)ttbr64;
++	return sctlr == 0x67 && ttbr_rd == (uint32_t)ttbr64;
 +}
 +
 +/* map size bytes of md at a fresh window IOVA (one guard page after); 0 on failure */
@@ -248,7 +251,7 @@ index 237c174..187ab3f 100644
  /* ---------------------------------------------------------------- MMSS SMMU */
  
  static const uint16_t venus_sids[] = {
-@@ -501,6 +716,20 @@ smmu_setup(bool program)
+@@ -501,6 +719,20 @@ smmu_setup(bool program)
  	sw(psize + 0x800 + 4 * cb, 1);          /* CBA2R: AArch64 */
  	sw(psize + 0x000 + 4 * cb, 0x0001f000); /* CBAR: S1 bank, S2 bypass, MemAttr WB */
  	sw(cbp + 0x0, 0xe0);                    /* SCTLR: CFCFG|CFIE|CFRE, M off */
@@ -269,7 +272,7 @@ index 237c174..187ab3f 100644
  	/*
  	 * vn4: SMR1-18 (sids 0x400..0x42d) were written fine; writing the next (sid 0x411 into SMR19) hung the
  	 * phone - the hypervisor's limit on HLOS entries or a stream it keeps. lv_venus_nsid=N: the first N
-@@ -802,6 +1031,7 @@ hfi_start(void)
+@@ -802,6 +1034,7 @@ hfi_start(void)
  		drain();
  	}
  	if (!got_init) {
@@ -277,7 +280,7 @@ index 237c174..187ab3f 100644
  		LOG("t=%u no SYS_INIT answer (cmd rd %u wr %u, msg rd %u wr %u, arg0 %#x)", ms(), qh(0)->read_idx,
  		    qh(0)->write_idx, qh(1)->read_idx, qh(1)->write_idx, rd(vb, CPU_CS_ARG0));
  		sfr_log();
-@@ -1126,6 +1356,9 @@ fbd(const uint32_t *p, uint32_t dw)
+@@ -1126,6 +1359,9 @@ fbd(const uint32_t *p, uint32_t dw)
  	uint32_t crc = 0, ycrc = 0;
  	unsigned n = s_fbd;
  	if (idx >= 0 && filled >= T_FRAME) {
@@ -287,7 +290,7 @@ index 237c174..187ab3f 100644
  		crc = crc32b(s_out_va[idx], T_FRAME);
  		ycrc = crc32b(s_out_va[idx], T_W * T_H);
  	}
-@@ -1339,7 +1572,26 @@ test_decode(const struct tstream *ts)
+@@ -1339,7 +1575,26 @@ test_decode(const struct tstream *ts)
  	settle(20);
  
  	/* output and input buffers */
@@ -315,7 +318,7 @@ index 237c174..187ab3f 100644
  		s_out_va[i] = dma_alloc(s_out_size, rout->align, &s_out_pa[i]);
  		if (s_out_va[i] == NULL) {
  			LOG("no pool memory for output buffer %u", i);
-@@ -1393,6 +1645,7 @@ test_decode(const struct tstream *ts)
+@@ -1393,6 +1648,7 @@ test_decode(const struct tstream *ts)
  		LOG("t=%u ETB %u (%u bytes, flags %#x): %s after %u us", ms(), i, len, flags, s_ebd != before ? "EBD" : "NO EBD",
  		    us_since(s_t_etb[MIN(i, (unsigned)T_FRAMES + 1)]));
  		if (s_ebd == before) {
@@ -323,7 +326,7 @@ index 237c174..187ab3f 100644
  			sfr_log();
  			break;
  		}
-@@ -1409,7 +1662,11 @@ test_decode(const struct tstream *ts)
+@@ -1409,7 +1665,11 @@ test_decode(const struct tstream *ts)
  	(void)(sess_cmd(stop, 0x221003, true, "STOP") && sess_cmd(rel, 0x22100a, true, "RELEASE_RESOURCES"));
  	(void)sess_cmd(end, 0x20007, true, "SESSION_END");
  	sfr_log();
