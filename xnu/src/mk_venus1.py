@@ -304,10 +304,11 @@ power_on(void)
 		wr(mmcc, VENUS_CORE0_GDSC, rd(mmcc, VENUS_CORE0_GDSC) | 2u);       /* HW_CONTROL */
 		IODelay(1);
 	}
+	/*
+	 * No Venus register is read before the firmware runs: run vn2 hung the phone right here reading
+	 * the wrapper/CPU_CS registers (ARM9 still in reset, TZ-owned). Linux reads them only after CTRL_INIT.
+	 */
 	mmcc_dump("powered");
-	LOG("t=%u wrapper: hw version %#x cpu status %#x a9ss reset %#x intr status %#x arg0 %#x", ms(),
-	    rd(vb, WRAPPER_HW_VERSION), rd(vb, WRAPPER_CPU_STATUS), rd(vb, WRAPPER_A9SS_RESET),
-	    rd(vb, WRAPPER_INTR_STATUS), rd(vb, CPU_CS_ARG0));
 	return true;
 }
 
@@ -439,9 +440,7 @@ fw_load(bool load)
 			goto shutdown;
 		}
 		st = scm(SCM_FN(0x01, 0x0a), 2, 1, 0, 0, 0, &res);                         /* set_remote_state resume */
-		LOG("set_remote_state(resume): %#llx/%#llx (an error here is normal on the first start)", st, res);
-		LOG("t=%u wrapper after auth: cpu status %#x a9ss reset %#x arg0 %#x", ms(), rd(vb, WRAPPER_CPU_STATUS),
-		    rd(vb, WRAPPER_A9SS_RESET), rd(vb, CPU_CS_ARG0));
+		LOG("t=%u set_remote_state(resume): %#llx/%#llx (an error here is normal on the first start)", ms(), st, res);
 		ok = true;
 		goto out;
 	}

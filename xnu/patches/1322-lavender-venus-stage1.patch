@@ -1,22 +1,22 @@
-From 77acc6aface8c760a1dad601f8ca7e100e292213 Mon Sep 17 00:00:00 2001
+From 993cb89a8e620ef0c006946e0252a3a0e96972ba Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 16:59:03 +0000
+Date: Tue, 8 Dec 2026 17:16:49 +0000
 Subject: [PATCH] lavender 1322 venus stage 1
 
 Venus 4.4 bring-up: power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI SYS_INIT; boot-arg lv_venus=1..4, default 0 (xnu/src/mk_venus1.py).
 ---
- iokit/Kernel/arm/LavenderVenus.cpp | 841 +++++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderVenus.cpp | 840 +++++++++++++++++++++++++++++
  iokit/Kernel/arm/TopazModem.cpp    |   2 +
  iokit/conf/files.arm64             |   1 +
- 3 files changed, 844 insertions(+)
+ 3 files changed, 843 insertions(+)
  create mode 100644 iokit/Kernel/arm/LavenderVenus.cpp
 
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
 new file mode 100644
-index 0000000..6412a75
+index 0000000..f9b7b62
 --- /dev/null
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
-@@ -0,0 +1,841 @@
+@@ -0,0 +1,840 @@
 +/*
 + * lavender: Qualcomm Venus 4.4 (SDM660 video codec) bring-up, stage 1 (xnu/src/mk_venus1.py).
 + * Power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI 3xx SYS_INIT.
@@ -278,10 +278,11 @@ index 0000000..6412a75
 +		wr(mmcc, VENUS_CORE0_GDSC, rd(mmcc, VENUS_CORE0_GDSC) | 2u);       /* HW_CONTROL */
 +		IODelay(1);
 +	}
++	/*
++	 * No Venus register is read before the firmware runs: run vn2 hung the phone right here reading
++	 * the wrapper/CPU_CS registers (ARM9 still in reset, TZ-owned). Linux reads them only after CTRL_INIT.
++	 */
 +	mmcc_dump("powered");
-+	LOG("t=%u wrapper: hw version %#x cpu status %#x a9ss reset %#x intr status %#x arg0 %#x", ms(),
-+	    rd(vb, WRAPPER_HW_VERSION), rd(vb, WRAPPER_CPU_STATUS), rd(vb, WRAPPER_A9SS_RESET),
-+	    rd(vb, WRAPPER_INTR_STATUS), rd(vb, CPU_CS_ARG0));
 +	return true;
 +}
 +
@@ -413,9 +414,7 @@ index 0000000..6412a75
 +			goto shutdown;
 +		}
 +		st = scm(SCM_FN(0x01, 0x0a), 2, 1, 0, 0, 0, &res);                         /* set_remote_state resume */
-+		LOG("set_remote_state(resume): %#llx/%#llx (an error here is normal on the first start)", st, res);
-+		LOG("t=%u wrapper after auth: cpu status %#x a9ss reset %#x arg0 %#x", ms(), rd(vb, WRAPPER_CPU_STATUS),
-+		    rd(vb, WRAPPER_A9SS_RESET), rd(vb, CPU_CS_ARG0));
++		LOG("t=%u set_remote_state(resume): %#llx/%#llx (an error here is normal on the first start)", ms(), st, res);
 +		ok = true;
 +		goto out;
 +	}
