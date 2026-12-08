@@ -30,12 +30,105 @@ A hardware HEVC/H.264 decoder takes that load off the CPU and makes video playba
 | 5 | AppleD5500SetCrpytSession | IOConnectCallStructMethod | 0x18 B | FairPlay content only: answer "not supported" |
 | 7 | D5500FrameReceiver::AddIODispatcherToRunLoop | IOConnectCallAsyncMethod | - | registers the notification port; decoded frames come back as async messages |
 
-Still to read (disassembly of H264H8.videodecoder and of the kext's externalMethod table in the kernelcache):
-the field layout of the 0x110 and 0x858 structs, output sizes, the async message format (surface index,
-POC/timestamps, error flags), and what SetParameter/GetParameter (`kAppleD5500SetScaling`,
-`kAppleD5500SetVRAType`, `kAppleVXD393EnableIOFence`, `kAppleD5500EnableRVRA`) send, if anything.
 Tools: scratchpad `stubres.py` resolves dyld-cache stub islands (ipsw `dyld disass` runs out of memory),
 `sites.py` lists the IOKit call sites with their selector and sizes.
+
+### The ABI in detail (read from H264H8.videodecoder, 2026-12-08)
+
+Service and properties:
+- `IOServiceMatching("AppleD5500")`. Without a match the plugin registers nothing.
+- With a match it registers 'avc1'. 'hvc1' is registered only if the CFBoolean property `HEVCSupported` is true.
+- `allow-oold` (CFData, searched recursively): absent means OOLD mode 2.
+- All selectors are IOConnectCallStructMethod except 7, with no scalar arguments.
+
+Bitstream IOSurface, created by the plugin (name "Apple D5500 video decoder bitstream", pixel format 'avc1'/'hvc1'):
+- `[0, S)` is the input ring: each sample takes len+0x10 bytes and is copied raw, length-prefixed (AVCC).
+- `[S, S+0x10000)` holds 63 response records of 0x410 bytes each.
+- S = area×4 for areas below 1080p, otherwise area×2; at least 1 MB.
+- Before selector 0 the plugin writes the parameter-set blob at offset 0: all SPS then all PPS (HEVC: VPS/SPS/PPS), each with a big-endian nalLenSize prefix.
+- The blob is overwritten later, so the kernel reads it during selector 0.
+- Selector 3 maps this surface as index 0x80.
+
+Selector 0, create (input 0x110):
+
+| Off | Size | Field |
+|---|---|---|
+| 0x00 | 4 | width |
+| 0x04 | 4 | height (aligned to 16) |
+| 0x08 | 4 | (nalLenSize<<24)\|blobLen |
+| 0x0c | 4 | nalLenSize (1, 2 or 4) |
+| 0x10 | 1 | codec: 2 = H.264, 3 = HEVC |
+| 0x11 | 1 | power mode |
+| 0x14 | 4 | OOLD |
+| 0x18 | 4 | skip-to-IDR off |
+| 0x1c | 4 | scaling on |
+| 0xa0 | 4 | bitstream surface ID |
+| 0xa8 | 0x68 | scaler coefficients |
+
+Selector 0 output (0x48):
+- +0x00: DPB size. The pool gets min(v,17)+3 buffers for H.264, v+3 for HEVC.
+- +0x08: device type.
+- +0x10: info block.
+  - +0x00, +0x04: coded width and height in 16-pixel units. They become the pixel buffers' ExtendedPixelsRight/Bottom, so the kernel chooses the padding, e.g. to Venus's 128/32 alignment.
+  - +0x1c: full range.
+  - +0x20: chroma_format_idc.
+  - +0x24, +0x28: luma and chroma bit depth minus 8.
+
+Selector 2, decode (input 0x858):
+
+| Off | Field |
+|---|---|
+| 0x00 | len |
+| 0x04 | frame# (counts from 0) |
+| 0x08 | output pool index |
+| 0x0c | second index or ~0 |
+| 0x10 | ring offset |
+| 0x14 | S |
+| 0x18 | fps |
+| 0x2c | mode |
+| 0x30.. | crypt fields |
+
+- The plugin reads only +0x88 (error) and +0x8c of the 0x410 output.
+- No drop, EOS or flush ever reaches the kernel.
+
+Selectors 1, 3, 4, 5:
+- Selector 3: `{u32 index, u32 IOSurfaceID}`. Pool indexes are 0..N-1; 0x80 is the bitstream surface.
+- Selector 4: `{u32 index}`.
+- Selector 1, destroy: the input is garbage. The output is 0x84 bytes: +0x02 u16 count, +0x04 u16 indexes to release.
+- Selector 5, crypt: answer "not supported".
+
+Selector 7, async registration:
+- Input is 16 bytes `{u64 callback, u64 refcon}`, with a zero async reference array. The kernel puts the callback in asyncRef[1] and the refcon in asyncRef[2].
+- Every frame completes with `sendAsyncResult64(ref, 0, {frame#, status, slot}, 3)`.
+  - Status 0 is OK. Any other status emits the frame without a picture.
+  - Frames come in decode order; up to 4 can arrive out of order.
+- The plugin then reads record `S + slot*0x410`:
+
+| Rec off | Field |
+|---|---|
+| +0x06 | u16 count of buffers that left the DPB |
+| +0x08 | u16 their indexes (they are released) |
+| +0x88 | error |
+| +0x94 | pool index of the decoded picture (the one submitted with this frame) |
+| +0x9c | ring offset consumed |
+| +0xa0 | its length (freed from the ring) |
+| +0xa8.. | metadata, zero is fine |
+
+- Pool buffers carry 2 references: one is dropped when the frame is emitted, the other when its index appears in a release list.
+- VideoToolbox does the display reordering, so Venus runs with OUTPUT_ORDER = decode.
+
+Output formats and pixel buffers:
+- Formats: '420v'/'420f' for 8-bit 4:2:0; 'p420'/'x420' etc. for 10-bit.
+- Pixel buffers use a row alignment of 64 and a plane alignment of 4096. The decoder writes straight into the IOSurfaces mapped with selector 3.
+
+Mapping to Venus:
+- Convert AVCC to Annex-B: replace each length prefix with a start code. Use a bounce input buffer, since the ring is the plugin's.
+- Selector 0: SESSION_INIT, then parse the SPS for the size, DPB and bit depth.
+- Selector 2: ETB with frame# as the input tag, and FTB of the given pool buffer.
+- FBD and the dynamic-mode RELEASE_BUFFER_REFERENCE events fill the record's release list.
+- Output memory has two routes:
+  - (a) Venus decodes into contiguous memory below 4 GB, and the kernel copies into the IOSurface.
+  - (b) Zero-copy: a translating Venus SMMU context with page tables over the IOSurface pages. This is the end goal; (a) comes first.
 
 ## Stage 1 result (xnu 1322, mk_venus1.py, kernel run-48126537067, 2026-12-08)
 
