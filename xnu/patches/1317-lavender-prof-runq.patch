@@ -1,0 +1,116 @@
+From d253fd8a247457a32f94ae70c54ddcac0161ac80 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 8 Dec 2026 10:49:07 +0000
+Subject: [PATCH] lavender 1317 profiler run queue
+
+sweetprof prints per-thread runnable, on-CPU and run-queue time over its window (SPR lines; xnu/src/mk_profrun.py).
+---
+ osfmk/kern/exception.c | 79 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 79 insertions(+)
+
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 92b3039..1566d2b 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1441,6 +1441,82 @@ lvp_by_image(const char *name, vm_map_t map, uint32_t n)
+ 	}
+ }
+ 
++/* lavender (xnu/src/mk_profrun.py): runnable vs on-CPU time per thread over the window */
++#include <kern/recount.h>
++#include <kern/timer.h>
++#define LVR_N 64
++static struct {
++	uint64_t tid, run, cpu;
++} lvr_base[LVR_N];
++static int lvr_n;
++
++static void
++lvr_times(thread_t thread, uint64_t *run, uint64_t *cpu)
++{
++	struct recount_times_mach t = recount_thread_times(thread);
++	*run = timer_grab(&thread->runnable_timer);
++	*cpu = t.rtm_user + t.rtm_system;
++}
++
++static uint64_t
++lvr_ms(uint64_t mach)
++{
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(mach, &ns);
++	return ns / NSEC_PER_MSEC;
++}
++
++static void
++lvr_start(task_t task)
++{
++	thread_t thread;
++	lvr_n = 0;
++	task_lock(task);
++	queue_iterate(&task->threads, thread, thread_t, task_threads) {
++		if (lvr_n < LVR_N) {
++			lvr_base[lvr_n].tid = thread_tid(thread);
++			lvr_times(thread, &lvr_base[lvr_n].run, &lvr_base[lvr_n].cpu);
++			lvr_n++;
++		}
++	}
++	task_unlock(task);
++}
++
++static void
++lvr_end(const char *name, task_t task, uint64_t window)
++{
++	thread_t thread;
++	uint64_t trun = 0, tcpu = 0;
++	int nt = 0;
++	char tn[64];
++	task_lock(task);
++	queue_iterate(&task->threads, thread, thread_t, task_threads) {
++		uint64_t tid = thread_tid(thread), run, cpu, r0 = 0, c0 = 0;
++		lvr_times(thread, &run, &cpu);
++		for (int i = 0; i < lvr_n; i++) {
++			if (lvr_base[i].tid == tid) {
++				r0 = lvr_base[i].run;
++				c0 = lvr_base[i].cpu;
++			}
++		}
++		run = run > r0 ? run - r0 : 0;
++		cpu = cpu > c0 ? cpu - c0 : 0;
++		trun += run;
++		tcpu += cpu;
++		nt++;
++		if (lvr_ms(run) >= 50) {
++			tn[0] = 0;
++			thread_get_thread_name(thread, tn);
++			printf("SPR %s tid %llu run %llu cpu %llu queue %llu ms pri %d/%d qos %d %s\n", name, tid,
++			    lvr_ms(run), lvr_ms(cpu), lvr_ms(run > cpu ? run - cpu : 0), thread->base_pri,
++			    thread->sched_pri, thread->effective_policy.thep_qos, tn[0] ? tn : "-");
++		}
++	}
++	task_unlock(task);
++	printf("SPR %s all %d threads window %llu run %llu cpu %llu queue %llu ms\n", name, nt, lvr_ms(window),
++	    lvr_ms(trun), lvr_ms(tcpu), lvr_ms(trun > tcpu ? trun - tcpu : 0));
++}
++
+ void
+ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
+ {
+@@ -1452,12 +1528,15 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
+ 	lvp_task = task;
+ 	clock_interval_to_deadline(secs, NSEC_PER_SEC, &end);
+ 	printf("SPF %s: sampling every %u us for %u s\n", name, us, secs);
++	uint64_t lvr_t0 = mach_absolute_time();
++	lvr_start(task);
+ 	do {
+ 		cpu_broadcast_xcall_simple(FALSE, lvp_handler, &dummy);
+ 		delay_for_interval(us, NSEC_PER_USEC);
+ 		now = mach_absolute_time();
+ 	} while (now < end && lvp_n < LVP_N);
+ 	lvp_task = TASK_NULL;
++	lvr_end(name, task, mach_absolute_time() - lvr_t0);
+ 	uint32_t n = lvp_n < LVP_N ? lvp_n : LVP_N, nu = 0, nk = 0;
+ 	for (uint32_t i = 0; i < n; i++) {
+ 		if (lvp_user[i]) {
+-- 
+2.53.0
+
