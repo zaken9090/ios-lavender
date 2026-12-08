@@ -1,6 +1,6 @@
-From 484f6a32b1a310a8f51e8bb43b678fcbf0a0d3c4 Mon Sep 17 00:00:00 2001
+From a6313403dc3984c93d9b0f7323a179a6730e2623 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 14:15:31 +0000
+Date: Tue, 8 Dec 2026 14:32:47 +0000
 Subject: [PATCH] lavender 1320 brightness log
 
 SWEET BL lines also print the entries of a dictionary (CoreBrightness DisplayBrightness); lv_bllog=N lines, default 24 (xnu/src/mk_bllog.py).
@@ -9,10 +9,10 @@ SWEET BL lines also print the entries of a dictionary (CoreBrightness DisplayBri
  1 file changed, 34 insertions(+), 4 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 3e399ee..2f5b23b 100644
+index ba10f87..5da2596 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -1881,7 +1881,12 @@ static void
+@@ -1858,7 +1858,12 @@ static void
  sweet_bl_log(const char *who, OSDictionary *d)
  {
  	static uint32_t logs;
@@ -26,7 +26,7 @@ index 3e399ee..2f5b23b 100644
  		return;
  	}
  	OSCollectionIterator *it = OSCollectionIterator::withCollection(d);
-@@ -1889,9 +1894,34 @@ sweet_bl_log(const char *who, OSDictionary *d)
+@@ -1866,9 +1871,34 @@ sweet_bl_log(const char *who, OSDictionary *d)
  	while (it != NULL && (k = OSDynamicCast(OSSymbol, it->getNextObject())) != NULL) {
  		OSObject *v = d->getObject(k);
  		OSNumber *n = OSDynamicCast(OSNumber, v);

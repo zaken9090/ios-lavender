@@ -1,26 +1,25 @@
-From 78ef6d474122cd23bd7cd87735de6b3add47c251 Mon Sep 17 00:00:00 2001
+From 8bb7cc3e504cada512079ba928e38af73b72f080 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 14:15:31 +0000
+Date: Tue, 8 Dec 2026 14:32:46 +0000
 Subject: [PATCH] lavender 1319 boot logo until the wallpaper
 
-Once after boot the first frame that is iOS's Apple logo is copied; later frames without the wallpaper (fewer than 6 of 9 grid points lit) are not scanned, VIG0 keeps the logo, until the wallpaper, lv_bootlogo ms over the lock screen or lv_bootlogo_max ms; then a tap (lv_bootlogo_tap) restarts the lock-screen idle time; lv_wakegrid=1 logs grid colours of wake frames (xnu/src/mk_bootlogo.py).
+Once after boot the first frame that is iOS's Apple logo is copied; later frames without the wallpaper (fewer than 6 of 9 grid points lit) are not scanned, VIG0 keeps the logo, until the wallpaper, lv_bootlogo ms over the lock screen or lv_bootlogo_max ms; lv_wakegrid=1 logs grid colours of wake frames (xnu/src/mk_bootlogo.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 242 ++++++++++++++++++++++++++
- 1 file changed, 242 insertions(+)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 218 ++++++++++++++++++++++++++
+ 1 file changed, 218 insertions(+)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index a18c440..3e399ee 100644
+index a18c440..ba10f87 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -710,6 +710,152 @@ lv_wake_say(void)
+@@ -710,6 +710,129 @@ lv_wake_say(void)
  	return true;
  }
  
 +/* lavender (xnu/src/mk_bootlogo.py): iOS's logo until the wallpaper; lv_wakegrid */
-+static int lv_logo_ms = -1, lv_logo_max = 40000, lv_logo_tap = 1100, lv_wakegrid;
++static int lv_logo_ms = -1, lv_logo_max = 40000, lv_wakegrid;
 +static volatile int lv_logo_state;      /* 0 armed (boot), 1 holding the logo, 2 done */
 +static bool lv_logo_over;               /* VIG0 scans the logo instead of iOS's frame */
-+static bool lv_logo_tapit;              /* the hold ended on the lock screen: tap */
 +static uint64_t lv_logo_t0, lv_logo_until, lv_logo_armed_until;
 +static uint64_t lv_logo_pa, lv_logo_phys;
 +static uint32_t lv_logo_stride;
@@ -29,7 +28,6 @@ index a18c440..3e399ee 100644
 +static thread_call_t lv_logo_call;
 +static const uint8_t *lv_shown_va;      /* the frame present() just showed */
 +static uint32_t lv_shown_stride;
-+extern "C" void sweet_hid_touch(int finger, int down, int x, int y);
 +
 +static void
 +lv_logo_args(void)
@@ -38,7 +36,6 @@ index a18c440..3e399ee 100644
 +		lv_logo_ms = 6000;
 +		PE_parse_boot_argn("lv_bootlogo", &lv_logo_ms, sizeof(lv_logo_ms));
 +		PE_parse_boot_argn("lv_bootlogo_max", &lv_logo_max, sizeof(lv_logo_max));
-+		PE_parse_boot_argn("lv_bootlogo_tap", &lv_logo_tap, sizeof(lv_logo_tap));
 +		PE_parse_boot_argn("lv_wakegrid", &lv_wakegrid, sizeof(lv_wakegrid));
 +	}
 +}
@@ -115,31 +112,12 @@ index a18c440..3e399ee 100644
 +	return ok;
 +}
 +
-+/* after the hold: a tap for the lock screen's idle time; the buffer freed */
++/* after the hold: the buffer freed */
 +static void
 +lv_logo_work(thread_call_param_t p0, __unused thread_call_param_t p1)
 +{
 +	AppleCLCD *fb = (AppleCLCD *)p0;
-+	if (lv_logo_state == 1) {
-+		/* the first lock-screen frame (under the logo): iOS's idle timer runs since its display-on */
-+		if (lv_logo_tap > 0) {
-+			sweet_hid_touch(9, 1, (int)fb->fWidth / 2, lv_logo_tap);
-+			IOSleep(80);
-+			sweet_hid_touch(9, 0, (int)fb->fWidth / 2, lv_logo_tap);
-+			IOLog("LV LOGO +%u ms: a tap at %u,%d under the logo: the idle time starts again\n", lv_logo_since(),
-+			    fb->fWidth / 2, lv_logo_tap);
-+		}
-+		return;
-+	}
 +	IOSleep(100);                           /* VIG0 has left the logo buffer */
-+	if (lv_logo_tapit && lv_logo_tap > 0) {
-+		IOSleep(300);
-+		sweet_hid_touch(9, 1, (int)fb->fWidth / 2, lv_logo_tap);
-+		IOSleep(80);
-+		sweet_hid_touch(9, 0, (int)fb->fWidth / 2, lv_logo_tap);
-+		IOLog("LV LOGO +%u ms: a tap at %u,%d: the lock screen's idle time starts now\n", lv_logo_since(),
-+		    fb->fWidth / 2, lv_logo_tap);
-+	}
 +	if (fb->fScanPhys != lv_logo_phys && lv_logo_buf != NULL) {
 +		OSSafeReleaseNULL(lv_logo_buf);
 +		lv_logo_phys = 0;
@@ -148,10 +126,9 @@ index a18c440..3e399ee 100644
 +
 +/* the hold ends: iOS's frame (if VIG0 scans the logo) back, then lv_logo_work */
 +static void
-+lv_logo_end(AppleCLCD *fb, bool tap)
++lv_logo_end(AppleCLCD *fb)
 +{
 +	lv_logo_state = 2;
-+	lv_logo_tapit = tap;
 +	if (lv_logo_over) {
 +		lv_logo_over = false;
 +		if (lv_logo_pa != 0) {
@@ -165,21 +142,21 @@ index a18c440..3e399ee 100644
  /* lavender: lv_wakeramp (xnu/src/mk_wakeramp.py) */
  static int lv_wakeramp_ms = -1, lv_wakeramp_frame = 1;
  static volatile int lv_ramp_state;      /* 0 none, 1 dark until a new frame, 2 fading in */
-@@ -903,6 +1049,13 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -903,6 +1026,13 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
  	if (lv_ramp_state == 1 && now > lv_ramp_deadline) {
  		lv_ramp_frame(true);            /* lavender (mk_wakeramp.py): no frames: light the panel anyway */
  	}
 +	if (lv_logo_state == 1 && now > lv_logo_until) {
 +		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\n", lv_logo_since());
-+		lv_logo_end(fb, true);          /* lavender (mk_bootlogo.py) */
++		lv_logo_end(fb);          /* lavender (mk_bootlogo.py) */
 +	} else if (lv_logo_state == 0 && lv_logo_buf != NULL && now > lv_logo_armed_until) {
 +		IOLog("LV LOGO: no logo frame after boot, off\n");
-+		lv_logo_end(fb, false);
++		lv_logo_end(fb);
 +	}
  	bool flush = fb->fDirty && (count % fb->fFlushTicks) == 0;
  	uint8_t *rec = NULL;
  	SweetSurface *taken[4] = {};
-@@ -2012,6 +2165,67 @@ AppleCLCD::directPresent(const uint8_t *rec)
+@@ -2012,6 +2142,66 @@ AppleCLCD::directPresent(const uint8_t *rec)
  	return ok;
  }
  
@@ -217,7 +194,7 @@ index a18c440..3e399ee 100644
 +	if (lit >= 6) {
 +		lv_logo_over = false;           /* this frame is on the panel now */
 +		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\n", lv_logo_since(), lit);
-+		lv_logo_end(fb, true);
++		lv_logo_end(fb);
 +		return;
 +	}
 +	if (logo) {
@@ -231,7 +208,6 @@ index a18c440..3e399ee 100644
 +		if (until < lv_logo_until) {
 +			lv_logo_until = until;
 +		}
-+		thread_call_enter(lv_logo_call);        /* a tap now, before iOS's idle timer dims (run lo4) */
 +	}
 +	if (!lv_logo_over) {
 +		IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\n", lv_logo_since(), lit);
@@ -247,7 +223,7 @@ index a18c440..3e399ee 100644
  void
  AppleCLCD::present(const uint8_t *rec)
  {
-@@ -2028,7 +2242,13 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -2028,7 +2218,13 @@ AppleCLCD::present(const uint8_t *rec)
  		return;
  	}
  	fConsShown = false;
@@ -261,7 +237,7 @@ index a18c440..3e399ee 100644
  		if (!fConsolePaused) {
  			int quiet = 0;
  			fConsolePaused = true;
-@@ -2145,11 +2365,14 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -2145,11 +2341,14 @@ AppleCLCD::present(const uint8_t *rec)
  		}
  		s->release();
  	}
@@ -276,7 +252,7 @@ index a18c440..3e399ee 100644
  }
  
  bool
-@@ -2304,6 +2527,25 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -2304,6 +2503,25 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  			 * topaz: sweetfb_stayon=1 ignores display-off requests (auto-lock)
  			 * while there are no buttons or touch to wake the panel again.
  			 */
@@ -297,7 +273,7 @@ index a18c440..3e399ee 100644
 +				}
 +			} else if (off && lv_logo_state == 1) {
 +				IOLog("LV LOGO +%u ms: display off during the hold, it ends\n", lv_logo_since());
-+				lv_logo_end(fFB, false);
++				lv_logo_end(fFB);
 +			}
  			int stayon = 0;
  			int lvsleep = 0;
