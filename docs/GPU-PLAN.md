@@ -1274,3 +1274,23 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
 - userland/gpu/patch_coordarg.py declares `uniform highp vec4 coord_arg` for such shaders (zero = no clamp);
   glcoordarg=0: as before. Run lp17: corners show the blurred background.
 - Found with patch_pixeltrace.py (gltrace_pixel / gltrace_punch, diagnostic).
+
+## App Library tiles: grey, and gone while the page moves (2026-12-08, userland 47952625429)
+- The App Library's group tiles were grey (darker and duller than the page), flashed light once after an app
+  was closed, and vanished (plates, not icons) during a light swipe up or down. Each plate is a "vcm" layer
+  (vibrantColorMatrix over what is behind). Its matrix gives a light colour with an opacity of its own
+  (a' = .83 - .83 luma: a veil that lightens dark backgrounds and leaves light ones), 255,248,220 at .445
+  over the page. eagl wrote that premultiplied colour instead of what was behind (114,110,98: grey on the
+  opaque display). userland/gpu/patch_vcmover.py lays it over what is behind (s + behind * (1 - s.a)):
+  196,172,140, as the folderLight recipe and the one light frame (CoreAnimation's own program) say. Matrices
+  that keep the opacity (lock screen, status bar, tab bars) give the same as before. glvcmover=0: as before.
+- While the page moves, CoreAnimation draws the whole page (plates and icons) into one group (1125 x 2128)
+  and lays it with the feather blur under the search field; in the group the plates' vcm is over nothing.
+  eagl's answer (coverage in the group, matrix at the lay) needs framebuffer fetch, which the a5xx lacks.
+  userland/gpu/patch_groupside.py: with no fetch, a vcm draw into a group also draws its coverage into a
+  texture beside the group, where the group holds nothing, and an img/cim lay of that group draws the plates
+  first (the matrix over a copy of what is behind, by the coverage times the lay's colour), then the group.
+  glgroupside=0: as before. Run sc5: the tile pixel is the plate in every frame of the swipes.
+- Leftover: a group with plates laid by function 13 (program 46, seen once per run, a transition) is drawn
+  without them, as before; enabling CoreAnimation's disabled vertex arrays for it crashed Mesa (run vc2), so
+  our draws leave the arrays as they are.
