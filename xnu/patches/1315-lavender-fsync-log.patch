@@ -1,0 +1,51 @@
+From 01abedf48606f477b08ecc062183c57aff22cd99 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 8 Dec 2026 10:05:59 +0000
+Subject: [PATCH] lavender 1315 fsync log
+
+lv_fsynclog=MS prints fsync calls that took MS ms or more: process, file, time (xnu/src/mk_fsynclog.py).
+---
+ bsd/vfs/vfs_syscalls.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 34bc97e..2de38e9 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -8422,6 +8422,10 @@ fdatasync(proc_t p, struct fdatasync_args *uap, __unused int32_t *retval)
+  * Notes:	We use struct fsync_args because it is a short name, and all
+  *		caller argument structures are otherwise identical.
+  */
++/* lavender (xnu/src/mk_fsynclog.py): lv_fsynclog=MS prints fsyncs that took MS ms or more */
++static uint32_t lv_fsynclog;
++static int lv_fsynclog_read;
++
+ static int
+ fsync_common(proc_t p, struct fsync_args *uap, int flags)
+ {
+@@ -8442,7 +8446,22 @@ fsync_common(proc_t p, struct fsync_args *uap, int flags)
+ 
+ 	AUDIT_ARG(vnpath, vp, ARG_VNODE1);
+ 
++	if (!lv_fsynclog_read) {
++		PE_parse_boot_argn("lv_fsynclog", &lv_fsynclog, sizeof(lv_fsynclog));
++		lv_fsynclog_read = 1;
++	}
++	uint64_t lv_t0 = mach_absolute_time();
+ 	error = VNOP_FSYNC(vp, flags, ctx);
++	if (lv_fsynclog) {
++		uint64_t ns = 0;
++		absolutetime_to_nanoseconds(mach_absolute_time() - lv_t0, &ns);
++		if (ns >= (uint64_t)lv_fsynclog * NSEC_PER_MSEC) {
++			char me[17];
++			proc_selfname(me, sizeof(me));
++			printf("LV FSYNC %s %s: %llu ms -> %d\n", me, vp->v_name ? vp->v_name : "?",
++			    ns / NSEC_PER_MSEC, error);
++		}
++	}
+ 
+ #if NAMEDRSRCFORK
+ 	/* Sync resource fork shadow file if necessary. */
+-- 
+2.53.0
+
