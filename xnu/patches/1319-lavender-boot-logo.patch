@@ -1,18 +1,18 @@
-From 92677829c654ba27fbff62c6f7a240d4074772e3 Mon Sep 17 00:00:00 2001
+From 78ef6d474122cd23bd7cd87735de6b3add47c251 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 13:57:44 +0000
+Date: Tue, 8 Dec 2026 14:15:31 +0000
 Subject: [PATCH] lavender 1319 boot logo until the wallpaper
 
 Once after boot the first frame that is iOS's Apple logo is copied; later frames without the wallpaper (fewer than 6 of 9 grid points lit) are not scanned, VIG0 keeps the logo, until the wallpaper, lv_bootlogo ms over the lock screen or lv_bootlogo_max ms; then a tap (lv_bootlogo_tap) restarts the lock-screen idle time; lv_wakegrid=1 logs grid colours of wake frames (xnu/src/mk_bootlogo.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 230 ++++++++++++++++++++++++++
- 1 file changed, 230 insertions(+)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 242 ++++++++++++++++++++++++++
+ 1 file changed, 242 insertions(+)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index a18c440..aef8f3e 100644
+index a18c440..3e399ee 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -710,6 +710,141 @@ lv_wake_say(void)
+@@ -710,6 +710,152 @@ lv_wake_say(void)
  	return true;
  }
  
@@ -120,6 +120,17 @@ index a18c440..aef8f3e 100644
 +lv_logo_work(thread_call_param_t p0, __unused thread_call_param_t p1)
 +{
 +	AppleCLCD *fb = (AppleCLCD *)p0;
++	if (lv_logo_state == 1) {
++		/* the first lock-screen frame (under the logo): iOS's idle timer runs since its display-on */
++		if (lv_logo_tap > 0) {
++			sweet_hid_touch(9, 1, (int)fb->fWidth / 2, lv_logo_tap);
++			IOSleep(80);
++			sweet_hid_touch(9, 0, (int)fb->fWidth / 2, lv_logo_tap);
++			IOLog("LV LOGO +%u ms: a tap at %u,%d under the logo: the idle time starts again\n", lv_logo_since(),
++			    fb->fWidth / 2, lv_logo_tap);
++		}
++		return;
++	}
 +	IOSleep(100);                           /* VIG0 has left the logo buffer */
 +	if (lv_logo_tapit && lv_logo_tap > 0) {
 +		IOSleep(300);
@@ -154,7 +165,7 @@ index a18c440..aef8f3e 100644
  /* lavender: lv_wakeramp (xnu/src/mk_wakeramp.py) */
  static int lv_wakeramp_ms = -1, lv_wakeramp_frame = 1;
  static volatile int lv_ramp_state;      /* 0 none, 1 dark until a new frame, 2 fading in */
-@@ -903,6 +1038,13 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -903,6 +1049,13 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
  	if (lv_ramp_state == 1 && now > lv_ramp_deadline) {
  		lv_ramp_frame(true);            /* lavender (mk_wakeramp.py): no frames: light the panel anyway */
  	}
@@ -168,7 +179,7 @@ index a18c440..aef8f3e 100644
  	bool flush = fb->fDirty && (count % fb->fFlushTicks) == 0;
  	uint8_t *rec = NULL;
  	SweetSurface *taken[4] = {};
-@@ -2012,6 +2154,66 @@ AppleCLCD::directPresent(const uint8_t *rec)
+@@ -2012,6 +2165,67 @@ AppleCLCD::directPresent(const uint8_t *rec)
  	return ok;
  }
  
@@ -220,6 +231,7 @@ index a18c440..aef8f3e 100644
 +		if (until < lv_logo_until) {
 +			lv_logo_until = until;
 +		}
++		thread_call_enter(lv_logo_call);        /* a tap now, before iOS's idle timer dims (run lo4) */
 +	}
 +	if (!lv_logo_over) {
 +		IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\n", lv_logo_since(), lit);
@@ -235,7 +247,7 @@ index a18c440..aef8f3e 100644
  void
  AppleCLCD::present(const uint8_t *rec)
  {
-@@ -2028,7 +2230,13 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -2028,7 +2242,13 @@ AppleCLCD::present(const uint8_t *rec)
  		return;
  	}
  	fConsShown = false;
@@ -249,7 +261,7 @@ index a18c440..aef8f3e 100644
  		if (!fConsolePaused) {
  			int quiet = 0;
  			fConsolePaused = true;
-@@ -2145,11 +2353,14 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -2145,11 +2365,14 @@ AppleCLCD::present(const uint8_t *rec)
  		}
  		s->release();
  	}
@@ -264,7 +276,7 @@ index a18c440..aef8f3e 100644
  }
  
  bool
-@@ -2304,6 +2515,25 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -2304,6 +2527,25 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  			 * topaz: sweetfb_stayon=1 ignores display-off requests (auto-lock)
  			 * while there are no buttons or touch to wake the panel again.
  			 */

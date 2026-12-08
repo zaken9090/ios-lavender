@@ -12,7 +12,10 @@ lock screen is complete, and the lock screen then has its full time. Now the fra
 - after it, every frame iOS presents with fewer than 6 of the 9 points lit (no wallpaper yet) is not
   scanned: VIG0 keeps scanning the logo. The first frame with 6 lit points, lv_bootlogo ms after the first
   such frame, or lv_bootlogo_max ms after the logo ends it for good;
-- then a short tap on an empty spot of the lock screen (lv_bootlogo_tap) restarts iOS's idle time, so the
+- iOS's idle timer runs from its display-on, before SpringBoard is up: without help the display went off
+  0.5 s after the wallpaper came (run lo4, no tap), and a tap after the wallpaper came too late (lo3: iOS
+  was already going to sleep). So a short tap on an empty spot of the lock screen (lv_bootlogo_tap) is made
+  at the first lock-screen frame (still under the logo) and again when the wallpaper is there: the
   complete lock screen stays as long as after any wake.
 A display-off during the hold ends it (no tap). No logo within 120 s of the first display-on: the buffer is
 freed and nothing happens.
@@ -144,6 +147,17 @@ static void
 lv_logo_work(thread_call_param_t p0, __unused thread_call_param_t p1)
 {
 	AppleCLCD *fb = (AppleCLCD *)p0;
+	if (lv_logo_state == 1) {
+		/* the first lock-screen frame (under the logo): iOS's idle timer runs since its display-on */
+		if (lv_logo_tap > 0) {
+			sweet_hid_touch(9, 1, (int)fb->fWidth / 2, lv_logo_tap);
+			IOSleep(80);
+			sweet_hid_touch(9, 0, (int)fb->fWidth / 2, lv_logo_tap);
+			IOLog("LV LOGO +%u ms: a tap at %u,%d under the logo: the idle time starts again\\n", lv_logo_since(),
+			    fb->fWidth / 2, lv_logo_tap);
+		}
+		return;
+	}
 	IOSleep(100);                           /* VIG0 has left the logo buffer */
 	if (lv_logo_tapit && lv_logo_tap > 0) {
 		IOSleep(300);
@@ -253,6 +267,7 @@ lv_logo_after(AppleCLCD *fb)
 		if (until < lv_logo_until) {
 			lv_logo_until = until;
 		}
+		thread_call_enter(lv_logo_call);        /* a tap now, before iOS's idle timer dims (run lo4) */
 	}
 	if (!lv_logo_over) {
 		IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\\n", lv_logo_since(), lit);
