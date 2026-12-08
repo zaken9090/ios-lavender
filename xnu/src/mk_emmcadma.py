@@ -3,14 +3,15 @@
 The eMMC driver (patch 1002) used one ADMA2 descriptor per command: 16-bit length, so at most
 120 sectors (60 KiB) a command; a 1 MiB read was 18 commands, each with its own command,
 response, transfer and polls. Now a command carries up to lv_emmc_kb KiB through a chain of
-32 KiB descriptors (16 bytes each: attribute+length, 64-bit address, a zero word).
+32 KiB descriptors. The host (SDHCI 3.00, 64-bit ADMA2, no v4 mode) should read 12-byte
+descriptors (attribute+length, 64-bit address); with 16-byte ones it stopped at the second
+with an ADMA fetch error (run ec1x).
 
-The descriptor size is checked before use: at start the driver reads 512 KiB of the user area
-both ways (old single-descriptor commands, then one chained command) and compares. If the host
-read the descriptors at a 12-byte stride, its second descriptor starts at the zero word: "not
-valid", an ADMA error, no DMA anywhere. Any error or difference: back to 60 KiB, logged.
+The chain is checked before use: at start the driver reads 512 KiB of the user area both ways
+(old single-descriptor commands, then one chained command) and compares. Any error or
+difference: back to 60 KiB, logged.
 
-boot-arg lv_emmc_kb=60..1024 (default 60 = as before while this is tested).
+boot-args: lv_emmc_kb=60..1024 (default 60 = as before while this is tested); lv_emmc_adesc=12|16.
 
 usage: python mk_emmcadma.py XNU_TREE   (after mk_emmcwait.py)
 """
@@ -30,6 +31,7 @@ def rep(old, new):
 rep('''/* lavender: lv_emmc_spin_us / lv_emmc_nap_us / lv_emmc_log (xnu/src/mk_emmcwait.py) */''',
     '''/* lavender: lv_emmc_kb (xnu/src/mk_emmcadma.py): sectors per command; > MMC_MAX_SECTORS = a chain */
 static uint32_t lv_emmc_max_sect = MMC_MAX_SECTORS;
+static uint32_t lv_emmc_adesc = 12;     /* descriptor bytes: 12 = 64-bit ADMA2 on an SDHCI 3.00 host, or 16 */
 #define LV_ADMA_CHUNK           64u             /* sectors per chained descriptor (32 KiB) */
 #define ADMA_VALID_TRAN         0x21u
 
@@ -52,19 +54,21 @@ rep('''	if (nsect) {
 			d[2] = (uint32_t)(pa >> 32);
 			d[3] = 0;
 		} else {
-			/* lavender (mk_emmcadma.py): a chain of 32 KiB descriptors, 16 bytes each */
+			/* lavender (mk_emmcadma.py): a chain of 32 KiB descriptors, lv_emmc_adesc bytes each */
 			ndesc = 0;
 			for (uint32_t at = 0; at < nsect; at += LV_ADMA_CHUNK, ndesc++) {
 				uint32_t n = MIN(nsect - at, LV_ADMA_CHUNK);
 				uint64_t p = pa + (uint64_t)at * MMC_SECTOR;
-				volatile uint32_t *e = d + 4 * ndesc;
+				volatile uint32_t *e = d + (lv_emmc_adesc / 4) * ndesc;
 				e[0] = (at + n >= nsect ? ADMA_VALID_END_TRAN : ADMA_VALID_TRAN) | (n * MMC_SECTOR) << 16;
 				e[1] = (uint32_t)p;
 				e[2] = (uint32_t)(p >> 32);
-				e[3] = 0;
+				if (lv_emmc_adesc == 16) {
+					e[3] = 0;
+				}
 			}
 		}
-		dma_sync(DMA_DESC, 16 * ndesc);''')
+		dma_sync(DMA_DESC, 16 * ndesc);         /* (covers 12-byte entries too) */''')
 
 rep('''		uint32_t n = MIN(nsect - done, MMC_MAX_SECTORS);''',
     '''		uint32_t n = MIN(nsect - done, lv_emmc_max_sect);     /* lavender: mk_emmcadma.py */''')
@@ -93,6 +97,10 @@ lv_emmc_chain_check(void)
 {
 	uint32_t kb = 60;
 	PE_parse_boot_argn("lv_emmc_kb", &kb, sizeof(kb));
+	PE_parse_boot_argn("lv_emmc_adesc", &lv_emmc_adesc, sizeof(lv_emmc_adesc));
+	if (lv_emmc_adesc != 16) {
+		lv_emmc_adesc = 12;
+	}
 	if (kb > BOUNCE_SIZE / 1024) {
 		kb = BOUNCE_SIZE / 1024;
 	}
@@ -114,9 +122,18 @@ lv_emmc_chain_check(void)
 	dma_sync(DMA_BOUNCE + half, half);
 	e2 = e1 ? EIO : mmc_cmd(18, (uint32_t)sector, R1, XFER_DMA | XFER_BLOCK_COUNT | XFER_READ | XFER_MULTI |
 	    XFER_AUTO_CMD12, ns, half, NULL);
+	if (e2 && !e1) {
+		/*
+		 * A chain that failed can leave the card in the data state (no auto CMD12 went out): the
+		 * next reads failed too (ec1x). CMD12 STOP_TRANSMISSION, then a plain read must work.
+		 */
+		(void)mmc_cmd(12, 0, R1B, 0, 0, 0, NULL);
+		int e3 = mmc_cmd(17, (uint32_t)sector, R1, XFER_DMA | XFER_BLOCK_COUNT | XFER_READ, 1, 0, NULL);
+		printf("SWEET EMMC: after the failed chain: stop sent, a plain read %d\\n", e3);
+	}
 	bool same = !e1 && !e2 && memcmp(b, b + half, half) == 0;
-	printf("SWEET EMMC: chained ADMA2 check (512 KiB): single %d, chain %d, %s -> %u KiB a command\\n",
-	    e1, e2, same ? "same data" : "DIFFERENT", same ? kb : 60);
+	printf("SWEET EMMC: chained ADMA2 check (512 KiB, %u-byte descriptors): single %d, chain %d, %s -> %u KiB a command\\n",
+	    lv_emmc_adesc, e1, e2, same ? "same data" : "DIFFERENT", same ? kb : 60);
 	if (same) {
 		lv_emmc_max_sect = want;
 	}

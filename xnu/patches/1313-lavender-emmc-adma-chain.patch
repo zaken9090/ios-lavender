@@ -1,30 +1,31 @@
-From 140a0d72703a43864e15c53c04e357a60317806e Mon Sep 17 00:00:00 2001
+From a5c4f7c845c1d138157566152f86c52215bebf71 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 02:56:37 +0000
+Date: Tue, 8 Dec 2026 03:06:00 +0000
 Subject: [PATCH] lavender 1313 emmc adma chain
 
-Up to lv_emmc_kb KiB per eMMC command through chained 32 KiB ADMA2 descriptors, checked against single descriptors at start (xnu/src/mk_emmcadma.py).
+Up to lv_emmc_kb KiB per eMMC command through chained 32 KiB ADMA2 descriptors (12 bytes, lv_emmc_adesc), checked against single descriptors at start (xnu/src/mk_emmcadma.py).
 ---
- bsd/dev/sweet_ufs.c | 74 +++++++++++++++++++++++++++++++++++++++++----
- 1 file changed, 68 insertions(+), 6 deletions(-)
+ bsd/dev/sweet_ufs.c | 90 ++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 84 insertions(+), 6 deletions(-)
 
 diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
-index c630697..5a4f363 100644
+index c630697..45a3b07 100644
 --- a/bsd/dev/sweet_ufs.c
 +++ b/bsd/dev/sweet_ufs.c
-@@ -149,6 +149,11 @@ static struct {
+@@ -149,6 +149,12 @@ static struct {
  static LCK_GRP_DECLARE(sweet_ufs_grp, "sweet_ufs");
  static LCK_MTX_DECLARE(sweet_ufs_lock, &sweet_ufs_grp);
  
 +/* lavender: lv_emmc_kb (xnu/src/mk_emmcadma.py): sectors per command; > MMC_MAX_SECTORS = a chain */
 +static uint32_t lv_emmc_max_sect = MMC_MAX_SECTORS;
++static uint32_t lv_emmc_adesc = 12;     /* descriptor bytes: 12 = 64-bit ADMA2 on an SDHCI 3.00 host, or 16 */
 +#define LV_ADMA_CHUNK           64u             /* sectors per chained descriptor (32 KiB) */
 +#define ADMA_VALID_TRAN         0x21u
 +
  /* lavender: lv_emmc_spin_us / lv_emmc_nap_us / lv_emmc_log (xnu/src/mk_emmcwait.py) */
  static uint32_t lv_emmc_spin_us = 40, lv_emmc_nap_us = 100, lv_emmc_log;
  static struct {
-@@ -271,11 +276,26 @@ mmc_cmd(uint32_t index, uint32_t arg, uint32_t flags, uint32_t xfer, uint32_t ns
+@@ -271,11 +277,28 @@ mmc_cmd(uint32_t index, uint32_t arg, uint32_t flags, uint32_t xfer, uint32_t ns
  	if (nsect) {
  		volatile uint32_t *d = (volatile uint32_t *)(su.dma + DMA_DESC);
  		uint64_t pa = su.dma_pa + DMA_BOUNCE + buf;
@@ -40,23 +41,25 @@ index c630697..5a4f363 100644
 +			d[2] = (uint32_t)(pa >> 32);
 +			d[3] = 0;
 +		} else {
-+			/* lavender (mk_emmcadma.py): a chain of 32 KiB descriptors, 16 bytes each */
++			/* lavender (mk_emmcadma.py): a chain of 32 KiB descriptors, lv_emmc_adesc bytes each */
 +			ndesc = 0;
 +			for (uint32_t at = 0; at < nsect; at += LV_ADMA_CHUNK, ndesc++) {
 +				uint32_t n = MIN(nsect - at, LV_ADMA_CHUNK);
 +				uint64_t p = pa + (uint64_t)at * MMC_SECTOR;
-+				volatile uint32_t *e = d + 4 * ndesc;
++				volatile uint32_t *e = d + (lv_emmc_adesc / 4) * ndesc;
 +				e[0] = (at + n >= nsect ? ADMA_VALID_END_TRAN : ADMA_VALID_TRAN) | (n * MMC_SECTOR) << 16;
 +				e[1] = (uint32_t)p;
 +				e[2] = (uint32_t)(p >> 32);
-+				e[3] = 0;
++				if (lv_emmc_adesc == 16) {
++					e[3] = 0;
++				}
 +			}
 +		}
-+		dma_sync(DMA_DESC, 16 * ndesc);
++		dma_sync(DMA_DESC, 16 * ndesc);         /* (covers 12-byte entries too) */
  		dma_sync(DMA_BOUNCE + buf, nsect * MMC_SECTOR);
  		sd_wr(SDHCI_ADMA_ADDR_LO, (uint32_t)(su.dma_pa + DMA_DESC));
  		sd_wr(SDHCI_ADMA_ADDR_HI, (uint32_t)((su.dma_pa + DMA_DESC) >> 32));
-@@ -327,7 +347,7 @@ mmc_rw(bool write, uint64_t sector, uint32_t nsect)
+@@ -327,7 +350,7 @@ mmc_rw(bool write, uint64_t sector, uint32_t nsect)
  		lv_io.rd += (uint64_t)nsect * MMC_SECTOR;
  	}
  	for (uint32_t done = 0; done < nsect;) {
@@ -65,7 +68,7 @@ index c630697..5a4f363 100644
  		uint32_t xfer = XFER_DMA | XFER_BLOCK_COUNT | (write ? 0 : XFER_READ) |
  		    (n > 1 ? XFER_MULTI | XFER_AUTO_CMD12 : 0);
  		uint32_t index = write ? (n > 1 ? 25 : 24) : (n > 1 ? 18 : 17);
-@@ -881,6 +901,45 @@ sweet_gpt_watch(__unused void *arg, __unused wait_result_t wr)
+@@ -881,6 +904,58 @@ sweet_gpt_watch(__unused void *arg, __unused wait_result_t wr)
  	}
  }
  
@@ -79,6 +82,10 @@ index c630697..5a4f363 100644
 +{
 +	uint32_t kb = 60;
 +	PE_parse_boot_argn("lv_emmc_kb", &kb, sizeof(kb));
++	PE_parse_boot_argn("lv_emmc_adesc", &lv_emmc_adesc, sizeof(lv_emmc_adesc));
++	if (lv_emmc_adesc != 16) {
++		lv_emmc_adesc = 12;
++	}
 +	if (kb > BOUNCE_SIZE / 1024) {
 +		kb = BOUNCE_SIZE / 1024;
 +	}
@@ -100,9 +107,18 @@ index c630697..5a4f363 100644
 +	dma_sync(DMA_BOUNCE + half, half);
 +	e2 = e1 ? EIO : mmc_cmd(18, (uint32_t)sector, R1, XFER_DMA | XFER_BLOCK_COUNT | XFER_READ | XFER_MULTI |
 +	    XFER_AUTO_CMD12, ns, half, NULL);
++	if (e2 && !e1) {
++		/*
++		 * A chain that failed can leave the card in the data state (no auto CMD12 went out): the
++		 * next reads failed too (ec1x). CMD12 STOP_TRANSMISSION, then a plain read must work.
++		 */
++		(void)mmc_cmd(12, 0, R1B, 0, 0, 0, NULL);
++		int e3 = mmc_cmd(17, (uint32_t)sector, R1, XFER_DMA | XFER_BLOCK_COUNT | XFER_READ, 1, 0, NULL);
++		printf("SWEET EMMC: after the failed chain: stop sent, a plain read %d\n", e3);
++	}
 +	bool same = !e1 && !e2 && memcmp(b, b + half, half) == 0;
-+	printf("SWEET EMMC: chained ADMA2 check (512 KiB): single %d, chain %d, %s -> %u KiB a command\n",
-+	    e1, e2, same ? "same data" : "DIFFERENT", same ? kb : 60);
++	printf("SWEET EMMC: chained ADMA2 check (512 KiB, %u-byte descriptors): single %d, chain %d, %s -> %u KiB a command\n",
++	    lv_emmc_adesc, e1, e2, same ? "same data" : "DIFFERENT", same ? kb : 60);
 +	if (same) {
 +		lv_emmc_max_sect = want;
 +	}
@@ -111,7 +127,7 @@ index c630697..5a4f363 100644
  static int
  sweet_ufs_init(void)
  {
-@@ -937,6 +996,9 @@ sweet_ufs_init(void)
+@@ -937,6 +1012,9 @@ sweet_ufs_init(void)
  	if (!error) {
  		error = ufs_find_partition(want);
  	}
