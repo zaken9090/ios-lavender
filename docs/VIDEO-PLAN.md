@@ -148,11 +148,12 @@ Nov 28 2019), hw version 0x30330501, SYS_INIT done with error 0 and 83 propertie
 Open: the SFR page reads "CPUSS WD Timeout or Unknown Exception" right after a clean init (stale text or
 the firmware's default; watch it in stage 2).
 
-## Stage 2 result (xnu 1323, mk_venus2.py, kernel run-48135835945, 2026-12-08)
+## Stage 2 result (xnu 1323, mk_venus2.py, kernel run-48139547549, 2026-12-08)
 
 `lv_venus=6`: run vd5 - "TEST DECODE PASSED": a built-in H.264 stream (4 frames 128x128, baseline) decoded by
 Venus, all 4 NV12 frames bit-exact with ffmpeg's decode (CRC32 of the frame and of the Y plane), EOS and the
-whole teardown (STOP, RELEASE_RESOURCES, SESSION_END) clean. NV12 out: stride 128, UV right after 128 lines.
+whole teardown (STOP, RELEASE_RESOURCES, SESSION_END) clean. Run vd6 (`lv_venus_codec`, default 3 = both): the same 4 frames as
+HEVC (libx265, VPS+SPS+PPS, IDR, 3 TRAIL) are bit-exact too. NV12 out: stride 128, UV right after 128 lines.
 What it took (runs vd1-vd4):
 - The decode core's GDSC under software control. With HW_CONTROL (as Linux sets it) the firmware hung at its
   first core job ("VenusCoreCtrl: SID_1 = 0x0", then no EBD, no answer to STOP). Boot-arg `lv_venus_hwctl`,
