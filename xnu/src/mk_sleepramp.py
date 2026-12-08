@@ -12,7 +12,9 @@ before iOS asks for display-off).
 - The late display-off of the first lock screen (patch 1326) fades over the bright frame; a display-on
   during that fade stops it and the level iOS wants is back.
 
-boot-args: lv_sleepramp_ms=MS (default 300; 0 = off in one step, as before).
+boot-args: lv_sleepramp_ms=MS (default 300; 0 = off in one step, as before);
+           lv_wledlog_ms=MS (default 250): the shortest gap between "LV WLED" lines (0 = every level); the
+           lines now carry the time since boot, to read fades from the log.
 
 usage: python mk_sleepramp.py XNU_TREE
 """
@@ -132,6 +134,20 @@ rep('''			lv_ramp_init(fFB);                      /* lavender: mk_wakeramp.py */
 # no level from iOS while the backlight fades out and until the panel is off
 rep('''	if (!off && !ramp && level != fb->fBlSent) {''',
     '''	if (!off && !ramp && level != fb->fBlSent && mach_absolute_time() > lv_sleep_hold) {''')
+
+# the WLED log (mk_wledlog.py): the time of every line, and the gap between lines as a boot-arg (fades)
+rep('''	if (last_log == 0 || ns >= 250 * NSEC_PER_MSEC || r != 0) {
+		last_log = now;
+		IOLog("LV WLED: level %#x (panel scale %#x): %d\\n", w, level, r);''', '''	static int gap_ms = -1;
+	if (gap_ms < 0) {
+		gap_ms = 250;
+		PE_parse_boot_argn("lv_wledlog_ms", &gap_ms, sizeof(gap_ms));
+	}
+	if (last_log == 0 || ns >= (uint64_t)gap_ms * NSEC_PER_MSEC || r != 0) {
+		uint64_t t = 0;
+		last_log = now;
+		absolutetime_to_nanoseconds(now, &t);
+		IOLog("LV WLED: t=%u level %#x (panel scale %#x): %d\\n", (uint32_t)(t / NSEC_PER_MSEC), w, level, r);''')
 
 open(path, 'w', newline='\n').write(s)
 print('mk_sleepramp: ok')
