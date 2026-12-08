@@ -55,6 +55,26 @@ Nov 28 2019), hw version 0x30330501, SYS_INIT done with error 0 and 83 propertie
 Open: the SFR page reads "CPUSS WD Timeout or Unknown Exception" right after a clean init (stale text or
 the firmware's default; watch it in stage 2).
 
+## Stage 2 result (xnu 1323, mk_venus2.py, kernel run-48135835945, 2026-12-08)
+
+`lv_venus=6`: run vd5 - "TEST DECODE PASSED": a built-in H.264 stream (4 frames 128x128, baseline) decoded by
+Venus, all 4 NV12 frames bit-exact with ffmpeg's decode (CRC32 of the frame and of the Y plane), EOS and the
+whole teardown (STOP, RELEASE_RESOURCES, SESSION_END) clean. NV12 out: stride 128, UV right after 128 lines.
+What it took (runs vd1-vd4):
+- The decode core's GDSC under software control. With HW_CONTROL (as Linux sets it) the firmware hung at its
+  first core job ("VenusCoreCtrl: SID_1 = 0x0", then no EBD, no answer to STOP). Boot-arg `lv_venus_hwctl`,
+  default now 0.
+- Core clock root GPLL0/4.5 = 133 MHz (`lv_venus_rcg`, default now 0x508; XO alone did not cure the hang but
+  the firmware boots 3x faster). All 20 Venus streams in the SMMU (`lv_venus_nsid`, default now 20).
+- Output buffers in dynamic mode (BUFFER_ALLOC_MODE). Static SET_BUFFERS for OUTPUT is refused ("Invalid 2
+  buffer"). FRAME_SIZE is for the input only.
+- The firmware raises SESSION_SEQUENCE_CHANGED (0x1000003, data sufficient 0x1000001) on the first IDR and holds
+  the frame until SESSION_CONTINUE. Reference outputs come back with flag READONLY (0x200) and are freed by
+  RELEASE_BUFFER_REFERENCE events (0x1000006) later.
+- Internal buffers for 128x128: SCRATCH_1 160 KB + PERSIST_1 148 KB; 18 outputs required (hold count).
+The per-frame times in the log (22-34 ms) are the polling loop (IOSleep(1) per check, firmware debug log on),
+not the decoder; real throughput needs the IRQ (SPI 287) and the debug log off.
+
 ## Plan
 
 1. **Venus bring-up in the kernel** (xnu patch, boot-arg `lv_venus`, default 0 until it works): GDSCs (venus,
