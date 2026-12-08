@@ -1,0 +1,69 @@
+From a1d44c47618300dd72a482bdab03e566702651e5 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 8 Dec 2026 13:59:25 +0000
+Subject: [PATCH] lavender 1320 brightness log
+
+SWEET BL lines also print the entries of a dictionary (CoreBrightness DisplayBrightness); lv_bllog=N lines, default 24 (xnu/src/mk_bllog.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 38 ++++++++++++++++++++++++---
+ 1 file changed, 34 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index aef8f3e..df57197 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1870,7 +1870,12 @@ static void
+ sweet_bl_log(const char *who, OSDictionary *d)
+ {
+ 	static uint32_t logs;
+-	if (d == NULL || logs >= 24) {
++	static int cap = -1;                    /* lavender (mk_bllog.py): lv_bllog=N lines */
++	if (cap < 0) {
++		cap = 24;
++		PE_parse_boot_argn("lv_bllog", &cap, sizeof(cap));
++	}
++	if (d == NULL || logs >= (uint32_t)cap) {
+ 		return;
+ 	}
+ 	OSCollectionIterator *it = OSCollectionIterator::withCollection(d);
+@@ -1878,9 +1883,34 @@ sweet_bl_log(const char *who, OSDictionary *d)
+ 	while (it != NULL && (k = OSDynamicCast(OSSymbol, it->getNextObject())) != NULL) {
+ 		OSObject *v = d->getObject(k);
+ 		OSNumber *n = OSDynamicCast(OSNumber, v);
+-		if (logs++ < 24) {
+-			IOLog("SWEET BL: %s set %s = %s %llu\n", who, k->getCStringNoCopy(),
+-			    v ? v->getMetaClass()->getClassName() : "null", n ? n->unsigned64BitValue() : 0);
++		OSDictionary *sub = OSDynamicCast(OSDictionary, v);
++		char more[256] = "";
++		if (sub != NULL) {
++			/* lavender (mk_bllog.py): the entries of a dictionary, one level */
++			OSCollectionIterator *si = OSCollectionIterator::withCollection(sub);
++			OSSymbol *sk;
++			size_t o = 0;
++			while (si != NULL && (sk = OSDynamicCast(OSSymbol, si->getNextObject())) != NULL && o + 48 < sizeof(more)) {
++				OSObject *sv = sub->getObject(sk);
++				OSNumber *sn = OSDynamicCast(OSNumber, sv);
++				OSBoolean *sb = OSDynamicCast(OSBoolean, sv);
++				OSString *ss = OSDynamicCast(OSString, sv);
++				if (sn != NULL) {
++					o += (size_t)snprintf(more + o, sizeof(more) - o, " %s=%llu", sk->getCStringNoCopy(), sn->unsigned64BitValue());
++				} else if (sb != NULL) {
++					o += (size_t)snprintf(more + o, sizeof(more) - o, " %s=%s", sk->getCStringNoCopy(), sb->isTrue() ? "yes" : "no");
++				} else if (ss != NULL) {
++					o += (size_t)snprintf(more + o, sizeof(more) - o, " %s=%s", sk->getCStringNoCopy(), ss->getCStringNoCopy());
++				} else {
++					o += (size_t)snprintf(more + o, sizeof(more) - o, " %s=(%s)", sk->getCStringNoCopy(),
++					    sv ? sv->getMetaClass()->getClassName() : "null");
++				}
++			}
++			OSSafeReleaseNULL(si);
++		}
++		if (logs++ < (uint32_t)cap) {
++			IOLog("SWEET BL: %s set %s = %s %llu%s\n", who, k->getCStringNoCopy(),
++			    v ? v->getMetaClass()->getClassName() : "null", n ? n->unsigned64BitValue() : 0, more);
+ 		}
+ 	}
+ 	OSSafeReleaseNULL(it);
+-- 
+2.53.0
+
