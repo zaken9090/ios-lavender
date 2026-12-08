@@ -25,7 +25,8 @@ streams get an SMR (lv_venus_nsid=20).
 
 boot-args: lv_venus=6; lv_venus_dyn=0 static output buffers (SET_BUFFERS; the firmware says "Invalid 2 buffer"),
            default 1 dynamic;
-           lv_venus_cont=0 no SESSION_CONTINUE on the sequence event (default 1).
+           lv_venus_cont=0 no SESSION_CONTINUE on the sequence event (default 1);
+           lv_venus_codec=MASK 1 H.264, 2 HEVC (same 4 frames, libx265), default 3 both.
 
 usage: python mk_venus2.py XNU_TREE
 """
@@ -84,6 +85,42 @@ CHUNKS = [(0, 35, 0x80), (35, 1902, 0x10), (1937, 42, 0x10), (1979, 32, 0x10), (
 CRC = [0x47f75ea8, 0x323f7b7b, 0x6c036ae1, 0xc0d26586]          # whole NV12 frame (24576 bytes)
 YCRC = [0xae3de6a0, 0xed847461, 0xc3e4e0b2, 0x1d59ec2e]         # Y plane (16384 bytes)
 
+# HEVC, the same 4 frames (libx265, -x265-params bframes=0:keyint=30:info=0:repeat-headers=1, SEI 39/40 removed),
+# 1298 bytes: VPS+SPS+PPS, IDR, 3 x TRAIL
+THEVC = (
+    '0000000140010c01ffff01600000030090000003000003001e9280900000000142010101600000030090000003000003'
+    '001ea01020205964a924caf0168080000003008000000f04000000014401c172b422400000012801af0860c5738a9bcd'
+    'd4b8ffec81dc7b0211a2d26b3163ce76220ab9718ffa0c41e852b13d60d20d58e09f24affaccc6962fc79b8d5141118c'
+    'c7c56a82f9e734bd18a483337eddd79733fb9c68c0524b92696f789b3790496929dd29b3045f7dc0a077f831c669812f'
+    'b038abf8ec2bdcc6bb6d09478580d203baee466494c8b74ad7a5e3e42a87fbd0ff4a9271d395858e19feba03d744f7f9'
+    'aa7d1e8c47706a9c3590a271443356932b351f04b4244ee5a2d251f07c4854455fba94ebbea02acc420d136a43b4e4ad'
+    '47a49f740c5a5aea5f149deb53874badac8e3d3994b14c342657a29c85114763f7ac55d9ca1389fd82822d2be901f5cc'
+    '0a0ceb8497408a24c548ef3eedb1312261660fc7a1df1f7e04368cbd1275b1f6509ba0678a4e5ff0f958d379f329f34e'
+    '4fcaae10ee4e689738afe32ba3d2a31b5e56bffd83881bc401615819d48b4dea89f611a538c7af453668cb9624b05eff'
+    '9db49affd5823174fb3ea49e8f9748f54b4c15e9ee5ac16d1b4bedce43dbf9612d5ee52644339c9043013953e9470d8f'
+    '3f7d761b8d08f15ab9a9466f92bdfcb37a2214f6479ac9efcf0c93fe607a4471961ffca28715e40f2057943d46475579'
+    '9106de509ed73fbd809b06b13458f1101b1a21b71fc02d83770d72622a504d2df6e4750670ef44d728bb2c05dbf6afd4'
+    '6b79e6aec83ea2a17fdd655f3ce74c33f4dabab9969d1e90282fbfa5220da859a02af2c8ff6b06fc1216b4dad2b32b78'
+    'f3dc4853912916bff86b3aac61622414165cb2084bc1403db4dc6fae9e055d032b1b8e4894c3086c48e4e3554755b899'
+    'cc00f53d3af334081fcccc7b75880e0e1034659150d09e81ab8f858ab525a87d4f72ee4a102b9dcb4f7f4d967f6dc9eb'
+    '22ac491d039087994709b85f2f4e5c86fb7e94f584c96b6abf72a184faef724950ee8ecdf23b17b84b9d83c7978ae9db'
+    '96859febaac8647c90a9cfb9e3e032443d57383564b63c61fdade51ef41806710d373807dcde13650710f9bf6b7aeda9'
+    '6dc2471ffc8b0f481aff990567f55a17010a5a92820475d59aadeed64137bb69d99e7e607d55276c1b0f61bea72b4079'
+    'bacabfeb4483663b0d00aab728988cb53787cd6e6c28350d29e77c50b7cdd2df25971aac34a918a8ade7227df01b1e4f'
+    '1ab3fb007c06d5e8f2953a611893eb69c62e3a1447dc146778a7bd9e5f0a4d3610e1fbba4ea753792d82848a5e3fd716'
+    '9cc28526db8433ccbfcacf7a7e049f84aafccb6c0d0a35da753bb9c53f827dc73eea4ec7cf369f499edb9af9aa9fc5e4'
+    '6f9b20d0640e9741b53a75c60722ec80cfbd94bc530ee9bc9bea299ce021687c97b901ca934bc04d7b2836b20c9825ab'
+    '1bef2ad10f9225a641de872978fe1fb72b4b252c9597c0b6e9f52cd8bf1ef04dac65c6dbb9bdf59842db6392b1fb058f'
+    '33cc10f248fc41b6c46c3ab0226938a781bb0de50780face1fbd8414ed5a9996178d1442f1339e6adfe44a44a467fe83'
+    '57d0955a48770f72cb4a3f52dba0cfc36065fe655fac2b42eec8a805a8099045d3c7dff3d3347fcec7698e097a17aebb'
+    'cedca7bd7ca0b8c71c2e8632a0000000010201d0097e10c610c0b70f151e3e90bb99fa74389d60000000010201d011ff'
+    'd443061040febcdc7de86395f77408000000010201d0189ffdc4301841febd08e8d6875a5deb6d22c89eae08b6aa5998'
+    'a252'
+)
+CHUNKS_H = [(0, 83, 0x80), (83, 1130, 0x10), (1213, 26, 0x10), (1239, 24, 0x10), (1263, 35, 0x10)]
+CRC_H = [0xa01c15a7, 0xb7b0eeac, 0xad5d104f, 0x71e3990b]
+YCRC_H = [0x5c16341d, 0x9397d95e, 0xd3ae949e, 0x3be5f9d5]
+
 
 def patch(path, old, new):
     s = open(path, newline='').read()
@@ -92,10 +129,23 @@ def patch(path, old, new):
     open(path, 'w', newline='\n').write(s)
 
 
-data = bytes.fromhex(T264)
+
+
+def c_bytes(data):
+    return ',\n'.join('\t' + ', '.join(f'0x{b:02x}' for b in data[i:i + 16]) for i in range(0, len(data), 16))
+
+
+def c_chunks(ch):
+    return ', '.join(f'{{ {o}, {n}, {f:#x} }}' for o, n, f in ch)
+
+
+def c_u32(v):
+    return ', '.join(f'{c:#010x}' for c in v)
+
+
+data, hdata = bytes.fromhex(T264), bytes.fromhex(THEVC)
 assert len(data) == 2036 and sum(c[1] for c in CHUNKS) == len(data)
-rows = ',\n'.join('\t' + ', '.join(f'0x{b:02x}' for b in data[i:i + 16]) for i in range(0, len(data), 16))
-chunks = ', '.join(f'{{ {o}, {n}, {f:#x} }}' for o, n, f in CHUNKS)
+assert len(hdata) == 1298 and sum(c[1] for c in CHUNKS_H) == len(hdata)
 
 STAGE2 = r'''
 /* ---------------------------------------------------------------- stage 2: test decode (mk_venus2.py) */
@@ -107,12 +157,38 @@ STAGE2 = r'''
 #define T_FRAMES            4
 #define MAX_OUT             32
 
+struct tchunk {
+	uint16_t off, len;
+	uint32_t flags;                         /* CODECCONFIG 0x80, ENDOFFRAME 0x10 */
+};
+struct tstream {
+	const char *name;
+	uint32_t codec;                         /* HFI_VIDEO_CODEC_H264 0x2, HEVC 0x2000 */
+	const uint8_t *data;
+	uint32_t size;
+	const struct tchunk *chunk;
+	unsigned nchunk;
+	const uint32_t *crc, *ycrc;
+};
+
 static const uint8_t t264[] = {
 @ROWS@
 };
-static const struct { uint16_t off, len; uint32_t flags; } t264_chunk[] = { @CHUNKS@ };
+static const struct tchunk t264_chunk[] = { @CHUNKS@ };
 static const uint32_t t264_crc[T_FRAMES] = { @CRC@ };
 static const uint32_t t264_ycrc[T_FRAMES] = { @YCRC@ };
+static const uint8_t thevc[] = {
+@HROWS@
+};
+static const struct tchunk thevc_chunk[] = { @HCHUNKS@ };
+static const uint32_t thevc_crc[T_FRAMES] = { @HCRC@ };
+static const uint32_t thevc_ycrc[T_FRAMES] = { @HYCRC@ };
+static const struct tstream tstreams[2] = {
+	{ "H.264", 0x2, t264, sizeof(t264), t264_chunk, sizeof(t264_chunk) / sizeof(t264_chunk[0]), t264_crc, t264_ycrc },
+	{ "HEVC", 0x2000, thevc, sizeof(thevc), thevc_chunk, sizeof(thevc_chunk) / sizeof(thevc_chunk[0]), thevc_crc,
+	  thevc_ycrc },
+};
+static const struct tstream *s_ts = &tstreams[0];
 
 struct vreq {
 	uint32_t type, size, region, hold, cmin, cactual, contig, align;
@@ -172,11 +248,11 @@ fbd(const uint32_t *p, uint32_t dw)
 		crc = crc32b(s_out_va[idx], T_FRAME);
 		ycrc = crc32b(s_out_va[idx], T_W * T_H);
 	}
-	bool ok = filled != 0 && n < T_FRAMES && crc == t264_crc[n];
+	bool ok = filled != 0 && n < T_FRAMES && crc == s_ts->crc[n];
 	LOG("t=%u FBD: buf %d (%#x) error %#x flags %#x filled %u off %u %ux%u pic %#x tag %u/%u ts %u, %u us after its ETB:"
 	    " crc %#x y %#x (want %#x y %#x) %s", ms(), idx, addr, p[5], flags, filled, p[14], p[15], p[16], p[22], p[19], p[21],
-	    p[7], n < T_FRAMES ? us_since(s_t_etb[n + 1]) : 0, crc, ycrc, n < T_FRAMES ? t264_crc[n] : 0,
-	    n < T_FRAMES ? t264_ycrc[n] : 0, filled == 0 ? "(empty)" : ok ? "MATCH" : "differs");
+	    p[7], n < T_FRAMES ? us_since(s_t_etb[n + 1]) : 0, crc, ycrc, n < T_FRAMES ? s_ts->crc[n] : 0,
+	    n < T_FRAMES ? s_ts->ycrc[n] : 0, filled == 0 ? "(empty)" : ok ? "MATCH" : "differs");
 	if (filled != 0 && !ok && idx >= 0) {
 		const volatile uint8_t *b = s_out_va[idx];
 		LOG("  Y[0..15] %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x;"
@@ -312,17 +388,20 @@ req_of(uint32_t type)
 }
 
 static bool
-test_decode(void)
+test_decode(const struct tstream *ts)
 {
+	s_ts = ts;
+	s_nreq = s_nout = s_ebd = s_fbd = s_ok = s_events = 0;
+	s_eos = false;
 	uint32_t dyn = 1, cont = 1;
 	PE_parse_boot_argn("lv_venus_dyn", &dyn, sizeof(dyn));
 	PE_parse_boot_argn("lv_venus_cont", &cont, sizeof(cont));
 	s_cont = cont != 0;
-	LOG("t=%u TEST DECODE: H.264 %ux%u, %u frames, %u bytes; output buffers %s", ms(), T_W, T_H, T_FRAMES,
-	    (unsigned)sizeof(t264), dyn ? "dynamic" : "static");
+	LOG("t=%u TEST DECODE: %s %ux%u, %u frames, %u bytes; output buffers %s", ms(), ts->name, T_W, T_H, T_FRAMES,
+	    ts->size, dyn ? "dynamic" : "static");
 	IOSleep(300);
 
-	const uint32_t init[] = { 20, 0x10007, VSID, 2 /* decoder */, 0x2 /* H.264 */ };
+	const uint32_t init[] = { 20, 0x10007, VSID, 2 /* decoder */, ts->codec };
 	if (!sess_cmd(init, 0x20006, true, "SESSION_INIT")) {
 		return false;
 	}
@@ -412,11 +491,11 @@ test_decode(void)
 	settle(5);
 
 	s_t_start = mach_absolute_time();
-	unsigned nchunk = sizeof(t264_chunk) / sizeof(t264_chunk[0]);
+	unsigned nchunk = ts->nchunk;
 	for (unsigned i = 0; i <= nchunk; i++) {
-		uint32_t len = i < nchunk ? t264_chunk[i].len : 0, flags = i < nchunk ? t264_chunk[i].flags : 0x1;
+		uint32_t len = i < nchunk ? ts->chunk[i].len : 0, flags = i < nchunk ? ts->chunk[i].flags : 0x1;
 		if (len != 0) {
-			memcpy(in_va, t264 + t264_chunk[i].off, len);
+			memcpy(in_va, ts->data + ts->chunk[i].off, len);
 		}
 		__asm__ volatile ("dsb sy" ::: "memory");
 		unsigned before = s_ebd;
@@ -442,19 +521,21 @@ test_decode(void)
 		drain();
 	}
 	settle(50);
-	LOG("t=%u TEST DECODE: %u of %u frames MATCH ffmpeg (%u FBDs, %u EBDs, %u events, eos %u), %u us in all", ms(), s_ok,
-	    T_FRAMES, s_fbd, s_ebd, s_events, s_eos, us_since(s_t_start));
+	LOG("t=%u TEST DECODE %s: %u of %u frames MATCH ffmpeg (%u FBDs, %u EBDs, %u events, eos %u), %u us in all", ms(), ts->name,
+	    s_ok, T_FRAMES, s_fbd, s_ebd, s_events, s_eos, us_since(s_t_start));
 
 	const uint32_t stop[] = { 12, 0x211003, VSID }, rel[] = { 12, 0x21100c, VSID }, end[] = { 12, 0x10008, VSID };
 	(void)(sess_cmd(stop, 0x221003, true, "STOP") && sess_cmd(rel, 0x22100a, true, "RELEASE_RESOURCES"));
 	(void)sess_cmd(end, 0x20007, true, "SESSION_END");
 	sfr_log();
-	LOG("t=%u TEST DECODE %s", ms(), s_ok == T_FRAMES ? "PASSED" : "FAILED");
+	LOG("t=%u TEST DECODE %s %s", ms(), ts->name, s_ok == T_FRAMES ? "PASSED" : "FAILED");
 	return s_ok == T_FRAMES;
 }
 '''
-STAGE2 = (STAGE2.replace('@ROWS@', rows).replace('@CHUNKS@', chunks)
-          .replace('@CRC@', ', '.join(f'{c:#010x}' for c in CRC)).replace('@YCRC@', ', '.join(f'{c:#010x}' for c in YCRC)))
+for k, v in (('@ROWS@', c_bytes(data)), ('@CHUNKS@', c_chunks(CHUNKS)), ('@CRC@', c_u32(CRC)), ('@YCRC@', c_u32(YCRC)),
+             ('@HROWS@', c_bytes(hdata)), ('@HCHUNKS@', c_chunks(CHUNKS_H)), ('@HCRC@', c_u32(CRC_H)),
+             ('@HYCRC@', c_u32(YCRC_H))):
+    STAGE2 = STAGE2.replace(k, v)
 
 # session messages go to sess_msg; drain is above the stage-2 code, so declare it first
 patch(VENUS, '''	uint32_t hwctl = 1;''', '''	uint32_t hwctl = 0;     /* vd1-vd3: HW_CONTROL (as Linux) hung the firmware at the first core job */''')
@@ -487,11 +568,17 @@ patch(VENUS, '''	IOSleep(500);
 	if (!hfi_start() || level < 6) {
 		return;
 	}
-	IOSleep(500);
-	(void)test_decode();
+	uint32_t codecs = 3;
+	PE_parse_boot_argn("lv_venus_codec", &codecs, sizeof(codecs));
+	for (unsigned k = 0; k < 2; k++) {
+		if (codecs & (1u << k)) {
+			IOSleep(500);
+			(void)test_decode(&tstreams[k]);
+		}
+	}
 }''')
 patch(VENUS, ''' * Power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI 3xx SYS_INIT.
 ''', ''' * Power, firmware through TrustZone (PAS 9), MMSS SMMU identity for the Venus streams, HFI 3xx SYS_INIT.
- * Stage 2 (xnu/src/mk_venus2.py, lv_venus=6): one H.264 test decode session, CRC-checked.
+ * Stage 2 (xnu/src/mk_venus2.py, lv_venus=6): H.264 and HEVC test decode sessions, CRC-checked.
 ''')
 print('ok')
