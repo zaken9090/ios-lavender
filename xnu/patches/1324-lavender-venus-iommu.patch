@@ -1,15 +1,15 @@
-From a12f0a68dd26122d526bc266946de686f09f2bd8 Mon Sep 17 00:00:00 2001
+From 75a9460e20cb153205342ffc0089314449d7f7bb Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 8 Dec 2026 20:58:05 +0000
+Date: Tue, 8 Dec 2026 21:12:48 +0000
 Subject: [PATCH] lavender 1324 venus iommu
 
 lv_venus_iommu=1: the Venus SMMU bank translates (identity 0-3 GB, a page window 3-4 GB); the test decode writes ordinary kernel pages through it (xnu/src/mk_venus3.py).
 ---
- iokit/Kernel/arm/LavenderVenus.cpp | 264 ++++++++++++++++++++++++++++-
- 1 file changed, 262 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/LavenderVenus.cpp | 202 ++++++++++++++++++++++++++++-
+ 1 file changed, 200 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
-index 237c174..a2f8880 100644
+index 237c174..e4742ae 100644
 --- a/iokit/Kernel/arm/LavenderVenus.cpp
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
 @@ -5,6 +5,8 @@
@@ -29,7 +29,7 @@ index 237c174..a2f8880 100644
  
  #define MMCC_PA             0x0C8C0000ull
  #define VENUS_PA            0x0CC00000ull
-@@ -411,6 +414,221 @@ out:
+@@ -411,6 +414,163 @@ out:
  	return ok;
  }
  
@@ -43,16 +43,17 @@ index 237c174..a2f8880 100644
 +#define PTE_AF              (1ull << 10)
 +#define PTE_AP_RW           (1ull << 6)         /* AP[2:1] = 01: read/write, any privilege */
 +#define PTE_ATTR_NC         (0ull << 2)         /* AttrIndx 0: MAIR attr0 = 0x44 */
-+#define PTE_BLOCK           1ull
-+#define PTE_TABLE           3ull
++#define PTE_BLOCK           1ull                /* level 1/2 block */
++#define PTE_TABLE           3ull                /* level 1/2 table */
++#define PTE_PAGE            3ull                /* level 3 page */
 +
-+static volatile uint64_t *pt_l0, *pt_l1, *pt_l2, *pt_l3[512];
-+static uint64_t pt_l0_pa, pt_l1_pa;
++static volatile uint64_t *pt_l1, *pt_l2, *pt_l3[512];
++static uint64_t pt_l1_pa;
 +static uint32_t s_cbp, s_iova_next = IOVA_WIN;
 +static bool s_iommu;
 +static IOLock *s_iommu_lock;
 +
-+/* one plain 64-bit str (TTBR, ATS1PR): the hypervisor may forward only whole-register writes */
++/* one plain 64-bit str/ldr (TTBR0, ATS1PR, PAR) */
 +static void
 +sw64(uint32_t off, uint64_t v)
 +{
@@ -69,59 +70,29 @@ index 237c174..a2f8880 100644
 +	return v;
 +}
 +
-+/* the SMMU's own translation of iova (ATS1PR -> PAR), to see what the hardware walks */
++/* the SMMU's own translation of iova (ATS1PR -> PAR) */
 +static void
 +iommu_ats(uint32_t iova)
 +{
 +	sw64(s_cbp + 0x800, iova & ~0xfffu);    /* CB_ATS1PR */
-+	int n;
-+	for (n = 0; n < 10000 && (sr(s_cbp + 0x8f0) & 1); n++) {       /* CB_ATSR active */
++	for (int n = 0; n < 10000 && (sr(s_cbp + 0x8f0) & 1); n++) {   /* CB_ATSR active */
 +		IODelay(1);
 +	}
 +	uint64_t par = sr64(s_cbp + 0x50);
-+	LOG("IOMMU: ATS1PR %#x -> PAR %#llx (%s, %d us); FSR %#x", iova, par, (par & 1) ? "FAULT" : "ok", n,
-+	    sr(s_cbp + 0x58));
++	LOG("IOMMU: ATS1PR %#x -> PAR %#llx (%s)", iova, par, (par & 1) ? "fault" : "ok");
 +}
-+
-+/*
-+ * Table pages. lv_venus_ptmem=1 (default): iOS RAM, one contiguous page below 4 GB, cacheable, cleaned after
-+ * every change (pt_sync). vi2-vi5: tables in the modem pool were never walked (the SMMU's own ATS1PR faulted
-+ * at once whatever they held). 0: the modem pool (Normal NC).
-+ */
-+static uint32_t s_ptmem = 1;
 +
 +static volatile uint64_t *
 +pt_page(uint64_t *pa)
 +{
-+	if (s_ptmem) {
-+		IOBufferMemoryDescriptor *m = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, 4096, 0x00000000fffff000ull);
-+		if (m == NULL) {
-+			return NULL;
-+		}
-+		uint8_t *va = (uint8_t *)m->getBytesNoCopy();
-+		bzero(va, 4096);
-+		sweet_dcache_flush((vm_offset_t)va, 4096);
-+		*pa = m->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
-+		return (volatile uint64_t *)va;
-+	}
 +	uint64_t p = 0;
-+	uint8_t *va = (uint8_t *)topaz_pool_alloc(2 * 4096, &p);       /* zeroed */
++	uint8_t *va = (uint8_t *)topaz_pool_alloc(2 * 4096, &p);       /* zeroed, Normal NC */
 +	if (va == NULL) {
 +		return NULL;
 +	}
 +	uint64_t a = (p + 4095) & ~4095ull;
 +	*pa = a;
 +	return (volatile uint64_t *)(va + (a - p));
-+}
-+
-+static void
-+pt_sync(volatile uint64_t *t)
-+{
-+	__asm__ volatile ("dsb sy" ::: "memory");
-+	if (s_ptmem && t != NULL) {
-+		sweet_dcache_flush((vm_offset_t)t, 4096);
-+	}
 +}
 +
 +static void
@@ -140,11 +111,9 @@ index 237c174..a2f8880 100644
 +iommu_enable(uint32_t cbp)
 +{
 +	uint64_t l2_pa = 0;
-+	PE_parse_boot_argn("lv_venus_ptmem", &s_ptmem, sizeof(s_ptmem));
-+	pt_l0 = pt_page(&pt_l0_pa);
 +	pt_l1 = pt_page(&pt_l1_pa);
 +	pt_l2 = pt_page(&l2_pa);
-+	if (pt_l0 == NULL || pt_l1 == NULL || pt_l2 == NULL) {
++	if (pt_l1 == NULL || pt_l2 == NULL) {
 +		LOG("IOMMU: no pool memory for the tables");
 +		return false;
 +	}
@@ -152,51 +121,28 @@ index 237c174..a2f8880 100644
 +		pt_l1[g] = (g << 30) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_BLOCK;
 +	}
 +	pt_l1[3] = l2_pa | PTE_TABLE;
-+	/* level 0 entry 0 covers 512 GB: the walk from level 0 (T0SZ <= 24) */
-+	pt_l0[0] = pt_l1_pa | PTE_TABLE;
-+	pt_sync(pt_l0);
-+	pt_sync(pt_l1);
-+	pt_sync(pt_l2);
++	__asm__ volatile ("dsb sy" ::: "memory");
 +	s_cbp = cbp;
 +	s_iommu_lock = IOLockAlloc();
++	uint32_t cb = (cbp >> 12) - 32;
++	/* as Linux's arm-smmu: see mk_venus3.py (vi2-vi6 faulted on every walk without these) */
++	sw(0x1000 + 4 * cb, 0x0001f000u | (3u << 8));   /* CBAR: S1 + S2 bypass, MemAttr WB, BPSHCFG non-shareable */
++	sw(cbp + 0x10, 1u | (7u << 15));        /* TCR2: PASize 36 bits, SEP upstream */
++	sw64(cbp + 0x20, pt_l1_pa);             /* TTBR0, ASID 0 */
++	sw(cbp + 0x30, 32u | (2u << 12) | (1u << 23) | (1u << 31));  /* TCR: T0SZ 32, SH0 outer, NC walks, 4 KB, EPD1 */
++	sw(cbp + 0x34, 0);                      /* CONTEXTIDR */
 +	sw(cbp + 0x38, 0x44);                   /* MAIR0: attr0 Normal NC */
 +	sw(cbp + 0x3c, 0);
-+	/*
-+	 * TTBR0 as one 64-bit write. vi2/vi3: written as two 32-bit halves it read back right, yet every walk
-+	 * faulted at level 0 whatever the table held: the hypervisor's copy, not the hardware's.
-+	 */
-+	/*
-+	 * lv_venus_t0sz (default 16: 48-bit IOVA, the walk starts at level 0 by any reading of the rules; IOVAs stay
-+	 * below 4 GB). 25..32 start at level 1: TTBR0 then points at the level 1 table.
-+	 */
-+	uint32_t t0sz = 16;
-+	PE_parse_boot_argn("lv_venus_t0sz", &t0sz, sizeof(t0sz));
-+	uint64_t ttbr = t0sz <= 24 ? pt_l0_pa : pt_l1_pa;
-+	sw64(cbp + 0x20, ttbr);
-+	sw(cbp + 0x10, 1u | (7u << 15));        /* TCR2: PASize 36 bits, SEP upstream (as Linux) */
-+	uint32_t cb = (cbp >> 12) - 32;
-+	sw(0x1000 + 4 * cb, 0x0001f000u | (3u << 8));   /* CBAR: + BPSHCFG non-shareable (as Linux) */
-+	sw(cbp + 0x34, 0);                      /* CONTEXTIDR */
-+	/*
-+	 * TCR: T0SZ, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB (EAE in the AArch32 layout).
-+	 * vi4: with T0SZ 32 the SMMU's own ATS1PR faulted too (PAR 0x203), whichever level the table started at.
-+	 */
-+	sw(cbp + 0x30, t0sz | (2u << 12) | (1u << 23) | (1u << 31));     /* + SH0 outer shareable (Linux, NC walks) */
 +	iommu_tlb_flush();
-+	/*
-+	 * SCTLR: M, CFIE, CFRE; CFCFG 0 = a faulting transaction is terminated, not stalled. vi1 (stage 1's 0xe0
-+	 * plus M, CFCFG 1): Venus' first access stalled and iOS never reached SpringBoard (MMSS bus held).
-+	 */
-+	sw(cbp + 0x0, 0x67);                    /* + TRE, AFE: Linux's set */
-+	uint64_t ttbr64 = ttbr;
-+	uint32_t sctlr = sr(cbp), ttbr_rd = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
-+	LOG("IOMMU: TTBR0 table at %#llx (T0SZ %u, %s); SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", ttbr64, t0sz, s_ptmem ? "iOS RAM" : "modem pool", sctlr, ttbr_rd, tcr, tcr2, mair);
-+	LOG("IOMMU: CBA2R %#x CBAR %#x TTBR0 (64-bit read) %#llx", sr(0x1000 + 0x800 + 4 * ((cbp >> 12) - 32)),
-+	    sr(0x1000 + 4 * ((cbp >> 12) - 32)), sr64(cbp + 0x20));
-+	iommu_ats(0x96200000u);
-+	iommu_ats(IOVA_WIN);
 +	sw(cbp + 0x58, 0xffffffff);             /* FSR clear */
-+	return sctlr == 0x67 && ttbr_rd == (uint32_t)ttbr64;
++	sw(cbp + 0x0, 0x67);                    /* SCTLR: M, TRE, AFE, CFRE, CFIE; CFCFG 0: faults terminate */
++	uint32_t sctlr = sr(cbp);
++	LOG("IOMMU: tables at %#llx; SCTLR %#x TTBR0 %#llx TCR %#x TCR2 %#x MAIR0 %#x CBAR %#x", pt_l1_pa, sctlr,
++	    sr64(cbp + 0x20), sr(cbp + 0x30), sr(cbp + 0x10), sr(cbp + 0x38), sr(0x1000 + 4 * cb));
++	iommu_ats(0x96200000u);                 /* identity: ok */
++	iommu_ats(IOVA_WIN);                    /* window, nothing mapped yet: fault */
++	sw(cbp + 0x58, 0xffffffff);
++	return sctlr == 0x67;
 +}
 +
 +/* map size bytes of md at a fresh window IOVA (one guard page after); 0 on failure */
@@ -226,12 +172,8 @@ index 237c174..a2f8880 100644
 +			}
 +			pt_l2[i2] = l3_pa | PTE_TABLE;
 +		}
-+		pt_l3[i2][i3] = (pa & ~0xfffull) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_TABLE;
++		pt_l3[i2][i3] = (pa & ~0xfffull) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_PAGE;
 +	}
-+	for (uint32_t i2 = (iova - IOVA_WIN) >> 21; i2 <= (iova + size - 1 - IOVA_WIN) >> 21; i2++) {
-+		pt_sync(pt_l3[i2]);
-+	}
-+	pt_sync(pt_l2);
 +	s_iova_next = iova + size + 4096;
 +	iommu_tlb_flush();
 +	IOLockUnlock(s_iommu_lock);
@@ -251,7 +193,7 @@ index 237c174..a2f8880 100644
  /* ---------------------------------------------------------------- MMSS SMMU */
  
  static const uint16_t venus_sids[] = {
-@@ -501,6 +719,20 @@ smmu_setup(bool program)
+@@ -501,6 +661,16 @@ smmu_setup(bool program)
  	sw(psize + 0x800 + 4 * cb, 1);          /* CBA2R: AArch64 */
  	sw(psize + 0x000 + 4 * cb, 0x0001f000); /* CBAR: S1 bank, S2 bypass, MemAttr WB */
  	sw(cbp + 0x0, 0xe0);                    /* SCTLR: CFCFG|CFIE|CFRE, M off */
@@ -265,14 +207,10 @@ index 237c174..a2f8880 100644
 +			sw(cbp + 0x0, 0xe0);
 +		}
 +	}
-+	if (iommu && s_iommu) {
-+		LOG("t=%u IOMMU: idle 1 s", ms());
-+		IOSleep(1000);
-+	}
  	/*
  	 * vn4: SMR1-18 (sids 0x400..0x42d) were written fine; writing the next (sid 0x411 into SMR19) hung the
  	 * phone - the hypervisor's limit on HLOS entries or a stream it keeps. lv_venus_nsid=N: the first N
-@@ -802,6 +1034,7 @@ hfi_start(void)
+@@ -802,6 +972,7 @@ hfi_start(void)
  		drain();
  	}
  	if (!got_init) {
@@ -280,7 +218,7 @@ index 237c174..a2f8880 100644
  		LOG("t=%u no SYS_INIT answer (cmd rd %u wr %u, msg rd %u wr %u, arg0 %#x)", ms(), qh(0)->read_idx,
  		    qh(0)->write_idx, qh(1)->read_idx, qh(1)->write_idx, rd(vb, CPU_CS_ARG0));
  		sfr_log();
-@@ -1126,6 +1359,9 @@ fbd(const uint32_t *p, uint32_t dw)
+@@ -1126,6 +1297,9 @@ fbd(const uint32_t *p, uint32_t dw)
  	uint32_t crc = 0, ycrc = 0;
  	unsigned n = s_fbd;
  	if (idx >= 0 && filled >= T_FRAME) {
@@ -290,7 +228,7 @@ index 237c174..a2f8880 100644
  		crc = crc32b(s_out_va[idx], T_FRAME);
  		ycrc = crc32b(s_out_va[idx], T_W * T_H);
  	}
-@@ -1339,7 +1575,26 @@ test_decode(const struct tstream *ts)
+@@ -1339,7 +1513,26 @@ test_decode(const struct tstream *ts)
  	settle(20);
  
  	/* output and input buffers */
@@ -318,7 +256,7 @@ index 237c174..a2f8880 100644
  		s_out_va[i] = dma_alloc(s_out_size, rout->align, &s_out_pa[i]);
  		if (s_out_va[i] == NULL) {
  			LOG("no pool memory for output buffer %u", i);
-@@ -1393,6 +1648,7 @@ test_decode(const struct tstream *ts)
+@@ -1393,6 +1586,7 @@ test_decode(const struct tstream *ts)
  		LOG("t=%u ETB %u (%u bytes, flags %#x): %s after %u us", ms(), i, len, flags, s_ebd != before ? "EBD" : "NO EBD",
  		    us_since(s_t_etb[MIN(i, (unsigned)T_FRAMES + 1)]));
  		if (s_ebd == before) {
@@ -326,7 +264,7 @@ index 237c174..a2f8880 100644
  			sfr_log();
  			break;
  		}
-@@ -1409,7 +1665,11 @@ test_decode(const struct tstream *ts)
+@@ -1409,7 +1603,11 @@ test_decode(const struct tstream *ts)
  	(void)(sess_cmd(stop, 0x221003, true, "STOP") && sess_cmd(rel, 0x22100a, true, "RELEASE_RESOURCES"));
  	(void)sess_cmd(end, 0x20007, true, "SESSION_END");
  	sfr_log();

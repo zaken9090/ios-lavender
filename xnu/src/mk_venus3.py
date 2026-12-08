@@ -4,20 +4,24 @@ docs/VIDEO-PLAN.md step 3. iOS hands the decoder its output IOSurfaces: ordinary
 above 4 GB. Venus can write them in place only through a translating SMMU context. Stage 1 gave the Venus
 streams an identity bank (CB16, SCTLR.M=0); lv_venus_iommu=1 turns it into a translating one:
 
-  AArch64 stage 1, 4 KB granule, 32-bit IOVA (T0SZ 32; this SMMU walks from level 0 anyway), 36-bit output (TCR2
-  PASize 1; IDR2 OAS is 36 bits), table walks and mappings Normal non-cacheable (MAIR attr0 0x44: Venus is not
-  IO-coherent), TTBR1 off.
+  AArch64 stage 1, 4 KB granule, 32-bit IOVA (T0SZ 32, walk from level 1, 4 entries), 36-bit output (TCR2
+  PASize 1; IDR2 OAS is 36 bits), tables and mappings Normal non-cacheable (MAIR attr0 0x44: Venus is not
+  IO-coherent), TTBR1 off, tables in the modem pool.
     IOVA 0x00000000..0xBFFFFFFF  identity, 1 GB blocks: firmware, HFI region and modem-pool buffers keep the
                                  addresses stages 1 and 2 gave them
     IOVA 0xC0000000..0xFFFFFFFF  a window mapped page by page (L2 table, L3 tables on demand from the pool)
-  Faults: the bank's FSR/FAR/FSYNR0 and the global GFSR/GFSYNR are logged when a step gets no answer.
+  The bank is programmed the way Linux's arm-smmu does it: SCTLR M|TRE|AFE|CFRE|CFIE (faults terminate, never
+  stall: vi1 with CFCFG stalled the MMSS bus and iOS never reached SpringBoard), CBAR BPSHCFG non-shareable,
+  TCR SH0 outer shareable, TCR2 SEP upstream, TTBR0 as one 64-bit write. Runs vi2-vi6 without those four
+  settings faulted on every walk, the SMMU's own ATS1PR too (PAR 0x203), whatever the tables held or where
+  they were; vi7 with them translates (which of the four matters was not isolated). An ATS1PR probe of one
+  identity and one window address is logged at setup; FSR/FAR/FSYNR0 and GFSR when a step gets no answer.
 
 The stage-2 test decode then takes its output buffers from ordinary cacheable kernel pages (not contiguous,
 anywhere in RAM), maps them into the window, and cleans/invalidates the CPU cache around Venus' writes. Same
-CRC check: bit-exact output through the window proves the translation.
+CRC check: runs vi7/vi8 bit-exact (H.264 and HEVC) into pages above 4 GB (PA 0x10e928000).
 
-boot-args: lv_venus_iommu=1 (default 0: the identity bank of stage 1); lv_venus_t0sz=N (default 16: walk from
-           level 0; 25..32: TTBR0 at the level 1 table); lv_venus_ptmem=0 tables in the modem pool (default 1: iOS RAM).
+boot-args: lv_venus_iommu=1 (default 0: the identity bank of stage 1).
 
 usage: python mk_venus3.py XNU_TREE
 """
@@ -44,16 +48,17 @@ IOMMU = r'''/* ---------------------------------------------------------------- 
 #define PTE_AF              (1ull << 10)
 #define PTE_AP_RW           (1ull << 6)         /* AP[2:1] = 01: read/write, any privilege */
 #define PTE_ATTR_NC         (0ull << 2)         /* AttrIndx 0: MAIR attr0 = 0x44 */
-#define PTE_BLOCK           1ull
-#define PTE_TABLE           3ull
+#define PTE_BLOCK           1ull                /* level 1/2 block */
+#define PTE_TABLE           3ull                /* level 1/2 table */
+#define PTE_PAGE            3ull                /* level 3 page */
 
-static volatile uint64_t *pt_l0, *pt_l1, *pt_l2, *pt_l3[512];
-static uint64_t pt_l0_pa, pt_l1_pa;
+static volatile uint64_t *pt_l1, *pt_l2, *pt_l3[512];
+static uint64_t pt_l1_pa;
 static uint32_t s_cbp, s_iova_next = IOVA_WIN;
 static bool s_iommu;
 static IOLock *s_iommu_lock;
 
-/* one plain 64-bit str (TTBR, ATS1PR): the hypervisor may forward only whole-register writes */
+/* one plain 64-bit str/ldr (TTBR0, ATS1PR, PAR) */
 static void
 sw64(uint32_t off, uint64_t v)
 {
@@ -70,59 +75,29 @@ sr64(uint32_t off)
 	return v;
 }
 
-/* the SMMU's own translation of iova (ATS1PR -> PAR), to see what the hardware walks */
+/* the SMMU's own translation of iova (ATS1PR -> PAR) */
 static void
 iommu_ats(uint32_t iova)
 {
 	sw64(s_cbp + 0x800, iova & ~0xfffu);    /* CB_ATS1PR */
-	int n;
-	for (n = 0; n < 10000 && (sr(s_cbp + 0x8f0) & 1); n++) {       /* CB_ATSR active */
+	for (int n = 0; n < 10000 && (sr(s_cbp + 0x8f0) & 1); n++) {   /* CB_ATSR active */
 		IODelay(1);
 	}
 	uint64_t par = sr64(s_cbp + 0x50);
-	LOG("IOMMU: ATS1PR %#x -> PAR %#llx (%s, %d us); FSR %#x", iova, par, (par & 1) ? "FAULT" : "ok", n,
-	    sr(s_cbp + 0x58));
+	LOG("IOMMU: ATS1PR %#x -> PAR %#llx (%s)", iova, par, (par & 1) ? "fault" : "ok");
 }
-
-/*
- * Table pages. lv_venus_ptmem=1 (default): iOS RAM, one contiguous page below 4 GB, cacheable, cleaned after
- * every change (pt_sync). vi2-vi5: tables in the modem pool were never walked (the SMMU's own ATS1PR faulted
- * at once whatever they held). 0: the modem pool (Normal NC).
- */
-static uint32_t s_ptmem = 1;
 
 static volatile uint64_t *
 pt_page(uint64_t *pa)
 {
-	if (s_ptmem) {
-		IOBufferMemoryDescriptor *m = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, 4096, 0x00000000fffff000ull);
-		if (m == NULL) {
-			return NULL;
-		}
-		uint8_t *va = (uint8_t *)m->getBytesNoCopy();
-		bzero(va, 4096);
-		sweet_dcache_flush((vm_offset_t)va, 4096);
-		*pa = m->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
-		return (volatile uint64_t *)va;
-	}
 	uint64_t p = 0;
-	uint8_t *va = (uint8_t *)topaz_pool_alloc(2 * 4096, &p);       /* zeroed */
+	uint8_t *va = (uint8_t *)topaz_pool_alloc(2 * 4096, &p);       /* zeroed, Normal NC */
 	if (va == NULL) {
 		return NULL;
 	}
 	uint64_t a = (p + 4095) & ~4095ull;
 	*pa = a;
 	return (volatile uint64_t *)(va + (a - p));
-}
-
-static void
-pt_sync(volatile uint64_t *t)
-{
-	__asm__ volatile ("dsb sy" ::: "memory");
-	if (s_ptmem && t != NULL) {
-		sweet_dcache_flush((vm_offset_t)t, 4096);
-	}
 }
 
 static void
@@ -141,11 +116,9 @@ static bool
 iommu_enable(uint32_t cbp)
 {
 	uint64_t l2_pa = 0;
-	PE_parse_boot_argn("lv_venus_ptmem", &s_ptmem, sizeof(s_ptmem));
-	pt_l0 = pt_page(&pt_l0_pa);
 	pt_l1 = pt_page(&pt_l1_pa);
 	pt_l2 = pt_page(&l2_pa);
-	if (pt_l0 == NULL || pt_l1 == NULL || pt_l2 == NULL) {
+	if (pt_l1 == NULL || pt_l2 == NULL) {
 		LOG("IOMMU: no pool memory for the tables");
 		return false;
 	}
@@ -153,51 +126,28 @@ iommu_enable(uint32_t cbp)
 		pt_l1[g] = (g << 30) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_BLOCK;
 	}
 	pt_l1[3] = l2_pa | PTE_TABLE;
-	/* level 0 entry 0 covers 512 GB: the walk from level 0 (T0SZ <= 24) */
-	pt_l0[0] = pt_l1_pa | PTE_TABLE;
-	pt_sync(pt_l0);
-	pt_sync(pt_l1);
-	pt_sync(pt_l2);
+	__asm__ volatile ("dsb sy" ::: "memory");
 	s_cbp = cbp;
 	s_iommu_lock = IOLockAlloc();
+	uint32_t cb = (cbp >> 12) - 32;
+	/* as Linux's arm-smmu: see mk_venus3.py (vi2-vi6 faulted on every walk without these) */
+	sw(0x1000 + 4 * cb, 0x0001f000u | (3u << 8));   /* CBAR: S1 + S2 bypass, MemAttr WB, BPSHCFG non-shareable */
+	sw(cbp + 0x10, 1u | (7u << 15));        /* TCR2: PASize 36 bits, SEP upstream */
+	sw64(cbp + 0x20, pt_l1_pa);             /* TTBR0, ASID 0 */
+	sw(cbp + 0x30, 32u | (2u << 12) | (1u << 23) | (1u << 31));  /* TCR: T0SZ 32, SH0 outer, NC walks, 4 KB, EPD1 */
+	sw(cbp + 0x34, 0);                      /* CONTEXTIDR */
 	sw(cbp + 0x38, 0x44);                   /* MAIR0: attr0 Normal NC */
 	sw(cbp + 0x3c, 0);
-	/*
-	 * TTBR0 as one 64-bit write. vi2/vi3: written as two 32-bit halves it read back right, yet every walk
-	 * faulted at level 0 whatever the table held: the hypervisor's copy, not the hardware's.
-	 */
-	/*
-	 * lv_venus_t0sz (default 16: 48-bit IOVA, the walk starts at level 0 by any reading of the rules; IOVAs stay
-	 * below 4 GB). 25..32 start at level 1: TTBR0 then points at the level 1 table.
-	 */
-	uint32_t t0sz = 16;
-	PE_parse_boot_argn("lv_venus_t0sz", &t0sz, sizeof(t0sz));
-	uint64_t ttbr = t0sz <= 24 ? pt_l0_pa : pt_l1_pa;
-	sw64(cbp + 0x20, ttbr);
-	sw(cbp + 0x10, 1u | (7u << 15));        /* TCR2: PASize 36 bits, SEP upstream (as Linux) */
-	uint32_t cb = (cbp >> 12) - 32;
-	sw(0x1000 + 4 * cb, 0x0001f000u | (3u << 8));   /* CBAR: + BPSHCFG non-shareable (as Linux) */
-	sw(cbp + 0x34, 0);                      /* CONTEXTIDR */
-	/*
-	 * TCR: T0SZ, NC non-shareable walks, TG0 4 KB, EPD1; bit 31 is TG1 = 4 KB (EAE in the AArch32 layout).
-	 * vi4: with T0SZ 32 the SMMU's own ATS1PR faulted too (PAR 0x203), whichever level the table started at.
-	 */
-	sw(cbp + 0x30, t0sz | (2u << 12) | (1u << 23) | (1u << 31));     /* + SH0 outer shareable (Linux, NC walks) */
 	iommu_tlb_flush();
-	/*
-	 * SCTLR: M, CFIE, CFRE; CFCFG 0 = a faulting transaction is terminated, not stalled. vi1 (stage 1's 0xe0
-	 * plus M, CFCFG 1): Venus' first access stalled and iOS never reached SpringBoard (MMSS bus held).
-	 */
-	sw(cbp + 0x0, 0x67);                    /* + TRE, AFE: Linux's set */
-	uint64_t ttbr64 = ttbr;
-	uint32_t sctlr = sr(cbp), ttbr_rd = sr(cbp + 0x20), tcr = sr(cbp + 0x30), tcr2 = sr(cbp + 0x10), mair = sr(cbp + 0x38);
-	LOG("IOMMU: TTBR0 table at %#llx (T0SZ %u, %s); SCTLR %#x TTBR0 %#x TCR %#x TCR2 %#x MAIR0 %#x", ttbr64, t0sz, s_ptmem ? "iOS RAM" : "modem pool", sctlr, ttbr_rd, tcr, tcr2, mair);
-	LOG("IOMMU: CBA2R %#x CBAR %#x TTBR0 (64-bit read) %#llx", sr(0x1000 + 0x800 + 4 * ((cbp >> 12) - 32)),
-	    sr(0x1000 + 4 * ((cbp >> 12) - 32)), sr64(cbp + 0x20));
-	iommu_ats(0x96200000u);
-	iommu_ats(IOVA_WIN);
 	sw(cbp + 0x58, 0xffffffff);             /* FSR clear */
-	return sctlr == 0x67 && ttbr_rd == (uint32_t)ttbr64;
+	sw(cbp + 0x0, 0x67);                    /* SCTLR: M, TRE, AFE, CFRE, CFIE; CFCFG 0: faults terminate */
+	uint32_t sctlr = sr(cbp);
+	LOG("IOMMU: tables at %#llx; SCTLR %#x TTBR0 %#llx TCR %#x TCR2 %#x MAIR0 %#x CBAR %#x", pt_l1_pa, sctlr,
+	    sr64(cbp + 0x20), sr(cbp + 0x30), sr(cbp + 0x10), sr(cbp + 0x38), sr(0x1000 + 4 * cb));
+	iommu_ats(0x96200000u);                 /* identity: ok */
+	iommu_ats(IOVA_WIN);                    /* window, nothing mapped yet: fault */
+	sw(cbp + 0x58, 0xffffffff);
+	return sctlr == 0x67;
 }
 
 /* map size bytes of md at a fresh window IOVA (one guard page after); 0 on failure */
@@ -227,12 +177,8 @@ iommu_map_md(IOMemoryDescriptor *md, uint32_t size)
 			}
 			pt_l2[i2] = l3_pa | PTE_TABLE;
 		}
-		pt_l3[i2][i3] = (pa & ~0xfffull) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_TABLE;
+		pt_l3[i2][i3] = (pa & ~0xfffull) | PTE_AF | PTE_AP_RW | PTE_ATTR_NC | PTE_PAGE;
 	}
-	for (uint32_t i2 = (iova - IOVA_WIN) >> 21; i2 <= (iova + size - 1 - IOVA_WIN) >> 21; i2++) {
-		pt_sync(pt_l3[i2]);
-	}
-	pt_sync(pt_l2);
 	s_iova_next = iova + size + 4096;
 	iommu_tlb_flush();
 	IOLockUnlock(s_iommu_lock);
@@ -274,10 +220,6 @@ patch(VENUS, '''	sw(cbp + 0x0, 0xe0);                    /* SCTLR: CFCFG|CFIE|CF
 		if (!s_iommu) {
 			sw(cbp + 0x0, 0xe0);
 		}
-	}
-	if (iommu && s_iommu) {
-		LOG("t=%u IOMMU: idle 1 s", ms());
-		IOSleep(1000);
 	}
 ''')
 # test decode: output buffers from ordinary kernel pages through the window
