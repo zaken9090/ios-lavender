@@ -169,6 +169,19 @@ What it took (runs vd1-vd4):
 The per-frame times in the log (22-34 ms) are the polling loop (IOSleep(1) per check, firmware debug log on),
 not the decoder; real throughput needs the IRQ (SPI 287) and the debug log off.
 
+## Stage 3a result: a translating Venus SMMU bank (xnu 1324, mk_venus3.py, 2026-12-08)
+
+With `lv_venus_iommu=1` the Venus bank (CB16) translates:
+- IOVA 0-3 GB is an identity map of 1 GB blocks, so the firmware, the HFI region and the pool buffers keep their addresses.
+- IOVA 3-4 GB is a window mapped page by page. The tables live in the modem pool, Normal NC.
+
+The test decode in runs vi7/vi8 (and vi9, the cleaned patch: known-good kernel run-48162630346) wrote its output into ordinary cacheable kernel pages above 4 GB (PA 0x10e928000) through the window. H.264 and HEVC are bit-exact. So iOS's own IOSurface pages can be Venus outputs, with no copy and no contiguous memory.
+
+What it took:
+- The bank is programmed the way Linux's arm-smmu does it: SCTLR M|TRE|AFE|CFRE|CFIE, CBAR BPSHCFG non-shareable, TCR SH0 outer shareable, TCR2 SEP upstream, and TTBR0 written in one 64-bit store.
+- Without those settings, runs vi2-vi6 faulted on every walk, including the SMMU's own ATS1PR (PAR 0x203). That happened whatever the tables held, wherever they were, and from either start level. Which of the settings matters was not isolated.
+- Faults must terminate, never stall (CFCFG 0). In vi1 a stalled Venus access held the MMSS bus, and iOS never reached SpringBoard.
+
 ## Plan
 
 1. **Venus bring-up in the kernel** (xnu patch, boot-arg `lv_venus`, default 0 until it works): GDSCs (venus,
