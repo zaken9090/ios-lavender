@@ -40,6 +40,24 @@ sub('''static int gside_on = 1;                /* boot-arg glgroupside=0 */''',
  * its colour is not white. Boot-arg gllub=0: left out.
  */
 #define FUNCTION_LUB    66
+#ifndef GL_ZERO
+#define GL_ZERO                         0
+#endif
+#ifndef GL_SRC_COLOR
+#define GL_SRC_COLOR                    0x0300
+#endif
+#ifndef GL_FUNC_ADD
+#define GL_FUNC_ADD                     0x8006
+#endif
+#ifndef GL_BLEND_EQUATION_RGB
+#define GL_BLEND_EQUATION_RGB           0x8009
+#endif
+#ifndef GL_BLEND_EQUATION_ALPHA
+#define GL_BLEND_EQUATION_ALPHA         0x883d
+#endif
+#ifndef GL_CURRENT_VERTEX_ATTRIB
+#define GL_CURRENT_VERTEX_ATTRIB        0x8626
+#endif
 static int lub_on = 1;
 static bool lub_blend_saved;
 static GLboolean lub_was_on;
