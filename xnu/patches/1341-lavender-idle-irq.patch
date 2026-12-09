@@ -1,0 +1,231 @@
+From 74c9dd0d63b48e37068c5e7582a62d9ade2b227d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 13:00:17 +0000
+Subject: [PATCH] lavender 1341 idle irq
+
+The audio (ADSP) thread and the USB thread wait for their interrupts in idle (SPI 157 GLINK, SPI 131 DWC3) instead of polling every 1-2 ms; lv_audio_irq, lv_usb_irq, lv_usb_irq_ms (xnu/src/mk_idleirq.py).
+---
+ bsd/dev/sweet_usb.c             | 106 +++++++++++++++++++++++++++++++-
+ iokit/Kernel/arm/TopazAudio.cpp |  49 +++++++++++++--
+ 2 files changed, 150 insertions(+), 5 deletions(-)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 82e00a1..e564d4b 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -287,6 +287,42 @@ ud_sync(uint32_t off, uint32_t len)
+ 	flush_dcache64((addr64_t)(ud.dma_pa + off), len, TRUE);
+ }
+ 
++/* lavender (mk_idleirq.py): the controller's interrupt instead of a look every millisecond.
++ * ud_irq_mode: 0 poll, 1 interrupt, 2 wanted, not on yet */
++extern bool lv_spin_set(uint32_t intid, void (*fn)(uint32_t), bool edge);       /* osfmk/arm64/sleh.c */
++extern bool lv_spin_on(uint32_t intid);
++extern bool lv_gic_spi(uint32_t intid, uint64_t mpidr, bool on);                /* pexpert/arm/pe_fiq.c */
++#define UD_INTID        (32 + 131)              /* dwc3@a800000 */
++static volatile uint32_t ud_irq_pending, ud_irq_masked;
++static uint32_t ud_irq_mode = 2, ud_irq_ms = 20, ud_irqs, ud_irq_miss, ud_irq_empty, ud_irq_tries;
++
++/* interrupts off. The line is up until the thread has written GEVNTCOUNT: masked here, on again there */
++static void
++ud_irq(uint32_t intid)
++{
++	(void)lv_gic_spi(intid, 0, false);
++	ud_irq_masked = 1;
++	ud_irqs++;
++	ud_irq_pending = 1;
++	thread_wakeup_prim((event_t)&ud_irq_mode, FALSE, THREAD_AWAKENED);
++}
++
++static void ud_irq_start(void);
++static void ud_irq_after(uint32_t count, bool by_irq);
++
++static void
++ud_irq_wait(void)
++{
++	uint64_t deadline;
++	clock_interval_to_deadline(ud_irq_ms, NSEC_PER_MSEC, &deadline);
++	(void)assert_wait_deadline((event_t)&ud_irq_mode, THREAD_UNINT, deadline);
++	if (ud_irq_pending != 0) {
++		(void)clear_wait(current_thread(), THREAD_AWAKENED);
++	} else {
++		thread_block(THREAD_CONTINUE_NULL);
++	}
++}
++
+ static void
+ ud_sleep_ms(unsigned ms)
+ {
+@@ -1491,6 +1527,11 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ 		ud_beat = mach_absolute_time();         /* lavender (mk_rebootguard.py) */
+ 		ud_cmd_now[0] = 0;
+ 		ud_where = 1;
++		bool by_irq = ud_irq_pending != 0;      /* lavender (mk_idleirq.py) */
++		ud_irq_pending = 0;
++		if (ud_irq_mode == 2 && (ud_irq_tries++ % 2000) == 0) {
++			ud_irq_start();
++		}
+ 		uint32_t count = dwc_rd(GEVNTCOUNT) & 0xffff;
+ 		if (count) {
+ 			ud_sync(UD_EVT, UD_EVT_SIZE);
+@@ -1501,10 +1542,73 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ 			}
+ 			dwc_wr(GEVNTCOUNT, count);
+ 		}
++		ud_irq_after(count, by_irq);
+ 		ud_where = 2;
+ 		ud_tx_log();
+ 		ud_where = 3;
+-		ud_sleep_ms(1);
++		if (ud_irq_mode == 1) {
++			ud_irq_wait();
++		} else {
++			ud_sleep_ms(1);
++		}
++	}
++}
++
++static void
++ud_irq_stop(const char *why)
++{
++	dwc_wr(GEVNTSIZ, (1u << 31) | UD_EVT_SIZE);
++	(void)lv_spin_set(UD_INTID, NULL, false);
++	ud_irq_mode = 0;
++	printf("LV USB: irq: %s (%u interrupts so far): the thread looks every ms again\n", why, ud_irqs);
++}
++
++static void
++ud_irq_start(void)
++{
++	uint32_t want = 1;
++
++	(void)PE_parse_boot_argn("lv_usb_irq", &want, sizeof(want));
++	(void)PE_parse_boot_argn("lv_usb_irq_ms", &ud_irq_ms, sizeof(ud_irq_ms));
++	ud_irq_ms = ud_irq_ms < 2 ? 2 : ud_irq_ms > 200 ? 200 : ud_irq_ms;
++	if (want == 0) {
++		ud_irq_mode = 0;
++		printf("LV USB: irq: off (lv_usb_irq=0)\n");
++		return;
++	}
++	if (!lv_spin_set(UD_INTID, ud_irq, false)) {
++		if (ud_irq_tries > 20000) {
++			ud_irq_mode = 0;
++			printf("LV USB: irq: no GIC line: the thread looks every ms\n");
++		}
++		return;                                 /* (too early: once more 2000 rounds later) */
++	}
++	ud_irq_mode = 1;
++	dwc_wr(GEVNTSIZ, UD_EVT_SIZE);                  /* the event interrupt unmasked */
++	printf("LV USB: irq: SPI 131 wakes the thread, %u ms at most between two rounds (lv_usb_irq, lv_usb_irq_ms)\n", ud_irq_ms);
++}
++
++/* after the events of one round were taken */
++static void
++ud_irq_after(uint32_t count, bool by_irq)
++{
++	if (ud_irq_mode != 1) {
++		return;
++	}
++	if (ud_irq_masked) {
++		ud_irq_masked = 0;
++		(void)lv_spin_on(UD_INTID);
++	}
++	if (by_irq) {
++		ud_irq_miss = 0;
++		ud_irq_empty = count == 0 ? ud_irq_empty + 1 : 0;
++	} else if (count != 0) {
++		ud_irq_miss++;
++	}
++	if (ud_irq_miss >= 50) {
++		ud_irq_stop("events without an interrupt 50 times");
++	} else if (ud_irq_empty >= 2000) {
++		ud_irq_stop("2000 interrupts without an event");
+ 	}
+ }
+ 
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index 0ee3cc0..5e242cd 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -2030,7 +2030,22 @@ static volatile bool snd_want, snd_on;
+ static volatile int snd_mode, cdc_route;
+ /* mk_audioidle.py: the idle audio thread waits on this; iOS's starts wake it */
+ static int aud_wake;
+-#define AUD_KICK() thread_wakeup((event_t)&aud_wake)
++/* mk_idleirq.py: the ADSP's GLINK interrupt wakes the thread too; the flag is for a wake-up just before the wait */
++extern "C" bool lv_spin_set(uint32_t intid, void (*fn)(uint32_t), bool edge);  /* osfmk/arm64/sleh.c */
++#define AUD_GLINK_INTID     (32 + 157)          /* glink-smem-native-xprt-adsp */
++static volatile UInt32 aud_pending;
++static bool aud_irq_on;
++static uint32_t aud_irqs, aud_waits, aud_win_ms, aud_win_irqs;
++#define AUD_KICK() (aud_pending = 1, thread_wakeup((event_t)&aud_wake))
++
++/* interrupts off */
++static void
++aud_irq(uint32_t intid __unused)
++{
++	aud_irqs++;
++	aud_pending = 1;
++	thread_wakeup_prim((event_t)&aud_wake, FALSE, THREAD_AWAKENED);
++}
+ static volatile int32_t cdc_q15 = 32768;
+ static bool cdc_on;
+ 
+@@ -4500,7 +4515,15 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+ 	glink_register(QCHAN, qrtr_rx);
+ 	glink_register(GCHAN, gpr_rx);
+ 	glink_register(ACHAN, apr_rx);                  /* lavender: APR (mk_audio4.py) */
++	{
++		uint32_t want = 1;                      /* lavender: mk_idleirq.py */
++		(void)PE_parse_boot_argn("lv_audio_irq", &want, sizeof(want));
++		aud_irq_on = want != 0 && lv_spin_set(AUD_GLINK_INTID, aud_irq, true);
++		LOG("t=%u.%03u SPI 157 (ADSP GLINK) %s (lv_audio_irq %u)", T, aud_irq_on ? "wakes the thread" : "not used: the thread polls",
++		    want);
++	}
+ 	for (;;) {
++		aud_pending = 0;                        /* (before the FIFO is read: what comes later ends the next wait) */
+ 		bool busy = glink_poll();
+ 		qrtr_poll();
+ 		gpr_poll();
+@@ -4562,6 +4585,18 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+ 			LOG("t=%u.%03u status: slave-kernel %08x, qrtr node %x hello %u, %u services, %u lookups, pd-mapper %u, "
+ 			    "SPF %d", T, *adsp_state, q_node, q_hello_rx, q_services, q_lookups, q_pdreqs, (int)spf_state);
+ 			glink_summary();
++			if (aud_irq_on) {
++				LOG("t=%u.%03u irq: %u interrupts, %u idle waits", T, aud_irqs, aud_waits);
++			}
++		}
++		if (aud_irq_on && ms() - aud_win_ms >= 1000) {          /* lavender: mk_idleirq.py */
++			if (aud_irqs - aud_win_irqs > 4000) {
++				(void)lv_spin_set(AUD_GLINK_INTID, NULL, true);
++				aud_irq_on = false;
++				LOG("t=%u.%03u irq: %u interrupts in a second, the line is off: the thread polls", T, aud_irqs - aud_win_irqs);
++			}
++			aud_win_ms = ms();
++			aud_win_irqs = aud_irqs;
+ 		}
+ 		static uint32_t idle_ms = ~0u, busy_at;
+ 		if (idle_ms == ~0u) {
+@@ -4577,10 +4612,16 @@ topaz_audio_thread(void *arg __unused, wait_result_t wr __unused)
+ 			assert_wait_timeout((event_t)&stream_wake_flag, THREAD_UNINT, 20, 1000 * NSEC_PER_USEC);
+ 			thread_block(THREAD_CONTINUE_NULL);
+ 		} else if (idle_ms > 2 && apr_core_state == 1 && !snd_on && !snd_want && cdc_route == 0 && !mic_want && !mic_live &&
+-		    !a4_playing && ms() - busy_at >= 1000) {
+-			/* mk_audioidle.py: nothing to stream or record - wait for iOS (AUD_KICK) or the next poll */
++		    !a4_playing && (aud_irq_on || ms() - busy_at >= 1000)) {
++			/* mk_audioidle.py: nothing to stream or record - wait for iOS (AUD_KICK) or the next poll;
++			 * mk_idleirq.py: or for the ADSP's interrupt, and then at once after the FIFO is empty */
+ 			assert_wait_timeout((event_t)&aud_wake, THREAD_UNINT, idle_ms, 1000 * NSEC_PER_USEC);
+-			thread_block(THREAD_CONTINUE_NULL);
++			if (aud_pending != 0) {
++				(void)clear_wait(current_thread(), THREAD_AWAKENED);
++			} else {
++				aud_waits++;
++				thread_block(THREAD_CONTINUE_NULL);
++			}
+ 		} else {
+ 			IOSleep(2);
+ 		}
+-- 
+2.53.0
+
