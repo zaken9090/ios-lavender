@@ -50,7 +50,7 @@ lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z)
 	} else if (kind == LVS_ACCEL && lv_sns_fake[2] != 0) {
 		const int32_t g = 642689;               /* 9.80665 m/s2, Q16 */
 		int o = lv_sns_fake[2] - 1;
-		x = o == 103 ? -g : o == 104 ? g : 0;
+		x = o == 103 ? g : o == 104 ? -g : 0;      /* Android frame: +g on x = the left side down */
 		y = o == 101 ? g : o == 102 ? -g : 0;
 		z = o == 105 ? g : o == 106 ? -g : 0;
 	} else if (kind == LVS_PROX && lv_sns_fake[3] != 0) {

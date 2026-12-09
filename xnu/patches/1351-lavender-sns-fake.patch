@@ -1,6 +1,6 @@
-From 873b18bab29754e405f2297c635c0e7dac42a494 Mon Sep 17 00:00:00 2001
+From d3908809523a84a210314f00abff2bc86632852a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 23:21:29 +0000
+Date: Wed, 9 Dec 2026 23:37:14 +0000
 Subject: [PATCH] lavender 1351 sns fake
 
 DIAG lv:snsfake: stand-in readings for the light sensor, gravity and proximity on their way to iOS (xnu/src/mk_snsfake.py).
@@ -42,7 +42,7 @@ index 8866b5e..b1c7780 100644
  		int t = -1;
  		if (ud_numbers(cmd + 12, &t, 1) == 1 && t >= 0 && t <= 80) {
 diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
-index 0135a97..c6323f6 100644
+index 0135a97..624585b 100644
 --- a/iokit/Kernel/arm/hid/SweetHID.cpp
 +++ b/iokit/Kernel/arm/hid/SweetHID.cpp
 @@ -941,6 +941,8 @@ lv_sns_update(void)
@@ -64,7 +64,7 @@ index 0135a97..c6323f6 100644
 +	} else if (kind == LVS_ACCEL && lv_sns_fake[2] != 0) {
 +		const int32_t g = 642689;               /* 9.80665 m/s2, Q16 */
 +		int o = lv_sns_fake[2] - 1;
-+		x = o == 103 ? -g : o == 104 ? g : 0;
++		x = o == 103 ? g : o == 104 ? -g : 0;      /* Android frame: +g on x = the left side down */
 +		y = o == 101 ? g : o == 102 ? -g : 0;
 +		z = o == 105 ? g : o == 106 ? -g : 0;
 +	} else if (kind == LVS_PROX && lv_sns_fake[3] != 0) {

@@ -1,6 +1,6 @@
-From cfbb4b58f6324c9bf64a18adc5c0c7cbf6b447fc Mon Sep 17 00:00:00 2001
+From d6f8574f309971f76f185f004935f6737210c8b4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 23:21:29 +0000
+Date: Wed, 9 Dec 2026 23:37:14 +0000
 Subject: [PATCH] lavender 1350 blank swap
 
 A swap without a layer is a black frame, one MDP flush under the boot logo, the wake fade-in starts with the second new frame (xnu/src/mk_blankswap.py).
