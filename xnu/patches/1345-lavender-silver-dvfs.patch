@@ -1,6 +1,6 @@
-From d082e1db082af2f8e58e1f6be8287216294532c3 Mon Sep 17 00:00:00 2001
+From e0968f6ec9c8e661041ae7790c705e01e160e4d8 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 16:23:42 +0000
+Date: Wed, 9 Dec 2026 17:29:02 +0000
 Subject: [PATCH] lavender 1345 silver dvfs
 
 The Silver cluster clock and rail (PM660 S1) follow its load; lv_silver_dvfs, lv_silver_volt (xnu/src/mk_silverdvfs.py).

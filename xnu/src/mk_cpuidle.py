@@ -11,8 +11,9 @@ retention, 3 retention, 4 power collapse (bits 4-7); bit 30 = the state loses th
 the highest level the request covers. Only standby states (bit 30 clear: the core keeps its registers and returns
 from the SMC on its wake-up interrupt) are used here; power-down states are refused and fall back to WFI.
 
-boot-arg lv_cpuidle = the power_state (default 0 = WFI as before; 2 = core retention). Over USB
-"lv:idle [VALUE]" sets it at run time (A/B in one boot) and prints the PSCI version, CPU_SUSPEND features and
+boot-arg lv_cpuidle = the power_state (default 0 = WFI as before; 2 = core retention), lv_cpuidle_us = only
+when the core's next timer is at least so far away (20000; the way through the firmware costs ~0.2 ms). Over USB
+"lv:idle [VALUE [US]]" sets it at run time (A/B in one boot) and prints the PSCI version, CPU_SUSPEND features and
 per-core counts of suspends and refusals; a refused request falls back to WFI and keeps its return code.
 
 usage: python mk_cpuidle.py XNU_TREE   (after mk_idledef.py)
@@ -36,7 +37,9 @@ patch(c, '''TUNABLE(unsigned int, lv_idle_flush, "lv_idle_flush", 0);''', '''TUN
  * states (bit 30 clear) - a power-down request is not made. lv:idle over USB changes it and reads the counts.
  */
 uint32_t lv_cpuidle;
-uint64_t lv_cpuidle_n[2][8];            /* per core: [0] suspends that returned 0, [1] refused (then WFI) */
+uint32_t lv_cpuidle_us = 20000;         /* only when this core's next timer is at least so far away */
+uint64_t lv_cpuidle_n[4][8];            /* per core: [0] suspends that returned 0, [1] refused (then WFI),
+                                         * [2] timer too near (WFI), [3] ticks spent in the suspends */
 int32_t lv_cpuidle_rc;
 
 static inline void
@@ -47,6 +50,17 @@ lv_cpuidle_enter(void)
 		__builtin_arm_wfi();
 		return;
 	}
+	/*
+	 * The firmware's way in and out costs ~0.2 ms of running core (run ci1: 880 entries a second raised
+	 * the cores' busy share from 1.5 to 6.7 %), so only for a sleep the timers promise to be long.
+	 */
+	unsigned int n = (unsigned int)cpu_number() & 7;
+	uint64_t t0 = mach_absolute_time(), pop = getCpuDatap()->rtcPop;
+	if (pop <= t0 || pop - t0 < (uint64_t)os_atomic_load(&lv_cpuidle_us, relaxed) * 192 / 10) {      /* (19.2 MHz ticks) */
+		lv_cpuidle_n[2][n]++;
+		__builtin_arm_wfi();
+		return;
+	}
 	register uint64_t x0 __asm__("x0") = 0xC4000001ULL;     /* CPU_SUSPEND (SMC64) */
 	register uint64_t x1 __asm__("x1") = st;
 	register uint64_t x2 __asm__("x2") = 0;
@@ -54,13 +68,13 @@ lv_cpuidle_enter(void)
 	__asm__ volatile ("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : :
 	    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
 	    "x14", "x15", "x16", "x17", "cc", "memory");
-	unsigned int n = (unsigned int)cpu_number() & 7;
 	if ((int32_t)x0 != 0) {
 		lv_cpuidle_n[1][n]++;
 		lv_cpuidle_rc = (int32_t)x0;
 		__builtin_arm_wfi();
 	} else {
 		lv_cpuidle_n[0][n]++;
+		lv_cpuidle_n[3][n] += mach_absolute_time() - t0;
 	}
 }
 #endif''')
@@ -77,6 +91,7 @@ patch(c, '''#if HAS_RETENTION_STATE
 #endif''')
 patch(c, '''		ResetHandlerData.assist_reset_handler = 0;''', '''#if defined(SWEET)
 		PE_parse_boot_argn("lv_cpuidle", &lv_cpuidle, sizeof(lv_cpuidle));       /* lavender: mk_cpuidle.py */
+		PE_parse_boot_argn("lv_cpuidle_us", &lv_cpuidle_us, sizeof(lv_cpuidle_us));
 #endif
 		ResetHandlerData.assist_reset_handler = 0;''')
 
@@ -84,7 +99,8 @@ U = f'{tree}/bsd/dev/sweet_usb.c'
 patch(U, '''/* lavender: lv:peek HEXADDR [N], lv:pmic HEXADDR [N] (xnu/src/mk_metrics.py) */
 ''', '''/* lavender (mk_cpuidle.py): lv:idle [POWER_STATE] - the idle state and its counts */
 extern uint32_t lv_cpuidle;
-extern uint64_t lv_cpuidle_n[2][8];
+extern uint32_t lv_cpuidle_us;
+extern uint64_t lv_cpuidle_n[4][8];
 extern int32_t lv_cpuidle_rc;
 
 static uint64_t
@@ -113,12 +129,22 @@ ud_idle(const char *arg)
 		} else {
 			*(volatile uint32_t *)&lv_cpuidle = v;
 		}
+		while (*arg != 0 && *arg != ' ') {
+			arg++;
+		}
+		while (*arg == ' ') {
+			arg++;
+		}
+		if (*arg != 0) {
+			*(volatile uint32_t *)&lv_cpuidle_us = (uint32_t)strtoul(arg, NULL, 0);
+		}
 	}
-	printf("LV IDLE: state %#x, psci %#llx, cpu_suspend features %#llx, last refusal %d\\n",
-	    lv_cpuidle, ud_psci(0x84000000ULL, 0), ud_psci(0x8400000AULL, 0xC4000001ULL), lv_cpuidle_rc);
+	printf("LV IDLE: state %#x, timer at least %u us away, psci %#llx, cpu_suspend features %#llx, last refusal %d\\n",
+	    lv_cpuidle, lv_cpuidle_us, ud_psci(0x84000000ULL, 0), ud_psci(0x8400000AULL, 0xC4000001ULL), lv_cpuidle_rc);
 	for (unsigned int i = 0; i < 8; i++) {
-		if (lv_cpuidle_n[0][i] != 0 || lv_cpuidle_n[1][i] != 0) {
-			printf("LV IDLE: cpu %u suspends %llu refused %llu\\n", i, lv_cpuidle_n[0][i], lv_cpuidle_n[1][i]);
+		if (lv_cpuidle_n[0][i] != 0 || lv_cpuidle_n[1][i] != 0 || lv_cpuidle_n[2][i] != 0) {
+			printf("LV IDLE: cpu %u suspends %llu (%llu ms in them) refused %llu, timer too near (WFI) %llu\\n", i,
+			    lv_cpuidle_n[0][i], lv_cpuidle_n[3][i] / 19200, lv_cpuidle_n[1][i], lv_cpuidle_n[2][i]);
 		}
 	}
 }

@@ -1,25 +1,26 @@
-From acbaccaff1a3c6fcaf2a7ecdf242ee1c7bc15599 Mon Sep 17 00:00:00 2001
+From bc99ea6bab879e7af53114f1afcd79d803e0156a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 16:23:42 +0000
+Date: Wed, 9 Dec 2026 17:29:02 +0000
 Subject: [PATCH] lavender 1344 cpuidle
 
 DIAG: lv_cpuidle / lv:idle - idle cores can use a PSCI CPU_SUSPEND standby state instead of WFI (xnu/src/mk_cpuidle.py).
 ---
- bsd/dev/sweet_usb.c | 43 +++++++++++++++++++++++++++++++++++++++++++
- osfmk/arm64/cpu.c   | 39 +++++++++++++++++++++++++++++++++++++++
- 2 files changed, 82 insertions(+)
+ bsd/dev/sweet_usb.c | 54 +++++++++++++++++++++++++++++++++++++++++++++
+ osfmk/arm64/cpu.c   | 53 ++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 107 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
-index 492e58d..8d9a871 100644
+index 492e58d..fb3aef8 100644
 --- a/bsd/dev/sweet_usb.c
 +++ b/bsd/dev/sweet_usb.c
-@@ -1056,6 +1056,47 @@ ud_chg(const char *arg)
+@@ -1056,6 +1056,58 @@ ud_chg(const char *arg)
  	printf("LV CHG: charging input back in %d s\n", secs);
  }
  
 +/* lavender (mk_cpuidle.py): lv:idle [POWER_STATE] - the idle state and its counts */
 +extern uint32_t lv_cpuidle;
-+extern uint64_t lv_cpuidle_n[2][8];
++extern uint32_t lv_cpuidle_us;
++extern uint64_t lv_cpuidle_n[4][8];
 +extern int32_t lv_cpuidle_rc;
 +
 +static uint64_t
@@ -48,12 +49,22 @@ index 492e58d..8d9a871 100644
 +		} else {
 +			*(volatile uint32_t *)&lv_cpuidle = v;
 +		}
++		while (*arg != 0 && *arg != ' ') {
++			arg++;
++		}
++		while (*arg == ' ') {
++			arg++;
++		}
++		if (*arg != 0) {
++			*(volatile uint32_t *)&lv_cpuidle_us = (uint32_t)strtoul(arg, NULL, 0);
++		}
 +	}
-+	printf("LV IDLE: state %#x, psci %#llx, cpu_suspend features %#llx, last refusal %d\n",
-+	    lv_cpuidle, ud_psci(0x84000000ULL, 0), ud_psci(0x8400000AULL, 0xC4000001ULL), lv_cpuidle_rc);
++	printf("LV IDLE: state %#x, timer at least %u us away, psci %#llx, cpu_suspend features %#llx, last refusal %d\n",
++	    lv_cpuidle, lv_cpuidle_us, ud_psci(0x84000000ULL, 0), ud_psci(0x8400000AULL, 0xC4000001ULL), lv_cpuidle_rc);
 +	for (unsigned int i = 0; i < 8; i++) {
-+		if (lv_cpuidle_n[0][i] != 0 || lv_cpuidle_n[1][i] != 0) {
-+			printf("LV IDLE: cpu %u suspends %llu refused %llu\n", i, lv_cpuidle_n[0][i], lv_cpuidle_n[1][i]);
++		if (lv_cpuidle_n[0][i] != 0 || lv_cpuidle_n[1][i] != 0 || lv_cpuidle_n[2][i] != 0) {
++			printf("LV IDLE: cpu %u suspends %llu (%llu ms in them) refused %llu, timer too near (WFI) %llu\n", i,
++			    lv_cpuidle_n[0][i], lv_cpuidle_n[3][i] / 19200, lv_cpuidle_n[1][i], lv_cpuidle_n[2][i]);
 +		}
 +	}
 +}
@@ -61,7 +72,7 @@ index 492e58d..8d9a871 100644
  /* lavender: lv:peek HEXADDR [N], lv:pmic HEXADDR [N] (xnu/src/mk_metrics.py) */
  static const char *
  ud_hex(const char *s, uint64_t *v)
-@@ -1317,6 +1358,8 @@ ud_rx_done(void)
+@@ -1317,6 +1369,8 @@ ud_rx_done(void)
  		ud_peek(cmd + 8, false);
  	} else if (strncmp(cmd, "lv:pmic ", 8) == 0) {
  		ud_peek(cmd + 8, true);
@@ -71,10 +82,10 @@ index 492e58d..8d9a871 100644
  		ud_chg(cmd + 7);                /* (mk_lvchg.py) */
  	} else if (strncmp(cmd, "lv:rpm ", 7) == 0) {
 diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
-index 78d79a6..e1e6f7e 100644
+index 78d79a6..158a8fd 100644
 --- a/osfmk/arm64/cpu.c
 +++ b/osfmk/arm64/cpu.c
-@@ -122,6 +122,40 @@ sysreg_restore_t sysreg_restore __attribute__((section("__DATA, __const"))) = {
+@@ -122,6 +122,53 @@ sysreg_restore_t sysreg_restore __attribute__((section("__DATA, __const"))) = {
  TUNABLE(unsigned int, wfi, "wfi", 1);
  /* lavender (mk_idleflush.py): 1 = flush the data cache before WFI as before; 0 (default) = WFI keeps the caches */
  TUNABLE(unsigned int, lv_idle_flush, "lv_idle_flush", 0);
@@ -84,7 +95,9 @@ index 78d79a6..e1e6f7e 100644
 + * states (bit 30 clear) - a power-down request is not made. lv:idle over USB changes it and reads the counts.
 + */
 +uint32_t lv_cpuidle;
-+uint64_t lv_cpuidle_n[2][8];            /* per core: [0] suspends that returned 0, [1] refused (then WFI) */
++uint32_t lv_cpuidle_us = 20000;         /* only when this core's next timer is at least so far away */
++uint64_t lv_cpuidle_n[4][8];            /* per core: [0] suspends that returned 0, [1] refused (then WFI),
++                                         * [2] timer too near (WFI), [3] ticks spent in the suspends */
 +int32_t lv_cpuidle_rc;
 +
 +static inline void
@@ -95,6 +108,17 @@ index 78d79a6..e1e6f7e 100644
 +		__builtin_arm_wfi();
 +		return;
 +	}
++	/*
++	 * The firmware's way in and out costs ~0.2 ms of running core (run ci1: 880 entries a second raised
++	 * the cores' busy share from 1.5 to 6.7 %), so only for a sleep the timers promise to be long.
++	 */
++	unsigned int n = (unsigned int)cpu_number() & 7;
++	uint64_t t0 = mach_absolute_time(), pop = getCpuDatap()->rtcPop;
++	if (pop <= t0 || pop - t0 < (uint64_t)os_atomic_load(&lv_cpuidle_us, relaxed) * 192 / 10) {      /* (19.2 MHz ticks) */
++		lv_cpuidle_n[2][n]++;
++		__builtin_arm_wfi();
++		return;
++	}
 +	register uint64_t x0 __asm__("x0") = 0xC4000001ULL;     /* CPU_SUSPEND (SMC64) */
 +	register uint64_t x1 __asm__("x1") = st;
 +	register uint64_t x2 __asm__("x2") = 0;
@@ -102,20 +126,20 @@ index 78d79a6..e1e6f7e 100644
 +	__asm__ volatile ("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : :
 +	    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
 +	    "x14", "x15", "x16", "x17", "cc", "memory");
-+	unsigned int n = (unsigned int)cpu_number() & 7;
 +	if ((int32_t)x0 != 0) {
 +		lv_cpuidle_n[1][n]++;
 +		lv_cpuidle_rc = (int32_t)x0;
 +		__builtin_arm_wfi();
 +	} else {
 +		lv_cpuidle_n[0][n]++;
++		lv_cpuidle_n[3][n] += mach_absolute_time() - t0;
 +	}
 +}
 +#endif
  #if DEVELOPMENT || DEBUG
  
  // wfi_flags
-@@ -591,6 +625,8 @@ cpu_idle(void)
+@@ -591,6 +638,8 @@ cpu_idle(void)
  		__builtin_arm_dsb(DSB_SY);
  #if HAS_RETENTION_STATE
  		arm64_retention_wfi();
@@ -124,12 +148,13 @@ index 78d79a6..e1e6f7e 100644
  #else
  		__builtin_arm_wfi();
  #endif
-@@ -1216,6 +1252,9 @@ cpu_machine_idle_init(boolean_t from_boot)
+@@ -1216,6 +1265,10 @@ cpu_machine_idle_init(boolean_t from_boot)
  			// do nothing
  			break;
  		}
 +#if defined(SWEET)
 +		PE_parse_boot_argn("lv_cpuidle", &lv_cpuidle, sizeof(lv_cpuidle));       /* lavender: mk_cpuidle.py */
++		PE_parse_boot_argn("lv_cpuidle_us", &lv_cpuidle_us, sizeof(lv_cpuidle_us));
 +#endif
  		ResetHandlerData.assist_reset_handler = 0;
  		ResetHandlerData.cpu_data_entries = ml_static_vtop((vm_offset_t)CpuDataEntries);
