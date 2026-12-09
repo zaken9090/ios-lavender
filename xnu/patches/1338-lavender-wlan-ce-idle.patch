@@ -1,0 +1,128 @@
+From 31e4b2ff9572248e901815ce356bff08fab0af83 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 08:09:43 +0000
+Subject: [PATCH] lavender 1338 wlan ceidle
+
+The copy engines are left with nothing pending (HOST_IS cleared, destination index through the shadow registers), boot-arg lv_wlan_ceidle (xnu/src/mk_wlanceidle.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 59 +++++++++++++++++++++++++++++++--
+ 1 file changed, 57 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index d77ea02..40ce9b1 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -2828,6 +2828,7 @@ struct ce_state {
+ 	volatile struct ce_desc *src, *dst;
+ 	uint64_t src_pa, dst_pa, rx_pa, tx_pa;
+ 	uint32_t src_n, dst_n, src_wr, dst_wr, dst_sw;
++	uint32_t src_seen;                          /* lavender (mk_wlanceidle.py): the read index last seen */
+ 	uint8_t *rx_buf, *tx_buf;
+ 	uint32_t rx, tx, tx_full;
+ };
+@@ -2845,6 +2846,44 @@ static uint32_t pow2(uint32_t n) { uint32_t p = 1; while (p < n) { p <<= 1; } re
+ static uint32_t ce_rd(uint32_t c, uint32_t o) { return r32(ce_regs, c * 0x1000 + o); }
+ static void ce_wr(uint32_t c, uint32_t o, uint32_t v) { w32(ce_regs, c * 0x1000 + o, v); }
+ 
++/* lavender (mk_wlanceidle.py): boot-arg lv_wlan_ceidle; nothing left pending on an idle engine */
++#define CE_HOST_IS          0x30
++#define CE_MISC_IS          0x38
++static uint32_t ce_is_clears;
++
++static uint32_t
++ce_idle_mode(void)
++{
++	static uint32_t m = ~0u;
++	if (m == ~0u) {
++		m = 7;
++		(void)PE_parse_boot_argn("lv_wlan_ceidle", &m, sizeof(m));
++	}
++	return m;
++}
++
++/* only right after the engine worked: an idle engine may be unclocked */
++static void
++ce_is_clear(uint32_t c)
++{
++	ce_wr(c, CE_HOST_IS, 1);                    /* copy complete */
++	if (ce_idle_mode() & 8) {
++		ce_wr(c, CE_MISC_IS, 1);
++	}
++	ce_is_clears++;
++}
++
++static void
++ce_dst_index(uint32_t c)
++{
++	const uint32_t shadowed = 1u << 1 | 1u << 2 | 1u << 8 | 1u << 9 | 1u << 10 | 1u << 11;
++	if ((ce_idle_mode() & 4) && (shadowed >> c & 1)) {
++		*(volatile uint32_t *)(ce_shadow + 4 * (12 + c)) = ce[c].dst_wr;
++	} else {
++		ce_wr(c, DR_WR_IDX, ce[c].dst_wr);
++	}
++}
++
+ static void
+ ce_post(uint32_t c)
+ {
+@@ -2871,6 +2910,7 @@ ce_start(void)
+ 	}
+ 	for (uint32_t c = 0; c < CE_COUNT; c++) {
+ 		ce[c].src_n = ce_attr[c].src_n ? pow2(ce_attr[c].src_n) : 0;
++		ce[c].src_seen = 0;                     /* lavender: mk_wlanceidle.py */
+ 		ce[c].dst_n = ce_attr[c].dst_n ? pow2(ce_attr[c].dst_n) : 0;
+ 		off += ((uint64_t)ce[c].src_n * sizeof(struct ce_desc) + 0xfff) & ~0xfffull;
+ 		off += ((uint64_t)ce[c].dst_n * sizeof(struct ce_desc) + 0xfff) & ~0xfffull;
+@@ -2952,7 +2992,7 @@ ce_start(void)
+ 		ce_wr(c, DR_WR_IDX, ce[c].dst_wr);
+ 	}
+ 	ce_up = true;
+-	LOG("t=%u ms: ce: %u rings programmed, rx posted", g_ms, CE_COUNT);
++	LOG("t=%u ms: ce: %u rings programmed, rx posted (lv_wlan_ceidle %u)", g_ms, CE_COUNT, ce_idle_mode());
+ 	return true;
+ }
+ 
+@@ -2967,14 +3007,26 @@ ce_poll(void)
+ 	}
+ 	for (uint32_t c = 0; c < CE_COUNT; c++) {
+ 		struct ce_state *s = &ce[c];
++		if (ce_host_tx(c) && (ce_idle_mode() & 2)) {        /* lavender: mk_wlanceidle.py */
++			uint32_t sw = ce_rri[c] & 0xFFFF;
++			if (sw != s->src_seen) {
++				ce_is_clear(c);
++				s->src_seen = ce_rri[c] & 0xFFFF;
++			}
++		}
+ 		if (!ce_host_rx(c)) {
+ 			continue;
+ 		}
++		bool got = false;
+ 		for (int k = 0; k < 16; k++) {
+ 			uint32_t slot = s->dst_sw, n = s->dst[slot].nbytes;
+ 			if (n == 0) {
+ 				break;
+ 			}
++			if (!got && (ce_idle_mode() & 1)) {
++				ce_is_clear(c);                 /* lavender (mk_wlanceidle.py): as ce_per_engine_service */
++			}
++			got = true;
+ 			mb();                               /* payload after the descriptor */
+ 			s->dst[slot].nbytes = 0;
+ 			s->dst_sw = (slot + 1) & (s->dst_n - 1);
+@@ -2982,9 +3034,12 @@ ce_poll(void)
+ 			htc_rx(c, s->rx_buf + (slot % RX_POST) * RX_BUF_SIZE, n);
+ 			ce_post(c);
+ 			mb();
+-			ce_wr(c, DR_WR_IDX, s->dst_wr);
++			ce_dst_index(c);
+ 			any = true;
+ 		}
++		if (got && (ce_idle_mode() & 1) && ce_up) {
++			ce_is_clear(c);                     /* the index first, this last */
++		}
+ 	}
+ 	return any;
+ }
+-- 
+2.53.0
+
