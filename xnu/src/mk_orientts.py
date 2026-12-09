@@ -33,7 +33,7 @@ old = '''			if (now != o->fOrient) {
 				if (e != NULL) {
 					e->setIntegerValue(kIOHIDEventFieldOrientationDeviceOrientationUsage, (SInt32)now);
 				}
-				IOLog("sns hid: orientation %u\n", now);
+				IOLog("sns hid: orientation %u\\n", now);
 				o->post(e);
 			}
 '''
@@ -74,7 +74,7 @@ new = '''			/* lavender (mk_orientts.py): a new orientation counts once it has h
 						c->release();
 					}
 				}
-				IOLog("sns hid: orientation %u (gravity %d %d %d mg)\n", now, (int)(((int64_t)gx * 1000) >> 16),
+				IOLog("sns hid: orientation %u (gravity %d %d %d mg)\\n", now, (int)(((int64_t)gx * 1000) >> 16),
 				    (int)(((int64_t)gy * 1000) >> 16), (int)(((int64_t)gz * 1000) >> 16));
 				o->post(e);
 			}
