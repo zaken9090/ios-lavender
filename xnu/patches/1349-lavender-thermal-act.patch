@@ -1,0 +1,326 @@
+From b801269c23903d13e25f1984597cf92606545109 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 22:06:20 +0000
+Subject: [PATCH] lavender 1349 thermal act
+
+AppleCLPC, ApplePMGR and IOAcceleratorES take the limits of thermalmonitord: a second cap for the Gold governor, the GPU held at 300 MHz (xnu/src/mk_thermalact.py).
+---
+ bsd/dev/sweet_usb.c                   |  10 ++
+ iokit/Kernel/arm/LavenderMetrics.cpp  | 171 +++++++++++++++++++++++++-
+ iokit/Kernel/arm/SweetFramebuffer.cpp |   9 ++
+ iokit/Kernel/arm/TopazRpm.cpp         |   4 +-
+ iokit/Kernel/arm/hid/SweetHID.cpp     |   5 +
+ 5 files changed, 197 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index d72b3c2..6442c6f 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1008,6 +1008,8 @@ extern int lv_silver_set_l(uint32_t l);        /* (mk_burn.py) */
+ extern void lv_burn(uint32_t first, uint32_t count, uint32_t ms, uint32_t mode);
+ #endif
+ 
++volatile int lv_temp_fake;              /* lavender (mk_thermalact.py): degrees added to iOS's temperature readings */
++
+ /* lavender (mk_lvchg.py): the charging input on or off; off comes back by itself after a while */
+ #define LV_USBIN_CMD_IL         0x1340u         /* PM660 SID 0: USBIN_CMD_IL, bit 0 USBIN_SUSPEND */
+ static thread_call_t lv_chg_call;
+@@ -1354,6 +1356,14 @@ ud_rx_done(void)
+ 			printf("LV USB: bad lv:silver (L 58..96, Silver in use)\n");
+ 		}
+ #endif
++	} else if (strncmp(cmd, "lv:tempfake ", 12) == 0) {
++		int t = -1;
++		if (ud_numbers(cmd + 12, &t, 1) == 1 && t >= 0 && t <= 80) {
++			lv_temp_fake = t;
++			printf("LV USB: DIAG every temperature iOS reads is %d C higher (mk_thermalact.py)\n", t);
++		} else {
++			printf("LV USB: bad lv:tempfake (0..80)\n");
++		}
+ 	} else if (strncmp(cmd, "lv:wait ", 8) == 0 && cmd[8] != 0) {
+ 		char name[MAXCOMLEN + 1];
+ 		strlcpy(name, cmd + 8, sizeof(name));
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index 62be98c..3066cfc 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -7,6 +7,7 @@
+  */
+ #include <IOKit/IOLib.h>
+ #include <IOKit/IOLocks.h>
++#include <IOKit/IOService.h>                    /* (mk_thermalact.py) */
+ #include <kern/clock.h>
+ #include <kern/thread.h>
+ #include <pexpert/pexpert.h>
+@@ -446,6 +447,7 @@ static uint32_t cd_on = 1, cd_ms = 100, cd_up = 70, cd_hold = 3, cd_touch_ms = 1
+ static volatile uint64_t cd_touch_abs;          /* mach time of the last touch report */
+ static volatile uint32_t cd_cur;                /* the L now */
+ static volatile uint32_t gold_cap = GOLD_L_MAX; /* the thermal guard's limit */
++static volatile uint32_t gold_cap_ios = GOLD_L_MAX;     /* thermalmonitord's limit (mk_thermalact.py) */
+ static volatile bool cd_running;
+ 
+ /* lavender (mk_energy.py): the Gold PLL L now, for the scheduler's energy model */
+@@ -912,7 +914,7 @@ extern "C" void
+ lv_cpu_touch(void)
+ {
+ 	cd_touch_abs = mach_absolute_time();
+-	if (cd_running && cd_cur < cd_max && cd_cur < gold_cap) {
++	if (cd_running && cd_cur < cd_max && cd_cur < gold_cap && cd_cur < gold_cap_ios) {
+ 		IOLockWakeup(cd_lock, &cd_event, true);
+ 	}
+ }
+@@ -995,6 +997,9 @@ cpu_dvfs_thread(__unused void *arg, __unused wait_result_t w)
+ 		}
+ 
+ 		uint32_t limit = cd_max < gold_cap ? cd_max : gold_cap, want = cd_cur;
++		if (gold_cap_ios < limit) {
++			limit = gold_cap_ios;                   /* (mk_thermalact.py) */
++		}
+ 		bool touch = cd_touch_abs != 0 && now - cd_touch_abs < touch_abs;
+ 		if (touch) {
+ 			want = limit;
+@@ -1554,3 +1559,167 @@ lv_metrics_start(void)
+ 		}
+ 	}
+ }
++
++/* ---- lavender (mk_thermalact.py): the services thermalmonitord writes its limits to ---- */
++
++class LVThermAct : public IOService {
++	OSDeclareDefaultStructors(LVThermAct);
++public:
++	virtual IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
++};
++class AppleCLPC : public LVThermAct {
++	OSDeclareDefaultStructors(AppleCLPC);
++};
++class ApplePMGR : public LVThermAct {
++	OSDeclareDefaultStructors(ApplePMGR);
++};
++OSDefineMetaClassAndStructors(LVThermAct, IOService);
++OSDefineMetaClassAndStructors(AppleCLPC, LVThermAct);
++OSDefineMetaClassAndStructors(ApplePMGR, LVThermAct);
++
++extern "C" volatile uint32_t lv_gpu_ios_hot;    /* TopazRpm.cpp: 1 = hold 300 MHz */
++extern "C" IOReturn lv_therm_act_props(const char *svc, OSObject *properties);
++extern "C" void lv_therm_act_publish(IOService *provider);
++
++#define TA_DVD_KEY      "AppleARMPerformanceControllerDVDFactor1-"
++static IOLock *ta_lock;
++static uint32_t ta_mode = 1, ta_gpu_pct = 70;
++static uint32_t ta_dvd[4] = { 0x10000, 0x10000, 0x10000, 0x10000 };
++static uint32_t ta_cpu_mw, ta_cpu_mw_max, ta_gpu_mw, ta_gpu_mw_max, ta_cap = GOLD_L_MAX, ta_other;
++
++/* with ta_lock held */
++static void
++ta_apply(void)
++{
++	uint32_t f = 0x10000;
++
++	for (unsigned i = 0; i < 4; i++) {
++		f = ta_dvd[i] < f ? ta_dvd[i] : f;
++	}
++	if (ta_cpu_mw_max != 0 && ta_cpu_mw < ta_cpu_mw_max) {
++		uint32_t share = (uint32_t)(((uint64_t)ta_cpu_mw << 16) / ta_cpu_mw_max);
++		f = share < f ? share : f;
++	}
++	uint32_t l = (uint32_t)(((uint64_t)GOLD_L_MAX * f) >> 16), cap = cd_step[0];
++	for (unsigned i = 0; i < sizeof(cd_step); i++) {
++		if (cd_step[i] <= l) {
++			cap = cd_step[i];
++		}
++	}
++	if (cap != ta_cap) {
++		IOLog("LV THERMAL: iOS limit %u %%: Gold cap L %u -> %u (%u MHz)%s\n", (f * 100) >> 16, ta_cap, cap,
++		    cap * 192 / 10, ta_mode == 1 ? "" : " - not followed (lv_therm_ios)");
++		ta_cap = cap;
++		if (ta_mode == 1) {
++			gold_cap_ios = cap;
++		}
++	}
++	uint32_t hot = ta_gpu_mw_max != 0 && (uint64_t)ta_gpu_mw * 100 < (uint64_t)ta_gpu_mw_max * ta_gpu_pct;
++	static uint32_t was_hot;
++	if (hot != was_hot) {
++		IOLog("LV THERMAL: iOS GPU target %u of %u mW: %s%s\n", ta_gpu_mw, ta_gpu_mw_max,
++		    hot ? "GPU held at 300 MHz" : "GPU free again", ta_mode == 1 ? "" : " - not followed (lv_therm_ios)");
++		was_hot = hot;
++		if (ta_mode == 1) {
++			lv_gpu_ios_hot = hot;
++		}
++	}
++}
++
++/* with ta_lock held */
++static void
++ta_one(const char *svc, const char *key, bool num, uint64_t v)
++{
++	static const char *const dvd[4] = { "slowloop", "hip", "upo", "lpm" };
++	const size_t dl = sizeof(TA_DVD_KEY) - 1;
++
++	if (num && strncmp(key, TA_DVD_KEY, dl) == 0) {
++		for (unsigned i = 0; i < 4; i++) {
++			if (strcmp(key + dl, dvd[i]) == 0) {
++				uint32_t f = v > 0x10000 ? 0x10000 : (uint32_t)v;
++				if (f != ta_dvd[i]) {
++					IOLog("LVTH %s: CPU share (%s) %u -> %u %%\n", svc, dvd[i], (ta_dvd[i] * 100) >> 16, (f * 100) >> 16);
++					ta_dvd[i] = f;
++				}
++				return;
++			}
++		}
++	}
++	if (num && strcmp(key, "CPUPowerTarget") == 0) {
++		uint32_t mw = (uint32_t)((v * 1000) >> 24);
++		if (mw != ta_cpu_mw) {
++			IOLog("LVTH %s: CPU power target %u -> %u mW\n", svc, ta_cpu_mw, mw);
++			ta_cpu_mw = mw;
++			ta_cpu_mw_max = mw > ta_cpu_mw_max ? mw : ta_cpu_mw_max;
++		}
++		return;
++	}
++	if (num && strcmp(key, "AbsoluteTarget") == 0) {
++		uint32_t mw = (uint32_t)v;
++		if (mw != ta_gpu_mw) {
++			IOLog("LVTH %s: GPU power target %u -> %u mW\n", svc, ta_gpu_mw, mw);
++			ta_gpu_mw = mw;
++			ta_gpu_mw_max = mw > ta_gpu_mw_max ? mw : ta_gpu_mw_max;
++		}
++		return;
++	}
++	if (strcmp(key, "SetMaxGPUAbsolutePower") != 0 && ta_other < 60) {
++		ta_other++;
++		IOLog("LVTH %s: %s = %llu (0x%llx)%s\n", svc, key, v, v, num ? "" : " - not a number");
++	}
++}
++
++IOReturn
++lv_therm_act_props(const char *svc, OSObject *properties)
++{
++	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
++	OSCollectionIterator *it = d != NULL && ta_lock != NULL ? OSCollectionIterator::withCollection(d) : NULL;
++	OSObject *o;
++
++	if (it == NULL) {
++		return kIOReturnBadArgument;
++	}
++	IOLockLock(ta_lock);
++	while ((o = it->getNextObject()) != NULL) {
++		const OSSymbol *key = OSDynamicCast(OSSymbol, o);
++		if (key == NULL) {
++			continue;
++		}
++		OSNumber *n = OSDynamicCast(OSNumber, d->getObject(key));
++		ta_one(svc, key->getCStringNoCopy(), n != NULL, n != NULL ? n->unsigned64BitValue() : 0);
++	}
++	ta_apply();
++	IOLockUnlock(ta_lock);
++	it->release();
++	return kIOReturnSuccess;
++}
++
++IOReturn
++LVThermAct::setProperties(OSObject *properties)
++{
++	return lv_therm_act_props(getName(), properties);
++}
++
++void
++lv_therm_act_publish(IOService *provider)
++{
++	(void)PE_parse_boot_argn("lv_therm_ios", &ta_mode, sizeof(ta_mode));
++	(void)PE_parse_boot_argn("lv_therm_gpu_pct", &ta_gpu_pct, sizeof(ta_gpu_pct));
++	if (ta_mode == 0) {
++		return;
++	}
++	ta_lock = IOLockAlloc();
++	LVThermAct *a[2] = { OSTypeAlloc(AppleCLPC), OSTypeAlloc(ApplePMGR) };
++	static const char *const name[2] = { "AppleCLPC", "ApplePMGR" };
++	for (unsigned i = 0; i < 2; i++) {
++		if (a[i] != NULL && a[i]->init()) {
++			a[i]->setName(name[i]);
++			if (a[i]->attach(provider)) {
++				a[i]->registerService();
++			}
++		}
++		OSSafeReleaseNULL(a[i]);
++	}
++	IOLog("LV THERMAL: AppleCLPC and ApplePMGR for thermalmonitord's limits: %s (lv_therm_ios %u)\n",
++	    ta_mode == 1 ? "followed" : "logged only", ta_mode);
++}
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index f580f94..5829e3d 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -382,8 +382,17 @@ static void sweet_bl_props(IOService *bl);     /* lavender: mk_blprops.py */
+  * One without MetalPluginName/MetalPluginClassName is found and then passed
+  * over by Metal (MTLRegisterDevices), which leaves the renderers as they were.
+  */
++extern "C" IOReturn lv_therm_act_props(const char *svc, OSObject *properties);     /* (mk_thermalact.py) */
++
+ class IOAcceleratorES : public IOService {
+ 	OSDeclareDefaultStructors(IOAcceleratorES);
++public:
++	/* lavender (mk_thermalact.py): thermalmonitord's GPU power target */
++	virtual IOReturn
++	setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE
++	{
++		return lv_therm_act_props("IOAcceleratorES", properties);
++	}
+ };
+ 
+ OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 8af9d52..7821821 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1368,6 +1368,8 @@ lavender_perf_thread(void *arg __unused, wait_result_t wr __unused)
+  */
+ extern "C" volatile uint32_t lv_gpu_hot;        /* LavenderMetrics thermal guard: hold 300 */
+ volatile uint32_t lv_gpu_hot;
++extern "C" volatile uint32_t lv_gpu_ios_hot;    /* LavenderMetrics (mk_thermalact.py): thermalmonitord's GPU limit */
++volatile uint32_t lv_gpu_ios_hot;
+ 
+ /* ---- lavender (mk_gpurail.py) ---- */
+ extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);    /* bsd/dev/sweet_usb.c */
+@@ -1503,7 +1505,7 @@ lv_gpu_dvfs_loop(void)
+ 		if (t0 != 0 && busy >= was && ns != 0) {
+ 			uint64_t share = (busy - was) * 100000 / ((uint64_t)lv_gpu_now_mhz * ns);
+ 			bool want = high;
+-			if (lv_gpu_hot || scr_off) {
++			if (lv_gpu_hot || lv_gpu_ios_hot || scr_off) {
+ 				want = false;
+ 			} else if (!high && share > up) {
+ 				want = true;
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index 1c872ac..0135a97 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -625,6 +625,9 @@ protected:
+ };
+ OSDefineMetaClassAndStructors(SweetHIDTemp, IOHIDEventService);
+ 
++extern "C" volatile int lv_temp_fake;           /* bsd/dev/sweet_usb.c (mk_thermalact.py) */
++extern "C" void lv_therm_act_publish(IOService *provider);     /* LavenderMetrics.cpp */
++
+ IOHIDEvent *
+ SweetHIDTemp::copyEvent(IOHIDEventType type, IOHIDEvent *matching __unused, IOOptionBits options __unused)
+ {
+@@ -637,6 +640,7 @@ SweetHIDTemp::copyEvent(IOHIDEventType type, IOHIDEvent *matching __unused, IOOp
+ 	} else if (lv_tsens_read(fMask, fMax == 1, &t) != 0) {
+ 		return NULL;
+ 	}
++	t += lv_temp_fake * 10;                 /* (mk_thermalact.py: DIAG lv:tempfake) */
+ 	if (!fSeen) {
+ 		fSeen = true;
+ 		IOLog("temp hid: '%s' first read: %d.%d C\n", fName, t / 10, (t < 0 ? -t : t) % 10);
+@@ -722,6 +726,7 @@ SweetHIDThermal::start(IOService *provider)
+ 			fTimer->setTimeoutMS(fPushMs);
+ 		}
+ 	}
++	lv_therm_act_publish(this);             /* (mk_thermalact.py) */
+ 	registerService();
+ 	IOLog("temp hid: %u sensors for thermalmonitord (lv_temp_hid), %u pushed every %u ms\n", n, fPushCount, fPushMs);
+ 	return true;
+-- 
+2.53.0
+

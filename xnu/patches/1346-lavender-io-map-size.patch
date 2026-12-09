@@ -1,6 +1,6 @@
-From 2e075e6062e15f88736b46cc2edb378e809d8dc7 Mon Sep 17 00:00:00 2001
+From 6b98033e8bbe6b06dc6b9c97e6930c1b29fe28a7 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 21:38:40 +0000
+Date: Wed, 9 Dec 2026 22:06:19 +0000
 Subject: [PATCH] lavender 1346 io map size
 
 The submap of ml_io_map: 64 MB instead of 8 (xnu/src/mk_iomap.py).

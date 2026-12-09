@@ -1,6 +1,6 @@
-From f70ddf4e8c5baef9e92f0c60022729f042142af8 Mon Sep 17 00:00:00 2001
+From 1299e7f7243534ada44f7b6b5911718e792a99a7 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 21:38:39 +0000
+Date: Wed, 9 Dec 2026 22:06:19 +0000
 Subject: [PATCH] lavender 1341 idle irq
 
 The audio (ADSP) thread and the USB thread wait for their interrupts in idle (SPI 157 GLINK, SPI 131 DWC3) instead of polling every 1-2 ms; lv_audio_irq, lv_usb_irq, lv_usb_irq_ms (xnu/src/mk_idleirq.py).
