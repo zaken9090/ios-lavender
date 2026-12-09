@@ -85,12 +85,14 @@ AppleCLCD::present(const uint8_t *rec)
 ''',
     '''		lv_logo_after(this);
 		lv_flush_release(this);         /* (mk_blankswap.py) */
+		lv_ramp_frame(false);           /* (mk_blankswap.py, was in showDirect / showPending): mk_wakeramp.py */
 '''), (
     '''	lv_logo_after(this);
 }
 ''',
     '''	lv_logo_after(this);
 	lv_flush_release(this);                 /* (mk_blankswap.py) */
+	lv_ramp_frame(false);                   /* (mk_blankswap.py, was in showDirect / showPending): mk_wakeramp.py */
 }
 '''), (
     '''	uint8_t *dst = fFlip[0] != NULL ? backBuffer() : (uint8_t *)fPixels;
@@ -168,14 +170,13 @@ static uint64_t lv_ramp_first, lv_ramp_settle_abs;
 		lv_ramp_frame(false);                   /* lavender: mk_wakeramp.py */
 ''',
     '''		lv_wake_wait = 0;                       /* lavender: mk_wakefresh.py */
-		/* (mk_blankswap.py: this frame counts for the fade-in when the timer puts it on the panel) */
+		/* (mk_blankswap.py: this frame counts for the fade-in when present() puts it on the panel) */
 '''), (
-    '''		fb->present(rec);
-		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
+    '''		lv_wake_wait = 0;                               /* lavender: mk_wakefresh.py */
+		lv_ramp_frame(false);                           /* lavender: mk_wakeramp.py */
 ''',
-    '''		fb->present(rec);
-		lv_ramp_frame(false);                   /* lavender (mk_blankswap.py, was in showPending): mk_wakeramp.py */
-		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
+    '''		lv_wake_wait = 0;                               /* lavender: mk_wakefresh.py */
+		/* (mk_blankswap.py: this frame counts for the fade-in when present() puts it on the panel) */
 '''), (
     '''				if (!off) {
 					lv_rewake_on = lv_wake_t0;      /* lavender: mk_logowake.py */

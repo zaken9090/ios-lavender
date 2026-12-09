@@ -1,16 +1,16 @@
-From 97b7de54b79f9e472ff7f4020bba75dedf897f58 Mon Sep 17 00:00:00 2001
+From 44244adf0f57b6f63dc28490541ed691ce515fcc Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 22:33:27 +0000
+Date: Wed, 9 Dec 2026 22:56:31 +0000
 Subject: [PATCH] lavender 1350 blank swap
 
 A swap without a layer is a black frame, one MDP flush under the boot logo, the wake fade-in starts with the second new frame (xnu/src/mk_blankswap.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 63 ++++++++++++++++++++++++---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 66 ++++++++++++++++++++++++---
  iokit/Kernel/arm/TopazRpm.cpp         | 11 +++++
- 2 files changed, 69 insertions(+), 5 deletions(-)
+ 2 files changed, 71 insertions(+), 6 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 5829e3d..120c3ee 100644
+index 5829e3d..139018c 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -726,6 +726,10 @@ static volatile UInt32 lv_logo_offwait; /* 1: iOS asked for display off during t
@@ -63,24 +63,25 @@ index 5829e3d..120c3ee 100644
  		lv_ramp_frame(true);            /* lavender (mk_wakeramp.py): no frames: light the panel anyway */
  	}
  	if (lv_logo_state == 1 && now > lv_logo_until) {
-@@ -1402,6 +1413,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
- 			    ((const uint32_t *)(const void *)rec)[0x54 / 4], ((const uint32_t *)(const void *)rec)[0x58 / 4]);
- 		}
- 		fb->present(rec);
-+		lv_ramp_frame(false);                   /* lavender (mk_blankswap.py, was in showPending): mk_wakeramp.py */
- 		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
- 		IOLockLock(fb->fLock);
- 		memcpy(fb->fRetireHold, fb->fShowHold, sizeof(taken));
-@@ -1866,7 +1878,7 @@ AppleCLCD::showPending(const uint8_t *rec, SweetSurface **heldIn)
+@@ -1788,7 +1799,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+ 		bzero(fPendHold, sizeof(fPendHold));
+ 		fDirty = false;                                 /* (anything older not shown at all) */
+ 		lv_wake_wait = 0;                               /* lavender: mk_wakefresh.py */
+-		lv_ramp_frame(false);                           /* lavender: mk_wakeramp.py */
++		/* (mk_blankswap.py: this frame counts for the fade-in when present() puts it on the panel) */
+ 		IOLockUnlock(fLock);
+ 		sweet_hold_set(dropped, false);
+ 		/* lavender: a screenshot is going out: the frame on the panel stays (xnu/src/mk_shotfreeze.py) */
+@@ -1866,7 +1877,7 @@ AppleCLCD::showPending(const uint8_t *rec, SweetSurface **heldIn)
  	fDirty = true;
  	if (!fPowerOff) {
  		lv_wake_wait = 0;                       /* lavender: mk_wakefresh.py */
 -		lv_ramp_frame(false);                   /* lavender: mk_wakeramp.py */
-+		/* (mk_blankswap.py: this frame counts for the fade-in when the timer puts it on the panel) */
++		/* (mk_blankswap.py: this frame counts for the fade-in when present() puts it on the panel) */
  	}
  	if (lv_wake_say()) {
  		IOLog("LV WAKE +%u ms: a frame the copy way%s (surfaces %u %u)\n", lv_wake_ms(), fPowerOff ? ", display off" : "",
-@@ -1941,8 +1953,12 @@ AppleCLCD::scanFrom(uint64_t pa, uint32_t stride)
+@@ -1941,8 +1952,12 @@ AppleCLCD::scanFrom(uint64_t pa, uint32_t stride)
  	fVig0[0x14 / 4] = (uint32_t)pa;
  	fVig0[0x24 / 4] = stride;
  	__asm__ volatile("dsb sy" ::: "memory");
@@ -95,7 +96,7 @@ index 5829e3d..120c3ee 100644
  	fScanPhys = pa;
  	fScanStride = stride;
  }
-@@ -2619,6 +2635,18 @@ lv_logo_offnow(AppleCLCD *fb)
+@@ -2619,6 +2634,18 @@ lv_logo_offnow(AppleCLCD *fb)
  	IOLog("SWEET FB: display off (deferred for the boot logo, done now)\n");
  }
  
@@ -114,7 +115,7 @@ index 5829e3d..120c3ee 100644
  void
  AppleCLCD::present(const uint8_t *rec)
  {
-@@ -2636,12 +2664,15 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -2636,12 +2663,16 @@ AppleCLCD::present(const uint8_t *rec)
  	}
  	fConsShown = false;
  	lv_shown_va = NULL;                     /* lavender: mk_bootlogo.py */
@@ -127,6 +128,7 @@ index 5829e3d..120c3ee 100644
  		IOLockUnlock(fLock);
  		lv_logo_after(this);
 +		lv_flush_release(this);         /* (mk_blankswap.py) */
++		lv_ramp_frame(false);           /* (mk_blankswap.py, was in showDirect / showPending): mk_wakeramp.py */
  		if (!fConsolePaused) {
  			int quiet = 0;
  			fConsolePaused = true;
@@ -178,15 +180,16 @@ index 5829e3d..120c3ee 100644
  	lv_shown_va = dst;                      /* lavender: mk_bootlogo.py */
  	lv_shown_stride = fRowBytes;
  	if (fFlip[0] != NULL) {
-@@ -2766,6 +2817,7 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -2766,6 +2817,8 @@ AppleCLCD::present(const uint8_t *rec)
  		scanFrom(fBootSrc, fBootStride);        /* lavender: the composed frame, complete */
  	}
  	lv_logo_after(this);
 +	lv_flush_release(this);                 /* (mk_blankswap.py) */
++	lv_ramp_frame(false);                   /* (mk_blankswap.py, was in showDirect / showPending): mk_wakeramp.py */
  }
  
  bool
-@@ -3014,6 +3066,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -3014,6 +3067,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  				lv_wake_t0 = mach_absolute_time();
  				if (!off) {
  					lv_rewake_on = lv_wake_t0;      /* lavender: mk_logowake.py */
