@@ -10,7 +10,7 @@ FIFO is empty. lv_audio_irq=0: as before.
 
 ud_thread (the USB link of lv: commands and the log): it read the controller's event count every 1 ms. Now
 the DWC3 interrupt (SPI 131, level: masked in the handler, on again after the events were taken) wakes it,
-lv_usb_irq_ms (20) at most between two rounds. Events found 50 times with no interrupt, or 2000 interrupts
+lv_usb_irq_ms (5: what the log loses before a reset) at most between two rounds. Events found 50 times with no interrupt, or 2000 interrupts
 with no event: back to the 1 ms poll. lv_usb_irq=0: as before.
 
 usage: python mk_idleirq.py XNU_TREE   (after mk_modemirq.py)
@@ -105,7 +105,7 @@ extern bool lv_spin_on(uint32_t intid);
 extern bool lv_gic_spi(uint32_t intid, uint64_t mpidr, bool on);                /* pexpert/arm/pe_fiq.c */
 #define UD_INTID        (32 + 131)              /* dwc3@a800000 */
 static volatile uint32_t ud_irq_pending, ud_irq_masked;
-static uint32_t ud_irq_mode = 2, ud_irq_ms = 20, ud_irqs, ud_irq_miss, ud_irq_empty, ud_irq_tries;
+static uint32_t ud_irq_mode = 2, ud_irq_ms = 5, ud_irqs, ud_irq_miss, ud_irq_empty, ud_irq_tries;
 
 /* interrupts off. The line is up until the thread has written GEVNTCOUNT: masked here, on again there */
 static void

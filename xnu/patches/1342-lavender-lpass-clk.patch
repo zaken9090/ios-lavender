@@ -1,0 +1,42 @@
+From 3aa15d67cf643afec3bf0b151b17d1fc1b6f43f2 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 13:15:04 +0000
+Subject: [PATCH] lavender 1342 lpass clk
+
+The LPASS SMMU is touched only after its clock says it runs: the reset into the stock system at the first sound; lv_lpass_wait (xnu/src/mk_lpassclk.py).
+---
+ iokit/Kernel/arm/TopazAudio.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index 5e242cd..60c3095 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1892,6 +1892,24 @@ lpass_smmu_dump(void)
+ 	gcc[0x14 / 4] |= 1;                             /* hlos1_vote_lpass_adsp_smmu_clk */
+ 	IOSleep(5);
+ 	LOG("LPASS SMMU: GCC votes after: smmu clk %#x gdsc %#x", gcc[0x14 / 4], gcc[0x34 / 4]);
++	{
++		/* lavender (mk_lpassclk.py): bit 31 = the clock is off; a register of the SMMU touched then resets the phone */
++		uint32_t max_ms = 500, waited = 5;
++		(void)PE_parse_boot_argn("lv_lpass_wait", &max_ms, sizeof(max_ms));
++		if (max_ms != 0) {
++			while ((gcc[0x14 / 4] >> 31) != 0 && waited < max_ms) {
++				IOSleep(1);
++				waited++;
++			}
++			bool on = (gcc[0x14 / 4] >> 31) == 0;
++			LOG("LPASS SMMU: clock %s %u ms after the vote (smmu clk %#x gdsc %#x)", on ? "on" : "NOT on", waited,
++			    gcc[0x14 / 4], gcc[0x34 / 4]);
++			if (!on) {
++				LOG("LPASS SMMU: not touched this time (lv_lpass_wait %u)", max_ms);
++				return;
++			}
++		}
++	}
+ 	lp_smmu = (volatile uint8_t *)ml_io_map(0x05100000, 0x40000);
+ 	if (lp_smmu == NULL) {
+ 		LOG("LPASS SMMU: map failed");
+-- 
+2.53.0
+

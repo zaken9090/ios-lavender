@@ -1,6 +1,6 @@
-From 74c9dd0d63b48e37068c5e7582a62d9ade2b227d Mon Sep 17 00:00:00 2001
+From 82c20501da71caa159c1ec8a404a76d186da698f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 13:00:17 +0000
+Date: Wed, 9 Dec 2026 13:15:04 +0000
 Subject: [PATCH] lavender 1341 idle irq
 
 The audio (ADSP) thread and the USB thread wait for their interrupts in idle (SPI 157 GLINK, SPI 131 DWC3) instead of polling every 1-2 ms; lv_audio_irq, lv_usb_irq, lv_usb_irq_ms (xnu/src/mk_idleirq.py).
@@ -10,7 +10,7 @@ The audio (ADSP) thread and the USB thread wait for their interrupts in idle (SP
  2 files changed, 150 insertions(+), 5 deletions(-)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
-index 82e00a1..e564d4b 100644
+index 82e00a1..492e58d 100644
 --- a/bsd/dev/sweet_usb.c
 +++ b/bsd/dev/sweet_usb.c
 @@ -287,6 +287,42 @@ ud_sync(uint32_t off, uint32_t len)
@@ -24,7 +24,7 @@ index 82e00a1..e564d4b 100644
 +extern bool lv_gic_spi(uint32_t intid, uint64_t mpidr, bool on);                /* pexpert/arm/pe_fiq.c */
 +#define UD_INTID        (32 + 131)              /* dwc3@a800000 */
 +static volatile uint32_t ud_irq_pending, ud_irq_masked;
-+static uint32_t ud_irq_mode = 2, ud_irq_ms = 20, ud_irqs, ud_irq_miss, ud_irq_empty, ud_irq_tries;
++static uint32_t ud_irq_mode = 2, ud_irq_ms = 5, ud_irqs, ud_irq_miss, ud_irq_empty, ud_irq_tries;
 +
 +/* interrupts off. The line is up until the thread has written GEVNTCOUNT: masked here, on again there */
 +static void
