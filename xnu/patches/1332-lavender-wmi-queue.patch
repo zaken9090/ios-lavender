@@ -1,0 +1,37 @@
+From 3a87892b663354bdd51d1afeff019f5d337a08df Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 01:04:42 +0000
+Subject: [PATCH] lavender 1332 wmi queue
+
+WMI command queue 6 -> 32: the power-save commands at the end of a join were dropped (xnu/src/mk_wmiq.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index baa1838..8b9b6c1 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3063,7 +3063,7 @@ htc_connect(uint16_t svc)
+ }
+ 
+ /* WMI waits here while the endpoint has no credit */
+-#define WMIQ_LEN 6
++#define WMIQ_LEN 32                 /* lavender (mk_wmiq.py): was 6, a join overflowed it */
+ #define WMIQ_MAX 2040
+ static uint8_t wmiq[WMIQ_LEN][WMIQ_MAX];
+ static uint16_t wmiq_len[WMIQ_LEN];
+@@ -3091,7 +3091,9 @@ htc_wmi_send(const void *data, uint32_t len)
+ 		return htc_send(wmi_eid, data, len);
+ 	}
+ 	if (wmiq_tail - wmiq_head >= WMIQ_LEN) {
+-		LOG("htc: wmi queue full, message dropped");
++		uint32_t id = 0;
++		memcpy(&id, data, MIN(len, 4u));
++		LOG("htc: wmi queue full, command %#x dropped", id & 0xFFFFFF);
+ 		return false;
+ 	}
+ 	uint32_t i = wmiq_tail++ % WMIQ_LEN;
+-- 
+2.53.0
+
