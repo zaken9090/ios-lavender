@@ -13,8 +13,9 @@ Now, 30 s after the modem's start:
   - after anything moved the loop still polls every 1 ms for lv_modem_irq_hold ms (default 30), then waits
     up to lv_modem_irq_ms (default 100) for an interrupt or a kick;
   - the loop's clock (g_ms) follows real time from then on (it used to count requested sleeps);
-  - a line that is up although its engine had nothing (run mk1: 17058 interrupts in the second of a join)
-    is not waited on again at once: such a turn sleeps 1 ms like the old poll. More than 500 such
+  - a line that is up although its engine had nothing (run mk1: 17058 interrupts in the second of a join;
+    a send's "copy complete" that came after the poll had seen the index move) gets its HOST_IS cleared,
+    and such a turn sleeps 1 ms like the old poll instead of waiting on the line at once. More than 500 such
     interrupts a second for 5 seconds, or 20000 interrupts in a second: the lines are turned off and the
     loop polls as before. The lines "modem irq:" give the counts by engine.
 lv_modem_irq=0: as before. A line "modem irq:" with the counts every 60 s.
@@ -187,6 +188,7 @@ static uint64_t mw_t0;
 static uint32_t mw_ms0, mw_say_ms, mw_win_ms, mw_win_irqs, mw_win_idle, mw_bad_secs;
 static uint32_t mw_ce_n[12], mw_idle_n[12], mw_idle_irqs;      /* by engine: interrupts, and those with nothing to take */
 static uint32_t ce_idle_mode(void);
+static void ce_is_clear(uint32_t c);
 
 /* something for the loop from another thread: a frame to send, a scan, a join */
 static void
@@ -288,6 +290,9 @@ mw_turn(unsigned ms, uint32_t quiet, uint32_t *wait_ms)
 	for (uint32_t c = 0; m != 0 && c < 12; c++) {
 		if (m >> c & 1) {
 			if (nothing) {
+				/* a send's "copy complete" can come after the poll has seen its index move (runs mk1, pr2:
+				 * engine 3 up for a second and more): HOST_IS is cleared here, the indices lose nothing */
+				ce_is_clear(c);
 				mw_idle_n[c]++;
 				mw_idle_irqs++;
 			}
