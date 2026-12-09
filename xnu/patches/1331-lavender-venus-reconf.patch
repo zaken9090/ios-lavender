@@ -1,0 +1,191 @@
+From 557fc87195444090bd4c3de86af1b3f65304d59f Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 00:50:09 +0000
+Subject: [PATCH] lavender 1331 venus reconf
+
+SEQUENCE_CHANGED with insufficient resources: scratch buffers replaced before SESSION_CONTINUE; lv_venus_reconf (xnu/src/mk_venusreconf.py).
+---
+ iokit/Kernel/arm/LavenderVenus.cpp | 111 +++++++++++++++++++++++++++--
+ 1 file changed, 104 insertions(+), 7 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
+index 2019fdd..420510a 100644
+--- a/iokit/Kernel/arm/LavenderVenus.cpp
++++ b/iokit/Kernel/arm/LavenderVenus.cpp
+@@ -1698,7 +1698,7 @@ test_decode(const struct tstream *ts)
+ #define D5_POOL             32                  /* output pool indexes 0..31 */
+ #define D5_BITSTREAM        0x80
+ #define D5_NIN              8                   /* bounce input buffers */
+-#define D5_NINT             12                  /* internal buffers */
++#define D5_NINT             24                  /* internal buffers (released scratch ones stay until the end) */
+ #define D5_TAGS             64                  /* frames in flight, by frame# % 64 */
+ #define D5_RECS             63
+ #define D5_RECSZ            0x410
+@@ -1736,6 +1736,7 @@ struct d5sess {
+ 	struct d5buf in[D5_NIN], intl[D5_NINT];
+ 	bool inbusy[D5_NIN];
+ 	unsigned nin, nintl, npool;
++	uint32_t itype[D5_NINT], reconf;        /* mk_venusreconf.py: each internal buffer's type; 1 = requirements asked */
+ 	uint32_t ystride, ysc, uvsc, outsize, insize;
+ 	struct d5tag tag[D5_TAGS];
+ 	uint16_t rel[D5_NREL];
+@@ -1753,7 +1754,7 @@ static struct d5sess d5s[D5_MAXS];
+ static IOLock *s_vlock;                         /* command queue, message drain, sessions */
+ static unsigned s_live;                         /* live sessions + waiters: pump polls at 1 ms */
+ static int s_pump_ev;
+-static uint32_t s_d5_direct = 1, s_d5_log = 8;
++static uint32_t s_d5_direct = 1, s_d5_log = 8, s_d5_reconf = 1;
+ 
+ static void
+ d5_flush(const void *va, uint32_t n)
+@@ -2047,6 +2048,73 @@ d5_complete(struct d5sess *s, struct d5tag *t, uint32_t idx, uint32_t status)
+ 	}
+ }
+ 
++/*
++ * lavender (mk_venusreconf.py): SEQUENCE_CHANGED with resources that do not fit, second step (pump thread,
++ * lock held). s->req holds what Venus states now. As venus_helper_intbufs_realloc() of Linux: the scratch
++ * buffers are released and set anew, the persist ones stay; then SESSION_CONTINUE.
++ */
++static void
++d5_reconf(struct d5sess *s)
++{
++	static const uint32_t scratch[] = { 0x1000001, 0x1000005, 0x1000006 };
++	const struct vreq *rout = d5_req(s, 2);
++	uint32_t gone = 0, ikb = 0, had = s->nintl;
++	bool ok = rout != NULL && rout->size <= s->outsize && rout->cmin <= s->npool;
++
++	s->reconf = 0;
++	if (ok) {
++		d5_prop(s, 0x201001, 2, s->npool, 0, 2);        /* BUFFER_COUNT_ACTUAL, output */
++		d5_prop(s, 0x20100c, 2, s->outsize, 0, 2);      /* BUFFER_SIZE_ACTUAL, output */
++	}
++	for (uint32_t i = 0; ok && i < had; i++) {
++		struct d5buf *b = &s->intl[i];
++		if (b->iova == 0 || (s->itype[i] != scratch[0] && s->itype[i] != scratch[1] && s->itype[i] != scratch[2])) {
++			continue;
++		}
++		/* RELEASE_BUFFERS: type, size, extradata, response wanted, one buffer */
++		const uint32_t rb[] = { 36, 0x21100b, s->sid, s->itype[i], b->size, 0, 1, 1, b->iova };
++		cmd_write(rb);
++		s->itype[i] = 0;                        /* its pages stay until the session ends */
++		gone++;
++	}
++	for (unsigned k = 0; ok && k < 3; k++) {
++		const struct vreq *r = d5_req(s, scratch[k]);
++		if (r == NULL || r->size == 0) {
++			continue;
++		}
++		for (uint32_t j = 0; ok && j < MAX(r->cactual, 1u); j++) {
++			struct d5buf *b = &s->intl[s->nintl];
++			if (s->nintl >= D5_NINT || !d5_alloc(b, r->size)) {
++				LOG("D5 %s: no memory for scratch buffer %#x (%#x bytes)", s->who, r->type, r->size);
++				ok = false;
++				break;
++			}
++			s->itype[s->nintl] = r->type;
++			s->nintl++;
++			const uint32_t sb[] = { 36, 0x11002, s->sid, r->type, b->size, 0, b->size, 1, b->iova };
++			cmd_write(sb);
++			ikb += b->size / 1024;
++		}
++	}
++	if (!ok) {
++		LOG("t=%u D5 %s: the new sequence does not fit this session (Venus wants %u outputs of %#x, min %u; the pool has %u of %#x):"
++		    " session ended with errors", ms(), s->who, rout ? rout->cactual : 0, rout ? rout->size : 0, rout ? rout->cmin : 0,
++		    s->npool, s->outsize);
++		s->dead = true;
++		s->errs++;
++		for (unsigned i = 0; i < D5_TAGS; i++) {
++			if (s->tag[i].busy) {
++				d5_complete(s, &s->tag[i], s->tag[i].idx, kIOReturnError);
++			}
++		}
++		return;
++	}
++	LOG("t=%u D5 %s: reconfigured: Venus wants %u outputs of %#x (min %u, pool %u), %u scratch buffers released, %u KB set:"
++	    " continue", ms(), s->who, rout->cactual, rout->size, rout->cmin, s->npool, gone, ikb);
++	const uint32_t c[3] = { 12, 0x21100d, s->sid };
++	cmd_write(c);
++}
++
+ /* messages of the D5500 sessions (pump thread, lock held) */
+ static bool
+ d5_msg(const uint32_t *p, uint32_t dw)
+@@ -2142,6 +2210,9 @@ d5_msg(const uint32_t *p, uint32_t dw)
+ 			for (uint32_t i = 5; i + 8 <= dw && s->nreq < 12; i += 8) {
+ 				memcpy(&s->req[s->nreq++], &p[i], sizeof(struct vreq));
+ 			}
++			if (s->reconf == 1) {
++				d5_reconf(s);           /* mk_venusreconf.py */
++			}
+ 		}
+ 		break;
+ 	case 0x21001:                           /* EVENT: id, data 1, data 2, ext */
+@@ -2152,11 +2223,34 @@ d5_msg(const uint32_t *p, uint32_t dw)
+ 				d5_release(s, (unsigned)idx);
+ 			}
+ 		} else if (p[3] == 0x1000003) {     /* SEQUENCE_CHANGED: the firmware waits for CONTINUE */
+-			LOG("t=%u D5 %s: sequence %s (ext %08x %08x %08x %08x): continue", ms(), s->who,
+-			    p[4] == 0x1000001 ? "fits" : "NEEDS MORE BUFFERS", dw > 6 ? p[6] : 0, dw > 7 ? p[7] : 0,
+-			    dw > 8 ? p[8] : 0, dw > 9 ? p[9] : 0);
+-			uint32_t c[3] = { 12, 0x21100d, s->sid };
+-			cmd_write(c);
++			bool fits = p[4] == 0x1000001 || s_d5_reconf == 0;
++			LOG("t=%u D5 %s: sequence %s (%u properties, ext %08x %08x %08x %08x %08x %08x %08x %08x): %s", ms(), s->who,
++			    p[4] == 0x1000001 ? "fits" : "NEEDS OTHER BUFFERS", p[5], dw > 6 ? p[6] : 0, dw > 7 ? p[7] : 0,
++			    dw > 8 ? p[8] : 0, dw > 9 ? p[9] : 0, dw > 10 ? p[10] : 0, dw > 11 ? p[11] : 0, dw > 12 ? p[12] : 0,
++			    dw > 13 ? p[13] : 0, fits ? "continue" : "requirements asked");
++			if (fits) {
++				uint32_t c[3] = { 12, 0x21100d, s->sid };
++				cmd_write(c);
++			} else {
++				/* the picture's layout in the pool's surfaces must stay (mk_venusreconf.py) */
++				uint32_t nw = dw > 9 && p[6] == 0x1001 ? p[8] : s->w, nh = dw > 9 && p[6] == 0x1001 ? p[9] : s->h;
++				if (((nw + 127) & ~127u) != s->ystride || ((nh + 31) & ~31u) != s->ysc ||
++				    ((((nh + 1) >> 1) + 15) & ~15u) != s->uvsc) {
++					LOG("t=%u D5 %s: the new sequence is %ux%u, the pool's surfaces are laid out for %ux%u:"
++					    " session ended with errors", ms(), s->who, nw, nh, s->w, s->h);
++					s->dead = true;
++					s->errs++;
++					for (unsigned i = 0; i < D5_TAGS; i++) {
++						if (s->tag[i].busy) {
++							d5_complete(s, &s->tag[i], s->tag[i].idx, kIOReturnError);
++						}
++					}
++				} else {
++					const uint32_t gp[] = { 20, 0x211009, s->sid, 1, 0x202001 };
++					s->reconf = 1;
++					cmd_write(gp);
++				}
++			}
+ 		} else {
+ 			LOG("t=%u D5 %s: EVENT %#x data %#x %#x", ms(), s->who, p[3], p[4], p[5]);
+ 			if (p[3] == 1 || p[3] == 2) {   /* sys / session error */
+@@ -2297,6 +2391,7 @@ d5_create(struct d5sess *s, const uint8_t *in, uint32_t inlen, uint8_t *out, uin
+ 	}
+ 	s->nrel = 0;
+ 	s->dead = false;
++	s->reconf = 0;
+ 	s->codec = codec == 2 ? 0x2 : codec == 3 ? 0x2000 : 0;
+ 	s->w = w;
+ 	s->h = h;
+@@ -2382,6 +2477,7 @@ d5_create(struct d5sess *s, const uint8_t *in, uint32_t inlen, uint8_t *out, uin
+ 					LOG("D5 %s: no memory for internal buffer %#x (%#x bytes)", s->who, r->type, r->size);
+ 					goto out;
+ 				}
++				s->itype[s->nintl] = r->type;
+ 				s->nintl++;
+ 				const uint32_t sb[] = { 36, 0x11002, s->sid, r->type, b->size, 0, b->size, 1, b->iova };
+ 				cmd_write(sb);
+@@ -2719,6 +2815,7 @@ d5_start(void)
+ {
+ 	PE_parse_boot_argn("lv_d5_direct", &s_d5_direct, sizeof(s_d5_direct));
+ 	PE_parse_boot_argn("lv_d5_log", &s_d5_log, sizeof(s_d5_log));
++	PE_parse_boot_argn("lv_venus_reconf", &s_d5_reconf, sizeof(s_d5_reconf));
+ 	s_irq_id = 319;                         /* lavender (mk_venusirq.py): SPI 287 of the vidc node */
+ 	PE_parse_boot_argn("lv_venus_irq", &s_irq_id, sizeof(s_irq_id));
+ 	PE_parse_boot_argn("lv_venus_irq_ms", &s_irq_ms, sizeof(s_irq_ms));
+-- 
+2.53.0
+

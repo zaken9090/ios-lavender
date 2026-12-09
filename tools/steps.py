@@ -6,7 +6,7 @@ looks normal while touches only wake the screen: "wake" presses Power until the 
 "display on" (or finds it on already: then a touch keeps it on).
 
 usage: steps.py TAG --log FILE "wake; unlock; tap 894 524; wait 10; shot msg; cmd lv:swipe ...; fastboot"
-steps: wake | unlock (wake, swipe up, tap the cellular alert's OK) | tap X Y | swipe X1 Y1 X2 Y2 MS [HOLD]
+steps: wake | unlock (wake, swipe up, tap the cellular alert's OK) | on (unlock only if the screen is off) | tap X Y | swipe X1 Y1 X2 Y2 MS [HOLD]
        | cmd TEXT | wait S | shot NAME (screenshots\\ui_TAG_NAME.png) | fastboot
 """
 import argparse
@@ -68,6 +68,13 @@ def main():
                 wake()
                 bench.cmd(phone, "lv:swipe 540 2200 540 900 250", 4.5)
                 bench.cmd(phone, "lv:tap 736 1373", 1.5)
+            elif w[0] == "on":
+                # between two calls the screen may have locked itself: unlock only then
+                time.sleep(0.5)
+                everything = rd.since(0)
+                if not everything.rfind(b"display on") > everything.rfind(b"display off"):
+                    wake()
+                    bench.cmd(phone, "lv:swipe 540 2200 540 900 250", 4.5)
             elif w[0] in ("tap", "swipe"):
                 # the kernel moves the finger inside the USB handler: the next command waits for it
                 held = (int(w[5]) + int(w[6] if len(w) > 6 else 0)) / 1000.0 if w[0] == "swipe" else 0
