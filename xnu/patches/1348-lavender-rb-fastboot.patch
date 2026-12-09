@@ -1,0 +1,46 @@
+From 43a7db63e35aabef91b70c18bd3195aea2c97e39 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 21:38:40 +0000
+Subject: [PATCH] lavender 1348 rb fastboot
+
+The restart reason bootloader is set at the start: a reset nobody asked for ends in fastboot (xnu/src/mk_rbfastboot.py).
+---
+ bsd/dev/sweet_usb.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 492e58d..d72b3c2 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1289,6 +1289,12 @@ ud_rx_done(void)
+ 		if (ud_rb_stage != 0) {
+ 			ud_rb_stage = 4;
+ 		}
++		(void)spmi_update(PON_SOFT_RB_SPARE, 0xfe, 0);  /* (mk_rbfastboot.py: this reset is meant to start the installed system) */
++		ud_system_reset();
++	} else if (strcmp(cmd, "lv:coldreset") == 0) {
++		printf("LV USB: firmware reset, the restart reason left as it is (mk_rbfastboot.py)\n");
++		ud_reboot_sync("lv:coldreset");
++		ud_sleep_ms(200);
+ 		ud_system_reset();
+ 	} else if (strcmp(cmd, "lv:fastboot") == 0) {
+ 		ud_rb_arm("lv:fastboot");
+@@ -2123,6 +2129,15 @@ lv_stall_prepare(void)
+ 	}
+ 	lv_spmi_unlock();
+ 	lv_stall_ps = ml_io_map(PS_HOLD_PA, 0x1000);
++	{
++		/* lavender (mk_rbfastboot.py): the restart reason is there before anything can reset the phone */
++		uint32_t rb = 1;
++		(void)PE_parse_boot_argn("lv_rb_fastboot", &rb, sizeof(rb));
++		if (rb) {
++			int r = spmi_update(PON_SOFT_RB_SPARE, 0xfe, (uint8_t)(PON_REASON_BOOTLOADER << 1));
++			printf("LV USB: restart reason bootloader set ahead: %s (%d)\n", r == 0 ? "done" : "FAILED", r);
++		}
++	}
+ 	if (s == 0) {
+ 		return;
+ 	}
+-- 
+2.53.0
+

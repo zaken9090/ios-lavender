@@ -1,6 +1,6 @@
-From a8cb2faf772aba6d19da7239e9d7e1d4cf68c976 Mon Sep 17 00:00:00 2001
+From d2c05043039b119a4d5b523090b8a018613bfa05 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 21:18:25 +0000
+Date: Wed, 9 Dec 2026 21:38:40 +0000
 Subject: [PATCH] lavender 1347 gpu rail
 
 With the display off the GPU votes for CX go down and GPU PLL0 stops; lv_gpu_off (xnu/src/mk_gpurail.py).
