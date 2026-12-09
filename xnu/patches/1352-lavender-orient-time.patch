@@ -1,0 +1,31 @@
+From 70cd6899e7dfc750b9cc54d0e37bb71c57f53e72 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 23:21:29 +0000
+Subject: [PATCH] lavender 1352 orient time
+
+The orientation event carries the sensor time locationd reads from its first child: the interface rotates (xnu/src/mk_orientts.py).
+---
+ iokit/Kernel/arm/hid/SweetHID.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index c6323f6..b50a6cc 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -989,6 +989,13 @@ lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z)
+ 				IOHIDEvent *e = IOHIDEvent::orientationEvent(ts, kIOHIDOrientationTypeCMUsage);
+ 				if (e != NULL) {
+ 					e->setIntegerValue(kIOHIDEventFieldOrientationDeviceOrientationUsage, (SInt32)now);
++					/* lavender (mk_orientts.py): the sensor time, where locationd reads it */
++					uint64_t st = ts;
++					IOHIDEvent *c = IOHIDEvent::vendorDefinedEvent(ts, 0xff15, 2, 0, (UInt8 *)&st, sizeof(st));
++					if (c != NULL) {
++						e->appendChild(c);
++						c->release();
++					}
+ 				}
+ 				IOLog("sns hid: orientation %u\n", now);
+ 				o->post(e);
+-- 
+2.53.0
+
