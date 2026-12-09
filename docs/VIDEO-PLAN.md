@@ -219,8 +219,9 @@ Open:
 - Twice (va2, va3) the phone stopped answering USB commands some minutes after a video and a sleep. iOS itself
   kept running. Runs va4 (video, then 150 s of sleep) and va5 (1677 frames, then 600 s of sleep) did not
   show it.
-- Venus clocks stay on with no session, HEVC and 1080p playback not measured, screenshots of a playing video
-  tear (lv:shot reads the panel over several frames).
+- Screenshots of a playing video tear (lv:shot reads the panel over several frames).
+- HEIC wallpaper tiles (HEVC profile 4, not 4:2:0 8-bit) are refused at create and stay with the software
+  decoder; every boot opens one HEVC 512x512 session that ends with no frame.
 
 ### The Venus interrupt (xnu 1328, mk_venusirq.py, 2026-12-09)
 
@@ -231,7 +232,30 @@ without). `lv_venus_irq=0` polls as before; an interrupt storm or 20 messages wi
 the poll by themselves. Run vq1 (kernel run-48186350389, the same YouTube video): 1661 frames, 0 errors,
 5128 us per frame (5372 with the poll); 5006 messages, 4983 interrupts, 6824 pump wake-ups in 143 s (the poll
 woke about 1000 times a second for the life of the session).
-Known-good kernel: run-48186350389 (xnu 1325-1328).
+
+### On by default, 1080p, HEVC (xnu 1329-1331, 2026-12-09)
+
+Test media without sound (the user's rule: no video with sound): a LAN page that plays three own ffmpeg test
+files muted and inline - H.264 High 1080p30, HEVC Main 1080p30, H.264 High 720p60 - and reports
+`getVideoPlaybackQuality()` every second.
+
+- **Idle cost** (screen off, on battery, 180 s each): 1335 / 1341 mW with lv_venus=0, 1346 / 1363 mW with 7 -
+  about 16 mW, at the edge of the noise. The clocks stay on; gating them is not worth a patch now.
+- **Robustness** (run vr1): pause and resume of a playing video, mediaserverd killed in the middle of one
+  (the session closes: 795 frames, 0 errors; the system goes on, lv:fastboot answers).
+- **xnu 1329** (mk_venusdef.py): `lv_venus` is 7 by default; `lv_venus=0` gives the software decoders back.
+- **1080p** (run vg2): H.264 1080p30 600 of 600 frames, 0 errors, 0 dropped; H.264 720p60 1200 of 1200.
+  The pool is 18 surfaces of 3 MB in place.
+- **HEVC** (xnu 1331, mk_venusreconf.py): the 1080p HEVC file gave a black picture whose clock ran. After the
+  parameter sets Venus sends SEQUENCE_CHANGED; for this stream with "insufficient resources", and the plain
+  SESSION_CONTINUE the driver answered with made the firmware say "vDec_Continue: Load Resources failed due to
+  internal buffer attachment". Now, as Linux's vdec does: requirements asked again, output count and size
+  stated again, the scratch buffers released and set anew (here 2 released, 25 MB set; the persist ones stay),
+  then CONTINUE - all inside the message pump. Run vh1: HEVC 1080p30 twice 600 of 600 frames, 0 errors, the
+  H.264 files as before. A new sequence with another picture layout or more outputs than the pool has ends
+  the session with errors (not seen yet). `lv_venus_reconf=0`: the old answer.
+
+Known-good kernel: run-48199584793 (xnu 1325-1331).
 
 ## Plan
 
