@@ -1,0 +1,155 @@
+From 04a0fd85d36c61a13b6540f232937fbc1fff5188 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 10:43:47 +0000
+Subject: [PATCH] lavender 1340 logo wake
+
+The first lock screen after the boot logo is live for a whole period of iOS's: the logo stays until iOS's display off, the side button is pressed once, the logo goes with the first wallpaper frame after that; lv_bootlogo_wake, lv_bootlogo_period; 1326's still frame (lv_bootlogo_lock) off by default (xnu/src/mk_logowake.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 71 +++++++++++++++++++++++++--
+ 1 file changed, 68 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 6c8ba0a..a442db2 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -724,7 +724,14 @@ static bool lv_logo_scale;
+ static IOBufferMemoryDescriptor *lv_logo_buf;
+ static thread_call_t lv_logo_call;
+ /* lavender (mk_logolock.py): the first lock screen after the logo */
+-static int lv_lock_ms = 4000;           /* lv_bootlogo_lock */
++static int lv_lock_ms = 0;              /* lv_bootlogo_lock (mk_logowake.py: off, a still picture) */
++/* lavender (mk_logowake.py): the lock screen starts a full period of iOS's */
++static int lv_rewake_ms = 4000;         /* lv_bootlogo_wake: at least this much of the lock screen */
++static int lv_rewake_period = 7500;     /* lv_bootlogo_period: iOS puts the display out this long after lighting it */
++static volatile UInt32 lv_rewake;       /* 0 not yet, 1 the wallpaper is there: waiting for iOS's off, 2 the button pressed, 3 over */
++static uint64_t lv_rewake_on;           /* when iOS lit the display last */
++static thread_call_t lv_rewake_call;
++extern "C" void sweet_hid_key(int key, int down);      /* SweetHID.cpp */
+ static thread_call_t lv_lock_call;      /* does the late display-off */
+ static volatile UInt32 lv_lock_watch;   /* 1: from the end of the hold to the first display-off */
+ static bool lv_lock_done;               /* once per boot */
+@@ -751,6 +758,8 @@ lv_logo_args(void)
+ 		PE_parse_boot_argn("lv_bootlogo_max", &lv_logo_max, sizeof(lv_logo_max));
+ 		PE_parse_boot_argn("lv_bootlogo_off", &lv_logo_offkeep, sizeof(lv_logo_offkeep));
+ 		PE_parse_boot_argn("lv_bootlogo_lock", &lv_lock_ms, sizeof(lv_lock_ms));
++		PE_parse_boot_argn("lv_bootlogo_wake", &lv_rewake_ms, sizeof(lv_rewake_ms));
++		PE_parse_boot_argn("lv_bootlogo_period", &lv_rewake_period, sizeof(lv_rewake_period));
+ 		PE_parse_boot_argn("lv_wakegrid", &lv_wakegrid, sizeof(lv_wakegrid));
+ 	}
+ }
+@@ -996,10 +1005,53 @@ lv_lock_work(thread_call_param_t p0, __unused thread_call_param_t p1)
+ 	}
+ }
+ 
++/* lavender (mk_logowake.py): the side button, once: iOS lights the display again */
++static void
++lv_rewake_work(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
++{
++	sweet_hid_key(0, 1);
++	IOSleep(60);
++	sweet_hid_key(0, 0);
++}
++
++/*
++ * lavender (mk_logowake.py): a wallpaper frame during the hold. true: the logo stays (iOS's period is nearly
++ * over; its display-off comes first, then the button and a whole new period).
++ */
++static bool
++lv_rewake_hold(void)
++{
++	uint64_t now = mach_absolute_time(), ns = 0, t = 0;
++	if (lv_rewake == 1 || lv_rewake == 2) {
++		return true;
++	}
++	if (lv_rewake != 0 || lv_rewake_ms <= 0 || lv_rewake_call == NULL || lv_rewake_on == 0 || lv_logo_offwait) {
++		return false;
++	}
++	absolutetime_to_nanoseconds(now - lv_rewake_on, &ns);
++	int left = lv_rewake_period - (int)(ns / 1000000);
++	if (left >= lv_rewake_ms) {
++		lv_rewake = 3;
++		IOLog("LV LOGO +%u ms: about %d ms of iOS's period left for the lock screen, enough\n", lv_logo_since(), left);
++		return false;
++	}
++	lv_rewake = 1;
++	nanoseconds_to_absolutetime((uint64_t)((left > 0 ? left : 0) + 3000) * 1000000ull, &t);
++	if (now + t > lv_logo_until) {
++		lv_logo_until = now + t;
++	}
++	IOLog("LV LOGO +%u ms: the wallpaper is there, about %d ms of iOS's period left: the logo stays until its display off\n",
++	    lv_logo_since(), left);
++	return true;
++}
++
+ /* the hold ends: iOS's frame (if VIG0 scans the logo) back, then lv_logo_work */
+ static void
+ lv_logo_end(AppleCLCD *fb)
+ {
++	if (lv_rewake != 3) {
++		lv_rewake = 3;                  /* lavender (mk_logowake.py): the logo is gone, no button any more */
++	}
+ 	if (lv_logo_state == 1 && lv_lock_ms > 0 && lv_lock_call != NULL && !lv_lock_done && lv_logo_buf != NULL) {
+ 		/* lavender (mk_logolock.py): the first lock screen starts */
+ 		uint64_t t = 0;
+@@ -2499,7 +2551,7 @@ lv_logo_after(AppleCLCD *fb)
+ 		lv_lock_frame(fb);              /* lavender: mk_logolock.py */
+ 		return;
+ 	}
+-	if (lit >= 6) {
++	if (lit >= 6 && !lv_rewake_hold()) {    /* lavender: mk_logowake.py */
+ 		lv_logo_over = false;           /* this frame is on the panel now */
+ 		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\n", lv_logo_since(), lit);
+ 		lv_logo_end(fb);
+@@ -2519,7 +2571,7 @@ lv_logo_after(AppleCLCD *fb)
+ 			lv_logo_until = until;
+ 		}
+ 	}
+-	if (!lv_logo_over) {
++	if (!lv_logo_over && lit < 6) {
+ 		IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\n", lv_logo_since(), lit);
+ 	}
+ 	lv_logo_pa = fb->fScanPhys;
+@@ -2866,6 +2918,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 				    kIODirectionInOut | kIOMemoryPhysicallyContiguous, (vm_size_t)fFB->fRowBytes * fFB->fHeight, 0x00000000fffff000ull);
+ 				lv_logo_call = thread_call_allocate(lv_logo_work, fFB);
+ 				lv_lock_call = thread_call_allocate(lv_lock_work, fFB);        /* mk_logolock.py */
++				lv_rewake_call = thread_call_allocate(lv_rewake_work, fFB);    /* mk_logowake.py */
+ 				if (lv_logo_buf == NULL || lv_logo_call == NULL) {
+ 					OSSafeReleaseNULL(lv_logo_buf);
+ 					lv_logo_state = 2;
+@@ -2875,6 +2928,13 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 					nanoseconds_to_absolutetime(120000000000ull, &win);
+ 					lv_logo_armed_until = mach_absolute_time() + win;
+ 				}
++			} else if (off && lv_logo_state == 1 && OSCompareAndSwap(1, 2, &lv_rewake)) {
++				/* lavender (mk_logowake.py): the off the logo waited for: not done, the button instead */
++				(void)OSCompareAndSwap(0, 1, &lv_logo_offwait);
++				IOLog("LV LOGO +%u ms: iOS's display off under the logo: the side button for a new period\n", lv_logo_since());
++				IOLog("SWEET FB: display off deferred (boot logo)\n");
++				thread_call_enter(lv_rewake_call);
++				break;
+ 			} else if (off && lv_logo_state == 1 && !lv_logo_lock && lv_logo_offkeep) {
+ 				/* lavender (mk_logooff.py): before the lock screen: the logo stays on, the off waits */
+ 				if (OSCompareAndSwap(0, 1, &lv_logo_offwait)) {
+@@ -2894,6 +2954,8 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 				lv_logo_end(fFB);
+ 			} else if (!off && OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
+ 				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\n", lv_logo_since());
++				lv_rewake_on = mach_absolute_time();            /* lavender: mk_logowake.py */
++				(void)OSCompareAndSwap(2, 3, &lv_rewake);
+ 				if (lv_logo_state == 2) {
+ 					lv_lock_end(fFB, "display on again", false);    /* lavender: mk_logolock.py */
+ 				}
+@@ -2934,6 +2996,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 				/* lavender (mk_wakefresh.py): on: a new frame, the pending one only if none comes */
+ 				lv_wake_args();
+ 				lv_wake_t0 = mach_absolute_time();
++				if (!off) {
++					lv_rewake_on = lv_wake_t0;      /* lavender: mk_logowake.py */
++				}
+ 				lv_wakelog_left = lv_wakelog;
+ 				lv_wake_wait = 0;
+ 				if (!off && lv_wakefresh) {
+-- 
+2.53.0
+
