@@ -1,6 +1,6 @@
-From eb01ed60c41a9bb8bcc67de7d986090608479538 Mon Sep 17 00:00:00 2001
+From d2664db25a6f1a660c1e4ea99eefe372a824eed4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 23:38:14 +0000
+Date: Wed, 9 Dec 2026 23:51:21 +0000
 Subject: [PATCH] lavender 1351 sns fake
 
 DIAG lv:snsfake: stand-in readings for the light sensor, gravity and proximity on their way to iOS (xnu/src/mk_snsfake.py).

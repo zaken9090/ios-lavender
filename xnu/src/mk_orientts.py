@@ -20,6 +20,12 @@ at a normal reading angle (leaning back more than 45 degrees) counted as lying f
 only when z carries 0.90 g (within ~25 degrees of lying down), otherwise the side that points down in the
 screen's plane decides (x against y, 3:2, at least 0.35 g), and between the two the last answer stays.
 
+And the frame itself was wrong (the user: the phone stands on its side on a stand, leaning back a little, and
+iOS shows portrait; run sn1210e: gravity 0 / -0.95 / +0.34 g there). SMGR reports in its own frame - x up the
+screen, y to its right, z into the screen - and the Android HAL turns that into Android's (x = y, y = x, z = -z)
+before anybody sees it; mk_snshid.py took SMGR's numbers for Android's. The same swap now happens here for the
+accelerometer, the gyroscope and the compass, ahead of everything else.
+
 usage: python mk_orientts.py XNU_TREE   (after mk_snsfake.py)
 """
 import sys
@@ -101,6 +107,19 @@ new = '''			/* lavender (mk_orientts.py): flat only within ~25 degrees of lying 
 			} else if (ax > low && ax * 2 > ay * 3) {
 				now = gx < 0 ? 103 : 104;       /* landscape left (top to the left, the left side down) / right */
 			}
+'''
+assert s.count(old) == 1, s.count(old)
+s = s.replace(old, new)
+old = '''	/* lavender (mk_snsfake.py): DIAG lv:snsfake, a value + 1 (0 = the real reading) */
+'''
+new = '''	/* lavender (mk_orientts.py): SMGR's frame (x up the screen, y to its right, z into it) -> Android's */
+	if (kind == LVS_ACCEL || kind == LVS_GYRO || kind == LVS_MAG) {
+		int32_t t = x;
+		x = y;
+		y = t;
+		z = -z;
+	}
+	/* lavender (mk_snsfake.py): DIAG lv:snsfake, a value + 1 (0 = the real reading) */
 '''
 assert s.count(old) == 1, s.count(old)
 open(path, 'w', newline='').write(s.replace(old, new))
