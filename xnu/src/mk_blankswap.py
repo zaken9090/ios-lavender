@@ -164,6 +164,19 @@ static uint64_t lv_ramp_first, lv_ramp_settle_abs;
 ''',
     '''	if (lv_ramp_state == 1 && (now > lv_ramp_deadline || (lv_ramp_frames > 0 && now > lv_ramp_first + lv_ramp_settle_abs))) {
 '''), (
+    '''		lv_wake_wait = 0;                       /* lavender: mk_wakefresh.py */
+		lv_ramp_frame(false);                   /* lavender: mk_wakeramp.py */
+''',
+    '''		lv_wake_wait = 0;                       /* lavender: mk_wakefresh.py */
+		/* (mk_blankswap.py: this frame counts for the fade-in when the timer puts it on the panel) */
+'''), (
+    '''		fb->present(rec);
+		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
+''',
+    '''		fb->present(rec);
+		lv_ramp_frame(false);                   /* lavender (mk_blankswap.py, was in showPending): mk_wakeramp.py */
+		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
+'''), (
     '''				if (!off) {
 					lv_rewake_on = lv_wake_t0;      /* lavender: mk_logowake.py */
 				}
