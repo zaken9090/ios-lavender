@@ -1,0 +1,162 @@
+From e791bd5c6eb28b8e9b85c74190dbbc16b6f04a3b Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 06:06:32 +0000
+Subject: [PATCH] lavender 1334 wlan keepalive
+
+The joined station sends a null frame every 30 s (firmware keepalive); lv_wlan_deauth_ms and lv_wlan_deauth_test diagnostics (xnu/src/mk_wlankeep.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 82 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 81 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 8b9b6c1..fb54821 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -510,6 +510,7 @@ static void radio_poll(unsigned ms);
+ static void w_rx_native(const uint8_t *f, uint32_t len);
+ static void htt_tx_compl(const uint8_t *p, uint32_t len);
+ static void w_assoc_mgmt_rx(const uint8_t *f, uint32_t len);
++static void w_deauth_test(const uint8_t *f, uint32_t len);       /* lavender: mk_wlankeep.py */
+ static void w_join_event(uint32_t id, const uint8_t *t, uint32_t len);
+ extern "C" void read_random(void *buffer, unsigned int numBytes);
+ 
+@@ -3757,6 +3758,7 @@ scan_mgmt_rx(const uint8_t *t, uint32_t len)
+ 		return;
+ 	}
+ 	flen = MIN(hdr[4], flen);
++	w_deauth_test(f, flen);                     /* lavender: mk_wlankeep.py */
+ 	if (flen >= 24 && (f[0] & 0x0C) == 0 && (f[0] >> 4) != 8 && (f[0] >> 4) != 5) {
+ 		w_assoc_mgmt_rx(f, flen);               /* auth, assoc response, deauth, disassoc */
+ 		return;
+@@ -4479,6 +4481,38 @@ w_ps_on(void)
+ 	LOG("t=%u ms: Wi-Fi power save on, %u ms inactivity: %s", g_ms, idle_ms, ok ? "sent" : "NOT sent");
+ }
+ 
++/* lavender (mk_wlankeep.py): the firmware's keepalive null frames; boot-args lv_wlan_keepalive, lv_wlan_deauth_ms */
++static uint32_t s_deauth_at;
++
++static void
++w_keepalive(void)
++{
++	uint32_t secs = 30;
++	(void)PE_parse_boot_argn("lv_wlan_keepalive", &secs, sizeof(secs));
++	if (secs == 0) {
++		return;
++	}
++	uint8_t m[4 + 16 + 4 + 16] = {}, *p = wmi_put_tlv(m, 0x7f, 16);     /* STA_KEEPALIVE_CMD */
++	p = w_p32(p, 0);                        /* vdev */
++	p = w_p32(p, 1);                        /* enabled */
++	p = w_p32(p, 1);                        /* method: null frame */
++	p = w_p32(p, secs);
++	(void)wmi_put_tlv(p, 0x80, 16);         /* STA_KEEPALVE_ARP_RESPONSE: not used by this method */
++	bool ok = wmi_send(0x1c005, m, sizeof(m));                          /* STA_KEEPALIVE_CMDID */
++	LOG("t=%u ms: Wi-Fi keepalive: a null frame every %u s: %s", g_ms, secs, ok ? "sent" : "NOT sent");
++}
++
++static uint32_t
++w_deauth_wait(void)
++{
++	static uint32_t ms = ~0u;
++	if (ms == ~0u) {
++		ms = 0;
++		(void)PE_parse_boot_argn("lv_wlan_deauth_ms", &ms, sizeof(ms));
++	}
++	return ms;
++}
++
+ static bool
+ w_mgmt_tx(const uint8_t *f, uint32_t len)
+ {
+@@ -4829,6 +4863,7 @@ w_eapol_rx(const uint8_t *e, size_t elen)
+ 		w_peer_param(PEER_PARAM_AUTHORIZE, 1);
+ 		s_ptk_set = true;
+ 		w_ps_on();                              /* lavender: mk_wlanps.py */
++		w_keepalive();                          /* lavender: mk_wlankeep.py */
+ 		bzero(gtk, sizeof(gtk));
+ 		LOG("t=%u ms: *** WPA2 keys installed (group key %s, idx %u) ***", g_ms, gtk_len ? "yes" : "NO", gtk_idx);
+ 		w_join_end(0);
+@@ -4931,6 +4966,40 @@ w_join_begin(void)
+ 	s_deadline = g_ms + 1500;
+ }
+ 
++/* lavender (mk_wlankeep.py): boot-arg lv_wlan_deauth_test, a deauth at will (diagnostics) */
++static void
++w_deauth_test(const uint8_t *f, uint32_t len)
++{
++	static uint32_t test_s = ~0u, up_ms;
++	static bool done;
++	if (test_s == ~0u) {
++		test_s = 0;
++		(void)PE_parse_boot_argn("lv_wlan_deauth_test", &test_s, sizeof(test_s));
++	}
++	if (test_s == 0 || done) {
++		return;
++	}
++	if (s_state != S_UP) {
++		up_ms = 0;
++		return;
++	}
++	if (len < 24 || memcmp(f + 10, s_bssid, 6) != 0) {
++		return;
++	}
++	if (up_ms == 0) {
++		up_ms = g_ms;
++	} else if (g_ms - up_ms >= test_s * 1000) {
++		uint8_t d[26];
++		done = true;
++		memcpy(d, f, 24);
++		d[0] = FC_DEAUTH;
++		d[24] = 0xE7;
++		d[25] = 0x03;
++		LOG("t=%u ms: join: lv_wlan_deauth_test: a deauth made up from a frame of type %#x", g_ms, f[0]);
++		w_assoc_mgmt_rx(d, sizeof(d));
++	}
++}
++
+ static void
+ w_assoc_mgmt_rx(const uint8_t *f, uint32_t len)
+ {
+@@ -4968,6 +5037,7 @@ w_assoc_mgmt_rx(const uint8_t *f, uint32_t len)
+ 		if (!s_rsn) {
+ 			w_peer_param(PEER_PARAM_AUTHORIZE, 1);
+ 			w_ps_on();                          /* lavender: mk_wlanps.py */
++			w_keepalive();                      /* lavender: mk_wlankeep.py */
+ 			s_state = S_4WAY;                   /* (teardown order) */
+ 			w_join_end(0);
+ 		} else {
+@@ -4977,7 +5047,9 @@ w_assoc_mgmt_rx(const uint8_t *f, uint32_t len)
+ 		}
+ 	} else if (fc == FC_DEAUTH || fc == FC_DISASSOC) {
+ 		LOG("t=%u ms: join: the AP ended the link, reason %u (state %u)", g_ms, v, s_state);
+-		if (s_state == S_UP) {
++		if (s_state == S_UP && w_deauth_wait() != 0) {
++			s_deauth_at = g_ms + w_deauth_wait();   /* lavender (mk_wlankeep.py): diagnostics */
++		} else if (s_state == S_UP) {
+ 			w_teardown();
+ 		} else {
+ 			w_join_end(s_state == S_4WAY ? EAUTH : ECONNREFUSED);
+@@ -5014,6 +5086,13 @@ w_join_poll(void)
+ 		s_leave_asked = false;
+ 		w_teardown();
+ 	}
++	if (s_deauth_at != 0 && g_ms >= s_deauth_at) {          /* lavender (mk_wlankeep.py) */
++		s_deauth_at = 0;
++		if (s_state == S_UP) {
++			LOG("t=%u ms: join: tearing the ended link down now (lv_wlan_deauth_ms)", g_ms);
++			w_teardown();
++		}
++	}
+ 	if (s_join_asked && !scanning) {
+ 		s_join_asked = false;
+ 		w_teardown();
+@@ -5060,6 +5139,7 @@ w_rx_native(const uint8_t *f, uint32_t len)
+ 	if (len < 24 + 8 || (f[0] & 0x0C) != 0x08) {
+ 		return;                                 /* data frames only */
+ 	}
++	w_deauth_test(f, len);                      /* lavender: mk_wlankeep.py */
+ 	uint32_t hl = (((f[1] & 3) == 3) ? 30 : 24) + ((f[0] & 0x80) ? 2 : 0);   /* + QoS control (mk_wlanht.py) */
+ 	const uint8_t *da = f + 4, *sa = (f[1] & 2) ? f + 16 : f + 10;   /* from DS: addr3 is the source */
+ 	const uint8_t *llc = f + hl;
+-- 
+2.53.0
+
