@@ -9,13 +9,9 @@ silence) and switches the firmware's own keepalive off; qcacld leaves it to the 
 After the join the firmware now sends a null frame every lv_wlan_keepalive seconds (WMI_STA_KEEPALIVE,
 0x1c005, as ath10k_wmi_tlv_op_gen_sta_keepalive builds it; default 30, 0 = off).
 
-lv_wlan_deauth_ms (diagnostics, default 0): when the access point ends the link, wait that long before the
-vdev down / peer delete / vdev stop. Every such end was followed within 4 ms by a restart of the WLAN firmware
-("pd-mapper: msg 24", "WLFW back on port"), after which Wi-Fi stays dead; the wait tells whether the firmware
-falls by itself or on those three commands.
-
 lv_wlan_deauth_test=N (diagnostics, default 0): N s after the join a deauth with reason 999 is made up from
-the next frame of the access point, once a boot: the same path at will, from the receive path.
+the next frame of the access point, once a boot: the end of a link at will (it found the firmware restart of
+patch 1336 and tests the recovery of patch 1335).
 
 usage: python mk_wlankeep.py XNU_TREE   (after mk_mixvp.py)
 """
@@ -37,9 +33,7 @@ sub('''	LOG("t=%u ms: Wi-Fi power save on, %u ms inactivity: %s", g_ms, idle_ms,
 ''', '''	LOG("t=%u ms: Wi-Fi power save on, %u ms inactivity: %s", g_ms, idle_ms, ok ? "sent" : "NOT sent");
 }
 
-/* lavender (mk_wlankeep.py): the firmware's keepalive null frames; boot-args lv_wlan_keepalive, lv_wlan_deauth_ms */
-static uint32_t s_deauth_at;
-
+/* lavender (mk_wlankeep.py): the firmware's keepalive null frames; boot-arg lv_wlan_keepalive */
 static void
 w_keepalive(void)
 {
@@ -56,17 +50,6 @@ w_keepalive(void)
 	(void)wmi_put_tlv(p, 0x80, 16);         /* STA_KEEPALVE_ARP_RESPONSE: not used by this method */
 	bool ok = wmi_send(0x1c005, m, sizeof(m));                          /* STA_KEEPALIVE_CMDID */
 	LOG("t=%u ms: Wi-Fi keepalive: a null frame every %u s: %s", g_ms, secs, ok ? "sent" : "NOT sent");
-}
-
-static uint32_t
-w_deauth_wait(void)
-{
-	static uint32_t ms = ~0u;
-	if (ms == ~0u) {
-		ms = 0;
-		(void)PE_parse_boot_argn("lv_wlan_deauth_ms", &ms, sizeof(ms));
-	}
-	return ms;
 }
 ''')
 
@@ -137,31 +120,5 @@ sub('''			w_ps_on();                          /* lavender: mk_wlanps.py */
 			w_keepalive();                      /* lavender: mk_wlankeep.py */
 ''')
 
-sub('''		LOG("t=%u ms: join: the AP ended the link, reason %u (state %u)", g_ms, v, s_state);
-		if (s_state == S_UP) {
-			w_teardown();
-		} else {''', '''		LOG("t=%u ms: join: the AP ended the link, reason %u (state %u)", g_ms, v, s_state);
-		if (s_state == S_UP && w_deauth_wait() != 0) {
-			s_deauth_at = g_ms + w_deauth_wait();   /* lavender (mk_wlankeep.py): diagnostics */
-		} else if (s_state == S_UP) {
-			w_teardown();
-		} else {''')
-
-sub('''	if (s_leave_asked) {
-		s_leave_asked = false;
-		w_teardown();
-	}
-''', '''	if (s_leave_asked) {
-		s_leave_asked = false;
-		w_teardown();
-	}
-	if (s_deauth_at != 0 && g_ms >= s_deauth_at) {          /* lavender (mk_wlankeep.py) */
-		s_deauth_at = 0;
-		if (s_state == S_UP) {
-			LOG("t=%u ms: join: tearing the ended link down now (lv_wlan_deauth_ms)", g_ms);
-			w_teardown();
-		}
-	}
-''')
 open(path, 'w', newline='\n').write(s)
 print('mk_wlankeep: ok')

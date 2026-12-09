@@ -1,15 +1,15 @@
-From 3302e1b4c6e840d571eeced161685a704bfc23e6 Mon Sep 17 00:00:00 2001
+From 946b3ec83dd00f6c07ad70426fd3bb41a3b81b07 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 06:10:23 +0000
+Date: Wed, 9 Dec 2026 07:02:52 +0000
 Subject: [PATCH] lavender 1335 wlan recover
 
 After a restart of the WLAN firmware the radio (copy engines, HTC, WMI, HTT, scanner, station) starts again (xnu/src/mk_wlanrecover.py).
 ---
- iokit/Kernel/arm/TopazModem.cpp | 71 ++++++++++++++++++++++++++++++---
- 1 file changed, 66 insertions(+), 5 deletions(-)
+ iokit/Kernel/arm/TopazModem.cpp | 70 ++++++++++++++++++++++++++++++---
+ 1 file changed, 65 insertions(+), 5 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index fb54821..f969eed 100644
+index d578bc8..578719b 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
 @@ -510,6 +510,7 @@ static void radio_poll(unsigned ms);
@@ -92,7 +92,7 @@ index fb54821..f969eed 100644
  	if (htt_blk == NULL) {
  		LOG("htt: no memory, scanning without it");
  		scan_start();
-@@ -5401,6 +5427,41 @@ lv_wlan_stat_tick(void)
+@@ -5379,6 +5405,40 @@ lv_wlan_stat_tick(void)
  	l_big = rx_big;
  }
  
@@ -120,7 +120,6 @@ index fb54821..f969eed 100644
 +	}
 +	scan_started = scanning = false;
 +	next_scan_ms = 0;
-+	s_deauth_at = 0;
 +	if (s_state == S_UP) {
 +		w_link(false);
 +	} else if (s_state != S_IDLE) {

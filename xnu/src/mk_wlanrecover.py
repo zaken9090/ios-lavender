@@ -5,13 +5,15 @@ done again up to mission mode, but the radio above it kept its old state: ce_sta
 ("ce_up"), the copy-engine rings were not programmed again, HTC / WMI / HTT believed they were connected and
 the station believed it was joined or idle with a firmware that had never heard of it. Every scan and join
 after that ended with 60 (timeout): no Wi-Fi until the next boot (runs look1x, va5, pv0, pv7, pw1b, pl1, pl0,
-plp, wk2: each time after the access point ended the link).
+plp, wk2: each time after the access point ended the link; patch 1336 removes that cause, any other restart
+of the firmware is left).
 
 Now the restart resets the radio (wlan_radio_reset): copy engines off until mission mode, HTC endpoints, the
 WMI queue and its ready flags, HTT, the scanner, the transmit slots; the link is reported down (or a join in
 progress ends with ENETDOWN). After "WLAN ON (mission mode)" ce_start() programs the rings again and the
 firmware's HTC READY starts the same chain as at boot (HTC -> WMI INIT -> HTT -> vdev -> scan). The host
-memory of the first start is used again (rings, WMI chunks, HTT block), zeroed.
+memory of the first start is used again (rings, WMI chunks, HTT block), zeroed. Tested with
+lv_wlan_deauth_test=40 before patch 1336 (runs dt2, dt3, td1, td9): joined again 23-25 s after the restart.
 
 usage: python mk_wlanrecover.py XNU_TREE   (after mk_wlankeep.py)
 """
@@ -125,7 +127,6 @@ wlan_radio_reset(void)
 	}
 	scan_started = scanning = false;
 	next_scan_ms = 0;
-	s_deauth_at = 0;
 	if (s_state == S_UP) {
 		w_link(false);
 	} else if (s_state != S_IDLE) {
