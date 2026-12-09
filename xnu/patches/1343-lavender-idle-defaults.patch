@@ -1,6 +1,6 @@
-From b37760c297c8b807e7b75f88d9a439f4b9622b0d Mon Sep 17 00:00:00 2001
+From 2d2467b6ec4c4b0c8436343d0e0a0f58829ce58f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 18:26:10 +0000
+Date: Wed, 9 Dec 2026 19:39:03 +0000
 Subject: [PATCH] lavender 1343 idle defaults
 
 The mirror's verifier every 60 s, the LVT line off by default; lv_metrics_self (xnu/src/mk_idledef.py).

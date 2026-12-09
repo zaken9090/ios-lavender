@@ -1,0 +1,165 @@
+From 5ae38de3ec72a8d289ca3aef85846acecb552413 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 19:39:03 +0000
+Subject: [PATCH] lavender 1347 gpu rail
+
+With the display off the GPU votes for CX go down and GPU PLL0 stops; lv_gpu_off (xnu/src/mk_gpurail.py).
+---
+ iokit/Kernel/arm/TopazRpm.cpp | 93 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 91 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index ea45f10..b0dfeff 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -405,6 +405,10 @@ lv_branch(volatile uint32_t *b, uint32_t off, const char *name)
+ extern "C" volatile uint32_t lv_gpu_now_mhz;    /* the gfx3d clock now (LavenderMetrics.cpp) */
+ volatile uint32_t lv_gpu_now_mhz = 300;
+ static uint32_t lv_gpu_hi_mhz = 647;            /* lv_gpu_hi: the governor's top clock (mk_gpu647default.py, after 1187) */
++/* lavender (mk_gpurail.py): the display is off (lavender_ddr_screen) -> the governor takes the CX votes down */
++static volatile uint32_t lv_gpu_scr_off;
++static uint32_t lv_gpu_off = 3, lv_gpu_off_lvl = 0x80, lv_gpu_boot_lvl, lv_gpu_cx_min = 780;
++static bool lv_gpu_rail_low, lv_gpu_pll_stopped;
+ static bool lv_gpu_pll_ok;                      /* GPU PLL0 runs at 2 x lv_gpu_hi_mhz */
+ 
+ /* GPU PLL `which` to 2 x mhz and on; false: no lock, left off */
+@@ -547,6 +551,7 @@ lavender_gpu_probe(uint32_t level)
+ 		lv_gpu_hi_mhz = 588;            /* mk_gpu588.py: 647 hangs / computes noise on 848 mV now and then */
+ 	}
+ 	PE_parse_boot_argn("lv_gfx_lvl", &lvl, sizeof(lvl));
++	lv_gpu_boot_lvl = lvl;                  /* (mk_gpurail.py) */
+ 	if (lvl) {
+ 		bool en = topaz_rpm_write(0, 0x62706d73u /* smpb */, 3, 0x6e657773u /* swen */, 1);
+ 		bool lv = topaz_rpm_write(0, 0x62706d73u, 3, 0x6c766c76u /* vlvl */, lvl);
+@@ -1364,6 +1369,59 @@ lavender_perf_thread(void *arg __unused, wait_result_t wr __unused)
+ extern "C" volatile uint32_t lv_gpu_hot;        /* LavenderMetrics thermal guard: hold 300 */
+ volatile uint32_t lv_gpu_hot;
+ 
++/* ---- lavender (mk_gpurail.py) ---- */
++extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);    /* bsd/dev/sweet_usb.c */
++
++/* CX's set point: PM660L S3 (the RPM's regulator: read only), mV; 0 = unreadable */
++static uint32_t
++lv_cx_mv(void)
++{
++	uint8_t lo = 0, hi = 0;
++
++	if (lv_pmic_byte(0, 0x31a40, &lo) != 0 || lv_pmic_byte(0, 0x31a41, &hi) != 0) {
++		return 0;
++	}
++	return ((uint32_t)hi << 8) | lo;
++}
++
++/* the clock is at 300 MHz (GPLL0) and stays there while the votes are down */
++static void
++lv_gpu_rail(bool up)
++{
++	uint32_t lvl = up ? lv_gpu_boot_lvl : lv_gpu_off_lvl, sets = 3, before = lv_cx_mv();
++	bool ok = true;
++
++	PE_parse_boot_argn("lv_cx_sets", &sets, sizeof(sets));
++	if (!up && (lv_gpu_off & 2) && lv_gpu_pll_ok) {
++		uint32_t mode = lv_r(lv_gpucc, 0);
++		lv_w(lv_gpucc, 0, mode & ~1u);          /* output off */
++		IODelay(2);
++		lv_w(lv_gpucc, 0, mode & ~7u);          /* bypassed, in reset */
++		lv_gpu_pll_ok = false;
++		lv_gpu_pll_stopped = true;
++	}
++	if (lv_gpu_off & 1) {
++		ok &= topaz_rpm_write(0, 0x62706d73u /* smpb */, 3, 0x6c766c76u /* vlvl */, lvl);
++		if (sets & 2) {
++			ok &= topaz_rpm_write(1, 0x78637772u /* rwcx */, 0, 0x6c766c76u, lvl);
++		}
++		if (sets & 1) {
++			ok &= topaz_rpm_write(0, 0x78637772u, 0, 0x6c766c76u, lvl);
++		}
++		if (up) {
++			IODelay(3000);                  /* the rail settles before the clock may go up */
++		}
++	}
++	if (up && lv_gpu_pll_stopped) {
++		lv_gpu_pll_ok = lv_gpu_pll(0, lv_gpu_hi_mhz);
++		lv_gpu_pll_stopped = false;
++	}
++	lv_gpu_rail_low = !up;
++	LOG("LVGPU display %s: CX votes %#x %s%s, CX %u -> %u mV", up ? "on" : "off", lvl, ok ? "acked" : "FAILED",
++	    (lv_gpu_off & 2) ? (up ? (lv_gpu_pll_ok ? ", PLL0 on" : ", PLL0 NOT locked (top clock 600)") : ", PLL0 off") : "",
++	    before, lv_cx_mv());
++}
++
+ /* mk_gpupll.py: the top clock is GPU PLL0 / 2 (a second running source), 600 MHz without it; down is GPLL0 / 2 */
+ static void
+ lv_gpu_clock(bool high)
+@@ -1388,12 +1446,42 @@ lv_gpu_dvfs_loop(void)
+ 		period = 10;
+ 	}
+ 	bool high = false;
++	uint32_t off_rounds = 0;                /* (mk_gpurail.py) */
+ 	uint64_t was = 0, t0 = 0, said = 0, at_high = 0, span = 0;
++	PE_parse_boot_argn("lv_gpu_off", &lv_gpu_off, sizeof(lv_gpu_off));
++	PE_parse_boot_argn("lv_gpu_off_lvl", &lv_gpu_off_lvl, sizeof(lv_gpu_off_lvl));
++	PE_parse_boot_argn("lv_gpu_cx_min", &lv_gpu_cx_min, sizeof(lv_gpu_cx_min));
+ 	uint32_t ups = 0, downs = 0;
+ 	LOG("LVDVFS on: %u ms, up above %u %% at 300, down below %u %% at %u MHz (%s)", period, up, down,
+ 	    lv_gpu_pll_ok ? lv_gpu_hi_mhz : 600, lv_gpu_pll_ok ? "GPU PLL0" : "GPLL0");
+ 	for (;;) {
+ 		IOSleep(period);
++		/* mk_gpurail.py: one look at the display a round; the clock goes up only with the votes up */
++		const bool scr_off = lv_gpu_off != 0 && lv_gpu_boot_lvl >= 0x180 && lv_gpu_scr_off != 0;
++		if (scr_off && !lv_gpu_rail_low) {
++			if (high) {
++				lv_gpu_clock(false);
++				high = false;
++				downs++;
++			} else if (++off_rounds >= 2) {
++				lv_gpu_rail(false);
++				off_rounds = 0;
++			}
++		} else if (!scr_off) {
++			off_rounds = 0;
++			if (lv_gpu_rail_low) {
++				lv_gpu_rail(true);
++			}
++		} else if (off_rounds < 1000 && ++off_rounds == 1000 / period) {
++			/* never below what CX had before the kernel voted at all (784 mV): one level up and look again */
++			uint32_t mv = lv_cx_mv();
++			LOG("LVGPU display off: CX at %u mV a second later (votes %#x)", mv, lv_gpu_off_lvl);
++			if (mv != 0 && mv < lv_gpu_cx_min && lv_gpu_off_lvl + 0x40 <= lv_gpu_boot_lvl) {
++				lv_gpu_off_lvl += 0x40;
++				lv_gpu_rail(false);
++				off_rounds = 0;
++			}
++		}
+ 		if (lv_gpu_safe && lv_gpu_pll_ok && lv_gpu_hi_mhz > 588) {
+ 			/* mk_gpusafe.py: down to GPLL0 / 2, PLL0 again at 2 x 588, then the governor as before */
+ 			if (high) {
+@@ -1415,7 +1503,7 @@ lv_gpu_dvfs_loop(void)
+ 		if (t0 != 0 && busy >= was && ns != 0) {
+ 			uint64_t share = (busy - was) * 100000 / ((uint64_t)lv_gpu_now_mhz * ns);
+ 			bool want = high;
+-			if (lv_gpu_hot) {
++			if (lv_gpu_hot || scr_off) {
+ 				want = false;
+ 			} else if (!high && share > up) {
+ 				want = true;
+@@ -1469,6 +1557,7 @@ extern "C" void
+ lavender_ddr_screen(bool on)
+ {
+ 	uint32_t khz = 0, off_khz = 200000;
++	lv_gpu_scr_off = on ? 0 : 1;            /* (mk_gpurail.py: the GPU governor's loop does the rest) */
+ 	PE_parse_boot_argn("lv_ddr_khz", &khz, sizeof(khz));
+ 	PE_parse_boot_argn("lv_ddr_off_khz", &off_khz, sizeof(off_khz));
+ 	if (khz == 0 || off_khz == 0) {
+@@ -1476,7 +1565,7 @@ lavender_ddr_screen(bool on)
+ 	}
+ 	uint32_t want = on ? khz : off_khz;
+ 	bool ok = topaz_rpm_write(0, RPM_MEM_CLK, 0, RPM_KEY_KHZ, want);
+-	LOG("LVDDR screen %s: %u kHz -> %s", on ? "on" : "off", want, ok ? "acked" : "FAILED");
++	LOG("LVDDR screen %s: %u kHz -> %s, CX %u mV", on ? "on" : "off", want, ok ? "acked" : "FAILED", lv_cx_mv());
+ }
+ 
+ extern "C" void
+-- 
+2.53.0
+
