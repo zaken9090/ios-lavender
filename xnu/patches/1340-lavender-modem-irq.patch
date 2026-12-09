@@ -1,6 +1,6 @@
-From 04052fe144fadc61a3fa09e48323e5fad7d3da94 Mon Sep 17 00:00:00 2001
+From c995b8ca5c6b5f26415e6d4c0e6ecd220c96b6e2 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 13:28:07 +0000
+Date: Wed, 9 Dec 2026 13:36:27 +0000
 Subject: [PATCH] lavender 1340 modem irq
 
 The modem / Wi-Fi watch loop sleeps until an interrupt (SPI 452 GLINK, the copy engines' lines) or a kick instead of polling every millisecond; lv_modem_irq, lv_modem_irq_ms, lv_modem_irq_hold (xnu/src/mk_modemirq.py).

@@ -1,42 +1,116 @@
-From 8f5d1847deb67fc35be0652174926dd97d69e762 Mon Sep 17 00:00:00 2001
+From f3e4a2d05c940bc9d4177b16ef9b073d95672a61 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 13:28:07 +0000
+Date: Wed, 9 Dec 2026 13:36:28 +0000
 Subject: [PATCH] lavender 1342 lpass clk
 
 The LPASS SMMU is touched only after its clock says it runs: the reset into the stock system at the first sound; lv_lpass_wait (xnu/src/mk_lpassclk.py).
 ---
- iokit/Kernel/arm/TopazAudio.cpp | 18 ++++++++++++++++++
- 1 file changed, 18 insertions(+)
+ iokit/Kernel/arm/TopazAudio.cpp | 74 +++++++++++++++++++++++++++++++--
+ 1 file changed, 71 insertions(+), 3 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
-index 5e242cd..60c3095 100644
+index 5e242cd..ff7bc7a 100644
 --- a/iokit/Kernel/arm/TopazAudio.cpp
 +++ b/iokit/Kernel/arm/TopazAudio.cpp
-@@ -1892,6 +1892,24 @@ lpass_smmu_dump(void)
- 	gcc[0x14 / 4] |= 1;                             /* hlos1_vote_lpass_adsp_smmu_clk */
- 	IOSleep(5);
- 	LOG("LPASS SMMU: GCC votes after: smmu clk %#x gdsc %#x", gcc[0x14 / 4], gcc[0x34 / 4]);
-+	{
-+		/* lavender (mk_lpassclk.py): bit 31 = the clock is off; a register of the SMMU touched then resets the phone */
-+		uint32_t max_ms = 500, waited = 5;
-+		(void)PE_parse_boot_argn("lv_lpass_wait", &max_ms, sizeof(max_ms));
-+		if (max_ms != 0) {
-+			while ((gcc[0x14 / 4] >> 31) != 0 && waited < max_ms) {
-+				IOSleep(1);
-+				waited++;
-+			}
-+			bool on = (gcc[0x14 / 4] >> 31) == 0;
-+			LOG("LPASS SMMU: clock %s %u ms after the vote (smmu clk %#x gdsc %#x)", on ? "on" : "NOT on", waited,
-+			    gcc[0x14 / 4], gcc[0x34 / 4]);
-+			if (!on) {
-+				LOG("LPASS SMMU: not touched this time (lv_lpass_wait %u)", max_ms);
-+				return;
-+			}
-+		}
+@@ -1879,6 +1879,50 @@ lpr(uint32_t off)
+ 	return v;
+ }
+ 
++/* lavender (mk_lpassclk.py): our votes for the SMMU's power domain and clock; true once the clock runs.
++ * A register of the SMMU touched without it resets the phone. off: the domain's vote back (the clock's stays). */
++static volatile uint32_t *lp_gcc;
++static bool
++lpass_smmu_clock(bool on)
++{
++	static uint32_t max_ms = ~0u;
++	uint32_t waited = 0;
++
++	if (lp_gcc == NULL) {
++		return false;
 +	}
++	if (max_ms == ~0u) {
++		max_ms = 500;
++		(void)PE_parse_boot_argn("lv_lpass_wait", &max_ms, sizeof(max_ms));
++	}
++	if (max_ms == 0) {                              /* as before mk_lpassclk.py */
++		if (on) {
++			lp_gcc[0x34 / 4] |= 1;
++			lp_gcc[0x14 / 4] |= 1;
++			IOSleep(5);
++		}
++		return true;
++	}
++	if (!on) {
++		lp_gcc[0x34 / 4] |= 1;                  /* SW_COLLAPSE: no vote of ours */
++		return true;
++	}
++	lp_gcc[0x34 / 4] &= ~1u;                        /* hlos1_vote_lpass_adsp GDSC: our vote */
++	lp_gcc[0x14 / 4] |= 1;                          /* hlos1_vote_lpass_adsp_smmu_clk */
++	__asm__ volatile ("dsb sy" ::: "memory");
++	IODelay(100);
++	while ((lp_gcc[0x14 / 4] >> 31) != 0 && waited < max_ms) {
++		IOSleep(1);
++		waited++;
++	}
++	on = (lp_gcc[0x14 / 4] >> 31) == 0;
++	if (!on || waited != 0) {
++		LOG("LPASS SMMU: clock %s %u ms after the votes (smmu clk %#x gdsc %#x)", on ? "on" : "NOT on", waited, lp_gcc[0x14 / 4],
++		    lp_gcc[0x34 / 4]);
++	}
++	return on;
++}
++
+ static void
+ lpass_smmu_dump(void)
+ {
+@@ -1887,11 +1931,17 @@ lpass_smmu_dump(void)
+ 		LOG("LPASS SMMU: GCC map failed");
+ 		return;
+ 	}
++	lp_gcc = gcc;
+ 	LOG("LPASS SMMU: GCC votes before: smmu clk %#x gdsc %#x", gcc[0x14 / 4], gcc[0x34 / 4]);
+-	gcc[0x34 / 4] |= 1;                             /* hlos1_vote_lpass_adsp GDSC */
+-	gcc[0x14 / 4] |= 1;                             /* hlos1_vote_lpass_adsp_smmu_clk */
+-	IOSleep(5);
++	if (!lpass_smmu_clock(true)) {
++		LOG("LPASS SMMU: not touched this time (lv_lpass_wait)");
++		(void)lpass_smmu_clock(false);
++		return;
++	}
+ 	LOG("LPASS SMMU: GCC votes after: smmu clk %#x gdsc %#x", gcc[0x14 / 4], gcc[0x34 / 4]);
++	struct lp_vote_off {
++		~lp_vote_off() { (void)lpass_smmu_clock(false); }
++	} lp_off;
  	lp_smmu = (volatile uint8_t *)ml_io_map(0x05100000, 0x40000);
  	if (lp_smmu == NULL) {
  		LOG("LPASS SMMU: map failed");
+@@ -1943,8 +1993,26 @@ lpw(uint32_t off, uint32_t v)
+ }
+ 
+ /* SID 1 -> bypass in a free SMR (lpass_smmu_dump() has mapped the SMMU and voted its clocks) */
++static bool lpass_smmu_sid1_do(void);
+ static bool
+ lpass_smmu_sid1(void)
++{
++	/* lavender (mk_lpassclk.py): with the domain and the clock on, as lpass_smmu_dump() */
++	if (lp_smmu == NULL) {
++		return false;
++	}
++	if (!lpass_smmu_clock(true)) {
++		LOG("LPASS SMMU: not touched this time (lv_lpass_wait)");
++		(void)lpass_smmu_clock(false);
++		return false;
++	}
++	bool ok = lpass_smmu_sid1_do();
++	(void)lpass_smmu_clock(false);
++	return ok;
++}
++
++static bool
++lpass_smmu_sid1_do(void)
+ {
+ 	if (lp_smmu == NULL) {
+ 		return false;
 -- 
 2.53.0
 
