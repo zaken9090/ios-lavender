@@ -13,7 +13,10 @@ Now, 30 s after the modem's start:
   - after anything moved the loop still polls every 1 ms for lv_modem_irq_hold ms (default 30), then waits
     up to lv_modem_irq_ms (default 100) for an interrupt or a kick;
   - the loop's clock (g_ms) follows real time from then on (it used to count requested sleeps);
-  - more than 4000 interrupts in a second: the lines are turned off and the loop polls as before.
+  - a line that is up although its engine had nothing (run mk1: 17058 interrupts in the second of a join)
+    is not waited on again at once: such a turn sleeps 1 ms like the old poll. More than 500 such
+    interrupts a second for 5 seconds, or 20000 interrupts in a second: the lines are turned off and the
+    loop polls as before. The lines "modem irq:" give the counts by engine.
 lv_modem_irq=0: as before. A line "modem irq:" with the counts every 60 s.
 
 sleh.c gets a small table of such SPIs (lv_spin_set / lv_spin_on), pe_fiq.c the edge variant of lv_gic_spi.
@@ -181,7 +184,8 @@ static volatile UInt32 mw_pending, mw_ce_masked;
 static bool mw_on, mw_tried;
 static uint32_t mw_glink_irqs, mw_ce_irqs, mw_kicks, mw_waits, mw_idle = 100, mw_hold = 30;
 static uint64_t mw_t0;
-static uint32_t mw_ms0, mw_say_ms, mw_win_ms, mw_win_irqs;
+static uint32_t mw_ms0, mw_say_ms, mw_win_ms, mw_win_irqs, mw_win_idle, mw_bad_secs;
+static uint32_t mw_ce_n[12], mw_idle_n[12], mw_idle_irqs;      /* by engine: interrupts, and those with nothing to take */
 static uint32_t ce_idle_mode(void);
 
 /* something for the loop from another thread: a frame to send, a scan, a join */
@@ -207,6 +211,7 @@ mw_irq(uint32_t intid)
 		(void)lv_gic_spi(intid, 0, false);
 		(void)OSBitOrAtomic(1u << c, &mw_ce_masked);
 		mw_ce_irqs++;
+		mw_ce_n[c < 12 ? c : 0]++;
 	}
 	mw_pending = 1;
 	thread_wakeup_prim((event_t)&mw_ev, FALSE, THREAD_AWAKENED);
@@ -278,12 +283,18 @@ static uint32_t
 mw_turn(unsigned ms, uint32_t quiet, uint32_t *wait_ms)
 {
 	uint32_t m = OSBitAndAtomic(0, &mw_ce_masked);
+	/* a line was up and nothing moved in this turn: not waited on at once again (it may still be up) */
+	const bool nothing = m != 0 && quiet != 0;
 	for (uint32_t c = 0; m != 0 && c < 12; c++) {
 		if (m >> c & 1) {
+			if (nothing) {
+				mw_idle_n[c]++;
+				mw_idle_irqs++;
+			}
 			(void)lv_spin_on(mw_ce_intid(c));
 		}
 	}
-	uint32_t w = quiet >= mw_hold ? mw_idle : 1;
+	uint32_t w = (quiet >= mw_hold && !nothing) ? mw_idle : 1;
 	*wait_ms = w;
 	if (w > 1) {
 		mw_wait(w);
@@ -294,17 +305,28 @@ mw_turn(unsigned ms, uint32_t quiet, uint32_t *wait_ms)
 	absolutetime_to_nanoseconds(mach_absolute_time() - mw_t0, &ns);
 	uint32_t now = mw_ms0 + (uint32_t)(ns / 1000000);
 	if (now >= mw_win_ms + 1000) {
-		uint32_t irqs = mw_glink_irqs + mw_ce_irqs;
-		if (irqs - mw_win_irqs > 4000) {
+		uint32_t irqs = mw_glink_irqs + mw_ce_irqs, idle = mw_idle_irqs - mw_win_idle;
+		const bool was_bad = mw_bad_secs != 0;
+		mw_bad_secs = idle > 500 ? mw_bad_secs + 1 : 0;
+		if (irqs - mw_win_irqs > 20000 || mw_bad_secs >= 5) {
 			mw_stop();
-			LOG("t=%u ms: modem irq: %u interrupts in a second, the lines are off: the loop polls", now, irqs - mw_win_irqs);
+			LOG("t=%u ms: modem irq: %u interrupts in a second, %u with nothing to take (%u s so): the lines are off, the loop polls",
+			    now, irqs - mw_win_irqs, idle, mw_bad_secs);
+			mw_say_ms = now;
+		} else if (mw_bad_secs != 0 && !was_bad) {
+			LOG("t=%u ms: modem irq: %u interrupts in a second with nothing to take", now, idle);
+			mw_say_ms = now;
 		}
 		mw_win_irqs = irqs;
+		mw_win_idle = mw_idle_irqs;
 		mw_win_ms = now;
 	}
 	if (now >= mw_say_ms) {
 		mw_say_ms = now + 60000;
-		LOG("t=%u ms: modem irq: glink %u, copy engines %u, kicks %u, waits %u", now, mw_glink_irqs, mw_ce_irqs, mw_kicks, mw_waits);
+		LOG("t=%u ms: modem irq: glink %u, copy engines %u, kicks %u, waits %u | by engine 0-3, 9-11: %u %u %u %u %u %u %u | "
+		    "nothing to take: %u %u %u %u %u %u %u", now, mw_glink_irqs, mw_ce_irqs, mw_kicks, mw_waits,
+		    mw_ce_n[0], mw_ce_n[1], mw_ce_n[2], mw_ce_n[3], mw_ce_n[9], mw_ce_n[10], mw_ce_n[11],
+		    mw_idle_n[0], mw_idle_n[1], mw_idle_n[2], mw_idle_n[3], mw_idle_n[9], mw_idle_n[10], mw_idle_n[11]);
 	}
 	return now > ms ? now - ms : 1;
 }

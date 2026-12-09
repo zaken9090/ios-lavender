@@ -1,17 +1,17 @@
-From c0d615c9760b4ef129617a5a12926b3a1b5fb7df Mon Sep 17 00:00:00 2001
+From 04052fe144fadc61a3fa09e48323e5fad7d3da94 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 12:02:14 +0000
+Date: Wed, 9 Dec 2026 13:28:07 +0000
 Subject: [PATCH] lavender 1340 modem irq
 
 The modem / Wi-Fi watch loop sleeps until an interrupt (SPI 452 GLINK, the copy engines' lines) or a kick instead of polling every millisecond; lv_modem_irq, lv_modem_irq_ms, lv_modem_irq_hold (xnu/src/mk_modemirq.py).
 ---
- iokit/Kernel/arm/TopazModem.cpp | 158 +++++++++++++++++++++++++++++++-
- osfmk/arm64/sleh.c              |  91 ++++++++++++++++++
+ iokit/Kernel/arm/TopazModem.cpp | 177 +++++++++++++++++++++++++++++++-
+ osfmk/arm64/sleh.c              |  91 ++++++++++++++++
  pexpert/arm/pe_fiq.c            |  18 ++++
- 3 files changed, 265 insertions(+), 2 deletions(-)
+ 3 files changed, 284 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index 6ded6ab..3efe900 100644
+index 6ded6ab..4707bc2 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
 @@ -21,6 +21,8 @@ extern "C" void thread_set_thread_name(struct thread *th, const char *name);   /
@@ -23,7 +23,7 @@ index 6ded6ab..3efe900 100644
  #include <pexpert/pexpert.h>
  #include <mach/vm_param.h>
  #include <libkern/crc.h>
-@@ -507,6 +509,146 @@ static void wlfw_arrive(uint32_t node, uint32_t port);
+@@ -507,6 +509,165 @@ static void wlfw_arrive(uint32_t node, uint32_t port);
  static bool wifi_enabled(void);
  static bool ce_start(void);
  static void radio_poll(unsigned ms);
@@ -40,7 +40,8 @@ index 6ded6ab..3efe900 100644
 +static bool mw_on, mw_tried;
 +static uint32_t mw_glink_irqs, mw_ce_irqs, mw_kicks, mw_waits, mw_idle = 100, mw_hold = 30;
 +static uint64_t mw_t0;
-+static uint32_t mw_ms0, mw_say_ms, mw_win_ms, mw_win_irqs;
++static uint32_t mw_ms0, mw_say_ms, mw_win_ms, mw_win_irqs, mw_win_idle, mw_bad_secs;
++static uint32_t mw_ce_n[12], mw_idle_n[12], mw_idle_irqs;      /* by engine: interrupts, and those with nothing to take */
 +static uint32_t ce_idle_mode(void);
 +
 +/* something for the loop from another thread: a frame to send, a scan, a join */
@@ -66,6 +67,7 @@ index 6ded6ab..3efe900 100644
 +		(void)lv_gic_spi(intid, 0, false);
 +		(void)OSBitOrAtomic(1u << c, &mw_ce_masked);
 +		mw_ce_irqs++;
++		mw_ce_n[c < 12 ? c : 0]++;
 +	}
 +	mw_pending = 1;
 +	thread_wakeup_prim((event_t)&mw_ev, FALSE, THREAD_AWAKENED);
@@ -137,12 +139,18 @@ index 6ded6ab..3efe900 100644
 +mw_turn(unsigned ms, uint32_t quiet, uint32_t *wait_ms)
 +{
 +	uint32_t m = OSBitAndAtomic(0, &mw_ce_masked);
++	/* a line was up and nothing moved in this turn: not waited on at once again (it may still be up) */
++	const bool nothing = m != 0 && quiet != 0;
 +	for (uint32_t c = 0; m != 0 && c < 12; c++) {
 +		if (m >> c & 1) {
++			if (nothing) {
++				mw_idle_n[c]++;
++				mw_idle_irqs++;
++			}
 +			(void)lv_spin_on(mw_ce_intid(c));
 +		}
 +	}
-+	uint32_t w = quiet >= mw_hold ? mw_idle : 1;
++	uint32_t w = (quiet >= mw_hold && !nothing) ? mw_idle : 1;
 +	*wait_ms = w;
 +	if (w > 1) {
 +		mw_wait(w);
@@ -153,24 +161,35 @@ index 6ded6ab..3efe900 100644
 +	absolutetime_to_nanoseconds(mach_absolute_time() - mw_t0, &ns);
 +	uint32_t now = mw_ms0 + (uint32_t)(ns / 1000000);
 +	if (now >= mw_win_ms + 1000) {
-+		uint32_t irqs = mw_glink_irqs + mw_ce_irqs;
-+		if (irqs - mw_win_irqs > 4000) {
++		uint32_t irqs = mw_glink_irqs + mw_ce_irqs, idle = mw_idle_irqs - mw_win_idle;
++		const bool was_bad = mw_bad_secs != 0;
++		mw_bad_secs = idle > 500 ? mw_bad_secs + 1 : 0;
++		if (irqs - mw_win_irqs > 20000 || mw_bad_secs >= 5) {
 +			mw_stop();
-+			LOG("t=%u ms: modem irq: %u interrupts in a second, the lines are off: the loop polls", now, irqs - mw_win_irqs);
++			LOG("t=%u ms: modem irq: %u interrupts in a second, %u with nothing to take (%u s so): the lines are off, the loop polls",
++			    now, irqs - mw_win_irqs, idle, mw_bad_secs);
++			mw_say_ms = now;
++		} else if (mw_bad_secs != 0 && !was_bad) {
++			LOG("t=%u ms: modem irq: %u interrupts in a second with nothing to take", now, idle);
++			mw_say_ms = now;
 +		}
 +		mw_win_irqs = irqs;
++		mw_win_idle = mw_idle_irqs;
 +		mw_win_ms = now;
 +	}
 +	if (now >= mw_say_ms) {
 +		mw_say_ms = now + 60000;
-+		LOG("t=%u ms: modem irq: glink %u, copy engines %u, kicks %u, waits %u", now, mw_glink_irqs, mw_ce_irqs, mw_kicks, mw_waits);
++		LOG("t=%u ms: modem irq: glink %u, copy engines %u, kicks %u, waits %u | by engine 0-3, 9-11: %u %u %u %u %u %u %u | "
++		    "nothing to take: %u %u %u %u %u %u %u", now, mw_glink_irqs, mw_ce_irqs, mw_kicks, mw_waits,
++		    mw_ce_n[0], mw_ce_n[1], mw_ce_n[2], mw_ce_n[3], mw_ce_n[9], mw_ce_n[10], mw_ce_n[11],
++		    mw_idle_n[0], mw_idle_n[1], mw_idle_n[2], mw_idle_n[3], mw_idle_n[9], mw_idle_n[10], mw_idle_n[11]);
 +	}
 +	return now > ms ? now - ms : 1;
 +}
  static void w_rx_native(const uint8_t *f, uint32_t len);
  static void htt_tx_compl(const uint8_t *p, uint32_t len);
  static void w_assoc_mgmt_rx(const uint8_t *f, uint32_t len);
-@@ -3979,6 +4121,7 @@ topaz_wlan_scan(void)
+@@ -3979,6 +4140,7 @@ topaz_wlan_scan(void)
  	}
  	uint32_t before = api_scans_done;
  	api_scan_asked = true;
@@ -178,7 +197,7 @@ index 6ded6ab..3efe900 100644
  	for (int i = 0; i < 300 && api_scans_done == before; i++) {   /* 30 s */
  		IOSleep(100);
  	}
-@@ -5301,6 +5444,7 @@ w_join_with(const uint8_t *ssid, unsigned ssid_len, const uint8_t *bssid, const
+@@ -5301,6 +5463,7 @@ w_join_with(const uint8_t *ssid, unsigned ssid_len, const uint8_t *bssid, const
  	}
  	uint32_t before = s_join_done;
  	s_join_asked = true;
@@ -186,7 +205,7 @@ index 6ded6ab..3efe900 100644
  	for (int i = 0; i < 300 && s_join_done == before; i++) {   /* 30 s */
  		IOSleep(100);
  	}
-@@ -5345,6 +5489,7 @@ topaz_wlan_transmit(const uint8_t *frame, size_t length)
+@@ -5345,6 +5508,7 @@ topaz_wlan_transmit(const uint8_t *frame, size_t length)
  	if (!ok) {
  		tx_drop++;
  	}
@@ -194,7 +213,7 @@ index 6ded6ab..3efe900 100644
  	return ok;
  }
  
-@@ -5521,6 +5666,7 @@ topaz_wlan_raw(uint32_t kind, uint32_t id, const uint8_t *d, uint32_t len)
+@@ -5521,6 +5685,7 @@ topaz_wlan_raw(uint32_t kind, uint32_t id, const uint8_t *d, uint32_t len)
  	raw_len = len;
  	raw_id = id;
  	raw_kind = kind;
@@ -202,7 +221,7 @@ index 6ded6ab..3efe900 100644
  	return 0;
  }
  
-@@ -6732,7 +6878,7 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+@@ -6732,7 +6897,7 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
  	ipa_out = smp2p_add_out(out, "ipa", 0);
  	bool glink = false;
  	/* lavender: longer sleeps while glink is quiet (xnu/src/mk_modemidle.py) */
@@ -211,7 +230,7 @@ index 6ded6ab..3efe900 100644
  	(void)PE_parse_boot_argn("modem_idle_ms", &idle_ms, sizeof(idle_ms));
  	uint32_t wlan_busy = 1;                     /* lavender (mk_wlanstat.py): Wi-Fi frames count as activity */
  	(void)PE_parse_boot_argn("lv_wlan_busy", &wlan_busy, sizeof(wlan_busy));
-@@ -6750,7 +6896,8 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+@@ -6750,7 +6915,8 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
  			glink_poll(part, ms);
  			radio_poll(ms);
  		}
@@ -221,7 +240,7 @@ index 6ded6ab..3efe900 100644
  			glink_summary();                /* early, before the iOS UI covers the console */
  		}
  		if (in == NULL) {
-@@ -6812,6 +6959,13 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+@@ -6812,6 +6978,13 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
  		} else {
  			quiet += step;
  		}
