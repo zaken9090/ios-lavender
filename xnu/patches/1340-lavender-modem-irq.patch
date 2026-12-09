@@ -1,0 +1,378 @@
+From c0d615c9760b4ef129617a5a12926b3a1b5fb7df Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 12:02:14 +0000
+Subject: [PATCH] lavender 1340 modem irq
+
+The modem / Wi-Fi watch loop sleeps until an interrupt (SPI 452 GLINK, the copy engines' lines) or a kick instead of polling every millisecond; lv_modem_irq, lv_modem_irq_ms, lv_modem_irq_hold (xnu/src/mk_modemirq.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 158 +++++++++++++++++++++++++++++++-
+ osfmk/arm64/sleh.c              |  91 ++++++++++++++++++
+ pexpert/arm/pe_fiq.c            |  18 ++++
+ 3 files changed, 265 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 6ded6ab..3efe900 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -21,6 +21,8 @@ extern "C" void thread_set_thread_name(struct thread *th, const char *name);   /
+ #include <IOKit/IOMemoryDescriptor.h>
+ #include <IOKit/IODeviceTreeSupport.h>
+ #include <kern/thread.h>
++#include <kern/clock.h>
++#include <kern/sched_prim.h>
+ #include <pexpert/pexpert.h>
+ #include <mach/vm_param.h>
+ #include <libkern/crc.h>
+@@ -507,6 +509,146 @@ static void wlfw_arrive(uint32_t node, uint32_t port);
+ static bool wifi_enabled(void);
+ static bool ce_start(void);
+ static void radio_poll(unsigned ms);
++
++/* lavender (mk_modemirq.py): the watch loop sleeps until an interrupt (modem GLINK, WLAN copy engines) or a kick */
++extern "C" bool lv_spin_set(uint32_t intid, void (*fn)(uint32_t), bool edge);  /* osfmk/arm64/sleh.c */
++extern "C" bool lv_spin_on(uint32_t intid);
++extern "C" bool lv_gic_spi(uint32_t intid, uint64_t mpidr, bool on);           /* pexpert/arm/pe_fiq.c */
++#define MW_GLINK_INTID      (32 + 452)          /* glink-smem-native-xprt-modem */
++#define MW_CE_ENGINES       0xE0Fu              /* the engines with HOST_IE (mk_wlanceidle.py) */
++static uint32_t mw_ce_intid(uint32_t c) { return 32 + 413 + c + (c >= 6 ? 1 : 0); }
++static int mw_ev;
++static volatile UInt32 mw_pending, mw_ce_masked;
++static bool mw_on, mw_tried;
++static uint32_t mw_glink_irqs, mw_ce_irqs, mw_kicks, mw_waits, mw_idle = 100, mw_hold = 30;
++static uint64_t mw_t0;
++static uint32_t mw_ms0, mw_say_ms, mw_win_ms, mw_win_irqs;
++static uint32_t ce_idle_mode(void);
++
++/* something for the loop from another thread: a frame to send, a scan, a join */
++static void
++mw_kick(void)
++{
++	if (mw_on) {
++		mw_kicks++;
++		mw_pending = 1;
++		thread_wakeup_prim((event_t)&mw_ev, FALSE, THREAD_AWAKENED);
++	}
++}
++
++/* interrupts off, on the boot CPU */
++static void
++mw_irq(uint32_t intid)
++{
++	if (intid == MW_GLINK_INTID) {
++		mw_glink_irqs++;
++	} else {
++		/* a level line, up until the loop clears HOST_IS: masked here, on again after the engines were served */
++		uint32_t o = intid - 32 - 413, c = o > 6 ? o - 1 : o;
++		(void)lv_gic_spi(intid, 0, false);
++		(void)OSBitOrAtomic(1u << c, &mw_ce_masked);
++		mw_ce_irqs++;
++	}
++	mw_pending = 1;
++	thread_wakeup_prim((event_t)&mw_ev, FALSE, THREAD_AWAKENED);
++}
++
++static void
++mw_stop(void)
++{
++	(void)lv_spin_set(MW_GLINK_INTID, NULL, false);
++	for (uint32_t c = 0; c < 12; c++) {
++		if (MW_CE_ENGINES >> c & 1) {
++			(void)lv_spin_set(mw_ce_intid(c), NULL, false);
++		}
++	}
++	mw_on = false;
++}
++
++static void
++mw_start(unsigned ms)
++{
++	uint32_t want = 1;
++	mw_tried = true;
++	(void)PE_parse_boot_argn("lv_modem_irq", &want, sizeof(want));
++	(void)PE_parse_boot_argn("lv_modem_irq_ms", &mw_idle, sizeof(mw_idle));
++	(void)PE_parse_boot_argn("lv_modem_irq_hold", &mw_hold, sizeof(mw_hold));
++	mw_idle = mw_idle < 2 ? 2 : mw_idle > 1000 ? 1000 : mw_idle;
++	if (want == 0 || (ce_idle_mode() & 4) == 0) {
++		LOG("t=%u ms: modem irq: off (lv_modem_irq %u, lv_wlan_ceidle %u): the loop polls", ms, want, ce_idle_mode());
++		return;
++	}
++	bool ok = lv_spin_set(MW_GLINK_INTID, mw_irq, true);
++	for (uint32_t c = 0; ok && c < 12; c++) {
++		if (MW_CE_ENGINES >> c & 1) {
++			ok = lv_spin_set(mw_ce_intid(c), mw_irq, false);
++		}
++	}
++	if (!ok) {
++		mw_stop();
++		LOG("t=%u ms: modem irq: no GIC lines: the loop polls", ms);
++		return;
++	}
++	mw_t0 = mach_absolute_time();
++	mw_ms0 = ms;
++	mw_say_ms = ms + 60000;
++	mw_win_ms = ms;
++	mw_on = true;
++	LOG("t=%u ms: modem irq: the loop waits for SPI 452 (GLINK) and the copy engines' lines, %u ms at most, %u ms of polling after work",
++	    ms, mw_idle, mw_hold);
++}
++
++/* up to msec, less if an interrupt or a kick comes; the wait first, then the flag (the handler takes no lock) */
++static void
++mw_wait(uint32_t msec)
++{
++	uint64_t dl;
++	clock_interval_to_deadline(msec, kMillisecondScale, &dl);
++	(void)assert_wait_deadline((event_t)&mw_ev, THREAD_UNINT, dl);
++	if (mw_pending != 0) {
++		(void)clear_wait(current_thread(), THREAD_AWAKENED);
++	} else {
++		mw_waits++;
++		(void)thread_block(THREAD_CONTINUE_NULL);
++	}
++	mw_pending = 0;
++}
++
++/* the end of one turn of modem_watch(): returns how many ms went by */
++static uint32_t
++mw_turn(unsigned ms, uint32_t quiet, uint32_t *wait_ms)
++{
++	uint32_t m = OSBitAndAtomic(0, &mw_ce_masked);
++	for (uint32_t c = 0; m != 0 && c < 12; c++) {
++		if (m >> c & 1) {
++			(void)lv_spin_on(mw_ce_intid(c));
++		}
++	}
++	uint32_t w = quiet >= mw_hold ? mw_idle : 1;
++	*wait_ms = w;
++	if (w > 1) {
++		mw_wait(w);
++	} else {
++		IOSleep(1);
++	}
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(mach_absolute_time() - mw_t0, &ns);
++	uint32_t now = mw_ms0 + (uint32_t)(ns / 1000000);
++	if (now >= mw_win_ms + 1000) {
++		uint32_t irqs = mw_glink_irqs + mw_ce_irqs;
++		if (irqs - mw_win_irqs > 4000) {
++			mw_stop();
++			LOG("t=%u ms: modem irq: %u interrupts in a second, the lines are off: the loop polls", now, irqs - mw_win_irqs);
++		}
++		mw_win_irqs = irqs;
++		mw_win_ms = now;
++	}
++	if (now >= mw_say_ms) {
++		mw_say_ms = now + 60000;
++		LOG("t=%u ms: modem irq: glink %u, copy engines %u, kicks %u, waits %u", now, mw_glink_irqs, mw_ce_irqs, mw_kicks, mw_waits);
++	}
++	return now > ms ? now - ms : 1;
++}
+ static void w_rx_native(const uint8_t *f, uint32_t len);
+ static void htt_tx_compl(const uint8_t *p, uint32_t len);
+ static void w_assoc_mgmt_rx(const uint8_t *f, uint32_t len);
+@@ -3979,6 +4121,7 @@ topaz_wlan_scan(void)
+ 	}
+ 	uint32_t before = api_scans_done;
+ 	api_scan_asked = true;
++	mw_kick();                                  /* lavender: mk_modemirq.py */
+ 	for (int i = 0; i < 300 && api_scans_done == before; i++) {   /* 30 s */
+ 		IOSleep(100);
+ 	}
+@@ -5301,6 +5444,7 @@ w_join_with(const uint8_t *ssid, unsigned ssid_len, const uint8_t *bssid, const
+ 	}
+ 	uint32_t before = s_join_done;
+ 	s_join_asked = true;
++	mw_kick();                                  /* lavender: mk_modemirq.py */
+ 	for (int i = 0; i < 300 && s_join_done == before; i++) {   /* 30 s */
+ 		IOSleep(100);
+ 	}
+@@ -5345,6 +5489,7 @@ topaz_wlan_transmit(const uint8_t *frame, size_t length)
+ 	if (!ok) {
+ 		tx_drop++;
+ 	}
++	mw_kick();                                  /* lavender: mk_modemirq.py */
+ 	return ok;
+ }
+ 
+@@ -5521,6 +5666,7 @@ topaz_wlan_raw(uint32_t kind, uint32_t id, const uint8_t *d, uint32_t len)
+ 	raw_len = len;
+ 	raw_id = id;
+ 	raw_kind = kind;
++	mw_kick();                                  /* lavender: mk_modemirq.py */
+ 	return 0;
+ }
+ 
+@@ -6732,7 +6878,7 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+ 	ipa_out = smp2p_add_out(out, "ipa", 0);
+ 	bool glink = false;
+ 	/* lavender: longer sleeps while glink is quiet (xnu/src/mk_modemidle.py) */
+-	uint32_t idle_ms = 8, last_act = ~0u, quiet = 0, step = 1;
++	uint32_t idle_ms = 8, last_act = ~0u, quiet = 0, step = 1, said = 0;
+ 	(void)PE_parse_boot_argn("modem_idle_ms", &idle_ms, sizeof(idle_ms));
+ 	uint32_t wlan_busy = 1;                     /* lavender (mk_wlanstat.py): Wi-Fi frames count as activity */
+ 	(void)PE_parse_boot_argn("lv_wlan_busy", &wlan_busy, sizeof(wlan_busy));
+@@ -6750,7 +6896,8 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+ 			glink_poll(part, ms);
+ 			radio_poll(ms);
+ 		}
+-		if (glink && (ms == 3000 || ms == 20000)) {
++		if (glink && ms >= (said == 0 ? 3000u : 20000u) && said < 2) {     /* lavender (mk_modemirq.py): ms may jump */
++			said++;
+ 			glink_summary();                /* early, before the iOS UI covers the console */
+ 		}
+ 		if (in == NULL) {
+@@ -6812,6 +6959,13 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+ 		} else {
+ 			quiet += step;
+ 		}
++		if (glink && ms >= 30000 && !mw_tried) {
++			mw_start(ms);                   /* lavender: mk_modemirq.py */
++		}
++		if (mw_on) {
++			step = mw_turn(ms, quiet, &lv_wlan_step);
++			continue;
++		}
+ 		step = (idle_ms > 1 && glink && ms >= 30000 && quiet >= 500) ? idle_ms : 1;
+ 		lv_wlan_step = step;
+ 		IOSleep(step);
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index 09d1524..2f289c5 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1995,6 +1995,93 @@ lv_spi2_set(uint32_t intid, void (*fn)(void))
+ 	}
+ 	return true;
+ }
++/* lavender (mk_modemirq.py): more SPIs handled in the kernel itself (modem GLINK, the WLAN copy engines), to the boot CPU */
++#define LV_SPIN 12
++static struct {
++	uint32_t intid;
++	void (*fn)(uint32_t);
++	bool edge;
++} lv_spin[LV_SPIN];
++extern bool lv_gic_spi_edge(uint32_t intid, uint64_t mpidr);
++bool lv_spin_set(uint32_t intid, void (*fn)(uint32_t), bool edge);
++bool lv_spin_on(uint32_t intid);
++
++static uint64_t
++lv_spin_mpidr(void)
++{
++	const ml_topology_info_t *topo = ml_get_topology_info();
++	return topo != NULL && topo->boot_cpu != NULL ? topo->boot_cpu->phys_id : 0;
++}
++
++/* on (again): after the handler masked a level line */
++bool
++lv_spin_on(uint32_t intid)
++{
++	for (int i = 0; i < LV_SPIN; i++) {
++		if (lv_spin[i].intid == intid && lv_spin[i].fn != NULL) {
++			return lv_spin[i].edge ? lv_gic_spi_edge(intid, lv_spin_mpidr()) : lv_gic_spi(intid, lv_spin_mpidr(), true);
++		}
++	}
++	return false;
++}
++
++/* fn NULL = off */
++bool
++lv_spin_set(uint32_t intid, void (*fn)(uint32_t), bool edge)
++{
++	int slot = -1;
++	for (int i = 0; i < LV_SPIN; i++) {
++		if (lv_spin[i].intid == intid) {
++			slot = i;
++			break;
++		}
++		if (slot < 0 && lv_spin[i].intid == 0) {
++			slot = i;
++		}
++	}
++	if (slot < 0 || intid == 0) {
++		return false;
++	}
++	if (fn == NULL) {
++		bool ok = lv_spin[slot].intid == intid && lv_gic_spi(intid, 0, false);
++		lv_spin[slot].intid = 0;
++		lv_spin[slot].fn = NULL;
++		return ok;
++	}
++	lv_spin[slot].fn = fn;
++	lv_spin[slot].edge = edge;
++	lv_spin[slot].intid = intid;
++	__builtin_arm_dmb(0xb);                 /* (DMB ISH: the handler is seen before the SPI is on) */
++	if (!lv_spin_on(intid)) {
++		lv_spin[slot].intid = 0;
++		lv_spin[slot].fn = NULL;
++		return false;
++	}
++	return true;
++}
++
++static bool
++lv_spin_run(uint32_t intid)
++{
++	for (int i = 0; i < LV_SPIN; i++) {
++		if (lv_spin[i].intid == intid && lv_spin[i].fn != NULL) {
++			lv_spin[i].fn(intid);
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool
++lv_spin_has(uint32_t intid)
++{
++	for (int i = 0; i < LV_SPIN; i++) {
++		if (lv_spin[i].intid == intid && lv_spin[i].fn != NULL) {
++			return true;
++		}
++	}
++	return false;
++}
+ extern void lv_stall_tick(uint64_t pc, uint64_t lr, uint64_t fp, uint64_t sp, uint64_t cpsr, uint64_t th, uint64_t lo, uint64_t hi);
+ 
+ void
+@@ -2044,6 +2131,10 @@ sleh_irq(arm_saved_state_t *state)
+ 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_OTHER);
+ 		lv_spi2_fn();                           /* lavender: mk_venusirq.py */
+ 		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
++	} else if (intid >= 32 && lv_spin_has(intid)) {
++		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_OTHER);
++		(void)lv_spin_run(intid);               /* lavender: mk_modemirq.py */
++		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
+ 	} else {
+ 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_OTHER);
+ 		if (cdp->interrupt_handler) {
+diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
+index 108c540..1052a56 100644
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -78,6 +78,24 @@ lv_gic_spi(uint32_t intid, uint64_t mpidr, bool on)
+ 	gicd_write32(0x100 + 4 * word, bit);                            /* GICD_ISENABLER */
+ 	return true;
+ }
++
++/* lavender (mk_modemirq.py): the same for a pulse (the APCS IPC lines): edge-triggered, nothing pending at the start */
++bool lv_gic_spi_edge(uint32_t intid, uint64_t mpidr);
++bool
++lv_gic_spi_edge(uint32_t intid, uint64_t mpidr)
++{
++	uint32_t word = intid / 32, bit = 1u << (intid % 32);
++
++	if (!lv_gic_spi(intid, mpidr, true)) {
++		return false;
++	}
++	gicd_write32(0x180 + 4 * word, bit);                            /* off while the trigger changes */
++	uint32_t cfg = 0xC00 + 4 * (intid / 16);
++	gicd_write32(cfg, gicd_read32(cfg) | (2u << (2 * (intid % 16))));       /* GICD_ICFGR: edge */
++	gicd_write32(0x280 + 4 * word, bit);                            /* GICD_ICPENDR */
++	gicd_write32(0x100 + 4 * word, bit);                            /* GICD_ISENABLER */
++	return true;
++}
+ #endif /* SWEET */
+ 
+ static vm_offset_t
+-- 
+2.53.0
+
