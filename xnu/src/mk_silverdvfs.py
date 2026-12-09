@@ -16,7 +16,7 @@ boot sd1, ended in "kmem_alloc ... failed" from io_map) - now once; the governor
 lv_silver_dvfs=0: the fixed clock as before; lv_silver_volt=0: clock steps only; lv_silver_min_l.
 "lv:silver L" (a manual clock) switches the governor's Silver part off. A line "LVS" every second.
 
-usage: python mk_silverdvfs.py XNU_TREE   (after mk_cpuidle.py)
+usage: python mk_silverdvfs.py XNU_TREE   (after mk_idledef.py)
 """
 import sys
 
