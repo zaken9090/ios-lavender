@@ -6,7 +6,8 @@ display off the DRAM vote drops (mk_ddrscreen.py) and nothing but these votes ho
 screen off, 617 mW with the GPU fixed at 300 MHz and no vote up (run sg1) against 645-665.
 
 Now the governor's loop follows the display (lavender_ddr_screen): off = the clock to 300 MHz and held there,
-GPU PLL0 stopped, both votes to lv_gpu_off_lvl (0x80: stock's level for 370 MHz and below); on = votes back up,
+GPU PLL0 stopped, both votes to lv_gpu_off_lvl (0x100: CX goes 860 -> 784 mV, what it had before the kernel
+voted at all, run gr1; stock's level for 370 MHz and below is 0x80, not tried); on = votes back up,
 3 ms, PLL0 locked again, then the governor as before (within one of its periods, 50 ms). CX's set point
 (PM660L S3, read only) is logged at every display change and a second after the votes went down.
 If CX then reads below lv_gpu_cx_min (780 mV; 784 is what it had before the kernel voted at all), the votes go
@@ -31,7 +32,7 @@ sub('''
 static bool lv_gpu_pll_ok;''', '''
 /* lavender (mk_gpurail.py): the display is off (lavender_ddr_screen) -> the governor takes the CX votes down */
 static volatile uint32_t lv_gpu_scr_off;
-static uint32_t lv_gpu_off = 3, lv_gpu_off_lvl = 0x80, lv_gpu_boot_lvl, lv_gpu_cx_min = 780;
+static uint32_t lv_gpu_off = 3, lv_gpu_off_lvl = 0x100, lv_gpu_boot_lvl, lv_gpu_cx_min = 780;
 static bool lv_gpu_rail_low, lv_gpu_pll_stopped;
 static bool lv_gpu_pll_ok;''')
 

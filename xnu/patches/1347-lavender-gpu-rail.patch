@@ -1,6 +1,6 @@
-From 5ae38de3ec72a8d289ca3aef85846acecb552413 Mon Sep 17 00:00:00 2001
+From 7396452be68fd5ec058521f5436ad7f5f8c88961 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 19:39:03 +0000
+Date: Wed, 9 Dec 2026 20:34:24 +0000
 Subject: [PATCH] lavender 1347 gpu rail
 
 With the display off the GPU votes for CX go down and GPU PLL0 stops; lv_gpu_off (xnu/src/mk_gpurail.py).
@@ -9,7 +9,7 @@ With the display off the GPU votes for CX go down and GPU PLL0 stops; lv_gpu_off
  1 file changed, 91 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
-index ea45f10..b0dfeff 100644
+index ea45f10..8af9d52 100644
 --- a/iokit/Kernel/arm/TopazRpm.cpp
 +++ b/iokit/Kernel/arm/TopazRpm.cpp
 @@ -405,6 +405,10 @@ lv_branch(volatile uint32_t *b, uint32_t off, const char *name)
@@ -18,7 +18,7 @@ index ea45f10..b0dfeff 100644
  static uint32_t lv_gpu_hi_mhz = 647;            /* lv_gpu_hi: the governor's top clock (mk_gpu647default.py, after 1187) */
 +/* lavender (mk_gpurail.py): the display is off (lavender_ddr_screen) -> the governor takes the CX votes down */
 +static volatile uint32_t lv_gpu_scr_off;
-+static uint32_t lv_gpu_off = 3, lv_gpu_off_lvl = 0x80, lv_gpu_boot_lvl, lv_gpu_cx_min = 780;
++static uint32_t lv_gpu_off = 3, lv_gpu_off_lvl = 0x100, lv_gpu_boot_lvl, lv_gpu_cx_min = 780;
 +static bool lv_gpu_rail_low, lv_gpu_pll_stopped;
  static bool lv_gpu_pll_ok;                      /* GPU PLL0 runs at 2 x lv_gpu_hi_mhz */
  
