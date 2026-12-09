@@ -1,0 +1,206 @@
+From 7d3b409d9ec3291df016d5aeb1d181673b82315b Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 07:47:01 +0000
+Subject: [PATCH] lavender 1337 wlan raw
+
+Diagnostics: lv:wmi / lv:wlfw raw commands to the WLAN firmware and lv_wlan_stage (xnu/src/mk_wlanraw.py).
+---
+ bsd/dev/sweet_usb.c             | 48 +++++++++++++++++++++++
+ iokit/Kernel/arm/TopazModem.cpp | 67 +++++++++++++++++++++++++++++++--
+ 2 files changed, 111 insertions(+), 4 deletions(-)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index d1a71bf..82e00a1 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1155,6 +1155,48 @@ ud_rpm(const char *arg)
+ 	    (char)(key >> 24) ? (char)(key >> 24) : ' ', (uint32_t)value, ok ? "acked" : "FAILED");
+ }
+ 
++/* lavender (mk_wlanraw.py): lv:raw+ HEX, lv:wmi ID [HEX], lv:wlfw ID [HEX] */
++extern int topaz_wlan_raw(uint32_t kind, uint32_t id, const uint8_t *d, uint32_t len);   /* TopazModem.cpp */
++static uint8_t ud_raw_buf[256];
++static uint32_t ud_raw_len;
++
++static int
++ud_nibble(char c)
++{
++	return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
++}
++
++static void
++ud_raw_hex(const char *s)
++{
++	for (;;) {
++		while (*s == ' ') {
++			s++;
++		}
++		int hi = ud_nibble(s[0]), lo = hi < 0 ? -1 : ud_nibble(s[1]);
++		if (lo < 0 || ud_raw_len >= sizeof(ud_raw_buf)) {
++			break;
++		}
++		ud_raw_buf[ud_raw_len++] = (uint8_t)(hi << 4 | lo);
++		s += 2;
++	}
++}
++
++static void
++ud_raw(const char *arg, uint32_t kind)
++{
++	uint64_t id = 0;
++	const char *rest = ud_hex(arg, &id);
++	if (rest == NULL) {
++		printf("LV USB: bad lv:%s (ID [HEX])\n", kind == 1 ? "wmi" : "wlfw");
++	} else {
++		ud_raw_hex(rest);
++		int r = topaz_wlan_raw(kind, (uint32_t)id, ud_raw_buf, ud_raw_len);
++		printf("LV RAW %s %#x, %u bytes: %s\n", kind == 1 ? "wmi" : "wlfw", (uint32_t)id, ud_raw_len, r == 0 ? "queued" : "BUSY");
++	}
++	ud_raw_len = 0;
++}
++
+ static void
+ ud_poke(const char *arg)
+ {
+@@ -1243,6 +1285,12 @@ ud_rx_done(void)
+ 		ud_chg(cmd + 7);                /* (mk_lvchg.py) */
+ 	} else if (strncmp(cmd, "lv:rpm ", 7) == 0) {
+ 		ud_rpm(cmd + 7);
++	} else if (strncmp(cmd, "lv:raw+ ", 8) == 0) {
++		ud_raw_hex(cmd + 8);            /* (mk_wlanraw.py) */
++	} else if (strncmp(cmd, "lv:wmi ", 7) == 0) {
++		ud_raw(cmd + 7, 1);
++	} else if (strncmp(cmd, "lv:wlfw ", 8) == 0) {
++		ud_raw(cmd + 8, 2);
+ 	} else if (strncmp(cmd, "lv:poke ", 8) == 0) {
+ 		ud_poke(cmd + 8);
+ 	} else if (strncmp(cmd, "lv:gold ", 8) == 0) {
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 7f04f8d..d77ea02 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3036,6 +3036,21 @@ static struct htc_ep ep[EP_MAX];
+ static uint8_t wmi_eid = 0xFF, htt_eid = 0xFF;
+ static bool htc_ready, htc_setup;
+ 
++/* lavender (mk_wlanraw.py): diagnostics - boot-arg lv_wlan_stage, raw commands from the host */
++static uint32_t
++w_stage(void)
++{
++	static uint32_t st = ~0u;
++	if (st == ~0u) {
++		st = 9;
++		(void)PE_parse_boot_argn("lv_wlan_stage", &st, sizeof(st));
++	}
++	return st;
++}
++static volatile uint32_t raw_kind;              /* 0 none, 1 WMI, 2 WLFW */
++static uint32_t raw_id, raw_len, raw_log_until;
++static uint8_t raw_buf[256];
++
+ static bool
+ htc_send(uint8_t eid, const void *payload, uint32_t len)
+ {
+@@ -3159,7 +3174,9 @@ htc_rx(uint32_t c, const uint8_t *d, uint32_t len)
+ 			ep[0].dl = 2;
+ 			ep[0].up = true;
+ 			LOG("t=%u ms: *** HTC READY: credits %u x %u, %u endpoints ***", g_ms, cc, cs, p[6]);
+-			htc_connect(SVC_HTT_DATA);          /* ath10k_core_start: htt, then wmi */
++			if (w_stage() >= 3) {               /* lavender: mk_wlanraw.py */
++				htc_connect(SVC_HTT_DATA);      /* ath10k_core_start: htt, then wmi */
++			}
+ 		} else if (msg == HTC_MSG_CONNECT_RESP && plen >= 8) {
+ 			uint16_t svc, max;
+ 			memcpy(&svc, p + 2, 2);
+@@ -3490,7 +3507,7 @@ scan_start(void)
+ 	static uint8_t m[1536];
+ 	uint8_t *p = m, *c;
+ 
+-	if (scan_started) {
++	if (scan_started || w_stage() < 9) {            /* lavender: mk_wlanraw.py */
+ 		return;
+ 	}
+ 	scan_started = true;
+@@ -5318,6 +5335,12 @@ wmi_rx(const uint8_t *d, uint32_t len)
+ 	}
+ 	memcpy(&id, d, 4);
+ 	id &= 0xFFFFFF;
++	if (g_ms < raw_log_until) {                 /* lavender: mk_wlanraw.py */
++		uint8_t h[16] = {};
++		memcpy(h, d + 4, MIN(len - 4, (uint32_t)sizeof(h)));
++		LOG("t=%u ms: raw: wmi event %#x, %u bytes: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x", g_ms, id,
++		    len - 4, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15]);
++	}
+ 	switch (id) {
+ 	case WMI_EV_SERVICE_AVAILABLE: {
+ 		uint16_t tag;
+@@ -5330,7 +5353,7 @@ wmi_rx(const uint8_t *d, uint32_t len)
+ 	case WMI_EV_SERVICE_READY:
+ 		LOG("t=%u ms: wmi: SERVICE_READY, %u bytes", g_ms, len);
+ 		wmi_svc_ready(d + 4, len - 4);
+-		if (!wmi_init_sent) {
++		if (!wmi_init_sent && w_stage() >= 4) {         /* lavender: mk_wlanraw.py */
+ 			wmi_send_init();
+ 		}
+ 		break;
+@@ -5350,7 +5373,7 @@ wmi_rx(const uint8_t *d, uint32_t len)
+ 		}
+ 		LOG("t=%u ms: *** WMI READY (fw MAC %02x:%02x:%02x:%02x:%02x:%02x) ***", g_ms, wmi_mac[0], wmi_mac[1],
+ 		    wmi_mac[2], wmi_mac[3], wmi_mac[4], wmi_mac[5]);
+-		if (wmi_ready) {
++		if (wmi_ready && w_stage() >= 5) {              /* lavender: mk_wlanraw.py */
+ 			htt_start();                        /* the host rx ring first, then the scan */
+ 		}
+ 		break;
+@@ -5440,12 +5463,48 @@ wlan_radio_reset(void)
+ 	s_ptk_set = false;
+ }
+ 
++/* lavender (mk_wlanraw.py): a raw command from the host (lv:wmi, lv:wlfw), sent from the modem's loop */
++extern "C" int
++topaz_wlan_raw(uint32_t kind, uint32_t id, const uint8_t *d, uint32_t len)
++{
++	if (raw_kind != 0 || len > sizeof(raw_buf) || (kind != 1 && kind != 2)) {
++		return EBUSY;
++	}
++	memcpy(raw_buf, d, len);
++	raw_len = len;
++	raw_id = id;
++	raw_kind = kind;
++	return 0;
++}
++
++static void
++raw_pump(void)
++{
++	if (raw_kind == 1) {
++		bool ok = wmi_send(raw_id, raw_buf, raw_len);
++		LOG("t=%u ms: raw: wmi command %#x, %u bytes: %s", g_ms, raw_id, raw_len, ok ? "sent" : "NOT sent");
++	} else if (raw_kind == 2) {
++		struct wmsg m;
++		if (wm_new(&m, (uint16_t)raw_id)) {
++			memcpy(m.b + m.n, raw_buf, raw_len);
++			m.n += raw_len;
++			wm_send(&m);
++			LOG("t=%u ms: raw: wlfw request %#x, %u bytes: sent", g_ms, raw_id, raw_len);
++		}
++	}
++	if (raw_kind != 0) {
++		raw_log_until = g_ms + 3000;
++		raw_kind = 0;
++	}
++}
++
+ /* from the watch loop */
+ static void
+ radio_poll(unsigned ms)
+ {
+ 	(void)ms;
+ 	lv_wlan_stat_tick();
++	raw_pump();                                 /* lavender: mk_wlanraw.py */
+ 	if (w_cap_retry_ms != 0 && g_ms >= w_cap_retry_ms) {
+ 		w_cap_retry_ms = 0;
+ 		w_simple(WLFW_CAP, "cap sent again");
+-- 
+2.53.0
+
