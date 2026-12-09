@@ -11,6 +11,8 @@ at the top, lv_silver_mv_mid (808) at 1401 MHz, lv_silver_mv_lo (768) at 1113 MH
 open-loop values are 777 and 695 mV there (mk_silverclock.py). The rail goes up before the clock and down
 after it, in one two-byte SPMI write with a read-back (as S3 for Gold); a write that is not taken puts the
 rail back at the boot value and switches the voltage steps off.
+silver_set() mapped its clock register again at every call (a permanent mapping each time: the first try,
+boot sd1, ended in "kmem_alloc ... failed" from io_map) - now once; the governor's steps wait 50 us, not 1 ms.
 lv_silver_dvfs=0: the fixed clock as before; lv_silver_volt=0: clock steps only; lv_silver_min_l.
 "lv:silver L" (a manual clock) switches the governor's Silver part off. A line "LVS" every second.
 
@@ -42,6 +44,24 @@ static void sv_manual(void);
 	}
 	sv_manual();                    /* (mk_silverdvfs.py) */
 	silver_set(l);
+'''), ('''	volatile uint32_t *rcg = (volatile uint32_t *)ml_io_map(SILVER_RCG_PA, 0x1000);
+	if (rcg == NULL || pll_silver == NULL || l < 58 || l > 96) {''', '''	/* mapped once: a mapping is permanent, and the governor (mk_silverdvfs.py) comes here many times a minute */
+	static volatile uint32_t *rcg;
+	if (rcg == NULL) {
+		rcg = (volatile uint32_t *)ml_io_map(SILVER_RCG_PA, 0x1000);
+	}
+	if (rcg == NULL || pll_silver == NULL || l < 58 || l > 96) {'''), ('''	pll_silver[0] = 2;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	IODelay(1000);
+	pll_silver[0] = 6;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	IODelay(1000);
+''', '''	pll_silver[0] = 2;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	IODelay(sv_quiet ? 50 : 1000);          /* (the governor's steps: as Gold's fast ones) */
+	pll_silver[0] = 6;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	IODelay(sv_quiet ? 50 : 1000);
 '''), ('''	IOLog("LV SILVER: L %u -> %u (%u MHz): %s, rcg cfg %#x\\n", was, l, l * 192 / 10,
 	    locked ? "set" : "PLL DID NOT LOCK, Silver left on XO (19.2 MHz)", rcg[0x54 / 4]);
 ''', '''	if (!locked || !sv_quiet) {
@@ -143,6 +163,7 @@ sv_manual(void)
 		IOLog("LVS rail: S1 did not go back to %u mV for a manual clock\\n", sv_boot_mv);
 	}
 	sv_on = 0;
+	sv_quiet = false;
 }
 
 /* with the Gold cores' sample: the busiest Silver core's share */

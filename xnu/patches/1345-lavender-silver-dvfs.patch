@@ -1,15 +1,15 @@
-From 0a443c2bb0db1276ccd2ba2a44e053167bbf3174 Mon Sep 17 00:00:00 2001
+From d082e1db082af2f8e58e1f6be8287216294532c3 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 16:05:48 +0000
+Date: Wed, 9 Dec 2026 16:23:42 +0000
 Subject: [PATCH] lavender 1345 silver dvfs
 
 The Silver cluster clock and rail (PM660 S1) follow its load; lv_silver_dvfs, lv_silver_volt (xnu/src/mk_silverdvfs.py).
 ---
- iokit/Kernel/arm/LavenderMetrics.cpp | 218 ++++++++++++++++++++++++++-
- 1 file changed, 216 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/LavenderMetrics.cpp | 229 ++++++++++++++++++++++++++-
+ 1 file changed, 224 insertions(+), 5 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
-index 7ec8433..76d4fdf 100644
+index 7ec8433..62be98c 100644
 --- a/iokit/Kernel/arm/LavenderMetrics.cpp
 +++ b/iokit/Kernel/arm/LavenderMetrics.cpp
 @@ -289,6 +289,8 @@ silver_load(unsigned pct[4])
@@ -29,7 +29,33 @@ index 7ec8433..76d4fdf 100644
  	silver_set(l);
  	lv_silver_l_now = l;            /* (mk_energy.py) */
  	return 0;
-@@ -349,8 +352,10 @@ silver_set(uint32_t l)
+@@ -309,7 +312,11 @@ lv_silver_set_l(uint32_t l)
+ static void
+ silver_set(uint32_t l)
+ {
+-	volatile uint32_t *rcg = (volatile uint32_t *)ml_io_map(SILVER_RCG_PA, 0x1000);
++	/* mapped once: a mapping is permanent, and the governor (mk_silverdvfs.py) comes here many times a minute */
++	static volatile uint32_t *rcg;
++	if (rcg == NULL) {
++		rcg = (volatile uint32_t *)ml_io_map(SILVER_RCG_PA, 0x1000);
++	}
+ 	if (rcg == NULL || pll_silver == NULL || l < 58 || l > 96) {
+ 		IOLog("LV SILVER: L %u not set (no mapping or out of 58..96)\n", l);
+ 		return;
+@@ -332,10 +339,10 @@ silver_set(uint32_t l)
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	pll_silver[0] = 2;
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+-	IODelay(1000);
++	IODelay(sv_quiet ? 50 : 1000);          /* (the governor's steps: as Gold's fast ones) */
+ 	pll_silver[0] = 6;
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+-	IODelay(1000);
++	IODelay(sv_quiet ? 50 : 1000);
+ 	pll_silver[0] = 7;
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ 	for (int n = 0; !(pll_silver[0x2c / 4] & (1u << 16)) && n < 100000; n++) {
+@@ -349,8 +356,10 @@ silver_set(uint32_t l)
  		for (int n = 0; (rcg[0x50 / 4] & 1) && n < 100000; n++) {
  		}
  	}
@@ -42,7 +68,7 @@ index 7ec8433..76d4fdf 100644
  }
  #endif
  
-@@ -693,6 +698,209 @@ broken:
+@@ -693,6 +702,210 @@ broken:
  	return from == to ? 0 : gold_set_how(to, true);
  }
  
@@ -139,6 +165,7 @@ index 7ec8433..76d4fdf 100644
 +		IOLog("LVS rail: S1 did not go back to %u mV for a manual clock\n", sv_boot_mv);
 +	}
 +	sv_on = 0;
++	sv_quiet = false;
 +}
 +
 +/* with the Gold cores' sample: the busiest Silver core's share */
@@ -252,7 +279,7 @@ index 7ec8433..76d4fdf 100644
  /* SweetHID.cpp: a touch report came - the top step at once */
  extern "C" void lv_cpu_touch(void);
  extern "C" void
-@@ -774,6 +982,9 @@ cpu_dvfs_thread(__unused void *arg, __unused wait_result_t w)
+@@ -774,6 +987,9 @@ cpu_dvfs_thread(__unused void *arg, __unused wait_result_t w)
  				la[c] = a;
  				top = pct > top ? pct : top;
  			}
@@ -262,7 +289,7 @@ index 7ec8433..76d4fdf 100644
  			sampled = load_at != 0;
  			load_at = now;
  		}
-@@ -823,6 +1034,9 @@ cpu_dvfs_thread(__unused void *arg, __unused wait_result_t w)
+@@ -823,6 +1039,9 @@ cpu_dvfs_thread(__unused void *arg, __unused wait_result_t w)
  				cd_cur = pll_gold[1] & 0xffff;
  			}
  		}
