@@ -1,15 +1,15 @@
-From 04a0fd85d36c61a13b6540f232937fbc1fff5188 Mon Sep 17 00:00:00 2001
+From c4318452511121d91fdbb19db5ec19106e032bd9 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 10:43:47 +0000
-Subject: [PATCH] lavender 1340 logo wake
+Date: Wed, 9 Dec 2026 11:05:35 +0000
+Subject: [PATCH] lavender 1339 logo wake
 
 The first lock screen after the boot logo is live for a whole period of iOS's: the logo stays until iOS's display off, the side button is pressed once, the logo goes with the first wallpaper frame after that; lv_bootlogo_wake, lv_bootlogo_period; 1326's still frame (lv_bootlogo_lock) off by default (xnu/src/mk_logowake.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 71 +++++++++++++++++++++++++--
- 1 file changed, 68 insertions(+), 3 deletions(-)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 78 +++++++++++++++++++++++++--
+ 1 file changed, 75 insertions(+), 3 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 6c8ba0a..a442db2 100644
+index 6c8ba0a..f580f94 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -724,7 +724,14 @@ static bool lv_logo_scale;
@@ -131,16 +131,23 @@ index 6c8ba0a..a442db2 100644
  			} else if (off && lv_logo_state == 1 && !lv_logo_lock && lv_logo_offkeep) {
  				/* lavender (mk_logooff.py): before the lock screen: the logo stays on, the off waits */
  				if (OSCompareAndSwap(0, 1, &lv_logo_offwait)) {
-@@ -2894,6 +2954,8 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -2894,6 +2954,15 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  				lv_logo_end(fFB);
  			} else if (!off && OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
  				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\n", lv_logo_since());
 +				lv_rewake_on = mach_absolute_time();            /* lavender: mk_logowake.py */
 +				(void)OSCompareAndSwap(2, 3, &lv_rewake);
++				if (lv_logo_state == 1 && lv_logo_lock) {
++					/* a frame drawn while iOS had the display off started the lv_bootlogo limit: again from the next one */
++					uint64_t w = 0;
++					lv_logo_lock = false;
++					nanoseconds_to_absolutetime((uint64_t)lv_logo_max * 1000000ull, &w);
++					lv_logo_until = lv_logo_t0 + w;
++				}
  				if (lv_logo_state == 2) {
  					lv_lock_end(fFB, "display on again", false);    /* lavender: mk_logolock.py */
  				}
-@@ -2934,6 +2996,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -2934,6 +3003,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  				/* lavender (mk_wakefresh.py): on: a new frame, the pending one only if none comes */
  				lv_wake_args();
  				lv_wake_t0 = mach_absolute_time();

@@ -1,4 +1,4 @@
-"""lavender: the first lock screen after the boot logo is a live one (patch 1340).
+"""lavender: the first lock screen after the boot logo is a live one (patch 1339).
 
 iOS lights the display about 6 s before the lock screen's wallpaper is ready and puts it out a fixed
 7.0-8.0 s after lighting it; touches on the lock screen do not move that (runs lk2-lk5: taps, a swipe).
@@ -12,10 +12,14 @@ lock screen is live for iOS's whole period, then sleeps with the usual fade. lv_
 1326 (the lock screen for what is left). lv_bootlogo_lock (1326's still frame) is 0 by default now; its code
 goes when the patches are regenerated.
 
+Also: a lock-screen frame drawn while iOS had the display off (3 of 8 boots: a frame at +1.4..2.1 s) started
+the lv_bootlogo limit, the logo ended at +7.5 s before iOS lit the display (+8.4..10 s) and the lock screen
+came up without its wallpaper; the limit now starts again when iOS lights the display.
+
 Boot-args: lv_bootlogo_wake (ms, default 4000), lv_bootlogo_period (ms, default 7500: iOS's lit period,
 only for the decision above).
 
-usage: python mk_logowake.py XNU_TREE   (after mk_wlandiag.py)
+usage: python mk_logowake.py XNU_TREE   (after mk_wlanceidle.py)
 """
 import sys
 
@@ -136,6 +140,13 @@ sub('''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\
 ''', '''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\\n", lv_logo_since());
 				lv_rewake_on = mach_absolute_time();            /* lavender: mk_logowake.py */
 				(void)OSCompareAndSwap(2, 3, &lv_rewake);
+				if (lv_logo_state == 1 && lv_logo_lock) {
+					/* a frame drawn while iOS had the display off started the lv_bootlogo limit: again from the next one */
+					uint64_t w = 0;
+					lv_logo_lock = false;
+					nanoseconds_to_absolutetime((uint64_t)lv_logo_max * 1000000ull, &w);
+					lv_logo_until = lv_logo_t0 + w;
+				}
 ''')
 
 sub('''				lv_wake_t0 = mach_absolute_time();
