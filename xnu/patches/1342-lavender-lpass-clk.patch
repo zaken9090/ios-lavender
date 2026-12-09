@@ -1,6 +1,6 @@
-From 996be475bd4ea86a032caff2822b8a30ecde436a Mon Sep 17 00:00:00 2001
+From ad90aaf319cf7f7865fffec52c125c327506ed42 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 22:06:19 +0000
+Date: Wed, 9 Dec 2026 22:23:22 +0000
 Subject: [PATCH] lavender 1342 lpass clk
 
 The LPASS SMMU is touched only after its clock says it runs: the reset into the stock system at the first sound; lv_lpass_wait (xnu/src/mk_lpassclk.py).

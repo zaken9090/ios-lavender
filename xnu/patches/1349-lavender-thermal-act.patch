@@ -1,6 +1,6 @@
-From b801269c23903d13e25f1984597cf92606545109 Mon Sep 17 00:00:00 2001
+From ab17555d286edc766a2f86c5f8959803f00a6362 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 22:06:20 +0000
+Date: Wed, 9 Dec 2026 22:23:23 +0000
 Subject: [PATCH] lavender 1349 thermal act
 
 AppleCLPC, ApplePMGR and IOAcceleratorES take the limits of thermalmonitord: a second cap for the Gold governor, the GPU held at 300 MHz (xnu/src/mk_thermalact.py).

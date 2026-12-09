@@ -1,6 +1,6 @@
-From 68b89c42ee403ad1841697105d921a1e00589ff0 Mon Sep 17 00:00:00 2001
+From 987b9b16ab52cd0228f80766396e1d22c5fb01c7 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 22:06:20 +0000
+Date: Wed, 9 Dec 2026 22:23:23 +0000
 Subject: [PATCH] lavender 1348 rb fastboot
 
 The restart reason bootloader is set at the start: a reset nobody asked for ends in fastboot (xnu/src/mk_rbfastboot.py).

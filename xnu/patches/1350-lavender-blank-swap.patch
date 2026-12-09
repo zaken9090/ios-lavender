@@ -1,0 +1,205 @@
+From 73fb92cb1fda6ad684aa8e6d7826195ccdac16bb Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 22:23:23 +0000
+Subject: [PATCH] lavender 1350 blank swap
+
+A swap without a layer is a black frame, one MDP flush under the boot logo, the wake fade-in starts with the second new frame (xnu/src/mk_blankswap.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 60 +++++++++++++++++++++++++--
+ iokit/Kernel/arm/TopazRpm.cpp         | 11 +++++
+ 2 files changed, 67 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 5829e3d..d1a1f54 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -726,6 +726,10 @@ static volatile UInt32 lv_logo_offwait; /* 1: iOS asked for display off during t
+ static bool lv_logo_lock;               /* a lock-screen frame came (one with a lit grid point) */
+ static volatile int lv_logo_state;      /* 0 armed (boot), 1 holding the logo, 2 done */
+ static bool lv_logo_over;               /* VIG0 scans the logo instead of iOS's frame */
++/* lavender (mk_blankswap.py): under the logo the MDP flush waits for lv_logo_after(); a layerless swap is black */
++static bool lv_flush_hold, lv_flush_owed;
++static uint32_t lv_copy_drawn, lv_blank_said;
++extern "C" void lv_cpu_touch(void);             /* LavenderMetrics.cpp (mk_cpudvfs.py) */
+ static uint64_t lv_logo_t0, lv_logo_until, lv_logo_armed_until;
+ static uint64_t lv_logo_pa, lv_logo_phys;
+ static uint32_t lv_logo_stride;
+@@ -1087,7 +1091,9 @@ lv_logo_end(AppleCLCD *fb)
+ }
+ 
+ /* lavender: lv_wakeramp (xnu/src/mk_wakeramp.py) */
+-static int lv_wakeramp_ms = -1, lv_wakeramp_frame = 1;
++static int lv_wakeramp_ms = -1, lv_wakeramp_frame = 2;  /* (mk_blankswap.py: the second new frame is the whole one) */
++static int lv_wakeramp_settle = 300;    /* ms after the first new frame: fade in though no other came */
++static uint64_t lv_ramp_first, lv_ramp_settle_abs;
+ static volatile int lv_ramp_state;      /* 0 none, 1 dark until a new frame, 2 fading in */
+ static int lv_ramp_frames;              /* new frames since display on */
+ static uint64_t lv_ramp_deadline;       /* no frames by then: fade in anyway */
+@@ -1177,6 +1183,8 @@ lv_ramp_init(AppleCLCD *fb)
+ 		lv_wakeramp_ms = 250;
+ 		PE_parse_boot_argn("lv_wakeramp_ms", &lv_wakeramp_ms, sizeof(lv_wakeramp_ms));
+ 		PE_parse_boot_argn("lv_wakeramp_frame", &lv_wakeramp_frame, sizeof(lv_wakeramp_frame));
++		PE_parse_boot_argn("lv_wakeramp_settle", &lv_wakeramp_settle, sizeof(lv_wakeramp_settle));
++		nanoseconds_to_absolutetime((uint64_t)(lv_wakeramp_settle > 0 ? lv_wakeramp_settle : 0) * 1000000ull, &lv_ramp_settle_abs);
+ 		if (lv_wakeramp_frame < 1) {
+ 			lv_wakeramp_frame = 1;
+ 		}
+@@ -1259,6 +1267,9 @@ lv_ramp_frame(bool force)
+ 		return;
+ 	}
+ 	if (!force && ++lv_ramp_frames < lv_wakeramp_frame) {
++		if (lv_ramp_frames == 1) {
++			lv_ramp_first = mach_absolute_time();   /* (mk_blankswap.py) */
++		}
+ 		return;
+ 	}
+ 	lv_ramp_state = 2;
+@@ -1364,7 +1375,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 			IOLog("LV WAKE +%u ms: no new frame, the pending one\n", lv_wake_ms());
+ 		}
+ 	}
+-	if (lv_ramp_state == 1 && now > lv_ramp_deadline) {
++	if (lv_ramp_state == 1 && (now > lv_ramp_deadline || (lv_ramp_frames > 0 && now > lv_ramp_first + lv_ramp_settle_abs))) {
+ 		lv_ramp_frame(true);            /* lavender (mk_wakeramp.py): no frames: light the panel anyway */
+ 	}
+ 	if (lv_logo_state == 1 && now > lv_logo_until) {
+@@ -1941,8 +1952,12 @@ AppleCLCD::scanFrom(uint64_t pa, uint32_t stride)
+ 	fVig0[0x14 / 4] = (uint32_t)pa;
+ 	fVig0[0x24 / 4] = stride;
+ 	__asm__ volatile("dsb sy" ::: "memory");
+-	fCtl0[0x18 / 4] = 0x20001;      /* flush VIG0 + CTL: latched at the next vsync */
+-	__asm__ volatile("dsb sy" ::: "memory");
++	if (lv_flush_hold) {
++		lv_flush_owed = true;           /* (mk_blankswap.py: present() flushes once, after the logo code) */
++	} else {
++		fCtl0[0x18 / 4] = 0x20001;      /* flush VIG0 + CTL: latched at the next vsync */
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
+ 	fScanPhys = pa;
+ 	fScanStride = stride;
+ }
+@@ -2619,6 +2634,18 @@ lv_logo_offnow(AppleCLCD *fb)
+ 	IOLog("SWEET FB: display off (deferred for the boot logo, done now)\n");
+ }
+ 
++/* lavender (mk_blankswap.py): the one flush of a frame presented under the boot logo */
++static void
++lv_flush_release(AppleCLCD *fb)
++{
++	lv_flush_hold = false;
++	if (lv_flush_owed) {
++		lv_flush_owed = false;
++		fb->fCtl0[0x18 / 4] = 0x20001;
++		__asm__ volatile("dsb sy" ::: "memory");
++	}
++}
++
+ void
+ AppleCLCD::present(const uint8_t *rec)
+ {
+@@ -2636,12 +2663,15 @@ AppleCLCD::present(const uint8_t *rec)
+ 	}
+ 	fConsShown = false;
+ 	lv_shown_va = NULL;                     /* lavender: mk_bootlogo.py */
++	lv_flush_owed = false;
++	lv_flush_hold = lv_logo_state == 1 && fCtl0 != NULL;    /* (mk_blankswap.py) */
+ 	if (directPresent(rec)) {
+ 		IOLockLock(fLock);
+ 		lv_shown_va = fLastVA;
+ 		lv_shown_stride = fLastStride;
+ 		IOLockUnlock(fLock);
+ 		lv_logo_after(this);
++		lv_flush_release(this);         /* (mk_blankswap.py) */
+ 		if (!fConsolePaused) {
+ 			int quiet = 0;
+ 			fConsolePaused = true;
+@@ -2661,6 +2691,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 	 * framebuffer showed every multi-layer frame (dims, apps) drawn top-down.
+ 	 */
+ 	uint8_t *dst = fFlip[0] != NULL ? backBuffer() : (uint8_t *)fPixels;
++	lv_copy_drawn = 0;                      /* (mk_blankswap.py) */
+ 	/* lavender: VIG0 goes back to the splash only after the frame is composed there (below; mk_mdpswitch.py) */
+ 
+ 
+@@ -2715,6 +2746,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 			sweet_fit_copy(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH,
+ 			    (const uint8_t *)(src + s->offset), s->bytesPerRow, s->memory->getLength() - s->offset,
+ 			    s->width, s->height, sx, sy, dx, dy, w, h);
++			lv_copy_drawn++;
+ 			s->release();
+ 			continue;
+ 		}
+@@ -2750,6 +2782,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 			src = 0;
+ 		}
+ 		if (src != 0 && bpe == 4) {
++			lv_copy_drawn++;
+ 			for (int32_t y = 0; y < h; y++) {
+ 				memcpy((void *)(dst + (uint64_t)(dy + y) * fRowBytes + (uint64_t)dx * 4),
+ 				    (const void *)(src + s->offset + (uint64_t)(sy + y) * s->bytesPerRow + (uint64_t)sx * 4),
+@@ -2758,6 +2791,23 @@ AppleCLCD::present(const uint8_t *rec)
+ 		}
+ 		s->release();
+ 	}
++	if (lv_copy_drawn == 0) {
++		/* lavender (mk_blankswap.py): no layer: black, not whatever this back buffer last held */
++		if (fFlip[0] != NULL) {
++			bzero(dst, (size_t)fRowBytes * fHeight);
++		} else {
++			for (uint32_t y = 0; y < fHeight; y++) {
++				volatile uint32_t *row = (volatile uint32_t *)(dst + (uint64_t)y * fRowBytes);
++				for (uint32_t x = 0; x < fWidth; x++) {
++					row[x] = 0;
++				}
++			}
++		}
++		if (lv_blank_said < 8) {
++			lv_blank_said++;
++			IOLog("SWEET FB: swap %u has no layer to show: a black frame\n", get32(rec, 0x50));
++		}
++	}
+ 	lv_shown_va = dst;                      /* lavender: mk_bootlogo.py */
+ 	lv_shown_stride = fRowBytes;
+ 	if (fFlip[0] != NULL) {
+@@ -2766,6 +2816,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 		scanFrom(fBootSrc, fBootStride);        /* lavender: the composed frame, complete */
+ 	}
+ 	lv_logo_after(this);
++	lv_flush_release(this);                 /* (mk_blankswap.py) */
+ }
+ 
+ bool
+@@ -3014,6 +3065,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 				lv_wake_t0 = mach_absolute_time();
+ 				if (!off) {
+ 					lv_rewake_on = lv_wake_t0;      /* lavender: mk_logowake.py */
++					lv_cpu_touch();                 /* lavender (mk_blankswap.py): the wake's frames at the top clock */
+ 				}
+ 				lv_wakelog_left = lv_wakelog;
+ 				lv_wake_wait = 0;
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index 7821821..41ababb 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1472,7 +1472,18 @@ lv_gpu_dvfs_loop(void)
+ 		} else if (!scr_off) {
+ 			off_rounds = 0;
+ 			if (lv_gpu_rail_low) {
++				static int wake_hi = -1;
+ 				lv_gpu_rail(true);
++				if (wake_hi < 0) {
++					wake_hi = 1;
++					(void)PE_parse_boot_argn("lv_gpu_wake_hi", &wake_hi, sizeof(wake_hi));
++				}
++				if (wake_hi && !high && !lv_gpu_hot && !lv_gpu_ios_hot) {
++					/* lavender (mk_blankswap.py): the wake's first frames at the high clock; the governor goes on from there */
++					lv_gpu_clock(true);
++					high = true;
++					ups++;
++				}
+ 			}
+ 		} else if (off_rounds < 1000 && ++off_rounds == 1000 / period) {
+ 			/* never below what CX had before the kernel voted at all (784 mV): one level up and look again */
+-- 
+2.53.0
+
