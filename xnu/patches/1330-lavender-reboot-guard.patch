@@ -1,18 +1,18 @@
-From db9236b695e1f3b21bd6b96cb2e442d7cda23c94 Mon Sep 17 00:00:00 2001
+From a8cda186e149ef4d56fd30b913fe83c507ef2bd3 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 9 Dec 2026 00:26:07 +0000
+Date: Wed, 9 Dec 2026 00:28:27 +0000
 Subject: [PATCH] lavender 1330 reboot guard
 
 lv:fastboot / lv:reset that do not restart the phone in lv_reboot_guard seconds: step + log tail to pstore, lock-free restart into fastboot (xnu/src/mk_rebootguard.py).
 ---
- bsd/dev/sweet_usb.c | 84 ++++++++++++++++++++++++++++++++++++++++++---
- 1 file changed, 79 insertions(+), 5 deletions(-)
+ bsd/dev/sweet_usb.c | 149 ++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 144 insertions(+), 5 deletions(-)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
-index e3c6f19..58391e4 100644
+index e3c6f19..d1a71bf 100644
 --- a/bsd/dev/sweet_usb.c
 +++ b/bsd/dev/sweet_usb.c
-@@ -74,6 +74,37 @@ extern uint32_t sweet_log_copy(uint64_t *pos, char *out, uint32_t max);
+@@ -74,6 +74,41 @@ extern uint32_t sweet_log_copy(uint64_t *pos, char *out, uint32_t max);
  extern int sync_internal(void);                 /* bsd/vfs/vfs_syscalls.c (mk_cleanreboot.py) */
  extern int sweet_ufs_flush(void);               /* sweet_ufs.c */
  
@@ -24,6 +24,10 @@ index e3c6f19..58391e4 100644
 +static const char *ud_rb_cmd;
 +static thread_call_t ud_rb_call;
 +static void ud_rb_guard(thread_call_param_t p0, thread_call_param_t p1);
++static volatile uint64_t ud_beat;               /* lv_usb_guard: the USB thread's last round */
++static volatile uint32_t ud_where;              /* 1 events, 2 log, 3 sleep */
++static char ud_cmd_now[64];                     /* the command it is in */
++static void ud_guard_start(void);
 +
 +static void
 +ud_rb_arm(const char *cmd)
@@ -50,7 +54,7 @@ index e3c6f19..58391e4 100644
  /* lavender (mk_cleanreboot.py): the file systems and the card cache out before a USB-commanded reset */
  static void
  ud_reboot_sync(const char *why)
-@@ -84,8 +115,14 @@ ud_reboot_sync(const char *why)
+@@ -84,8 +119,14 @@ ud_reboot_sync(const char *why)
  		return;
  	}
  	uint64_t t0 = mach_absolute_time(), t1, t2, ns1, ns2;
@@ -65,7 +69,13 @@ index e3c6f19..58391e4 100644
  	int f = sweet_ufs_flush();
  	t2 = mach_absolute_time();
  	absolutetime_to_nanoseconds(t1 - t0, &ns1);
-@@ -1164,10 +1201,18 @@ ud_rx_done(void)
+@@ -1159,15 +1200,24 @@ ud_rx_done(void)
+ 		len--;
+ 	}
+ 	cmd[len] = 0;
++	strlcpy(ud_cmd_now, cmd, sizeof(ud_cmd_now));   /* lavender (mk_rebootguard.py) */
+ 	ud_rx_arm();
+ 	if (strcmp(cmd, "lv:ping") == 0) {
  		printf("LV USB: pong, %llu log bytes sent\n", ud.tx_bytes);
  	} else if (strcmp(cmd, "lv:reset") == 0) {
  		printf("LV USB: reset requested by the host\n");
@@ -84,7 +94,35 @@ index e3c6f19..58391e4 100644
  		ud_reboot_bootloader();
  	} else if (strcmp(cmd, "lv:sync") == 0) {
  		ud_reboot_sync("lv:sync (no reset)");  /* the same write-out, its log line can still go out */
-@@ -1736,6 +1781,34 @@ lv_stall_panic(const char *fmt, va_list *args)
+@@ -1390,6 +1440,9 @@ static void
+ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ {
+ 	for (;;) {
++		ud_beat = mach_absolute_time();         /* lavender (mk_rebootguard.py) */
++		ud_cmd_now[0] = 0;
++		ud_where = 1;
+ 		uint32_t count = dwc_rd(GEVNTCOUNT) & 0xffff;
+ 		if (count) {
+ 			ud_sync(UD_EVT, UD_EVT_SIZE);
+@@ -1400,7 +1453,9 @@ ud_thread(void *arg __unused, wait_result_t wr __unused)
+ 			}
+ 			dwc_wr(GEVNTCOUNT, count);
+ 		}
++		ud_where = 2;
+ 		ud_tx_log();
++		ud_where = 3;
+ 		ud_sleep_ms(1);
+ 	}
+ }
+@@ -1468,6 +1523,7 @@ ud_gadget_start(void)
+ 	}
+ 	printf("LV USB: running (DSTS 0x%08x after %d ms), DMA at 0x%llx\n", dwc_rd(DSTS), i, ud.dma_pa);
+ 	lv_stall_prepare();     /* lavender (mk_stall.py) */
++	ud_guard_start();       /* lavender (mk_rebootguard.py) */
+ 	if (kernel_thread_start(ud_thread, NULL, &thread) == KERN_SUCCESS) {
+ 		thread_set_thread_name(thread, "ud_thread");      /* lavender: mk_kthreadnames.py */
+ 		thread_deallocate(thread);
+@@ -1736,6 +1792,88 @@ lv_stall_panic(const char *fmt, va_list *args)
  	lv_stall_fire(c, 0);
  }
  
@@ -116,20 +154,74 @@ index e3c6f19..58391e4 100644
 +	lv_stall_fire(cpu_number(), 0);
 +}
 +
++/* lavender (mk_rebootguard.py): lv_usb_guard=N - the USB thread has not gone round for N seconds */
++static uint32_t ud_guard_secs;
++static thread_call_t ud_guard_call;
++
++static void
++ud_usb_guard(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
++{
++	static const char *const places[] = { "?", "the events", "the log", "its sleep" };
++	struct lv_stall_hdr *h = &lv_stall_h;
++	uint64_t now = mach_absolute_time(), beat = ud_beat, ns = 0, deadline;
++	uint32_t w = ud_where, zero = 0;
++	char cmd[64];
++
++	if (beat != 0 && now > beat) {
++		absolutetime_to_nanoseconds(now - beat, &ns);
++	}
++	if (ns < (uint64_t)ud_guard_secs * NSEC_PER_SEC) {
++		clock_interval_to_deadline(5, NSEC_PER_SEC, &deadline);
++		thread_call_enter_delayed(ud_guard_call, deadline);
++		return;
++	}
++	strlcpy(cmd, ud_cmd_now, sizeof(cmd));
++	printf("LV USB: the USB thread is silent for %llu s (in %s, command \"%s\"): forced restart into fastboot\n",
++	    ns / NSEC_PER_SEC, places[w < 4 ? w : 0], cmd);
++	if (lv_stall_map == 0 ||
++	    !__atomic_compare_exchange_n(&lv_stall_fired, &zero, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	snprintf(h->panic, sizeof(h->panic), "USB thread silent %llu s in %s, command \"%s\"", ns / NSEC_PER_SEC,
++	    places[w < 4 ? w : 0], cmd);
++	h->panicked = 2;
++	h->panic_nbt = 0;
++	(void)ml_set_interrupts_enabled(FALSE);
++	lv_stall_fire(cpu_number(), 0);
++}
++
++static void
++ud_guard_start(void)
++{
++	uint64_t deadline;
++
++	(void)PE_parse_boot_argn("lv_usb_guard", &ud_guard_secs, sizeof(ud_guard_secs));
++	if (ud_guard_secs == 0) {
++		return;
++	}
++	ud_guard_call = thread_call_allocate(ud_usb_guard, NULL);
++	if (ud_guard_call == NULL) {
++		return;
++	}
++	clock_interval_to_deadline(5, NSEC_PER_SEC, &deadline);
++	thread_call_enter_delayed(ud_guard_call, deadline);
++	printf("LV USB: guard: a USB thread silent for %u s restarts the phone into fastboot (lv_usb_guard)\n", ud_guard_secs);
++}
++
  /* the last boot's dump, if any: printed and cleared */
  static void
  lv_stall_report(void)
-@@ -1775,7 +1848,8 @@ lv_stall_report(void)
+@@ -1775,7 +1913,8 @@ lv_stall_report(void)
  	}
  	if (h->panicked) {
  		h->panic[sizeof(h->panic) - 1] = 0;
 -		printf("LVSTALL: it was a PANIC (cpu%llu): %s\n", h->fired_cpu, h->panic);
-+		printf("LVSTALL: it was %s (cpu%llu): %s\n", h->panicked == 2 ? "a hung restart command" : "a PANIC",
++		printf("LVSTALL: it was %s (cpu%llu): %s\n", h->panicked == 2 ? "a hung USB command or thread" : "a PANIC",
 +		    h->fired_cpu, h->panic);
  		for (uint32_t f = 0; f < h->panic_nbt && f < 16; f++) {
  			printf("LVSTALL panic bt %u: 0x%llx\n", f, h->panic_bt[f]);
  		}
-@@ -1817,10 +1891,7 @@ lv_stall_prepare(void)
+@@ -1817,10 +1956,7 @@ lv_stall_prepare(void)
  	lv_stall_report();
  	(void)PE_parse_boot_argn("lv_stall", &s, sizeof(s));
  	(void)PE_parse_boot_argn("lv_stall_test", &lv_stall_test, sizeof(lv_stall_test));
@@ -141,7 +233,7 @@ index e3c6f19..58391e4 100644
  	lv_stall_ch = spmi_channel(PON_SOFT_RB_SPARE >> 8);
  	if (lv_stall_ch >= 0) {
  		if (spmi_maps[0][lv_stall_ch] == 0) {
-@@ -1835,6 +1906,9 @@ lv_stall_prepare(void)
+@@ -1835,6 +1971,9 @@ lv_stall_prepare(void)
  	}
  	lv_spmi_unlock();
  	lv_stall_ps = ml_io_map(PS_HOLD_PA, 0x1000);
