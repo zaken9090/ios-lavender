@@ -1,0 +1,28 @@
+From c42c83b744d2eec3d6129c371931208341facc9d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 02:03:52 +0000
+Subject: [PATCH] lavender 1333 mix vp
+
+The 4 KiB V=P start table is built whenever lv_mix=2: a Silver core that asked after the first mirror build waited for good (xnu/src/mk_mixvp.py).
+---
+ osfmk/arm/pmap/pmap_shadow.c | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/osfmk/arm/pmap/pmap_shadow.c b/osfmk/arm/pmap/pmap_shadow.c
+index fe0a2fa..ec68532 100644
+--- a/osfmk/arm/pmap/pmap_shadow.c
++++ b/osfmk/arm/pmap/pmap_shadow.c
+@@ -1082,9 +1082,7 @@ lvm_mix_ready(void)
+ 	}
+ 	(void)thread_bind(master_processor);
+ 	(void)thread_block(THREAD_CONTINUE_NULL);
+-	if (lvm_4k_req != 0) {
+-		lvm_vp_build();
+-	}
++	lvm_vp_build();                 /* lavender (mk_mixvp.py): always; a CPU may ask after this point */
+ 	printf("LVMIX mix: lv_mix 2, 4K cpus 0x%llx, tlbi %u, kpref %u, at %u, root 0x%llx vp 0x%llx\n",
+ 	    lvm_4k_req, lv_mix_tlbi, lv_mix_kpref, lvm_at_n, lvm_root_pa, lvm_vp_pa);
+ 	if (lvm_vp_pa != 0) {
+-- 
+2.53.0
+
