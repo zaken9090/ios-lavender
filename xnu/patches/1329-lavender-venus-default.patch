@@ -1,0 +1,26 @@
+From 94b98d9d216005cd2e1ef95ab8f61af7bc342c9f Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 9 Dec 2026 00:04:55 +0000
+Subject: [PATCH] lavender 1329 venus default
+
+lv_venus is 7 by default: AppleD5500 on Venus (xnu/src/mk_venusdef.py).
+---
+ iokit/Kernel/arm/LavenderVenus.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
+index 5b4812b..2019fdd 100644
+--- a/iokit/Kernel/arm/LavenderVenus.cpp
++++ b/iokit/Kernel/arm/LavenderVenus.cpp
+@@ -2815,7 +2815,7 @@ venus_thread(void *arg __unused, wait_result_t wr_ __unused)
+ extern "C" void
+ lv_venus_start(void)
+ {
+-	uint32_t level = 0;
++	uint32_t level = 7;                     /* lavender (mk_venusdef.py): AppleD5500 on Venus by default */
+ 	PE_parse_boot_argn("lv_venus", &level, sizeof(level));
+ 	if (level == 0) {
+ 		return;
+-- 
+2.53.0
+
