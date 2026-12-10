@@ -1,18 +1,18 @@
-From 055344bbf5ed1b6982259593eb738689235ef669 Mon Sep 17 00:00:00 2001
+From 6b16efa5e6747fe3a2c0882fbaa25fdac4fdb4cc Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 02:53:47 +0000
+Date: Thu, 10 Dec 2026 03:07:35 +0000
 Subject: [PATCH] lavender 1357 logo settle
 
 The boot logo stays until the lock screen has faded in (xnu/src/mk_logosettle.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 90 ++++++++++++++++++++++++++-
- 1 file changed, 87 insertions(+), 3 deletions(-)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 107 +++++++++++++++++++++++++-
+ 1 file changed, 104 insertions(+), 3 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 3578630..3d545d8 100644
+index 3578630..916a3b2 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -818,6 +818,77 @@ lv_grid(const uint8_t *va, uint32_t stride, uint32_t w, uint32_t h, char *out, s
+@@ -818,6 +818,78 @@ lv_grid(const uint8_t *va, uint32_t stride, uint32_t w, uint32_t h, char *out, s
  	return lit;
  }
  
@@ -28,6 +28,7 @@ index 3578630..3d545d8 100644
 +static bool lv_bl_seen;                 /* iOS set a backlight level under the logo */
 +static bool lv_bl_wait, lv_bl_rose;     /* iOS lit the display a second time under the logo; its level went up since */
 +static uint32_t lv_bl_low;              /* the lowest level since then */
++static uint64_t lv_bl_soft;             /* the logo went without that level: until then a higher one comes in steps */
 +
 +static bool
 +lv_logo_ready(uint64_t now)
@@ -90,16 +91,21 @@ index 3578630..3d545d8 100644
  /* the frame on the panel now (iOS's logo) into our buffer, panel-sized */
  static bool
  lv_logo_capture(AppleCLCD *fb)
-@@ -1090,7 +1161,7 @@ lv_logo_end(AppleCLCD *fb)
+@@ -1090,7 +1162,12 @@ lv_logo_end(AppleCLCD *fb)
  	}
  	if (lv_logo_blheld) {                   /* lavender (mk_logobl.py): iOS's level, kept back under the logo */
  		lv_logo_blheld = false;
 -		if (lv_bl_floor > fb->fBlLevel) {
++		if (!lv_bl_rose) {
++			uint64_t t = 0;                 /* (mk_logosettle.py) iOS's level may still come: in steps then */
++			nanoseconds_to_absolutetime(5000000000ull, &t);
++			lv_bl_soft = mach_absolute_time() + t;
++		}
 +		if (!lv_bl_rose && lv_bl_floor > fb->fBlLevel) {        /* (mk_logosettle.py: iOS's new level as it is) */
  			fb->fBlLevel = lv_bl_floor;     /* the highest one: the latest may be the dim before iOS's display-off */
  		}
  		IOLog("LV LOGO +%u ms: the backlight level iOS asked for under the logo goes out now\n", lv_logo_since());
-@@ -1389,7 +1460,11 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -1389,7 +1466,11 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
  	if (lv_ramp_state == 1 && (now > lv_ramp_deadline || (lv_ramp_frames > 0 && now > lv_ramp_first + lv_ramp_settle_abs))) {
  		lv_ramp_frame(true);            /* lavender (mk_wakeramp.py): no frames: light the panel anyway */
  	}
@@ -112,7 +118,7 @@ index 3578630..3d545d8 100644
  		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\n", lv_logo_since());
  		lv_logo_end(fb);          /* lavender (mk_bootlogo.py) */
  	} else if (lv_logo_state == 0 && lv_logo_buf != NULL && now > lv_logo_armed_until) {
-@@ -2210,6 +2285,12 @@ AppleCLCD::setProperties(OSObject *properties)
+@@ -2210,6 +2291,12 @@ AppleCLCD::setProperties(OSObject *properties)
  	 */
  	if (lv_logo_state == 1) {
  		lv_logo_blheld = true;          /* lavender (mk_logobl.py): not under the boot logo */
@@ -125,7 +131,25 @@ index 3578630..3d545d8 100644
  		if ((uint32_t)level > lv_bl_floor) {
  			lv_bl_floor = (uint32_t)level;  /* the first lock screen gets the highest one, not the dim before iOS's off */
  		}
-@@ -2593,7 +2674,7 @@ lv_logo_after(AppleCLCD *fb)
+@@ -2238,6 +2325,17 @@ AppleCLCD::blWork(thread_call_param_t p0, __unused thread_call_param_t p1)
+ 	}
+ 	IOLockUnlock(fb->fLock);
+ 	if (!off && !ramp && level != fb->fBlSent && mach_absolute_time() > lv_sleep_hold) {
++		uint32_t from = fb->fBlSent;
++		if (lv_bl_soft != 0 && mach_absolute_time() < lv_bl_soft && from != ~0u && level > from + 40) {
++			lv_bl_soft = 0;                 /* lavender (mk_logosettle.py): iOS's level after the logo, in steps */
++			for (uint32_t i = 1; i < 8 && !fb->fPowerOff; i++) {
++				fb->setPanelLevel(from + (level - from) * i / 8);
++				IOSleep(30);
++			}
++			if (fb->fPowerOff) {
++				return;
++			}
++		}
+ 		fb->fBlSent = level;
+ 		fb->setPanelLevel(level);
+ 	}
+@@ -2593,7 +2691,7 @@ lv_logo_after(AppleCLCD *fb)
  		lv_lock_frame(fb);              /* lavender: mk_logolock.py */
  		return;
  	}
@@ -134,7 +158,7 @@ index 3578630..3d545d8 100644
  		lv_logo_over = false;           /* this frame is on the panel now */
  		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\n", lv_logo_since(), lit);
  		lv_logo_end(fb);
-@@ -3039,6 +3120,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -3039,6 +3137,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  				lv_logo_end(fFB);
  			} else if (!off && OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
  				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\n", lv_logo_since());

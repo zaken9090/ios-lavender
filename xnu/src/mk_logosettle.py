@@ -10,7 +10,9 @@ Now the logo stays
     at most; 0 = at the first frame with the wallpaper, as before), and
   - after a second display-on with a backlight level from iOS under the logo: until iOS raises the level
     again, lv_logo_blwait ms after the first whole frame at most (default 2500). That level goes out as it
-    is; without it the highest earlier one, as before.
+    is; without it the highest earlier one, as before, and a level iOS sets in the next 5 s is reached in
+    eight steps (240 ms) instead of one jump. (While SpringBoard is busy iOS raises the level seconds
+    late or not before its display-off: run ls1210b.)
 The vsync timer ends the wait when no frame comes any more.
 
 usage: python mk_logosettle.py XNU_TREE   (after mk_logobl.py)
@@ -51,6 +53,7 @@ static uint64_t lv_settle_t0, lv_settle_due, lv_settle_max, lv_settle_blmax;
 static bool lv_bl_seen;                 /* iOS set a backlight level under the logo */
 static bool lv_bl_wait, lv_bl_rose;     /* iOS lit the display a second time under the logo; its level went up since */
 static uint32_t lv_bl_low;              /* the lowest level since then */
+static uint64_t lv_bl_soft;             /* the logo went without that level: until then a higher one comes in steps */
 
 static bool
 lv_logo_ready(uint64_t now)
@@ -132,13 +135,34 @@ sub('''		lv_logo_blheld = true;          /* lavender (mk_logobl.py): not under t
 ''')
 sub('''		if (lv_bl_floor > fb->fBlLevel) {
 			fb->fBlLevel = lv_bl_floor;     /* the highest one: the latest may be the dim before iOS's display-off */''',
-    '''		if (!lv_bl_rose && lv_bl_floor > fb->fBlLevel) {        /* (mk_logosettle.py: iOS's new level as it is) */
+    '''		if (!lv_bl_rose) {
+			uint64_t t = 0;                 /* (mk_logosettle.py) iOS's level may still come: in steps then */
+			nanoseconds_to_absolutetime(5000000000ull, &t);
+			lv_bl_soft = mach_absolute_time() + t;
+		}
+		if (!lv_bl_rose && lv_bl_floor > fb->fBlLevel) {        /* (mk_logosettle.py: iOS's new level as it is) */
 			fb->fBlLevel = lv_bl_floor;     /* the highest one: the latest may be the dim before iOS's display-off */''')
 sub('''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\\n", lv_logo_since());
 ''', '''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\\n", lv_logo_since());
 				lv_bl_low = fFB->fBlLevel;      /* lavender (mk_logosettle.py): wait for iOS's backlight level */
 				lv_bl_rose = false;
 				lv_bl_wait = true;
+''')
+sub('''	if (!off && !ramp && level != fb->fBlSent && mach_absolute_time() > lv_sleep_hold) {
+		fb->fBlSent = level;
+''', '''	if (!off && !ramp && level != fb->fBlSent && mach_absolute_time() > lv_sleep_hold) {
+		uint32_t from = fb->fBlSent;
+		if (lv_bl_soft != 0 && mach_absolute_time() < lv_bl_soft && from != ~0u && level > from + 40) {
+			lv_bl_soft = 0;                 /* lavender (mk_logosettle.py): iOS's level after the logo, in steps */
+			for (uint32_t i = 1; i < 8 && !fb->fPowerOff; i++) {
+				fb->setPanelLevel(from + (level - from) * i / 8);
+				IOSleep(30);
+			}
+			if (fb->fPowerOff) {
+				return;
+			}
+		}
+		fb->fBlSent = level;
 ''')
 open(path, 'w', newline='').write(s)
 print('mk_logosettle: ok')
