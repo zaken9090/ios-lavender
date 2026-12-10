@@ -1,0 +1,38 @@
+From 820f515b0ccc3b7a708c4fe778762dd32c536675 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 12:21:23 +0000
+Subject: [PATCH] lavender 1368 wled auto pfm
+
+The WLED boost converter auto PFM threshold as Linux sets it (1, lv_wled_pfm): the bootloader value 0xD held the backlight flat from level 0x700 to 0xDFF (xnu/src/mk_wledpfm.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 92544ba..5dc251e 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -545,6 +545,20 @@ AppleCLCD::start(IOService *provider)
+ 			fBlSent = fBlLevel;
+ 		}
+ 	}
++	if (fWled) {
++		/* lavender (mk_wledpfm.py): the boost converter's auto PFM threshold as Linux sets it (lv_wled_pfm) */
++		uint32_t thr = 1;
++		uint8_t pfm = 0;
++		(void)PE_parse_boot_argn("lv_wled_pfm", &thr, sizeof(thr));
++		int pr = lv_pmic_byte(0, LV_WLED_CTRL + 0x5c, &pfm);
++		if (pr == 0 && thr < 16 && (pfm & 0x0f) != thr) {
++			uint8_t now = (uint8_t)((pfm & 0xf0) | thr);
++			pr = lv_pmic_byte(1, LV_WLED_CTRL + 0x5c, &now);
++			IOLog("LV WLED: auto PFM %#x -> %#x: %d (lv_wled_pfm)\n", pfm, now, pr);
++		} else {
++			IOLog("LV WLED: auto PFM %#x left (read %d, lv_wled_pfm %u)\n", pfm, pr, thr);
++		}
++	}
+ 	if (fDsi != NULL || fWled) {
+ 		if (fDsi != NULL) {
+ 			IOLog("SWEET FB: DSI0 ctrl %#x, brightness via DCS 0x51\n", *(volatile uint32_t *)(fDsi + 0x004));
+-- 
+2.53.0
+
