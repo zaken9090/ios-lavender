@@ -1,0 +1,88 @@
+From 92ca47e2bc63b8b2f48432f62a18f63008e0915d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 06:59:30 +0000
+Subject: [PATCH] lavender 1363 wlan stbc
+
+Rx STBC in our HT Capabilities when the firmware has it (lv_wlan_stbc=0: no); the A-MPDU spacing table as ath10k's (xnu/src/mk_wlanstbc.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 26 +++++++++++++++++++++++++-
+ 1 file changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 2f008be..0d0d97d 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3469,6 +3469,7 @@ static struct wmi_mem_req wmi_req[MAX_MEM_REQS];
+ static uint64_t wmi_chunk_pa[MAX_MEM_REQS];
+ static uint32_t wmi_chunk_len[MAX_MEM_REQS];
+ static bool wmi_init_sent, wmi_ready, wmi_seen_bmap, wmi_seen_reqs;
++static uint32_t wmi_ht_cap_info;            /* lavender (mk_wlanstbc.py): SERVICE_READY's (bits 4-5: Rx STBC streams) */
+ static uint8_t wmi_mac[6];
+ 
+ static bool
+@@ -3531,6 +3532,7 @@ wmi_svc_ready(const uint8_t *p, uint32_t len)
+ 				memcpy(&vc, v + 44, 4);
+ 			}
+ 			LOG("wmi: fw %08x abi %08x rf_chains %u ht_cap 0x%x vht_cap 0x%x", fw, a0, rf, hc, vc);
++			wmi_ht_cap_info = hc;
+ 		} else if (tag == TAG_ARRAY_UINT32 && !wmi_seen_bmap) {
+ 			wmi_seen_bmap = true;
+ 			memcpy(wmi_svc_map, v, MIN((uint32_t)l, (uint32_t)sizeof(wmi_svc_map)));
+@@ -4608,6 +4610,18 @@ w_ht_check(void)
+ 	return s_ht;
+ }
+ 
++/* lavender (mk_wlanstbc.py): we say we receive STBC (one stream) when the firmware can; lv_wlan_stbc=0: no */
++static bool
++w_rx_stbc(void)
++{
++	static int on = -1;
++	if (on < 0) {
++		on = 1;
++		(void)PE_parse_boot_argn("lv_wlan_stbc", &on, sizeof(on));
++	}
++	return on != 0 && (wmi_ht_cap_info & 0x30) != 0 && w_ht_check();
++}
++
+ /* lavender (mk_wlanht40.py): 40 MHz when the access point runs it - it can (HT Capabilities bit 1) and does (HT
+  * Operation: a secondary channel 1 above / 3 below, any width for its stations). lv_wlan_bw=20: never. */
+ static int
+@@ -4880,17 +4894,24 @@ w_peer_assoc(uint32_t caps)
+ 		flags |= 0x2;                           /* WMI_TLV_PEER_QOS */
+ 	}
+ 	if (ht != NULL) {
+-		static const uint8_t dens[8] = { 0, 1, 1, 1, 1, 2, 4, 8 };
++		static const uint8_t dens[8] = { 0, 1, 1, 1, 2, 4, 8, 16 };   /* us (mk_wlanstbc.py: ath10k_parse_mpdudensity) */
+ 		uint32_t apcap = (uint32_t)(ht[2] | ht[3] << 8);
+ 		flags |= 0x1000;                        /* WMI_TLV_PEER_HT */
+ 		htcaps = apcap & (sec != 0 ? 0x106E : 0x002C);   /* (40 MHz: + the width, short GI 40, DSSS/CCK in 40) */
+ 		if (sec != 0) {
+ 			flags |= 0x2000;                    /* WMI_TLV_PEER_40MHZ */
+ 		}
++		if (w_rx_stbc() && (apcap & 0x0080)) {  /* lavender (mk_wlanstbc.py): the access point can send STBC */
++			flags |= 0x8000;                    /* WMI_TLV_PEER_STBC */
++			htcaps |= 0x0080;
++		}
+ 		maxmpdu = (1u << (13 + (ht[4] & 3))) - 1;
+ 		density = dens[(ht[4] >> 2) & 7];
+ 		rcaps = 0x08 | ((apcap & (sec != 0 ? 0x0040 : 0x0020)) ? 0x04 : 0) | (sec != 0 ? 0x02 : 0);
+ 		                                        /* WMI_RC_HT_FLAG | WMI_RC_SGI_FLAG (at that width) | WMI_RC_CW40_FLAG */
++		if (flags & 0x8000) {
++			rcaps |= 0x20;                      /* WMI_RC_TX_STBC_FLAG (mk_wlanstbc.py) */
++		}
+ 		for (uint32_t i = 0; i < 8; i++) {
+ 			if (ht[5] & (1u << i)) {
+ 				mcs[nmcs++] = (uint8_t)i;
+@@ -5036,6 +5057,9 @@ w_build_assoc_req(void)
+ 			p[2] = 0x6E;
+ 			p[3] = 0x10;
+ 		}
++		if (w_rx_stbc()) {                      /* lavender (mk_wlanstbc.py): Rx STBC, one stream */
++			p[3] |= 0x01;
++		}
+ 		p += sizeof(htcap);
+ 	}
+ 	if (s_wmm) {
+-- 
+2.53.0
+

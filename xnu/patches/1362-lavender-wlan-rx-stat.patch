@@ -1,15 +1,15 @@
-From 7040035687f82a0dde342cd47b3f4836812293c6 Mon Sep 17 00:00:00 2001
+From 21c6f80ca8e8f3692017c151033f47c4b23d9318 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 06:38:03 +0000
+Date: Thu, 10 Dec 2026 06:59:30 +0000
 Subject: [PATCH] lavender 1362 wlan rx stat
 
-RX_ADDBA and RX_DELBA in the log; with lv_wlan_stat=1 the LVR line: rate, width and aggregation of what arrives (xnu/src/mk_wlanrxstat.py).
+Block-ack agreements in the log; with lv_wlan_stat=1 the LVR line: rate, width, STBC and aggregation of what arrives (xnu/src/mk_wlanrxstat.py).
 ---
- iokit/Kernel/arm/TopazModem.cpp | 50 +++++++++++++++++++++++++++++++++
- 1 file changed, 50 insertions(+)
+ iokit/Kernel/arm/TopazModem.cpp | 59 +++++++++++++++++++++++++++++++++
+ 1 file changed, 59 insertions(+)
 
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index a3d077d..67a3efb 100644
+index a3d077d..2f008be 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
 @@ -3913,11 +3913,27 @@ htt_start(void)
@@ -17,7 +17,7 @@ index a3d077d..67a3efb 100644
  }
  
 +/* lavender (mk_wlanrxstat.py): how the access point's transmissions arrive (the LVR line, lv_wlan_stat=1) */
-+static uint32_t rs_ppdu, rs_ht, rs_40, rs_sgi, rs_agg, rs_leg, rs_other, rs_msdu, rs_mcs[8];
++static uint32_t rs_ppdu, rs_ht, rs_40, rs_sgi, rs_stbc, rs_agg, rs_leg, rs_other, rs_msdu, rs_mcs[8], rs_txc;
 +
  static void
  htt_rx(const uint8_t *p, uint32_t len)
@@ -40,14 +40,14 @@ index a3d077d..67a3efb 100644
  	if (type == T2H_VERSION_CONF && len >= 3) {
  		LOG("t=%u ms: *** HTT VERSION_CONF %u.%u ***", g_ms, p[2], p[1]);
  		if (htt_state == 1) {
-@@ -3941,6 +3957,32 @@ htt_rx(const uint8_t *p, uint32_t len)
+@@ -3941,6 +3957,33 @@ htt_rx(const uint8_t *p, uint32_t len)
  				continue;
  			}
  			htt_msdus++;
 +			{
 +				/* lavender (mk_wlanrxstat.py): the first frame of a transmission carries its PPDU start -
 +				 * info1 >> 24: the preamble (4 legacy, 8 / 9 HT), info2: HT-SIG1 (MCS, bit 7 40 MHz),
-+				 * info3: HT-SIG2 (bit 3 aggregation, bit 7 short GI) */
++				 * info3: HT-SIG2 (bit 3 aggregation, bits 4-5 STBC, bit 7 short GI) */
 +				const uint8_t *desc = htt_buf + (pa - htt_buf_pa);
 +				uint32_t att, i1, i2, i3;
 +				memcpy(&att, desc + 4 * OFF_ATTENTION, 4);
@@ -62,6 +62,7 @@ index a3d077d..67a3efb 100644
 +						rs_mcs[i2 & 7]++;
 +						rs_40 += (i2 >> 7) & 1;
 +						rs_sgi += (i3 >> 7) & 1;
++						rs_stbc += ((i3 >> 4) & 3) != 0;
 +						rs_agg += (i3 >> 3) & 1;
 +					} else if ((i1 >> 24) == 4) {
 +						rs_leg++;
@@ -73,16 +74,38 @@ index a3d077d..67a3efb 100644
  			uint16_t mlen;
  			memcpy(&mlen, d + 8, 2);
  			if (mlen <= HTT_BUF_SIZE - 4 * OFF_MSDU_PAYLOAD) {
-@@ -5685,6 +5727,14 @@ lv_wlan_stat_tick(void)
+@@ -4658,6 +4701,7 @@ static void
+ htt_tx_compl(const uint8_t *p, uint32_t len)
+ {
+ 	uint32_t n = p[2], st = p[1] & 7;
++	rs_txc++;                                   /* lavender (mk_wlanrxstat.py) */
+ 	for (uint32_t i = 0; i < n && 4 + 2 * (i + 1) <= len; i++) {
+ 		uint16_t id;
+ 		memcpy(&id, p + 4 + 2 * i, 2);
+@@ -5607,6 +5651,13 @@ wmi_rx(const uint8_t *d, uint32_t len)
+ 		LOG("t=%u ms: raw: wmi event %#x, %u bytes: %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x", g_ms, id,
+ 		    len - 4, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13], h[14], h[15]);
+ 	}
++	if ((id == 0x8001 || id == 0x8002) && len >= 28) {
++		/* lavender (mk_wlanrxstat.py): TX_DELBA_COMPLETE / TX_ADDBA_COMPLETE {vdev, peer address (8), tid, status} */
++		uint32_t tid, st;
++		memcpy(&tid, d + 20, 4);
++		memcpy(&st, d + 24, 4);
++		LOG("t=%u ms: wmi: %s tid %u status %u", g_ms, id == 0x8002 ? "TX_ADDBA_COMPLETE" : "TX_DELBA_COMPLETE", tid, st);
++	}
+ 	switch (id) {
+ 	case WMI_EV_SERVICE_AVAILABLE: {
+ 		uint16_t tag;
+@@ -5685,6 +5736,14 @@ lv_wlan_stat_tick(void)
  	LOG("LVW t=%u rx %u (%u bytes) tx %u done %u fail %u drop %u | rx bad %u big %u | busy %u etxq %u cefull %u step %u ms",
  	    g_ms, rx_up - l_rx, rx_up_bytes - l_rxb, tx_sent - l_tx, tx_done - l_done, tx_fail - l_fail, tx_drop - l_drop,
  	    rx_bad - l_bad, rx_big - l_big, busy, etxq_tail - etxq_head, cefull, lv_wlan_step);
 +	if (rs_msdu != 0) {
 +		/* lavender (mk_wlanrxstat.py) */
-+		LOG("LVR ppdu %u (ht %u: 40 MHz %u, short GI %u, aggregated %u; legacy %u, other %u) msdu %u | mcs0..7 %u %u %u %u %u %u %u %u",
-+		    rs_ppdu, rs_ht, rs_40, rs_sgi, rs_agg, rs_leg, rs_other, rs_msdu, rs_mcs[0], rs_mcs[1], rs_mcs[2], rs_mcs[3],
-+		    rs_mcs[4], rs_mcs[5], rs_mcs[6], rs_mcs[7]);
-+		rs_ppdu = rs_ht = rs_40 = rs_sgi = rs_agg = rs_leg = rs_other = rs_msdu = 0;
++		LOG("LVR ppdu %u (ht %u: 40 MHz %u, short GI %u, stbc %u, aggregated %u; legacy %u, other %u) msdu %u | mcs0..7 %u %u %u %u %u %u %u %u | tx completions in %u messages",
++		    rs_ppdu, rs_ht, rs_40, rs_sgi, rs_stbc, rs_agg, rs_leg, rs_other, rs_msdu, rs_mcs[0], rs_mcs[1], rs_mcs[2],
++		    rs_mcs[3], rs_mcs[4], rs_mcs[5], rs_mcs[6], rs_mcs[7], rs_txc);
++		rs_ppdu = rs_ht = rs_40 = rs_sgi = rs_stbc = rs_agg = rs_leg = rs_other = rs_msdu = rs_txc = 0;
 +		bzero(rs_mcs, sizeof(rs_mcs));
 +	}
  	l_rx = rx_up;
