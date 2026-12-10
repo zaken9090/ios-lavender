@@ -1,0 +1,164 @@
+From d2b6d5c00999a065b87b7536f81c8c593aa9fd35 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 06:14:08 +0000
+Subject: [PATCH] lavender 1361 wlan ht40
+
+A 40 MHz channel when the access point runs one (lv_wlan_bw=20: never; xnu/src/mk_wlanht40.py).
+---
+ bsd/dev/redwood_apple80211.c    |  7 ++++-
+ iokit/Kernel/arm/TopazModem.cpp | 48 +++++++++++++++++++++++++++++----
+ 2 files changed, 49 insertions(+), 6 deletions(-)
+
+diff --git a/bsd/dev/redwood_apple80211.c b/bsd/dev/redwood_apple80211.c
+index bc5e12a..ef0ed4f 100644
+--- a/bsd/dev/redwood_apple80211.c
++++ b/bsd/dev/redwood_apple80211.c
+@@ -205,6 +205,7 @@ static LCK_MTX_DECLARE(apple80211_lock, &apple80211_lock_group);
+ static unsigned result_next;                    /* which of what the last scan heard a SCAN_RESULT request gets next */
+ static char country[3];                         /* what wifid set as the country (mk_wlancc.py) */
+ extern int lv_wlan_joined_ht;                   /* (TopazModem.cpp, mk_wlancc.py) */
++extern int lv_wlan_joined_40;                   /* 40 MHz, the other half above (1) / below (-1) (mk_wlanht40.py) */
+ static void post(uint32_t code, const void *data, uint32_t length);
+ 
+ /* ---- link quality (mk_wlanlqm.py): APPLE80211_M_RSSI_CHANGED while joined ---- */
+@@ -250,6 +251,7 @@ lqm_tick(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
+ 		goto out;                               /* not joined: stop until the next link up */
+ 	}
+ 	(void)PE_parse_boot_argn("lv_wlan_noise", &noise, sizeof(noise));
++	rate = lv_wlan_joined_40 != 0 ? 150 : 72;   /* (mk_wlanht40.py) */
+ 	(void)PE_parse_boot_argn("lv_wlan_rate", &rate, sizeof(rate));
+ 	rssi = state->bss.rssi;
+ 	d[0x00] = 1;
+@@ -550,6 +552,9 @@ get(struct apple80211req *request)
+ 			error = ENXIO;
+ 		} else {
+ 			channel_fill(&answer.channel, state->bss.frequency, 0);
++			if (lv_wlan_joined_40 != 0) {       /* lavender (mk_wlanht40.py): 40 MHZ (0x4), the other half above (0x200) */
++				answer.channel.flags = (answer.channel.flags & ~CHANNEL_20MHZ) | 0x4u | (lv_wlan_joined_40 > 0 ? 0x200u : 0);
++			}
+ 			error = give(request, &answer, sizeof(answer));
+ 		}
+ 		break;
+@@ -577,7 +582,7 @@ get(struct apple80211req *request)
+ 		break;
+ 	}
+ 	case 8: {                               /* the transmit rate, Mbit/s, in the value (mk_wlanstat.py, lv_wlan_rate) */
+-		int32_t rate = 72;
++		int32_t rate = lv_wlan_joined_40 != 0 ? 150 : 72;   /* (mk_wlanht40.py: HT40 MCS7) */
+ 		(void)PE_parse_boot_argn("lv_wlan_rate", &rate, sizeof(rate));
+ 		if (state->phase != REDWOOD_STA_JOINED) {
+ 			error = ENXIO;
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 4546d9e..a3d077d 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -4515,16 +4515,20 @@ static uint8_t *w_pmac(uint8_t *p, const uint8_t *mac) { bzero(p, 8); memcpy(p,
+ 
+ static bool w_ht_check(void);                /* lavender (mk_wlanht.py) */
+ static bool s_ht, s_wmm;
++static int w_ht40_check(void);              /* lavender (mk_wlanht40.py): +1 / -1: the 40 MHz pair's other half, 0: 20 MHz */
++extern "C" { int lv_wlan_joined_40; }       /* the join is 40 MHz, the other half above (1) or below (-1) */
+ extern "C" { int lv_wlan_joined_ht; }        /* the join is HT (for Apple80211 PHY_MODE, mk_wlancc.py) */
+ 
+ static uint8_t *
+ w_channel(uint8_t *p, uint32_t freq)
+ {
+ 	uint8_t *c = wmi_put_tlv(p, TAG_CHANNEL, 24);
++	int sec = w_ht40_check();                   /* lavender (mk_wlanht40.py) */
+ 	c = w_p32(c, freq);
+-	c = w_p32(c, freq);
++	c = w_p32(c, (uint32_t)((int)freq + 10 * sec));   /* the centre: of a 40 MHz pair, the middle */
+ 	c = w_p32(c, 0);
+-	c = w_p32(c, w_ht_check() ? (freq < 4000 ? 5 : 4) : (freq < 4000 ? 1 : 0));   /* 11ng/11na HT20 : 11g/11a */
++	c = w_p32(c, sec != 0 ? (freq < 4000 ? 7 : 6) :   /* 11ng/11na HT40 */
++	    w_ht_check() ? (freq < 4000 ? 5 : 4) : (freq < 4000 ? 1 : 0));   /* 11ng/11na HT20 : 11g/11a */
+ 	c = w_p32(c, (40u << 8) | (40u << 16));
+ 	return w_p32(c, 40u << 8);
+ }
+@@ -4561,6 +4565,26 @@ w_ht_check(void)
+ 	return s_ht;
+ }
+ 
++/* lavender (mk_wlanht40.py): 40 MHz when the access point runs it - it can (HT Capabilities bit 1) and does (HT
++ * Operation: a secondary channel 1 above / 3 below, any width for its stations). lv_wlan_bw=20: never. */
++static int
++w_ht40_check(void)
++{
++	static int bw = -1;
++	if (bw < 0) {
++		bw = 0;
++		(void)PE_parse_boot_argn("lv_wlan_bw", &bw, sizeof(bw));
++	}
++	if (bw == 20 || !w_ht_check()) {
++		return 0;
++	}
++	const uint8_t *cap = w_find_ie(s_body, s_body_len, 45), *op = w_find_ie(s_body, s_body_len, 61);
++	if (cap == NULL || op == NULL || op[1] < 2 || !(cap[2] & 0x02) || !(op[3] & 0x04)) {
++		return 0;
++	}
++	return (op[3] & 3) == 1 ? 1 : (op[3] & 3) == 3 ? -1 : 0;
++}
++
+ /* ---- HTT data TX (ath10k_htt_tx_64, native wifi) */
+ #define TX_SLOTS        256                 /* at most; lv_wlan_txslots (mk_wlanstat.py) */
+ #define TX_SLOT_SIZE    2048
+@@ -4807,6 +4831,7 @@ w_peer_assoc(uint32_t caps)
+ 	uint32_t n = w_ap_rates(rates), rl = (MIN(n, 16u) + 3) & ~3u;
+ 	uint32_t flags = 0, htcaps = 0, maxmpdu = 0, density = 0, rcaps = 0, nmcs = 0;
+ 	const uint8_t *ht = w_ht_check() ? w_find_ie(s_body, s_body_len, 45) : NULL;   /* lavender (mk_wlanht.py) */
++	int sec = ht != NULL ? w_ht40_check() : 0;  /* lavender (mk_wlanht40.py) */
+ 	if (s_wmm) {
+ 		flags |= 0x2;                           /* WMI_TLV_PEER_QOS */
+ 	}
+@@ -4814,10 +4839,14 @@ w_peer_assoc(uint32_t caps)
+ 		static const uint8_t dens[8] = { 0, 1, 1, 1, 1, 2, 4, 8 };
+ 		uint32_t apcap = (uint32_t)(ht[2] | ht[3] << 8);
+ 		flags |= 0x1000;                        /* WMI_TLV_PEER_HT */
+-		htcaps = apcap & 0x002C;
++		htcaps = apcap & (sec != 0 ? 0x106E : 0x002C);   /* (40 MHz: + the width, short GI 40, DSSS/CCK in 40) */
++		if (sec != 0) {
++			flags |= 0x2000;                    /* WMI_TLV_PEER_40MHZ */
++		}
+ 		maxmpdu = (1u << (13 + (ht[4] & 3))) - 1;
+ 		density = dens[(ht[4] >> 2) & 7];
+-		rcaps = 0x08 | ((apcap & 0x0020) ? 0x04 : 0);   /* WMI_RC_HT_FLAG | WMI_RC_SGI_FLAG */
++		rcaps = 0x08 | ((apcap & (sec != 0 ? 0x0040 : 0x0020)) ? 0x04 : 0) | (sec != 0 ? 0x02 : 0);
++		                                        /* WMI_RC_HT_FLAG | WMI_RC_SGI_FLAG (at that width) | WMI_RC_CW40_FLAG */
+ 		for (uint32_t i = 0; i < 8; i++) {
+ 			if (ht[5] & (1u << i)) {
+ 				mcs[nmcs++] = (uint8_t)i;
+@@ -4839,7 +4868,8 @@ w_peer_assoc(uint32_t caps)
+ 	p = w_p32(p, rcaps);
+ 	p = w_p32(p, 1);                            /* nss */
+ 	p = w_p32(p, 0);                            /* vht caps */
+-	p = w_p32(p, ht != NULL ? (s_freq < 4000 ? 5 : 4) : (s_freq < 4000 ? 1 : 0));   /* 11ng/11na HT20 : 11g/11a */
++	p = w_p32(p, sec != 0 ? (s_freq < 4000 ? 7 : 6) :   /* 11ng/11na HT40 */
++	    ht != NULL ? (s_freq < 4000 ? 5 : 4) : (s_freq < 4000 ? 1 : 0));   /* 11ng/11na HT20 : 11g/11a */
+ 	p += 8;
+ 	p = w_p32(p, MIN(n, 16u));
+ 	p = w_p32(p, nmcs);
+@@ -4856,6 +4886,10 @@ w_peer_assoc(uint32_t caps)
+ 	LOG("t=%u ms: join: ht %u wmm %u mcs %u caps 0x%x ampdu %u/%u us", g_ms, ht != NULL, s_wmm, nmcs, htcaps, maxmpdu,
+ 	    density);
+ 	lv_wlan_joined_ht = ht != NULL;
++	lv_wlan_joined_40 = sec;
++	if (sec != 0) {
++		LOG("join: 40 MHz, the other half %s (lv_wlan_bw=20: never)", sec > 0 ? "above" : "below");
++	}
+ 	{
+ 		/* lavender (mk_wlanwidthlog.py): what width the access point can do (HT Capabilities bit 1) and does
+ 		 * (HT Operation: a secondary channel 1 above / 3 below, and any width for its stations) */
+@@ -4954,6 +4988,10 @@ w_build_assoc_req(void)
+ 			0                                   /* antenna selection */
+ 		};
+ 		memcpy(p, htcap, sizeof(htcap));
++		if (w_ht40_check() != 0) {              /* lavender (mk_wlanht40.py): + 40 MHz, short GI 40, DSSS/CCK in 40 */
++			p[2] = 0x6E;
++			p[3] = 0x10;
++		}
+ 		p += sizeof(htcap);
+ 	}
+ 	if (s_wmm) {
+-- 
+2.53.0
+
