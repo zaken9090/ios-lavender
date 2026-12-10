@@ -1464,17 +1464,20 @@ lv_thumb(id enc, unsigned commit)
 		if ([enc isKindOfClass:[LVComputeEncoder class]]) {
 			LVComputeEncoder *ce = enc;
 			kernels += ce.dispatches;
-			/* compute faults on the GPU for now (each dispatch resets it; after twenty the UI stops): off unless
-			 * boot-arg lv_metal_compute=1 (runs prdl-prdo) */
-			static int compute = -1;
-			if (compute < 0) {
-				compute = lv_bootarg("lv_metal_compute", 0);
+			/*
+			 * Kernels run on the GPU (default since 2026-12-10: without them VideoToolbox's scaling of the app
+			 * snapshots writes nothing and the switcher's cards are black). Boot-arg lv_metal_compute=0: none, as
+			 * when they still faulted (runs prdl-prdo); lv_metal_compute=N: the first N dispatches of the process
+			 * only (1 for a single look at a fault).
+			 */
+			static int compute = -2;
+			if (compute == -2) {
+				compute = lv_bootarg("lv_metal_compute", -1);
 			}
-			if (g != NULL && g->dispatch != NULL && compute) {
-				/* lv_metal_compute=N: the first N dispatches of the process only (1 for a single look at a fault) */
+			if (g != NULL && g->dispatch != NULL && compute != 0) {
 				static int ran;
 				for (NSData *r in ce->_records) {
-					if (ran++ < compute) {
+					if (compute < 0 || ran++ < compute) {
 						g->dispatch(r.bytes);
 					}
 				}

@@ -1,0 +1,47 @@
+From 0bcac4c5b5ec9f02e93a0769d9184dde8932c229 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 05:13:25 +0000
+Subject: [PATCH] lavender 1359 metal default
+
+LVMetal is named whenever the payload brings its bundle (lv_metal_plugin=0: none; xnu/src/mk_metaldefault.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index f3ba75a..b3f0292 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -38,6 +38,7 @@
+ extern "C" void thread_set_thread_name(struct thread *th, const char *name);   /* lavender: mk_kthreadnames.py */
+ 
+ extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
++extern "C" const uint8_t *lavender_fw(const char *name, uint32_t *size);     /* TopazRpm.cpp (mk_metaldefault.py) */
+ extern "C" void sweet_console_retarget(vm_offset_t va);   /* osfmk/console/video_console.c */
+ extern "C" void (*sweet_console_show_hook)(void);
+ extern "C" void topaz_modem_init(void);
+@@ -576,8 +577,19 @@ AppleCLCD::start(IOService *provider)
+ 		accel->setName("sgx");
+ 		{
+ 			/* lavender (mk_metalkeys.py, METAL-PLAN stage 0): a Metal driver named only on request */
+-			char plugin[64] = "", cls[64] = "LVMetalDevice";
+-			if (PE_parse_boot_argn("lv_metal_plugin", plugin, sizeof(plugin)) && plugin[0] != 0) {
++			/*
++			 * lavender (mk_metaldefault.py): LVMetal whenever the payload brings its bundle;
++			 * lv_metal_plugin=0 names none, lv_metal_plugin=NAME another bundle.
++			 */
++			char plugin[64] = "", cls[64] = "LVMetalDevice", asked[64] = "";
++			uint32_t lvm = 0;
++			if (lavender_fw("LVMetal", &lvm) != NULL && lavender_fw("LVMetal.plist", &lvm) != NULL) {
++				strlcpy(plugin, "LVMetal", sizeof(plugin));
++			}
++			if (PE_parse_boot_argn("lv_metal_plugin", asked, sizeof(asked))) {
++				strlcpy(plugin, strcmp(asked, "0") == 0 ? "" : asked, sizeof(plugin));
++			}
++			if (plugin[0] != 0) {
+ 				(void)PE_parse_boot_argn("lv_metal_class", cls, sizeof(cls));
+ 				accel->setProperty("MetalPluginName", plugin);
+ 				accel->setProperty("MetalPluginClassName", cls);
+-- 
+2.53.0
+
