@@ -1,0 +1,79 @@
+From e620a77532045a84380067be87e2940af05d0806 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 20:51:19 +0000
+Subject: [PATCH] lavender 1372 logo backlight before the end
+
+The backlight goes from the logo level to the one iOS wants while the logo is still up (lv_logo_blpre, 400 ms; xnu/src/mk_logoblpre.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 48 +++++++++++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index fb11080..e99d09a 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1337,6 +1337,40 @@ lv_ramp_init(AppleCLCD *fb)
+ static int lv_sleepramp_ms = -1;
+ static uint64_t lv_sleep_hold;          /* until then no level from iOS goes to the panel (blWork) */
+ 
++/* lavender (mk_logoblpre.py): under the boot logo, from its backlight level to the one iOS wants for the lock screen */
++static thread_call_t lv_blpre_call;
++static int lv_blpre_ms = -1;
++
++static void
++lv_blpre_work(thread_call_param_t p0, __unused thread_call_param_t p1)
++{
++	AppleCLCD *fb = (AppleCLCD *)p0;
++	uint32_t from, level, steps = (uint32_t)lv_blpre_ms / 25;
++
++	IOLockLock(fb->fLock);
++	from = fb->fBlSent;
++	level = fb->fBlLevel > lv_bl_floor ? fb->fBlLevel : lv_bl_floor;        /* (what blWork sends at the logo's end) */
++	IOLockUnlock(fb->fLock);
++	if (lv_logo_state != 1 || fb->fPowerOff || from > 0x7ff || level > 0x7ff || level < 8 || steps == 0 ||
++	    (from < level + 40 && level < from + 40)) {
++		return;
++	}
++	if (steps > 80) {
++		steps = 80;
++	}
++	IOLog("LV LOGO +%u ms: the backlight goes to iOS's level under the logo, %#x -> %#x\n", lv_logo_since(), from, level);
++	for (uint32_t i = 1; i <= steps; i++) {
++		uint32_t now = (uint32_t)((int32_t)from + ((int32_t)level - (int32_t)from) * (int32_t)i / (int32_t)steps);
++
++		if (lv_logo_state != 1 || fb->fPowerOff || mach_absolute_time() <= lv_sleep_hold) {
++			return;                         /* the logo ended, or a display-off: theirs from here */
++		}
++		fb->fBlSent = now;
++		fb->setPanelLevel(now);
++		IOSleep(25);
++	}
++}
++
+ /* false: *still went 0 on the way (a display-on dropped that display-off), the level iOS wants is back */
+ static bool
+ lv_sleep_ramp(AppleCLCD *fb, volatile UInt32 *still)
+@@ -2347,6 +2381,20 @@ AppleCLCD::setProperties(OSObject *properties)
+ 		if (lv_bl_wait && (uint32_t)level < lv_bl_low) {
+ 			lv_bl_low = (uint32_t)level;
+ 		} else if (lv_bl_wait && (uint32_t)level > lv_bl_low + 40) {
++			if (!lv_bl_rose) {              /* lavender (mk_logoblpre.py): the logo's backlight to that level, soon */
++				if (lv_blpre_ms < 0) {
++					lv_blpre_ms = 400;
++					PE_parse_boot_argn("lv_logo_blpre", &lv_blpre_ms, sizeof(lv_blpre_ms));
++				}
++				if (lv_blpre_call == NULL && lv_blpre_ms > 0) {
++					lv_blpre_call = thread_call_allocate(lv_blpre_work, this);
++				}
++				if (lv_blpre_call != NULL && lv_blpre_ms > 0) {
++					uint64_t at = 0;
++					clock_interval_to_deadline(350, kMillisecondScale, &at);
++					thread_call_enter_delayed(lv_blpre_call, at);
++				}
++			}
+ 			lv_bl_rose = true;      /* iOS lights the backlight for its second period */
+ 		}
+ 		if ((uint32_t)level > lv_bl_floor) {
+-- 
+2.53.0
+
