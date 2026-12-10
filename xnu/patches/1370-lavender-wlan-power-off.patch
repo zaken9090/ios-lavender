@@ -1,0 +1,43 @@
+From 82578b0d5398fec88ac32493464bd823b4591f46 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 19:54:44 +0000
+Subject: [PATCH] lavender 1370 wlan power off
+
+Wi-Fi power off (Settings, Airplane Mode) leaves the network: sta_power() did nothing, the link stayed up (lv_wlan_off=0: as before; xnu/src/mk_wlanpower.py).
+---
+ bsd/dev/topaz_sta.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/topaz_sta.c b/bsd/dev/topaz_sta.c
+index e17bfc6..b9a7a1e 100644
+--- a/bsd/dev/topaz_sta.c
++++ b/bsd/dev/topaz_sta.c
+@@ -49,9 +49,23 @@ static const uint16_t sta_freqs[] = {
+ };
+ 
+ static int
+-sta_power(__unused bool on)
++sta_power(bool on)
+ {
+-	return 0;                               /* the radio stays up with the modem */
++	/* lavender (mk_wlanpower.py): off leaves the network; the radio itself stays up with the modem (lv_wlan_off=0: no) */
++	static int leave = -1;
++
++	if (leave < 0) {
++		uint32_t v = 1;
++
++		PE_parse_boot_argn("lv_wlan_off", &v, sizeof(v));
++		leave = v != 0;
++	}
++	if (!on && leave && topaz_wlan_joined()) {
++		int error = topaz_wlan_leave();
++
++		printf("topaz wifi: power off: leave -> %d\n", error);
++	}
++	return 0;
+ }
+ 
+ static int
+-- 
+2.53.0
+
