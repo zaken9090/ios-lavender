@@ -1316,7 +1316,6 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   and of the lock screen after a part swipe are the same pixel for pixel but the clock; the switcher's cards
   whose snapshot is all void-extent blocks have the same pixels; lock screen, gallery and home of the default
   build look right.
-- Open, seen on the way: the two 846 x 1827 ASTC textures the switcher uploads are one flat b34db3 (0.7 0.3 0.7) -
-  the wallpaper overlay of the cards behind, pink in the screenshots of both decoders. On 2026-12-03 this was
-  4d7eb3 after the ATX fix; the wallpaper has changed since (Collections), so it is made wrong again or kept
-  from before.
+- Seen on the way and fixed (xnu 1359, METAL-PLAN 2026-12-10): the two 846 x 1827 ASTC textures the switcher
+  uploads were one flat b34db3 (0.7 0.3 0.7) - the cards behind tinted pink - because no boot since 2026-12-03
+  had named the Metal driver. Known-good now: kernel run-48477920785 + userland 48477921153.

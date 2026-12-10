@@ -283,3 +283,16 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   sampler views/states), draw_vbo with vertex pulling (no vertex fetch: shaders read gl_VertexIndex + SSBO).
 - Then MTLBuffer/MTLTexture move to pipe_resources (shared memory now) and commit becomes a real GPU flush with
   completion handlers on the fence.
+- 2026-12-10, **the driver and its kernels on by default** (xnu 1359 mk_metaldefault.py, LVMetalObjects.m; kernel
+  run-48477920785, userland 48477921153). Found while looking at the unlock stall (GPU-PLAN): the switcher's cards
+  behind were tinted pink again and app snapshots were flat (Settings' card one f2f2f7). Cause: lv_metal_plugin=LVMetal
+  was a boot-arg no test script passed - no boot since 2026-12-03 21:13 had a Metal device at all, the 2026-12-03 fix
+  (LVTextureLayout, SpringBoard in lv_metal_procs) was not in effect. With the plugin named the overlay is the
+  wallpaper's blur (ASTC void colour 4d84b3, run mt1210a) but the card of an app just left was black: VideoToolbox
+  scales the snapshot (IOSurface 1125 x 2436 BGRA -> 787 x 1705 through an R32Uint view) with VTMTSComputeFunction,
+  and compute dispatches were off unless lv_metal_compute=N (run mt1210c: "1 dispatches", nothing written). Now:
+  the kernel names LVMetal whenever the payload brings the bundle (lv_metal_plugin=0: none) and kernels run by
+  default (lv_metal_compute=0: none, N: the first N). Runs md1210a-c, no boot-args: Metal named, the switcher's
+  cards hold the apps' content, the cards behind have the wallpaper's tone, no GPU fault, no exit; home swipes
+  57.3 fps with / 56.9 without (lv_metal_plugin=0), apps and switcher 57.8 / 58.2, lock and unlock 53.6 / 53.9.
+  Not measured with Metal on: idle power.
