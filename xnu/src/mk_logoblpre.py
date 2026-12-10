@@ -6,9 +6,9 @@ backlight level (raw 0x7ff); iOS's level for the first lock screen is about half
 
 Now the change happens under the logo: once iOS has raised its level after its second display-on (the moment
 mk_logosettle.py waits for), a thread takes the backlight from the logo's level to iOS's in a ramp
-(lv_logo_blpre ms, default 400, 0 = off; it starts 350 ms after the rise, when iOS's own ramp is over). The logo
-ends about a second later, with the backlight already where the lock screen wants it. A logo that ends earlier
-stops the ramp; 1371's ramp does the rest.
+(lv_logo_blpre ms, default 400, 0 = off; it starts 250 ms after the rise, when iOS's own ramp is over), and the
+logo waits for its end (not longer than it waits for iOS's level: lv_logo_blwait) - in the first version the
+logo went 0.3 s into the ramp, and the user still saw the lock screen go darker.
 
 usage: python mk_logoblpre.py XNU_TREE   (after mk_logoramp.py)
 """
@@ -48,6 +48,7 @@ lv_blpre_work(thread_call_param_t p0, __unused thread_call_param_t p1)
 	IOLockUnlock(fb->fLock);
 	if (lv_logo_state != 1 || fb->fPowerOff || from > 0x7ff || level > 0x7ff || level < 8 || steps == 0 ||
 	    (from < level + 40 && level < from + 40)) {
+		lv_blpre_busy = false;
 		return;
 	}
 	if (steps > 80) {
@@ -58,12 +59,13 @@ lv_blpre_work(thread_call_param_t p0, __unused thread_call_param_t p1)
 		uint32_t now = (uint32_t)((int32_t)from + ((int32_t)level - (int32_t)from) * (int32_t)i / (int32_t)steps);
 
 		if (lv_logo_state != 1 || fb->fPowerOff || mach_absolute_time() <= lv_sleep_hold) {
-			return;                         /* the logo ended, or a display-off: theirs from here */
+			break;                          /* the logo ended, or a display-off: theirs from here */
 		}
 		fb->fBlSent = now;
 		fb->setPanelLevel(now);
 		IOSleep(25);
 	}
+	lv_blpre_busy = false;                  /* the logo may go now (lv_logo_ready()) */
 }
 ''')
 sub('''		} else if (lv_bl_wait && (uint32_t)level > lv_bl_low + 40) {
@@ -80,12 +82,24 @@ sub('''		} else if (lv_bl_wait && (uint32_t)level > lv_bl_low + 40) {
 				}
 				if (lv_blpre_call != NULL && lv_blpre_ms > 0) {
 					uint64_t at = 0;
-					clock_interval_to_deadline(350, kMillisecondScale, &at);
+					clock_interval_to_deadline(250, kMillisecondScale, &at);
+					lv_blpre_busy = true;
 					thread_call_enter_delayed(lv_blpre_call, at);
 				}
 			}
 			lv_bl_rose = true;      /* iOS lights the backlight for its second period */
 		}
+''')
+# the logo waits for that ramp (not longer than for iOS's level: lv_logo_blwait)
+sub('''static uint64_t lv_bl_soft;             /* the logo went without that level: until then a higher one comes in steps */
+''', '''static uint64_t lv_bl_soft;             /* the logo went without that level: until then a higher one comes in steps */
+static volatile bool lv_blpre_busy;     /* (mk_logoblpre.py) the backlight is on its way to iOS's level under the logo */
+''')
+sub('''	return !lv_bl_wait || !lv_bl_seen || lv_bl_rose || now > lv_settle_blmax;
+''', '''	if (lv_blpre_busy && now <= lv_settle_blmax) {
+		return false;                   /* lavender (mk_logoblpre.py): the backlight's ramp under the logo first */
+	}
+	return !lv_bl_wait || !lv_bl_seen || lv_bl_rose || now > lv_settle_blmax;
 ''')
 open(p, 'w', newline='').write(s)
 print('ok')
