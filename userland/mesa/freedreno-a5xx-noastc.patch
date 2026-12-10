@@ -1,6 +1,6 @@
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_format.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_format.c
-@@ -340,6 +340,19 @@
+@@ -340,6 +340,18 @@
  enum a5xx_tex_fmt
  fd5_pipe2tex(enum pipe_format format)
  {
