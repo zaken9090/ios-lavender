@@ -1,0 +1,195 @@
+From f3f241bc72463d02d78fb12d6bed55d477f9db69 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 22:41:44 +0000
+Subject: [PATCH] lavender 1374 bench
+
+lv_bench=S: a processor and memory benchmark on every processor (xnu/src/mk_bench.py).
+---
+ bsd/dev/sweet_sample.c |   3 +
+ osfmk/kern/exception.c | 155 +++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 158 insertions(+)
+
+diff --git a/bsd/dev/sweet_sample.c b/bsd/dev/sweet_sample.c
+index 970ac5e..beff57b 100644
+--- a/bsd/dev/sweet_sample.c
++++ b/bsd/dev/sweet_sample.c
+@@ -256,10 +256,13 @@ sweet_sample_thread(__unused void *arg, __unused wait_result_t wr)
+ 	}
+ }
+ 
++extern void lv_bench_start(void);        /* lavender: mk_bench.py */
++
+ void
+ sweet_sample_start(void)
+ {
+ 	thread_t thread;
++	lv_bench_start();
+ 	if (kernel_thread_start(sweet_sample_thread, NULL, &thread) == KERN_SUCCESS) {
+ 		thread_set_thread_name(thread, "sweet_sample_thread");      /* lavender: mk_kthreadnames.py */
+ 		thread_deallocate(thread);
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 1566d2b..89dfa3c 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1736,3 +1736,158 @@ sys_perf_notify(thread_t thread, int pid)
+ 
+ 	return ret;
+ }
++
++/*
++ * lavender: lv_bench=S, a processor and memory benchmark on every processor (xnu/src/mk_bench.py)
++ */
++#include <kern/processor.h>
++#include <kern/sched_prim.h>
++#include <vm/vm_kern.h>
++#include <pexpert/pexpert.h>
++
++void lv_bench_start(void);
++
++#define LVB_BIG (64u << 20)
++
++static uint64_t
++lvb_ns(uint64_t t0)
++{
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++	return ns;
++}
++
++/* a random cycle through n 4-byte cells (Sattolo), then `steps` steps along it: ps a step */
++static uint64_t
++lvb_chase(uint32_t *cell, uint32_t n, uint32_t steps)
++{
++	uint64_t x = 88172645463325252ull, best = ~0ull;
++	for (uint32_t i = 0; i < n; i++) {
++		cell[i] = i;
++	}
++	for (uint32_t i = n - 1; i > 0; i--) {
++		x ^= x << 13; x ^= x >> 7; x ^= x << 17;
++		uint32_t j = (uint32_t)(x % i), t = cell[i];
++		cell[i] = cell[j];
++		cell[j] = t;
++	}
++	for (int r = 0; r < 3; r++) {
++		volatile uint32_t at = 0;
++		uint32_t a = 0;
++		uint64_t t0 = mach_absolute_time();
++		for (uint32_t k = 0; k < steps; k++) {
++			a = cell[a];
++		}
++		uint64_t ns = lvb_ns(t0);
++		at = a;
++		(void)at;
++		if (ns < best) {
++			best = ns;
++		}
++	}
++	return best * 1000 / steps;
++}
++
++static void
++lvb_one(int cpu, uint8_t *a, uint8_t *b)
++{
++	uint64_t best, t0, ns, midr = __builtin_arm_rsr64("MIDR_EL1");
++	uint64_t ps_int, ps_l1, ps_l2, ps_ram, mb_copy, mb_set, mb_read;
++	volatile uint64_t sink;
++	uint64_t x = 1;
++
++	/* warm up: the governor's clock */
++	t0 = mach_absolute_time();
++	while (lvb_ns(t0) < 400000000ull) {
++		x = x * 6364136223846793005ull + 1442695040888963407ull;
++	}
++	best = ~0ull;
++	for (int r = 0; r < 3; r++) {
++		t0 = mach_absolute_time();
++		for (uint32_t k = 0; k < 50000000u; k++) {
++			x = x * 6364136223846793005ull + 1442695040888963407ull;    /* (a multiply and an add, each needing the last) */
++		}
++		ns = lvb_ns(t0);
++		best = ns < best ? ns : best;
++	}
++	sink = x;
++	ps_int = best * 1000 / 50000000u;
++	ps_l1 = lvb_chase((uint32_t *)(void *)a, (32u << 10) / 4 / 2, 20000000u);
++	ps_l2 = lvb_chase((uint32_t *)(void *)a, (512u << 10) / 4, 20000000u);
++	ps_ram = lvb_chase((uint32_t *)(void *)a, LVB_BIG / 4, 4000000u);
++	best = ~0ull;
++	for (int r = 0; r < 3; r++) {
++		t0 = mach_absolute_time();
++		memset(a, r + 1, LVB_BIG);
++		ns = lvb_ns(t0);
++		best = ns < best ? ns : best;
++	}
++	mb_set = (uint64_t)(LVB_BIG >> 20) * 1000000000ull / best;
++	best = ~0ull;
++	for (int r = 0; r < 3; r++) {
++		t0 = mach_absolute_time();
++		memcpy(b, a, LVB_BIG);
++		ns = lvb_ns(t0);
++		best = ns < best ? ns : best;
++	}
++	mb_copy = (uint64_t)(LVB_BIG >> 20) * 1000000000ull / best;
++	best = ~0ull;
++	for (int r = 0; r < 3; r++) {
++		const uint64_t *q = (const uint64_t *)(const void *)a;
++		uint64_t sum = 0;
++		t0 = mach_absolute_time();
++		for (uint32_t k = 0; k < LVB_BIG / 8; k++) {
++			sum += q[k];
++		}
++		ns = lvb_ns(t0);
++		sink = sum;
++		best = ns < best ? ns : best;
++	}
++	(void)sink;
++	mb_read = (uint64_t)(LVB_BIG >> 20) * 1000000000ull / best;
++	printf("LVBENCH cpu %d midr %#llx (now on %d): int %llu ps/step | chase 16K %llu 512K %llu 64M %llu ps/step | "
++	    "64M memset %llu memcpy %llu read %llu MB/s\n", cpu, midr, cpu_number(), ps_int, ps_l1, ps_l2, ps_ram, mb_set, mb_copy,
++	    mb_read);
++}
++
++static void
++lv_bench_thread(void *arg, __unused wait_result_t wr)
++{
++	uint32_t secs = (uint32_t)(uintptr_t)arg, mask = ~0u;
++	vm_offset_t a = 0, b = 0;
++
++	PE_parse_boot_argn("lv_bench_cpus", &mask, sizeof(mask));
++	delay_for_interval(secs, NSEC_PER_SEC);
++	if (kmem_alloc(kernel_map, &a, LVB_BIG, KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_DIAG) != KERN_SUCCESS ||
++	    kmem_alloc(kernel_map, &b, LVB_BIG, KMA_DATA | KMA_ZERO, VM_KERN_MEMORY_DIAG) != KERN_SUCCESS) {
++		printf("LVBENCH: no memory\n");
++		return;
++	}
++	printf("LVBENCH: starts\n");
++	for (int cpu = 0; cpu < 8; cpu++) {
++		processor_t to = (mask >> cpu) & 1 ? cpu_to_processor(cpu) : PROCESSOR_NULL;
++		if (to == PROCESSOR_NULL) {
++			continue;
++		}
++		(void)thread_bind(to);
++		thread_block(THREAD_CONTINUE_NULL);
++		lvb_one(cpu, (uint8_t *)a, (uint8_t *)b);
++	}
++	(void)thread_bind(PROCESSOR_NULL);
++	thread_block(THREAD_CONTINUE_NULL);
++	kmem_free(kernel_map, a, LVB_BIG);
++	kmem_free(kernel_map, b, LVB_BIG);
++	printf("LVBENCH: done\n");
++}
++
++void
++lv_bench_start(void)
++{
++	uint32_t secs = 0;
++	thread_t t;
++
++	if (PE_parse_boot_argn("lv_bench", &secs, sizeof(secs)) && secs != 0 &&
++	    kernel_thread_start(lv_bench_thread, (void *)(uintptr_t)secs, &t) == KERN_SUCCESS) {
++		thread_deallocate(t);
++	}
++}
+-- 
+2.53.0
+
