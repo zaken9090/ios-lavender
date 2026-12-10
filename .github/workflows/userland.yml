@@ -80,6 +80,7 @@ jobs:
           python3 userland/gpu/patch_coordarg.py work/gpu/eagl.c
           python3 userland/gpu/patch_vcmover.py work/gpu/eagl.c
           python3 userland/gpu/patch_groupside.py work/gpu/eagl.c
+          python3 userland/gpu/patch_sidefree.py work/gpu/eagl.c
           python3 userland/gpu/patch_hwastc.py work/gpu/eagl.c
           python3 userland/gpu/patch_bbdnano.py work/gpu/bbd_wrap.c
           # Mesa patches of this repo (threaded context for OSMesa + a5xx fixes), applied with the base's by mk-mesa-mac.sh
