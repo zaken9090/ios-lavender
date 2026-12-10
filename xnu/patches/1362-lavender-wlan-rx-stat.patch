@@ -1,6 +1,6 @@
-From 21c6f80ca8e8f3692017c151033f47c4b23d9318 Mon Sep 17 00:00:00 2001
+From a9538ff2d30fd831432a5461c81760242fdf37ad Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 06:59:30 +0000
+Date: Thu, 10 Dec 2026 07:35:27 +0000
 Subject: [PATCH] lavender 1362 wlan rx stat
 
 Block-ack agreements in the log; with lv_wlan_stat=1 the LVR line: rate, width, STBC and aggregation of what arrives (xnu/src/mk_wlanrxstat.py).

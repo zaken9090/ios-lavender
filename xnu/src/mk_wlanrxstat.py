@@ -16,7 +16,12 @@ With the 40 MHz channel (mk_wlanht40.py) a speed test gave 35 Mbit/s against 23 
 Measured (runs wb1210f 40 MHz / wb1210g lv_wlan_bw=20, the user's router at -48 dBm, 24 networks on the band):
 every transmission to us is an A-MPDU of ~20 frames; on 40 MHz mostly MCS 4 (81 Mbit/s), on 20 MHz MCS 5
 (52 Mbit/s), no short GI, MCS 7 only probed - 35 and 29 Mbit/s in the speed test. The access point's rate control
-settles two steps under the top rate; aggregation was never the limit.
+settles two steps under the top rate; aggregation was never the limit. What we send completes 6-11 frames a
+message (aggregated too).
+
+Tried with these counters and removed (LEFTOVERS): Rx STBC in our HT Capabilities (the firmware can, the router can
+send it) - the router then sent every transmission with STBC, at the same MCS (4.06 against 4.25 on average, 31
+against 34 Mbit/s; runs wb1210j / k).
 
 usage: python mk_wlanrxstat.py XNU_TREE   (after mk_wlanht40.py)
 """

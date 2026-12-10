@@ -15,6 +15,11 @@ An access point on 20 MHz: all as before. Boot-arg lv_wlan_bw=20: never 40 MHz.
 The user's router (run wb1210a): "ht cap 0x11ee, operation: primary 2, secondary 1, any width 1" - 40 MHz, channels
 2 + 6; the firmware: ht_cap 0x381b (short GI at 20 and 40 MHz).
 
+Measured on it (speedtest.net in Safari, radio bytes a second from the LVW line; 2026-12-10, -48 dBm, 24 networks on
+the band): 20 MHz 23.4 Mbit/s in the test (radio 25-29 average, runs wb1210d / wb1210g), 40 MHz 34.9 (radio 31-38
+average, peak 49; runs wb1210e / f / h / i / k). Not twice: the access point settles at MCS 4 on 40 MHz (81 Mbit/s)
+against MCS 5 on 20 MHz (52 Mbit/s) - mk_wlanrxstat.py.
+
 usage: python mk_wlanht40.py XNU_TREE   (after mk_wlanwidthlog.py)
 """
 import sys

@@ -1,0 +1,26 @@
+From 824cc65710dffd52ec7feb6b3ee03be0b6094ffc Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 07:35:27 +0000
+Subject: [PATCH] lavender 1363 wlan mpdu spacing
+
+PEER_ASSOC minimum MPDU start spacing: the table as ath10k_parse_mpdudensity (xnu/src/mk_wlanspacing.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 2f008be..ae43562 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -4880,7 +4880,7 @@ w_peer_assoc(uint32_t caps)
+ 		flags |= 0x2;                           /* WMI_TLV_PEER_QOS */
+ 	}
+ 	if (ht != NULL) {
+-		static const uint8_t dens[8] = { 0, 1, 1, 1, 1, 2, 4, 8 };
++		static const uint8_t dens[8] = { 0, 1, 1, 1, 2, 4, 8, 16 };   /* us (mk_wlanspacing.py: ath10k_parse_mpdudensity) */
+ 		uint32_t apcap = (uint32_t)(ht[2] | ht[3] << 8);
+ 		flags |= 0x1000;                        /* WMI_TLV_PEER_HT */
+ 		htcaps = apcap & (sec != 0 ? 0x106E : 0x002C);   /* (40 MHz: + the width, short GI 40, DSSS/CCK in 40) */
+-- 
+2.53.0
+
