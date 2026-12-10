@@ -7,7 +7,8 @@ under the logo (mk_logobl.py), goes out in one step when the logo ends - 0x21f, 
 drop to a quarter..half at the moment the lock screen appears. Only a later, higher level came in steps
 (mk_logosettle.py).
 
-Now the first level after the logo is reached in a ramp, up or down: lv_logo_blramp ms (default 400, 0 = one
+Now the first level after the logo is reached in a ramp, up or (once) down - and never across the fade-out
+before a display-off: lv_logo_blramp ms (default 400, 0 = one
 step as before), a step every 25 ms.
 
 usage: python mk_logoramp.py XNU_TREE   (after mk_wlanpower.py)
@@ -42,8 +43,10 @@ sub('''		if (lv_bl_soft != 0 && mach_absolute_time() < lv_bl_soft && from != ~0u
 				fb->setPanelLevel(from + (level - from) * i / 8);
 				IOSleep(30);
 			}
-''', '''		if (lv_bl_soft != 0 && mach_absolute_time() < lv_bl_soft && from != ~0u && (level > from + 40 || from > level + 40)) {
-			/* lavender (mk_logosettle.py, mk_logoramp.py): iOS's level after the logo in a ramp, up or down */
+''', '''		static bool lv_soft_down;               /* (mk_logoramp.py) the one ramp down after the logo is done */
+		if (lv_bl_soft != 0 && mach_absolute_time() < lv_bl_soft && from != ~0u &&
+		    (level > from + 40 || (from > level + 40 && !lv_soft_down))) {
+			/* lavender (mk_logosettle.py, mk_logoramp.py): iOS's level after the logo in a ramp, up or once down */
 			static int ramp_ms = -1;
 			uint32_t steps;
 
@@ -55,9 +58,13 @@ sub('''		if (lv_bl_soft != 0 && mach_absolute_time() < lv_bl_soft && from != ~0u
 			if (level > from) {
 				lv_bl_soft = 0;         /* (a lower one first: iOS's higher level may still come, in a ramp too) */
 			}
-			for (uint32_t i = 1; i < steps && !fb->fPowerOff; i++) {
+			lv_soft_down = true;            /* (iOS's dim before its display-off is not ours to stretch) */
+			for (uint32_t i = 1; i < steps && !fb->fPowerOff && mach_absolute_time() > lv_sleep_hold; i++) {
 				fb->setPanelLevel((uint32_t)((int32_t)from + ((int32_t)level - (int32_t)from) * (int32_t)i / (int32_t)steps));
 				IOSleep(25);
+			}
+			if (mach_absolute_time() <= lv_sleep_hold) {
+				return;                 /* (the fade-out before a display-off has begun: its levels now) */
 			}
 ''')
 open(p, 'w', newline='').write(s)
