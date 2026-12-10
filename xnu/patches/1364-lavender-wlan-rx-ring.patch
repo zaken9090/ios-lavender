@@ -1,0 +1,282 @@
+From ef3cc6c40ed47890fdac89f534447a98e3b34488 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 10:14:17 +0000
+Subject: [PATCH] lavender 1364 wlan rx ring
+
+The Wi-Fi receive ring as large as ath10k's (lv_wlan_rxbufs, 1023); lv_wlan_stat=1: the LVO line - arrivals by sequence number; DIAG lv:htt (xnu/src/mk_wlanorder.py).
+---
+ bsd/dev/sweet_usb.c             |   5 ++
+ iokit/Kernel/arm/TopazModem.cpp | 121 ++++++++++++++++++++++++++++----
+ 2 files changed, 112 insertions(+), 14 deletions(-)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 08372e3..8a5a818 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1448,6 +1448,11 @@ ud_rx_done(void)
+ 		ud_raw(cmd + 7, 1);
+ 	} else if (strncmp(cmd, "lv:wlfw ", 8) == 0) {
+ 		ud_raw(cmd + 8, 2);
++	} else if (strncmp(cmd, "lv:htt ", 7) == 0) {
++		ud_raw_hex(cmd + 7);            /* (mk_wlanorder.py): DIAG, an HTT message as it is */
++		int htt_busy = topaz_wlan_raw(3, 0, ud_raw_buf, ud_raw_len);
++		printf("LV RAW htt, %u bytes: %s\n", ud_raw_len, htt_busy == 0 ? "queued" : "BUSY");
++		ud_raw_len = 0;
+ 	} else if (strncmp(cmd, "lv:poke ", 8) == 0) {
+ 		ud_poke(cmd + 8);
+ 	} else if (strncmp(cmd, "lv:gold ", 8) == 0) {
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index ae43562..09b5133 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3259,7 +3259,7 @@ w_stage(void)
+ 	}
+ 	return st;
+ }
+-static volatile uint32_t raw_kind;              /* 0 none, 1 WMI, 2 WLFW */
++static volatile uint32_t raw_kind;              /* 0 none, 1 WMI, 2 WLFW, 3 HTT (mk_wlanorder.py) */
+ static uint32_t raw_id, raw_len, raw_log_until;
+ static uint8_t raw_buf[256];
+ 
+@@ -3781,7 +3781,7 @@ scan_start(void)
+ #define H2T_FRAG_DESC_BANK_CFG 6
+ #define T2H_VERSION_CONF    0x00
+ #define T2H_RX_IN_ORD_PADDR_IND 0x12
+-#define HTT_RING_SIZE       256
++#define HTT_RING_MAX        2048                /* lavender (mk_wlanorder.py): entries at most; lv_wlan_rxbufs */
+ #define HTT_BUF_SIZE        2048
+ #define HTT_MAX_PENDING_TX  (1024 + 32)
+ #define HTT_EXT_DESC_SIZE   72
+@@ -3802,6 +3802,7 @@ static uint64_t htt_ring_pa, htt_idx_pa, htt_bank_pa, htt_buf_pa;
+ static volatile uint64_t *htt_ring;
+ static volatile uint32_t *htt_idx;
+ static uint32_t htt_alloc, htt_state, htt_msgs, htt_msdus, htt_req_ms;
++static uint32_t htt_ring_n = 256, htt_bufs = 255;       /* ring entries (a power of two), buffers (mk_wlanorder.py) */
+ 
+ static bool htt_send(const void *d, uint32_t len) { return htt_eid != 0xFF && htc_send(htt_eid, d, len); }
+ 
+@@ -3810,7 +3811,7 @@ htt_post(uint64_t pa)
+ {
+ 	*(volatile uint32_t *)(htt_buf + (pa - htt_buf_pa) + 4 * OFF_ATTENTION) = 0;
+ 	htt_ring[htt_alloc] = pa;
+-	htt_alloc = (htt_alloc + 1) & (HTT_RING_SIZE - 1);
++	htt_alloc = (htt_alloc + 1) & (htt_ring_n - 1);
+ }
+ 
+ static void
+@@ -3845,7 +3846,7 @@ htt_configure(const char *why)
+ 	*p++ = 0;
+ 	bool a = htt_send(m, sizeof(m));
+ 	/* ath10k_htt_send_rx_ring_cfg_64 */
+-	for (uint32_t i = 0; i < HTT_RING_SIZE - 1; i++) {
++	for (uint32_t i = 0; i < htt_bufs; i++) {
+ 		htt_post(htt_buf_pa + (uint64_t)i * HTT_BUF_SIZE);
+ 	}
+ 	uint8_t r[48] = {};
+@@ -3855,7 +3856,7 @@ htt_configure(const char *why)
+ 	p = put16(p, 0);
+ 	p = put64(p, htt_idx_pa);
+ 	p = put64(p, htt_ring_pa);
+-	p = put16(p, HTT_RING_SIZE);
++	p = put16(p, (uint16_t)htt_ring_n);
+ 	p = put16(p, HTT_BUF_SIZE);
+ 	p = put16(p, 0xFFFF);                       /* every frame type, management included */
+ 	p = put16(p, 0);                            /* fw_idx_init_val */
+@@ -3874,7 +3875,7 @@ htt_configure(const char *why)
+ 	uint8_t g[4] = { H2T_AGGR_CFG, 64, 3, 0 };
+ 	bool c = htt_send(g, sizeof(g));
+ 	LOG("t=%u ms: htt (%s): frag bank %s, rx ring cfg %s (%u bufs), aggr cfg %s", g_ms, why, a ? "ok" : "FAILED",
+-	    b ? "ok" : "FAILED", HTT_RING_SIZE - 1, c ? "ok" : "FAILED");
++	    b ? "ok" : "FAILED", htt_bufs, c ? "ok" : "FAILED");
+ 	scan_start();
+ }
+ 
+@@ -3882,17 +3883,33 @@ static void
+ htt_start(void)
+ {
+ 	uint64_t pa = 0;
+-	uint32_t ring = (HTT_RING_SIZE * 8 + 64 + 0xfff) & ~0xfffu;
++	uint32_t ring;
+ 	uint32_t bank = (HTT_MAX_PENDING_TX * HTT_EXT_DESC_SIZE + 0xfff) & ~0xfffu;
+ 
+ 	if (htt_state != 0) {
+ 		return;
+ 	}
++	if (htt_blk == NULL) {
++		/* lavender (mk_wlanorder.py): as many buffers as ath10k keeps in the ring (HTT_RX_RING_FILL_LEVEL) */
++		uint32_t want = 1023;
++		(void)PE_parse_boot_argn("lv_wlan_rxbufs", &want, sizeof(want));
++		htt_bufs = want < 63 ? 63 : want > HTT_RING_MAX - 1 ? HTT_RING_MAX - 1 : want;
++		for (htt_ring_n = 64; htt_ring_n < htt_bufs + 1; htt_ring_n <<= 1) {
++		}
++	}
++	ring = (htt_ring_n * 8 + 64 + 0xfff) & ~0xfffu;
+ 	if (htt_blk != NULL) {                      /* lavender (mk_wlanrecover.py): a restart */
+-		bzero(htt_blk, ring + bank + HTT_RING_SIZE * HTT_BUF_SIZE);
++		bzero(htt_blk, ring + bank + htt_bufs * HTT_BUF_SIZE);
+ 		pa = htt_ring_pa;
+ 	} else {
+-		htt_blk = (uint8_t *)pool_alloc(ring + bank + HTT_RING_SIZE * HTT_BUF_SIZE, &pa);
++		htt_blk = (uint8_t *)pool_alloc(ring + bank + htt_bufs * HTT_BUF_SIZE, &pa);
++		if (htt_blk == NULL && htt_bufs > 255) {
++			LOG("htt: the pool has no room for %u receive buffers, 255 then", htt_bufs);
++			htt_bufs = 255;
++			htt_ring_n = 256;
++			ring = (htt_ring_n * 8 + 64 + 0xfff) & ~0xfffu;
++			htt_blk = (uint8_t *)pool_alloc(ring + bank + htt_bufs * HTT_BUF_SIZE, &pa);
++		}
+ 	}
+ 	if (htt_blk == NULL) {
+ 		LOG("htt: no memory, scanning without it");
+@@ -3901,8 +3918,8 @@ htt_start(void)
+ 	}
+ 	htt_ring = (volatile uint64_t *)htt_blk;
+ 	htt_ring_pa = pa;
+-	htt_idx = (volatile uint32_t *)(htt_blk + HTT_RING_SIZE * 8);
+-	htt_idx_pa = pa + HTT_RING_SIZE * 8;
++	htt_idx = (volatile uint32_t *)(htt_blk + htt_ring_n * 8);
++	htt_idx_pa = pa + htt_ring_n * 8;
+ 	htt_bank = htt_blk + ring;
+ 	htt_bank_pa = pa + ring;
+ 	htt_buf = htt_blk + ring + bank;
+@@ -3916,6 +3933,49 @@ htt_start(void)
+ /* lavender (mk_wlanrxstat.py): how the access point's transmissions arrive (the LVR line, lv_wlan_stat=1) */
+ static uint32_t rs_ppdu, rs_ht, rs_40, rs_sgi, rs_stbc, rs_agg, rs_leg, rs_other, rs_msdu, rs_mcs[8], rs_txc;
+ 
++/*
++ * lavender (mk_wlanorder.py): do the frames of a traffic class arrive in the order of their sequence numbers
++ * (the LVO line, lv_wlan_stat=1). Unicast data frames only: group-addressed ones count separately on the air.
++ */
++static uint32_t ro_next, ro_same, ro_gaps, ro_skipped, ro_widest, ro_late, ro_retry, ro_err, ro_offl, ro_frag;
++static uint32_t ro_have, ro_most, ro_most_ms, ro_big;
++static uint16_t ro_last[17];
++static uint64_t ro_turn_abs;
++
++static void
++ro_note(const uint8_t *f, uint32_t att)
++{
++	if (att & 0x78030000u) {
++		ro_err++;                               /* FCS, decrypt, TKIP MIC, MPDU / MSDU length, overflow */
++	}
++	if ((f[0] & 0x0C) != 0x08 || (f[4] & 1)) {
++		return;
++	}
++	uint32_t tid = (f[0] & 0x80) ? (f[((f[1] & 3) == 3) ? 30 : 24] & 0xFu) : 16;
++	uint16_t seq = (uint16_t)((f[22] | f[23] << 8) >> 4);
++	ro_retry += (f[1] >> 3) & 1u;
++	if (!(ro_have & (1u << tid))) {
++		ro_have |= 1u << tid;
++		ro_last[tid] = seq;
++		ro_next++;
++		return;
++	}
++	uint32_t d = (uint32_t)(seq - ro_last[tid]) & 0xFFFu;
++	if (d == 0) {
++		ro_same++;
++	} else if (d == 1) {
++		ro_next++;
++	} else if (d < 2048) {
++		ro_gaps++;
++		ro_skipped += d - 1;
++		ro_widest = d - 1 > ro_widest ? d - 1 : ro_widest;
++	} else {
++		ro_late++;
++		return;                                 /* an older number: the newest stays the reference */
++	}
++	ro_last[tid] = seq;
++}
++
+ static void
+ htt_rx(const uint8_t *p, uint32_t len)
+ {
+@@ -3945,14 +4005,24 @@ htt_rx(const uint8_t *p, uint32_t len)
+ 		htt_tx_compl(p, len);
+ 		return;
+ 	}
++	if (type == 0x09) {                         /* STATS_CONF: what DIAG lv:htt asked for (mk_wlanorder.py) */
++		for (uint32_t o = 0; o + 4 <= len && o < 1600; o += 32) {
++			uint32_t w[8] = {};
++			memcpy(w, p + o, MIN(32u, len - o) & ~3u);
++			LOG("htt stats +%u: %08x %08x %08x %08x %08x %08x %08x %08x", o, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
++		}
++		return;
++	}
+ 	if (type == T2H_RX_IN_ORD_PADDR_IND && len >= 8) {
+ 		uint16_t n;
+ 		memcpy(&n, p + 6, 2);
++		ro_offl += (p[1] >> 5) & 1u;            /* (mk_wlanorder.py) */
++		ro_frag += (p[1] >> 6) & 1u;
+ 		const uint8_t *d = p + 8;
+ 		for (uint32_t i = 0; i < n && 8 + (i + 1) * 12 <= len; i++, d += 12) {
+ 			uint64_t pa;
+ 			memcpy(&pa, d, 8);
+-			if (pa < htt_buf_pa || pa >= htt_buf_pa + (uint64_t)HTT_RING_SIZE * HTT_BUF_SIZE ||
++			if (pa < htt_buf_pa || pa >= htt_buf_pa + (uint64_t)htt_bufs * HTT_BUF_SIZE ||
+ 			    ((pa - htt_buf_pa) % HTT_BUF_SIZE) != 0) {
+ 				continue;
+ 			}
+@@ -3965,6 +4035,7 @@ htt_rx(const uint8_t *p, uint32_t len)
+ 				uint32_t att, i1, i2, i3;
+ 				memcpy(&att, desc + 4 * OFF_ATTENTION, 4);
+ 				rs_msdu++;
++				ro_note(desc + 4 * OFF_MSDU_PAYLOAD, att);      /* (mk_wlanorder.py) */
+ 				if (att & 1) {
+ 					memcpy(&i1, desc + 4 * (OFF_PPDU_START + 5), 4);
+ 					memcpy(&i2, desc + 4 * (OFF_PPDU_START + 6), 4);
+@@ -5743,6 +5814,12 @@ lv_wlan_stat_tick(void)
+ 		    rs_mcs[3], rs_mcs[4], rs_mcs[5], rs_mcs[6], rs_mcs[7], rs_txc);
+ 		rs_ppdu = rs_ht = rs_40 = rs_sgi = rs_stbc = rs_agg = rs_leg = rs_other = rs_msdu = rs_txc = 0;
+ 		bzero(rs_mcs, sizeof(rs_mcs));
++		/* lavender (mk_wlanorder.py) */
++		LOG("LVO order: next %u same %u gaps %u (skipped %u, widest %u) late %u | retry %u err %u | ind offload %u frag %u | turn: most %u frames after %u ms, %u turns of 64+ | ring %u",
++		    ro_next, ro_same, ro_gaps, ro_skipped, ro_widest, ro_late, ro_retry, ro_err, ro_offl, ro_frag, ro_most,
++		    ro_most_ms, ro_big, htt_bufs);
++		ro_next = ro_same = ro_gaps = ro_skipped = ro_widest = ro_late = ro_retry = ro_err = ro_offl = ro_frag = 0;
++		ro_most = ro_most_ms = ro_big = 0;
+ 	}
+ 	l_rx = rx_up;
+ 	l_rxb = rx_up_bytes;
+@@ -5792,7 +5869,7 @@ wlan_radio_reset(void)
+ extern "C" int
+ topaz_wlan_raw(uint32_t kind, uint32_t id, const uint8_t *d, uint32_t len)
+ {
+-	if (raw_kind != 0 || len > sizeof(raw_buf) || (kind != 1 && kind != 2)) {
++	if (raw_kind != 0 || len > sizeof(raw_buf) || kind < 1 || kind > 3) {
+ 		return EBUSY;
+ 	}
+ 	memcpy(raw_buf, d, len);
+@@ -5817,6 +5894,9 @@ raw_pump(void)
+ 			wm_send(&m);
+ 			LOG("t=%u ms: raw: wlfw request %#x, %u bytes: sent", g_ms, raw_id, raw_len);
+ 		}
++	} else if (raw_kind == 3) {                 /* (mk_wlanorder.py) */
++		bool ok = raw_len != 0 && htt_send(raw_buf, raw_len);
++		LOG("t=%u ms: raw: htt message %#x, %u bytes: %s", g_ms, raw_buf[0], raw_len, ok ? "sent" : "NOT sent");
+ 	}
+ 	if (raw_kind != 0) {
+ 		raw_log_until = g_ms + 3000;
+@@ -5838,7 +5918,20 @@ radio_poll(unsigned ms)
+ 	if (!ce_up) {
+ 		return;
+ 	}
+-	(void)ce_poll();
++	{
++		/* lavender (mk_wlanorder.py): the most frames one turn took, and how long after the turn before */
++		uint64_t now = mach_absolute_time(), ns = 0;
++		uint32_t before = htt_msdus;
++		(void)ce_poll();
++		uint32_t took = htt_msdus - before;
++		if (took > ro_most) {
++			absolutetime_to_nanoseconds(now - ro_turn_abs, &ns);
++			ro_most = took;
++			ro_most_ms = ro_turn_abs != 0 ? (uint32_t)(ns / 1000000) : 0;
++		}
++		ro_big += took >= 64;
++		ro_turn_abs = now;
++	}
+ 	htt_poll();
+ 	if (scan_started && !api_ready) {
+ 		if (etxq_lock == NULL) {
+-- 
+2.53.0
+
