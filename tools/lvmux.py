@@ -246,7 +246,12 @@ def echo(mux, total):
 
     threading.Thread(target=writer, daemon=True).start()
     while len(back) < total:
-        piece = c.recv(15)
+        try:
+            piece = c.recv(15)
+        except TimeoutError:
+            print("echo: nothing for 15 s: sent %u, the phone acknowledged %u, its window %u, reader alive %s" %
+                  (c.seq - 1, c.dev_acked - 1, c.dev_win, mux.alive), file=sys.stderr)
+            break
         if not piece:
             break
         back += piece

@@ -14,6 +14,10 @@ New, with lv_usb_mux=1 (default 0 for now: the descriptors change, and the test 
                         socket to 127.0.0.1:port, SYN|ACK when it is connected, ACK + data both ways with
                         the window = room in a 64 KiB buffer per connection, RST = closed). 16 connections.
                         Port 7 is answered by the multiplexer itself: every byte comes back (a test).
+Also here: every TRB of the driver got a cache line of its own. Two TRBs in one line lose a received
+packet when the other one is written at that moment (the echo test: 4 KB of 2 MB missing); the log
+interface had the same fault for its commands.
+
 Lines "LV MUX: ...": a host session, every connection with its port and byte counts when it closes.
 
 The PC side for tests is tools/lvmux.py (a usbmuxd for this interface). The Apple product id (so that Apple's
@@ -81,6 +85,17 @@ arrays = (carray('um_dev_desc', dev, 'lavender (mk_usbmux.py), lv_usb_mux=1: pro
           carray('um_msos_desc', msos, 'Microsoft OS 2.0 set, a function subset per interface: WINUSB, GUIDs ...4452 and ...4453'))
 
 patch(f'{tree}/bsd/dev/sweet_usb.c', [(
+    r'''#define UD_TRB_IN       0x1010          /* ep0 IN TRB */
+#define UD_TRB_RX       0x1020          /* bulk OUT TRB */
+#define UD_TRB_TX       0x1030          /* bulk IN TRB */
+''',
+    r'''/* lavender (mk_usbmux.py): every TRB in a cache line of its own. They shared one: writing the IN TRB and
+ * cleaning that line to memory put the old copy of the OUT TRB back over what the controller had just
+ * written there (the received length), and the packet was taken as empty - one in 200 under load. */
+#define UD_TRB_IN       0x1380          /* ep0 IN TRB */
+#define UD_TRB_RX       0x1300          /* bulk OUT TRB */
+#define UD_TRB_TX       0x1340          /* bulk IN TRB */
+'''), (
     r'''	uint32_t    resource[4];        /* transfer resource index per physical endpoint */''',
     r'''	uint32_t    resource[6];        /* transfer resource index per physical endpoint */'''), (
     r'''	if (ud_epcmd(ep, DEPCMD_STARTTRANSFER, (uint32_t)(tpa >> 32), (uint32_t)tpa, 0) == 0 && ep < 4) {''',
@@ -90,8 +105,8 @@ patch(f'{tree}/bsd/dev/sweet_usb.c', [(
 /* lavender (mk_usbmux.py): the multiplexer's endpoints (bsd/dev/sweet_mux.c does the protocol) */
 #define EP_MRX          4               /* 0x02 bulk OUT */
 #define EP_MTX          5               /* 0x82 bulk IN */
-#define UD_TRB_MRX      0x1060
-#define UD_TRB_MTX      0x1070
+#define UD_TRB_MRX      0x1080          /* (a cache line each, like the others now) */
+#define UD_TRB_MTX      0x10c0
 #define UM_RX           0x00000         /* its own DMA area: one packet from the host, */
 #define UM_RX_SIZE      0x10000
 #define UM_TX           0x10000         /* one for the host */
