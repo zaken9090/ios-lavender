@@ -1,0 +1,93 @@
+From 7040035687f82a0dde342cd47b3f4836812293c6 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 06:38:03 +0000
+Subject: [PATCH] lavender 1362 wlan rx stat
+
+RX_ADDBA and RX_DELBA in the log; with lv_wlan_stat=1 the LVR line: rate, width and aggregation of what arrives (xnu/src/mk_wlanrxstat.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 50 +++++++++++++++++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index a3d077d..67a3efb 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3913,11 +3913,27 @@ htt_start(void)
+ 	LOG("t=%u ms: htt: VERSION_REQ %s", g_ms, htt_send(m, sizeof(m)) ? "sent" : "FAILED");
+ }
+ 
++/* lavender (mk_wlanrxstat.py): how the access point's transmissions arrive (the LVR line, lv_wlan_stat=1) */
++static uint32_t rs_ppdu, rs_ht, rs_40, rs_sgi, rs_agg, rs_leg, rs_other, rs_msdu, rs_mcs[8];
++
+ static void
+ htt_rx(const uint8_t *p, uint32_t len)
+ {
+ 	uint8_t type = len != 0 ? p[0] : 0xFF;
+ 	htt_msgs++;
++	{
++		/* lavender (mk_wlanrxstat.py) */
++		static uint32_t seen = (1u << T2H_VERSION_CONF) | (1u << 0x07) | (1u << T2H_RX_IN_ORD_PADDR_IND);
++		if ((type == 0x05 || type == 0x06) && len >= 4) {     /* RX_ADDBA / RX_DELBA: window, tid | peer << 4 */
++			uint16_t info;
++			memcpy(&info, p + 2, 2);
++			LOG("t=%u ms: htt: %s tid %u peer %u window %u", g_ms, type == 0x05 ? "RX_ADDBA" : "RX_DELBA", info & 0xFu,
++			    info >> 4, p[1]);
++		} else if (type < 32 && !(seen & (1u << type))) {
++			seen |= 1u << type;
++			LOG("t=%u ms: htt: the first message of kind 0x%x (%u bytes)", g_ms, type, len);
++		}
++	}
+ 	if (type == T2H_VERSION_CONF && len >= 3) {
+ 		LOG("t=%u ms: *** HTT VERSION_CONF %u.%u ***", g_ms, p[2], p[1]);
+ 		if (htt_state == 1) {
+@@ -3941,6 +3957,32 @@ htt_rx(const uint8_t *p, uint32_t len)
+ 				continue;
+ 			}
+ 			htt_msdus++;
++			{
++				/* lavender (mk_wlanrxstat.py): the first frame of a transmission carries its PPDU start -
++				 * info1 >> 24: the preamble (4 legacy, 8 / 9 HT), info2: HT-SIG1 (MCS, bit 7 40 MHz),
++				 * info3: HT-SIG2 (bit 3 aggregation, bit 7 short GI) */
++				const uint8_t *desc = htt_buf + (pa - htt_buf_pa);
++				uint32_t att, i1, i2, i3;
++				memcpy(&att, desc + 4 * OFF_ATTENTION, 4);
++				rs_msdu++;
++				if (att & 1) {
++					memcpy(&i1, desc + 4 * (OFF_PPDU_START + 5), 4);
++					memcpy(&i2, desc + 4 * (OFF_PPDU_START + 6), 4);
++					memcpy(&i3, desc + 4 * (OFF_PPDU_START + 7), 4);
++					rs_ppdu++;
++					if ((i1 >> 24) == 8 || (i1 >> 24) == 9) {
++						rs_ht++;
++						rs_mcs[i2 & 7]++;
++						rs_40 += (i2 >> 7) & 1;
++						rs_sgi += (i3 >> 7) & 1;
++						rs_agg += (i3 >> 3) & 1;
++					} else if ((i1 >> 24) == 4) {
++						rs_leg++;
++					} else {
++						rs_other++;
++					}
++				}
++			}
+ 			uint16_t mlen;
+ 			memcpy(&mlen, d + 8, 2);
+ 			if (mlen <= HTT_BUF_SIZE - 4 * OFF_MSDU_PAYLOAD) {
+@@ -5685,6 +5727,14 @@ lv_wlan_stat_tick(void)
+ 	LOG("LVW t=%u rx %u (%u bytes) tx %u done %u fail %u drop %u | rx bad %u big %u | busy %u etxq %u cefull %u step %u ms",
+ 	    g_ms, rx_up - l_rx, rx_up_bytes - l_rxb, tx_sent - l_tx, tx_done - l_done, tx_fail - l_fail, tx_drop - l_drop,
+ 	    rx_bad - l_bad, rx_big - l_big, busy, etxq_tail - etxq_head, cefull, lv_wlan_step);
++	if (rs_msdu != 0) {
++		/* lavender (mk_wlanrxstat.py) */
++		LOG("LVR ppdu %u (ht %u: 40 MHz %u, short GI %u, aggregated %u; legacy %u, other %u) msdu %u | mcs0..7 %u %u %u %u %u %u %u %u",
++		    rs_ppdu, rs_ht, rs_40, rs_sgi, rs_agg, rs_leg, rs_other, rs_msdu, rs_mcs[0], rs_mcs[1], rs_mcs[2], rs_mcs[3],
++		    rs_mcs[4], rs_mcs[5], rs_mcs[6], rs_mcs[7]);
++		rs_ppdu = rs_ht = rs_40 = rs_sgi = rs_agg = rs_leg = rs_other = rs_msdu = 0;
++		bzero(rs_mcs, sizeof(rs_mcs));
++	}
+ 	l_rx = rx_up;
+ 	l_rxb = rx_up_bytes;
+ 	l_tx = tx_sent;
+-- 
+2.53.0
+
