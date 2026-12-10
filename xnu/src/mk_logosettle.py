@@ -50,6 +50,8 @@ sub('''	if (logo != NULL) {
 static int lv_logo_settle = -1, lv_logo_blwait = 2500;
 static uint32_t lv_settle_first, lv_settle_sum;
 static uint64_t lv_settle_t0, lv_settle_due, lv_settle_max, lv_settle_blmax;
+static uint64_t lv_settle_frame;        /* the last frame looked at: the timer acts only when none came for 100 ms */
+static volatile UInt32 lv_settle_done;  /* the logo's end from here, once (the frame path and the vsync timer both ask) */
 static bool lv_bl_seen;                 /* iOS set a backlight level under the logo */
 static bool lv_bl_wait, lv_bl_rose;     /* iOS lit the display a second time under the logo; its level went up since */
 static uint32_t lv_bl_low;              /* the lowest level since then */
@@ -88,6 +90,7 @@ lv_logo_settled(uint32_t w, uint32_t h)
 	if (lv_logo_settle == 0) {
 		return true;
 	}
+	lv_settle_frame = now;
 	for (uint32_t i = 0; i < 9; i++) {
 		uint32_t x = (2 * (i % 3) + 1) * w / 6, y = (2 * (i / 3) + 1) * h / 6;
 		const volatile uint8_t *p = (const volatile uint8_t *)(lv_shown_va + (uint64_t)y * lv_shown_stride + (uint64_t)x * 4);
@@ -106,18 +109,27 @@ lv_logo_settled(uint32_t w, uint32_t h)
 		nanoseconds_to_absolutetime((uint64_t)lv_logo_settle * 1000000ull, &t);
 		lv_settle_due = now + t < lv_settle_max ? now + t : lv_settle_max;
 	}
-	if (!lv_logo_ready(now)) {
+	if (!lv_logo_ready(now) || !OSCompareAndSwap(0, 1, &lv_settle_done)) {
 		return false;
 	}
 	lv_logo_settle_say();
 	return true;
+}
+
+/* the vsync timer: no frame for 100 ms and nothing more to wait for */
+static bool
+lv_logo_settle_timer(uint64_t now)
+{
+	uint64_t gap = 0;
+	nanoseconds_to_absolutetime(100000000ull, &gap);
+	return lv_logo_ready(now) && now > lv_settle_frame + gap && OSCompareAndSwap(0, 1, &lv_settle_done);
 }
 ''')
 sub('''	if (lit >= 6 && !lv_rewake_hold()) {    /* lavender: mk_logowake.py */''',
     '''	if (lit >= 6 && !lv_rewake_hold() && lv_logo_settled(fb->fWidth, fb->fHeight)) {    /* lavender: mk_logowake.py, mk_logosettle.py */''')
 sub('''	if (lv_logo_state == 1 && now > lv_logo_until) {
 		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\\n", lv_logo_since());''',
-    '''	if (lv_logo_state == 1 && lv_logo_ready(now)) {
+    '''	if (lv_logo_state == 1 && lv_logo_settle_timer(now)) {
 		lv_logo_settle_say();           /* lavender (mk_logosettle.py): the last frame is behind the logo */
 		IOLog("LV LOGO +%u ms: the lock screen shown\\n", lv_logo_since());
 		lv_logo_end(fb);
@@ -163,6 +175,16 @@ sub('''	if (!off && !ramp && level != fb->fBlSent && mach_absolute_time() > lv_s
 			}
 		}
 		fb->fBlSent = level;
+''')
+sub('''	lv_logo_pa = fb->fScanPhys;
+	lv_logo_stride = fb->fScanStride;
+	lv_logo_scale = fb->fScaleOn;
+''', '''	if (lv_settle_done || lv_logo_state != 1) {
+		return;                         /* lavender (mk_logosettle.py): the timer ended the logo meanwhile */
+	}
+	lv_logo_pa = fb->fScanPhys;
+	lv_logo_stride = fb->fScanStride;
+	lv_logo_scale = fb->fScaleOn;
 ''')
 open(path, 'w', newline='').write(s)
 print('mk_logosettle: ok')
