@@ -22,6 +22,7 @@ import sys
 
 path = sys.argv[1]
 s = open(path, newline='').read()
+NL = chr(92) + 'n'
 
 
 def sub(old, new, count=1):
@@ -34,13 +35,141 @@ sub('''static int gside_on = 1;                /* boot-arg glgroupside=0 */
 ''', '''static int gside_on = 1;                /* boot-arg glgroupside=0 */
 static int gside_vrb_on = 1;            /* boot-arg glsidevrb=0 (patch_sidevrb.py) */
 ''')
+# a program that copies a side as it is, by CoreAnimation's own arrays (before gside_begin())
+sub('''/*
+ * group_draw_begin() with no fetch: -1 for a draw that is none of ours''', '''/* lavender (patch_sidevrb.py): a side drawn into another side as it is */
+#define GSIDE_SMALLER   26              /* CoreAnimation's function that makes the blur's picture of the page (four samples) */
+static struct eagl *gside_pass_e;
+static GLuint gside_pass;
+static GLint gside_pass_matrix, gside_pass_texmat;
+static unsigned gside_passed;
+static const char gside_pass_fragment[] =
+    "#version 300 es''' + NL + '''"
+    "uniform lowp sampler2D texture0;''' + NL + '''"
+    "uniform highp vec4 texmat;''' + NL + '''"
+    "in lowp vec4 color;''' + NL + '''"
+    "in highp vec2 texcoord;''' + NL + '''"
+    "out lowp vec4 result;''' + NL + '''"
+    "void main() {''' + NL + '''"
+    "  result = texture(texture0, texcoord * texmat.xy + texmat.zw);''' + NL + '''"
+    "}''' + NL + '''";
+
+static bool
+gside_pass_made(struct eagl *e)
+{
+	GLint good = 0;
+
+	if (gside_pass_e != e) {
+		gside_pass_e = e;               /* (another context: its own names) */
+		gside_pass = 0;
+	}
+	if (gside_pass == 0) {
+		gside_pass = plain_program(gside_pass_fragment, "a group's side, made smaller with it");
+		glGetProgramiv(gside_pass, GL_LINK_STATUS, &good);
+		if (!good) {
+			gside_vrb_on = 0;
+			return false;
+		}
+		gside_pass_matrix = glGetUniformLocation(gside_pass, "vertex_matrix");
+		gside_pass_texmat = glGetUniformLocation(gside_pass, "texmat");
+	}
+	return true;
+}
+
+/*
+ * group_draw_begin() with no fetch: -1 for a draw that is none of ours''')
+sub('''	if (e->program == 0 && function == FUNCTION_VIBRANT_MATRIX && function_given[function] == 20 && e->bound[0] != 0 &&
+	    e->bound[0] != e->colour && into != NULL) {
+		/* a vibrant layer drawn into a group: its coverage, beside it, where the group holds nothing */
+''', '''	if (into != NULL && e->program != 0 && function == GSIDE_SMALLER) {
+		into->side_laid &= (uint8_t)~2;         /* (patch_sidevrb.py: the blur's picture is made anew; its side below, if any) */
+	}
+	if (e->program == 0 && function == FUNCTION_VIBRANT_MATRIX && function_given[function] == 20 && e->bound[0] != 0 &&
+	    e->bound[0] != e->colour && into != NULL) {
+		/* a vibrant layer drawn into a group: its coverage, beside it, where the group holds nothing */
+''')
 sub('''	} else if (e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL &&
 	    from->state == GROUP_SIDE && from->side != 0) {
 		/* a group with a side drawn onto something: its plates first */
 		if (!(function == 1 || function == 3) || !group_uniform(e, "vertex_matrix", matrix) || !gside_programs(e)) {
-''', '''	} else if ((e->program != 0 || (gside_vrb_on && function == FUNCTION_VARIABLE_BLUR)) && e->bound[0] != 0 &&
-	    e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL &&
-	    from->state == GROUP_SIDE && from->side != 0) {
+''', '''	} else if (gside_vrb_on && e->program != 0 && function == GSIDE_SMALLER && into != NULL && e->bound[0] != 0 &&
+	    e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL && from != into && from->state == GROUP_SIDE &&
+	    from->side != 0 && group_uniform(e, "vertex_matrix", matrix) && gside_programs(e) && gside_pass_made(e)) {
+		/*
+		 * (patch_sidevrb.py) a group with a side made smaller into another texture - the picture the blur whose radius
+		 * varies is made of: its side goes along, into a side of that texture's, by the same draw
+		 */
+		GLint tw = 0, th = 0, binding = 0;
+		GLfloat clear[4];
+		bool anew = into->state != GROUP_SIDE || (into->side_laid & 1);
+
+		if (!group_uniform(e, "texmat0", texmat)) {
+			texmat[0] = texmat[1] = 1;
+		}
+		glActiveTexture(GL_TEXTURE0 + GSIDE_UNIT);
+		glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+		glBindTexture(GL_TEXTURE_2D, e->colour);         /* (CoreAnimation's name: mapped) */
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+		if (tw > 0 && th > 0 && (into->side == 0 || into->side_w != tw || into->side_h != th)) {
+			if (into->side == 0) {
+				glGenTextures(1, &into->side);
+			}
+			(glBindTexture)(GL_TEXTURE_2D, into->side);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+			glTexParameteri(GL_TEXTURE_2D, 0x2801, 0x2601);
+			glTexParameteri(GL_TEXTURE_2D, 0x2800, 0x2601);
+			glTexParameteri(GL_TEXTURE_2D, 0x2802, 0x812f);
+			glTexParameteri(GL_TEXTURE_2D, 0x2803, 0x812f);
+			into->side_w = tw;
+			into->side_h = th;
+			anew = true;
+		}
+		(glBindTexture)(GL_TEXTURE_2D, (GLuint)binding);
+		glActiveTexture(GL_TEXTURE0 + e->unit);
+		if (tw <= 0 || th <= 0 || into->side == 0) {
+			return -1;
+		}
+		clear_now(e);
+		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &gside_read);
+		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &gside_draw);
+		glBindFramebuffer(GL_FRAMEBUFFER, gside_fb);
+		(glFramebufferTexture2D)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, into->side, 0);
+		if (anew) {
+			GLboolean boxed = glIsEnabled(GL_SCISSOR_TEST);
+
+			glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+			glDisable(GL_SCISSOR_TEST);
+			glClearColor(0, 0, 0, 0);
+			glClear(GL_COLOR_BUFFER_BIT);
+			glClearColor(clear[0], clear[1], clear[2], clear[3]);
+			if (boxed) {
+				glEnable(GL_SCISSOR_TEST);
+			}
+		}
+		into->side_laid = 2;            /* (the blur's picture: its side is good until it is laid, whatever is cleared or drawn) */
+		memcpy(into->colours, from->colours, sizeof(into->colours));
+		glActiveTexture(GL_TEXTURE0);
+		(glBindTexture)(GL_TEXTURE_2D, from->side);
+		glActiveTexture(GL_TEXTURE0 + e->unit);
+		glUseProgram(gside_pass);
+		glUniformMatrix4fv(gside_pass_matrix, 1, 0, matrix);
+		glUniform4fv(gside_pass_texmat, 1, texmat);
+		e->group_blend = glIsEnabled(GL_BLEND);
+		glGetIntegerv(GL_BLEND_SRC_RGB, &e->group_blend_func[0]);
+		glGetIntegerv(GL_BLEND_DST_RGB, &e->group_blend_func[1]);
+		glGetIntegerv(GL_BLEND_SRC_ALPHA, &e->group_blend_func[2]);
+		glGetIntegerv(GL_BLEND_DST_ALPHA, &e->group_blend_func[3]);
+		glDisable(GL_BLEND);
+		if (gside_passed++ < 4) {
+			say("redwood-gl: groupside: frame %u: group %u made smaller into %u (%dx%d): its side goes along''' + NL + '''", e->frames + 1,
+			    e->bound[0], e->colour, tw, th);
+		}
+		into->state = GROUP_SIDE;
+		gside_end = 1 | 2;
+	} else if ((e->program != 0 || (gside_vrb_on && function == FUNCTION_VARIABLE_BLUR)) && e->bound[0] != 0 &&
+	    e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL && from->side != 0 &&
+	    (from->state == GROUP_SIDE || (e->program == 0 && (from->side_laid & 2)))) {
 		/* a group with a side drawn onto something: its plates first */
 		/* (patch_sidevrb.py: also when it is the blur whose radius varies that reads it, a draw with no program) */
 		bool vrb = e->program == 0;
