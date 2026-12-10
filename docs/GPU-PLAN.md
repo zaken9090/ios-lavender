@@ -1308,8 +1308,8 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   blocks read zero" - T19 made its ASTC texture from T8's 281 x 609 template, wrote one block and sampled the
   centre, a block it had never written.
 - Fix: ASTC from the GPU again by default; boot-arg glhwastc=0 (eagl's patch_hwastc.py for backboardd, LVMetalGPU.m
-  for LVMetal's processes) sets FD_A5XX_ASTC=0 - decoded on the CPU as before. T19 uses a 4 x 4 texture now (not
-  run on the phone since: the cstest lines did not reach the log in runs t19b-d).
+  for LVMetal's processes) sets FD_A5XX_ASTC=0 - decoded on the CPU as before. T19 uses a 4 x 4 texture now and passes on the phone (run t19e, lv_metal_cstest=1
+  sweetstderr=SpringBoard: got ff4080ff / ffffffff / fff7f2f2 as wanted; all 16 self-tests pass).
 - Checked (ua1210a = CPU decode, ua1210b = glhwastc=1 of the first build, ua1210c = the default build): the
   uploads take < 45 ms (most under 30), the swipe's longest gap is 61-85 ms in four swipes (37-41 frames in that
   second: the slide itself is GPU-bound, 16 ms of GPU wait a frame, as before); screenshots of the home screen
