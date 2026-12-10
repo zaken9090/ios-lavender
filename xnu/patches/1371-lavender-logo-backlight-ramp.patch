@@ -1,0 +1,57 @@
+From 51f32a622aeb89d82682435d5f9ad842c258c476 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 20:00:18 +0000
+Subject: [PATCH] lavender 1371 logo backlight ramp
+
+The first backlight level after the boot logo comes in a ramp, up or down (lv_logo_blramp, 400 ms; xnu/src/mk_logoramp.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 25 ++++++++++++++++++-------
+ 1 file changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 5dc251e..dda722a 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1210,9 +1210,9 @@ lv_logo_end(AppleCLCD *fb)
+ 	}
+ 	if (lv_logo_blheld) {                   /* lavender (mk_logobl.py): iOS's level, kept back under the logo */
+ 		lv_logo_blheld = false;
+-		if (!lv_bl_rose) {
++		{
+ 			uint64_t t = 0;                 /* (mk_logosettle.py) iOS's level may still come: in steps then */
+-			nanoseconds_to_absolutetime(5000000000ull, &t);
++			nanoseconds_to_absolutetime(5000000000ull, &t); /* (mk_logoramp.py: the one sent now as well) */
+ 			lv_bl_soft = mach_absolute_time() + t;
+ 		}
+ 		if (!lv_bl_rose && lv_bl_floor > fb->fBlLevel) {        /* (mk_logosettle.py: iOS's new level as it is) */
+@@ -2378,11 +2378,22 @@ AppleCLCD::blWork(thread_call_param_t p0, __unused thread_call_param_t p1)
+ 	IOLockUnlock(fb->fLock);
+ 	if (!off && !ramp && level != fb->fBlSent && mach_absolute_time() > lv_sleep_hold) {
+ 		uint32_t from = fb->fBlSent;
+-		if (lv_bl_soft != 0 && mach_absolute_time() < lv_bl_soft && from != ~0u && level > from + 40) {
+-			lv_bl_soft = 0;                 /* lavender (mk_logosettle.py): iOS's level after the logo, in steps */
+-			for (uint32_t i = 1; i < 8 && !fb->fPowerOff; i++) {
+-				fb->setPanelLevel(from + (level - from) * i / 8);
+-				IOSleep(30);
++		if (lv_bl_soft != 0 && mach_absolute_time() < lv_bl_soft && from != ~0u && (level > from + 40 || from > level + 40)) {
++			/* lavender (mk_logosettle.py, mk_logoramp.py): iOS's level after the logo in a ramp, up or down */
++			static int ramp_ms = -1;
++			uint32_t steps;
++
++			if (ramp_ms < 0) {
++				ramp_ms = 400;
++				PE_parse_boot_argn("lv_logo_blramp", &ramp_ms, sizeof(ramp_ms));
++			}
++			steps = ramp_ms <= 0 ? 1 : (uint32_t)ramp_ms / 25 > 80 ? 80 : (uint32_t)ramp_ms / 25;
++			if (level > from) {
++				lv_bl_soft = 0;         /* (a lower one first: iOS's higher level may still come, in a ramp too) */
++			}
++			for (uint32_t i = 1; i < steps && !fb->fPowerOff; i++) {
++				fb->setPanelLevel((uint32_t)((int32_t)from + ((int32_t)level - (int32_t)from) * (int32_t)i / (int32_t)steps));
++				IOSleep(25);
+ 			}
+ 			if (fb->fPowerOff) {
+ 				return;
+-- 
+2.53.0
+
