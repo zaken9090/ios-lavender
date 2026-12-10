@@ -1,0 +1,38 @@
+From 1880072a14bcf55e9de02efa5c1682e378a2459a Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 11:54:22 +0000
+Subject: [PATCH] lavender 1367 blank keep
+
+A swap without a layer leaves the last picture on the panel while the display is on: no black frame before the backlight fades out (lv_blank_keep; xnu/src/mk_blankkeep.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index a50d6dc..92544ba 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -3046,6 +3046,20 @@ AppleCLCD::present(const uint8_t *rec)
+ 		s->release();
+ 	}
+ 	if (lv_copy_drawn == 0) {
++		/* lavender (mk_blankkeep.py): with the display on the last picture stays (the backlight fades over it) */
++		static int keep = -1;
++		if (keep < 0) {
++			keep = 1;
++			PE_parse_boot_argn("lv_blank_keep", &keep, sizeof(keep));
++		}
++		if (keep && !fPowerOff && fScanPhys != 0) {
++			if (lv_blank_said < 8) {
++				lv_blank_said++;
++				IOLog("SWEET FB: swap %u has no layer to show: the last picture stays\n", get32(rec, 0x50));
++			}
++			lv_flush_release(this);
++			return;
++		}
+ 		/* lavender (mk_blankswap.py): no layer: black, not whatever this back buffer last held */
+ 		if (fFlip[0] != NULL) {
+ 			bzero(dst, (size_t)fRowBytes * fHeight);
+-- 
+2.53.0
+
