@@ -1,15 +1,15 @@
-From 39421e65c2d06960fcd4d82dca9c14b725ca34ad Mon Sep 17 00:00:00 2001
+From fe972d8de5ec7dd0b7f00cfe26dc54514227c3bc Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 02:05:17 +0000
+Date: Thu, 10 Dec 2026 02:17:06 +0000
 Subject: [PATCH] lavender 1356 logo backlight
 
 The backlight level iOS sets under the boot logo is kept until the lock screen (xnu/src/mk_logobl.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 12 ++++++++++++
- 1 file changed, 12 insertions(+)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 592e849..42dbd52 100644
+index 592e849..e942a8f 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -741,6 +741,7 @@ static int lv_lock_ms = 0;              /* lv_bootlogo_lock (mk_logowake.py: off
@@ -34,12 +34,15 @@ index 592e849..42dbd52 100644
  	thread_call_enter(lv_logo_call);
  }
  
-@@ -2197,6 +2205,10 @@ AppleCLCD::setProperties(OSObject *properties)
+@@ -2197,6 +2205,13 @@ AppleCLCD::setProperties(OSObject *properties)
  	 * synchronous steps; waiting for the DSI here stalled rendering. Only note
  	 * the level; a thread call sends the latest one.
  	 */
 +	if (lv_logo_state == 1) {
 +		lv_logo_blheld = true;          /* lavender (mk_logobl.py): not under the boot logo */
++		if ((uint32_t)level > lv_bl_floor) {
++			lv_bl_floor = (uint32_t)level;  /* the first lock screen gets the highest one, not the dim before iOS's off */
++		}
 +		return kIOReturnSuccess;
 +	}
  	if (fBlCall != NULL) {
