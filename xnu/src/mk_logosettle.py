@@ -13,7 +13,10 @@ Now the logo stays
     is; without it the highest earlier one, as before, and a level iOS sets in the next 5 s is reached in
     eight steps (240 ms) instead of one jump. (While SpringBoard is busy iOS raises the level seconds
     late or not before its display-off: run ls1210b.)
-The vsync timer ends the wait when no frame comes any more.
+The vsync timer ends the wait when no frame comes any more (100 ms without one); the logo's end from here
+happens once (lv_settle_done). Without that the frame path and the timer both ended it, lv_logo_work ran
+twice at the same time and both released the logo's buffer: a kernel data abort 100 ms later (run cc1210a).
+lv_logo_work's release is now one at a time as well.
 
 usage: python mk_logosettle.py XNU_TREE   (after mk_logobl.py)
 """
@@ -185,6 +188,22 @@ sub('''	lv_logo_pa = fb->fScanPhys;
 	lv_logo_pa = fb->fScanPhys;
 	lv_logo_stride = fb->fScanStride;
 	lv_logo_scale = fb->fScaleOn;
+''')
+sub('''	IOSleep(100);                           /* VIG0 has left the logo buffer */
+	if (fb->fScanPhys != lv_logo_phys && lv_logo_buf != NULL) {
+		OSSafeReleaseNULL(lv_logo_buf);
+		lv_logo_phys = 0;
+	}
+''', '''	static volatile UInt32 freeing;         /* lavender (mk_logosettle.py): two calls at once released it twice */
+	if (!OSCompareAndSwap(0, 1, &freeing)) {
+		return;
+	}
+	IOSleep(100);                           /* VIG0 has left the logo buffer */
+	if (fb->fScanPhys != lv_logo_phys && lv_logo_buf != NULL) {
+		OSSafeReleaseNULL(lv_logo_buf);
+		lv_logo_phys = 0;
+	}
+	freeing = 0;
 ''')
 open(path, 'w', newline='').write(s)
 print('mk_logosettle: ok')

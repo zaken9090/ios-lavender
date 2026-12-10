@@ -1,15 +1,15 @@
-From 02b701add535549337e1ee4a5738fa428cc05a45 Mon Sep 17 00:00:00 2001
+From c98ba54493222144a1459b4f0d6a88ec0c1fcafd Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 03:22:40 +0000
+Date: Thu, 10 Dec 2026 03:32:35 +0000
 Subject: [PATCH] lavender 1357 logo settle
 
 The boot logo stays until the lock screen has faded in (xnu/src/mk_logosettle.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 122 +++++++++++++++++++++++++-
- 1 file changed, 119 insertions(+), 3 deletions(-)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 127 +++++++++++++++++++++++++-
+ 1 file changed, 124 insertions(+), 3 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 3578630..9f5fc03 100644
+index 3578630..7205d27 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -818,6 +818,90 @@ lv_grid(const uint8_t *va, uint32_t stride, uint32_t w, uint32_t h, char *out, s
@@ -103,7 +103,24 @@ index 3578630..9f5fc03 100644
  /* the frame on the panel now (iOS's logo) into our buffer, panel-sized */
  static bool
  lv_logo_capture(AppleCLCD *fb)
-@@ -1090,7 +1174,12 @@ lv_logo_end(AppleCLCD *fb)
+@@ -870,11 +954,16 @@ lv_logo_work(thread_call_param_t p0, __unused thread_call_param_t p1)
+ 	if (OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
+ 		lv_logo_offnow(fb);
+ 	}
++	static volatile UInt32 freeing;         /* lavender (mk_logosettle.py): two calls at once released it twice */
++	if (!OSCompareAndSwap(0, 1, &freeing)) {
++		return;
++	}
+ 	IOSleep(100);                           /* VIG0 has left the logo buffer */
+ 	if (fb->fScanPhys != lv_logo_phys && lv_logo_buf != NULL) {
+ 		OSSafeReleaseNULL(lv_logo_buf);
+ 		lv_logo_phys = 0;
+ 	}
++	freeing = 0;
+ }
+ 
+ /* lavender (mk_logolock.py): how bright a frame is: r+g+b over 12x24 grid points */
+@@ -1090,7 +1179,12 @@ lv_logo_end(AppleCLCD *fb)
  	}
  	if (lv_logo_blheld) {                   /* lavender (mk_logobl.py): iOS's level, kept back under the logo */
  		lv_logo_blheld = false;
@@ -117,7 +134,7 @@ index 3578630..9f5fc03 100644
  			fb->fBlLevel = lv_bl_floor;     /* the highest one: the latest may be the dim before iOS's display-off */
  		}
  		IOLog("LV LOGO +%u ms: the backlight level iOS asked for under the logo goes out now\n", lv_logo_since());
-@@ -1389,7 +1478,11 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -1389,7 +1483,11 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
  	if (lv_ramp_state == 1 && (now > lv_ramp_deadline || (lv_ramp_frames > 0 && now > lv_ramp_first + lv_ramp_settle_abs))) {
  		lv_ramp_frame(true);            /* lavender (mk_wakeramp.py): no frames: light the panel anyway */
  	}
@@ -130,7 +147,7 @@ index 3578630..9f5fc03 100644
  		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\n", lv_logo_since());
  		lv_logo_end(fb);          /* lavender (mk_bootlogo.py) */
  	} else if (lv_logo_state == 0 && lv_logo_buf != NULL && now > lv_logo_armed_until) {
-@@ -2210,6 +2303,12 @@ AppleCLCD::setProperties(OSObject *properties)
+@@ -2210,6 +2308,12 @@ AppleCLCD::setProperties(OSObject *properties)
  	 */
  	if (lv_logo_state == 1) {
  		lv_logo_blheld = true;          /* lavender (mk_logobl.py): not under the boot logo */
@@ -143,7 +160,7 @@ index 3578630..9f5fc03 100644
  		if ((uint32_t)level > lv_bl_floor) {
  			lv_bl_floor = (uint32_t)level;  /* the first lock screen gets the highest one, not the dim before iOS's off */
  		}
-@@ -2238,6 +2337,17 @@ AppleCLCD::blWork(thread_call_param_t p0, __unused thread_call_param_t p1)
+@@ -2238,6 +2342,17 @@ AppleCLCD::blWork(thread_call_param_t p0, __unused thread_call_param_t p1)
  	}
  	IOLockUnlock(fb->fLock);
  	if (!off && !ramp && level != fb->fBlSent && mach_absolute_time() > lv_sleep_hold) {
@@ -161,7 +178,7 @@ index 3578630..9f5fc03 100644
  		fb->fBlSent = level;
  		fb->setPanelLevel(level);
  	}
-@@ -2593,7 +2703,7 @@ lv_logo_after(AppleCLCD *fb)
+@@ -2593,7 +2708,7 @@ lv_logo_after(AppleCLCD *fb)
  		lv_lock_frame(fb);              /* lavender: mk_logolock.py */
  		return;
  	}
@@ -170,7 +187,7 @@ index 3578630..9f5fc03 100644
  		lv_logo_over = false;           /* this frame is on the panel now */
  		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\n", lv_logo_since(), lit);
  		lv_logo_end(fb);
-@@ -2616,6 +2726,9 @@ lv_logo_after(AppleCLCD *fb)
+@@ -2616,6 +2731,9 @@ lv_logo_after(AppleCLCD *fb)
  	if (!lv_logo_over && lit < 6) {
  		IOLog("LV LOGO +%u ms: a frame without the wallpaper (%d of 9 lit), the logo stays\n", lv_logo_since(), lit);
  	}
@@ -180,7 +197,7 @@ index 3578630..9f5fc03 100644
  	lv_logo_pa = fb->fScanPhys;
  	lv_logo_stride = fb->fScanStride;
  	lv_logo_scale = fb->fScaleOn;
-@@ -3039,6 +3152,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -3039,6 +3157,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  				lv_logo_end(fFB);
  			} else if (!off && OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
  				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\n", lv_logo_since());
