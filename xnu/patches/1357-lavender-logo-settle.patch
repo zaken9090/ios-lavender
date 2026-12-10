@@ -1,0 +1,100 @@
+From eeb3b43e79c9f9c3f45249aaa93f808f18a88271 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 02:42:22 +0000
+Subject: [PATCH] lavender 1357 logo settle
+
+The boot logo stays until the lock screen has faded in (xnu/src/mk_logosettle.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 62 ++++++++++++++++++++++++++-
+ 1 file changed, 60 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 3578630..17d2705 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -818,6 +818,60 @@ lv_grid(const uint8_t *va, uint32_t stride, uint32_t w, uint32_t h, char *out, s
+ 	return lit;
+ }
+ 
++/*
++ * lavender (xnu/src/mk_logosettle.py): iOS fades the lock screen in after a wake. The logo stays until the
++ * frames have not become brighter for lv_logo_settle ms (2 s at most); the vsync timer ends the wait when
++ * no frame comes any more.
++ */
++static int lv_logo_settle = -1;
++static uint32_t lv_settle_first, lv_settle_sum;
++static uint64_t lv_settle_t0, lv_settle_due, lv_settle_max;
++
++static void
++lv_logo_settle_say(void)
++{
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(mach_absolute_time() - lv_settle_t0, &ns);
++	IOLog("LV LOGO +%u ms: the lock screen has faded in (brightness %u -> %u in %u ms)\n", lv_logo_since(),
++	    lv_settle_first, lv_settle_sum, (uint32_t)(ns / 1000000));
++}
++
++/* a frame with the wallpaper is behind the logo: has the fade-in ended? */
++static bool
++lv_logo_settled(uint32_t w, uint32_t h)
++{
++	uint64_t now = mach_absolute_time(), t = 0;
++	uint32_t sum = 0;
++	if (lv_logo_settle < 0) {
++		lv_logo_settle = 300;
++		PE_parse_boot_argn("lv_logo_settle", &lv_logo_settle, sizeof(lv_logo_settle));
++	}
++	if (lv_logo_settle == 0) {
++		return true;
++	}
++	for (uint32_t i = 0; i < 9; i++) {
++		uint32_t x = (2 * (i % 3) + 1) * w / 6, y = (2 * (i / 3) + 1) * h / 6;
++		const volatile uint8_t *p = (const volatile uint8_t *)(lv_shown_va + (uint64_t)y * lv_shown_stride + (uint64_t)x * 4);
++		sum += (uint32_t)p[0] + p[1] + p[2];
++	}
++	if (lv_settle_t0 == 0 || sum > lv_settle_sum + 8) {
++		if (lv_settle_t0 == 0) {
++			lv_settle_t0 = now;
++			lv_settle_first = sum;
++			nanoseconds_to_absolutetime(2000000000ull, &t);
++			lv_settle_max = now + t;
++		}
++		lv_settle_sum = sum;
++		nanoseconds_to_absolutetime((uint64_t)lv_logo_settle * 1000000ull, &t);
++		lv_settle_due = now + t < lv_settle_max ? now + t : lv_settle_max;
++	}
++	if (now < lv_settle_due) {
++		return false;
++	}
++	lv_logo_settle_say();
++	return true;
++}
++
+ /* the frame on the panel now (iOS's logo) into our buffer, panel-sized */
+ static bool
+ lv_logo_capture(AppleCLCD *fb)
+@@ -1389,7 +1443,11 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	if (lv_ramp_state == 1 && (now > lv_ramp_deadline || (lv_ramp_frames > 0 && now > lv_ramp_first + lv_ramp_settle_abs))) {
+ 		lv_ramp_frame(true);            /* lavender (mk_wakeramp.py): no frames: light the panel anyway */
+ 	}
+-	if (lv_logo_state == 1 && now > lv_logo_until) {
++	if (lv_logo_state == 1 && lv_settle_due != 0 && now > lv_settle_due) {
++		lv_logo_settle_say();           /* lavender (mk_logosettle.py): no frame since; the last one is behind the logo */
++		IOLog("LV LOGO +%u ms: the lock screen shown\n", lv_logo_since());
++		lv_logo_end(fb);
++	} else if (lv_logo_state == 1 && now > lv_logo_until) {
+ 		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\n", lv_logo_since());
+ 		lv_logo_end(fb);          /* lavender (mk_bootlogo.py) */
+ 	} else if (lv_logo_state == 0 && lv_logo_buf != NULL && now > lv_logo_armed_until) {
+@@ -2593,7 +2651,7 @@ lv_logo_after(AppleCLCD *fb)
+ 		lv_lock_frame(fb);              /* lavender: mk_logolock.py */
+ 		return;
+ 	}
+-	if (lit >= 6 && !lv_rewake_hold()) {    /* lavender: mk_logowake.py */
++	if (lit >= 6 && !lv_rewake_hold() && lv_logo_settled(fb->fWidth, fb->fHeight)) {    /* lavender: mk_logowake.py, mk_logosettle.py */
+ 		lv_logo_over = false;           /* this frame is on the panel now */
+ 		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\n", lv_logo_since(), lit);
+ 		lv_logo_end(fb);
+-- 
+2.53.0
+
