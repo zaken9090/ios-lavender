@@ -1,0 +1,51 @@
+From fc94bfd992ab3578e380486e1f400e75ae0d7d32 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 06:01:57 +0000
+Subject: [PATCH] lavender 1360 wlan width log
+
+The join log says what channel width the access point can do and does, and the firmware's HT/VHT caps (xnu/src/mk_wlanwidthlog.py).
+---
+ iokit/Kernel/arm/TopazModem.cpp | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index 5298676..4546d9e 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -3522,11 +3522,15 @@ wmi_svc_ready(const uint8_t *p, uint32_t len)
+ 		}
+ 		const uint8_t *v = p + o + 4;
+ 		if (tag == TAG_SERVICE_READY && l >= 16) {
+-			uint32_t fw, a0, rf;
++			uint32_t fw, a0, rf, hc = 0, vc = 0;
+ 			memcpy(&fw, v, 4);
+ 			memcpy(&a0, v + 4, 4);
+ 			memcpy(&rf, v + 4 + 24 + 8, 4);
+-			LOG("wmi: fw %08x abi %08x rf_chains %u", fw, a0, rf);
++			if (l >= 48) {                          /* lavender (mk_wlanwidthlog.py): ht_cap_info, vht_cap_info */
++				memcpy(&hc, v + 40, 4);
++				memcpy(&vc, v + 44, 4);
++			}
++			LOG("wmi: fw %08x abi %08x rf_chains %u ht_cap 0x%x vht_cap 0x%x", fw, a0, rf, hc, vc);
+ 		} else if (tag == TAG_ARRAY_UINT32 && !wmi_seen_bmap) {
+ 			wmi_seen_bmap = true;
+ 			memcpy(wmi_svc_map, v, MIN((uint32_t)l, (uint32_t)sizeof(wmi_svc_map)));
+@@ -4852,6 +4856,15 @@ w_peer_assoc(uint32_t caps)
+ 	LOG("t=%u ms: join: ht %u wmm %u mcs %u caps 0x%x ampdu %u/%u us", g_ms, ht != NULL, s_wmm, nmcs, htcaps, maxmpdu,
+ 	    density);
+ 	lv_wlan_joined_ht = ht != NULL;
++	{
++		/* lavender (mk_wlanwidthlog.py): what width the access point can do (HT Capabilities bit 1) and does
++		 * (HT Operation: a secondary channel 1 above / 3 below, and any width for its stations) */
++		const uint8_t *ac = w_find_ie(s_body, s_body_len, 45), *op = w_find_ie(s_body, s_body_len, 61);
++		LOG("join: the AP: ht cap 0x%04x, operation: primary %u, secondary %u, any width %u, vht %u",
++		    ac != NULL && ac[1] >= 2 ? (unsigned)(ac[2] | ac[3] << 8) : 0u, op != NULL && op[1] >= 2 ? op[2] : 0u,
++		    op != NULL && op[1] >= 2 ? op[3] & 3u : 0u, op != NULL && op[1] >= 2 ? (op[3] >> 2) & 1u : 0u,
++		    w_find_ie(s_body, s_body_len, 191) != NULL);
++	}
+ 	return wmi_send(CMD_PEER_ASSOC, m, 4 + 76 + 4 + rl + 4 + hl + 4 + 16);
+ }
+ 
+-- 
+2.53.0
+
