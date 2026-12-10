@@ -1294,3 +1294,29 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
 - Leftover: a group with plates laid by function 13 (program 46, seen once per run, a transition) is drawn
   without them, as before; enabling CoreAnimation's disabled vertex arrays for it crashed Mesa (run vc2), so
   our draws leave the arrays as they are.
+
+## Unlock swipe: a 0.43 s stall at every unlock (2026-12-10, userland 48473269357)
+
+- User: a short freeze in the middle of the unlock swipe. Reproduced every time (runs bc1210a, ul1210a-c; kernel
+  run-48465760142, userland 47952625429; lock by lv:power, wake, `swipe 540 2200 540 900 900`): the swipe's second
+  has 21-25 frames and one gap of 410-465 ms. With glpace=1 glslow=30000 glsnaplog=1: one backboardd frame of
+  ~420 ms, all of it in two `glCompressedTexImage2D` 0x93b0 (ASTC 4x4) 1125 x 2436, 2.75 MB, ~210 ms each -
+  the wallpapers' snapshots, uploaded again at every unlock.
+- Cause: since 2026-12-03 (userland/mesa/freedreno-a5xx-noastc.patch) the a5xx driver offered no ASTC and Mesa's
+  state tracker decoded it to RGBA8 on the CPU. That patch rested on two things that did not hold: the purple
+  switcher cards (the same day traced to ImageIO's ATX layout, METAL-PLAN) and lvmtl's self-test T19 "void-extent
+  blocks read zero" - T19 made its ASTC texture from T8's 281 x 609 template, wrote one block and sampled the
+  centre, a block it had never written.
+- Fix: ASTC from the GPU again by default; boot-arg glhwastc=0 (eagl's patch_hwastc.py for backboardd, LVMetalGPU.m
+  for LVMetal's processes) sets FD_A5XX_ASTC=0 - decoded on the CPU as before. T19 uses a 4 x 4 texture now (not
+  run on the phone since: the cstest lines did not reach the log in runs t19b-d).
+- Checked (ua1210a = CPU decode, ua1210b = glhwastc=1 of the first build, ua1210c = the default build): the
+  uploads take < 45 ms (most under 30), the swipe's longest gap is 61-85 ms in four swipes (37-41 frames in that
+  second: the slide itself is GPU-bound, 16 ms of GPU wait a frame, as before); screenshots of the home screen
+  and of the lock screen after a part swipe are the same pixel for pixel but the clock; the switcher's cards
+  whose snapshot is all void-extent blocks have the same pixels; lock screen, gallery and home of the default
+  build look right.
+- Open, seen on the way: the two 846 x 1827 ASTC textures the switcher uploads are one flat b34db3 (0.7 0.3 0.7) -
+  the wallpaper overlay of the cards behind, pink in the screenshots of both decoders. On 2026-12-03 this was
+  4d7eb3 after the ATX fix; the wallpaper has changed since (Collections), so it is made wrong again or kept
+  from before.
