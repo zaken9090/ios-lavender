@@ -38,6 +38,9 @@ sub('''	if (lv_logo_over) {
 	}
 	if (lv_logo_blheld) {                   /* lavender (mk_logobl.py): iOS's level, kept back under the logo */
 		lv_logo_blheld = false;
+		if (lv_bl_floor > fb->fBlLevel) {
+			fb->fBlLevel = lv_bl_floor;     /* the highest one: the latest may be the dim before iOS's display-off */
+		}
 		IOLog("LV LOGO +%u ms: the backlight level iOS asked for under the logo goes out now\\n", lv_logo_since());
 		if (fb->fBlCall != NULL) {
 			thread_call_enter(fb->fBlCall);

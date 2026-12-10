@@ -1,15 +1,15 @@
-From fe972d8de5ec7dd0b7f00cfe26dc54514227c3bc Mon Sep 17 00:00:00 2001
+From 834b14231b6e6b3cb670aa2bbaf3a4651a8eddaf Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 02:17:06 +0000
+Date: Thu, 10 Dec 2026 02:25:24 +0000
 Subject: [PATCH] lavender 1356 logo backlight
 
 The backlight level iOS sets under the boot logo is kept until the lock screen (xnu/src/mk_logobl.py).
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 15 +++++++++++++++
- 1 file changed, 15 insertions(+)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 592e849..e942a8f 100644
+index 592e849..3578630 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -741,6 +741,7 @@ static int lv_lock_ms = 0;              /* lv_bootlogo_lock (mk_logowake.py: off
@@ -20,12 +20,15 @@ index 592e849..e942a8f 100644
  static volatile UInt32 lv_rewake;       /* 0 not yet, 1 the wallpaper is there: waiting for iOS's off, 2 the button pressed, 3 over */
  static uint64_t lv_rewake_on;           /* when iOS lit the display last */
  static thread_call_t lv_rewake_call;
-@@ -1087,6 +1088,13 @@ lv_logo_end(AppleCLCD *fb)
+@@ -1087,6 +1088,16 @@ lv_logo_end(AppleCLCD *fb)
  			fb->scanFrom(lv_logo_pa, lv_logo_stride);
  		}
  	}
 +	if (lv_logo_blheld) {                   /* lavender (mk_logobl.py): iOS's level, kept back under the logo */
 +		lv_logo_blheld = false;
++		if (lv_bl_floor > fb->fBlLevel) {
++			fb->fBlLevel = lv_bl_floor;     /* the highest one: the latest may be the dim before iOS's display-off */
++		}
 +		IOLog("LV LOGO +%u ms: the backlight level iOS asked for under the logo goes out now\n", lv_logo_since());
 +		if (fb->fBlCall != NULL) {
 +			thread_call_enter(fb->fBlCall);
@@ -34,7 +37,7 @@ index 592e849..e942a8f 100644
  	thread_call_enter(lv_logo_call);
  }
  
-@@ -2197,6 +2205,13 @@ AppleCLCD::setProperties(OSObject *properties)
+@@ -2197,6 +2208,13 @@ AppleCLCD::setProperties(OSObject *properties)
  	 * synchronous steps; waiting for the DSI here stalled rendering. Only note
  	 * the level; a thread call sends the latest one.
  	 */
