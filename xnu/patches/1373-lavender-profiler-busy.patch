@@ -1,0 +1,87 @@
+From 252b083fef5467df628c93421aafcbf703e38ca9 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 22:12:59 +0000
+Subject: [PATCH] lavender 1373 profiler busy process
+
+sweetprof_busy=N: the profiler takes the process of that name that uses N % of a core (xnu/src/mk_profbusy.py).
+---
+ bsd/dev/sweet_sample.c | 55 ++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 53 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/sweet_sample.c b/bsd/dev/sweet_sample.c
+index 73f373b..970ac5e 100644
+--- a/bsd/dev/sweet_sample.c
++++ b/bsd/dev/sweet_sample.c
+@@ -143,6 +143,46 @@ lv_prof_find(proc_t p, __unused void *arg)
+ 	return PROC_RETURNED;
+ }
+ 
++/* lavender (mk_profbusy.py): of the processes with that name, the one that is busy */
++static struct { int pid; uint64_t last; } lv_busy[32];
++static uint64_t lv_busy_need;           /* ns of CPU in a round */
++static int lv_busy_pid;
++
++static int
++lv_prof_busy(proc_t p, __unused void *arg)
++{
++	char name[32];
++	int pid = proc_pid(p), slot = -1;
++	task_t task = proc_task(p);
++	uint64_t t = 0;
++
++	proc_name(pid, name, sizeof(name));
++	if (lv_prof_task != TASK_NULL || task == TASK_NULL || strcmp(name, lv_prof_name) != 0) {
++		return PROC_RETURNED;
++	}
++	absolutetime_to_nanoseconds(get_task_cpu_time(task), &t);
++	for (int i = 0; i < 32; i++) {
++		if (lv_busy[i].pid == pid) {
++			slot = i;
++			break;
++		}
++		if (slot < 0 && lv_busy[i].pid == 0) {
++			slot = i;
++		}
++	}
++	if (slot < 0) {
++		return PROC_RETURNED;
++	}
++	if (lv_busy[slot].pid == pid && t >= lv_busy[slot].last + lv_busy_need) {
++		lv_prof_task = task;
++		task_reference(lv_prof_task);
++		lv_busy_pid = pid;
++	}
++	lv_busy[slot].pid = pid;
++	lv_busy[slot].last = t;
++	return PROC_RETURNED;
++}
++
+ static void
+ lv_prof_thread(__unused void *arg, __unused wait_result_t wr)
+ {
+@@ -153,9 +193,20 @@ lv_prof_thread(__unused void *arg, __unused wait_result_t wr)
+ 	PE_parse_boot_argn("sweetprof_s", &secs, sizeof(secs));
+ 	(void)tsleep(&chan, PZERO, "lvprof", (int)first * hz);
+ 	/* lavender (xnu/src/mk_profwait.py): wait for the process, every 50 ms, up to sweetprof_wait s */
+-	uint32_t waits = 120, waited = 0;
++	uint32_t waits = 120, waited = 0, busy = 0;
+ 	PE_parse_boot_argn("sweetprof_wait", &waits, sizeof(waits));
+-	for (;;) {
++	PE_parse_boot_argn("sweetprof_busy", &busy, sizeof(busy));
++	lv_busy_need = (uint64_t)busy * 10000000ull;
++	while (busy != 0 && lv_prof_task == TASK_NULL && waited < waits * 1000) {
++		proc_iterate(PROC_ALLPROCLIST, lv_prof_busy, NULL, NULL, NULL);
++		if (lv_prof_task != TASK_NULL) {
++			printf("SPF %s: process %d is busy, after %u ms\n", lv_prof_name, lv_busy_pid, waited);
++			break;
++		}
++		(void)tsleep(&chan, PZERO, "lvprofb", hz);
++		waited += 1000;
++	}
++	for (; busy == 0;) {
+ 		proc_iterate(PROC_ALLPROCLIST, lv_prof_find, NULL, NULL, NULL);
+ 		if (lv_prof_task != TASK_NULL || waited >= waits * 1000) {
+ 			break;
+-- 
+2.53.0
+
