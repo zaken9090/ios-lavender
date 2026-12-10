@@ -1,13 +1,13 @@
-From ef3cc6c40ed47890fdac89f534447a98e3b34488 Mon Sep 17 00:00:00 2001
+From 42e0cefbc095d177e74474a53904283dc4dbc130 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 10:14:17 +0000
+Date: Thu, 10 Dec 2026 11:03:17 +0000
 Subject: [PATCH] lavender 1364 wlan rx ring
 
-The Wi-Fi receive ring as large as ath10k's (lv_wlan_rxbufs, 1023); lv_wlan_stat=1: the LVO line - arrivals by sequence number; DIAG lv:htt (xnu/src/mk_wlanorder.py).
+The Wi-Fi receive ring as large as ath10k's (lv_wlan_rxbufs, 1023); lv_wlan_stat=1: the LVO line - arrivals by sequence number, from the receive descriptor; DIAG lv:htt (xnu/src/mk_wlanorder.py).
 ---
  bsd/dev/sweet_usb.c             |   5 ++
- iokit/Kernel/arm/TopazModem.cpp | 121 ++++++++++++++++++++++++++++----
- 2 files changed, 112 insertions(+), 14 deletions(-)
+ iokit/Kernel/arm/TopazModem.cpp | 147 +++++++++++++++++++++++++++++---
+ 2 files changed, 138 insertions(+), 14 deletions(-)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 08372e3..8a5a818 100644
@@ -26,7 +26,7 @@ index 08372e3..8a5a818 100644
  		ud_poke(cmd + 8);
  	} else if (strncmp(cmd, "lv:gold ", 8) == 0) {
 diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
-index ae43562..09b5133 100644
+index ae43562..e187a78 100644
 --- a/iokit/Kernel/arm/TopazModem.cpp
 +++ b/iokit/Kernel/arm/TopazModem.cpp
 @@ -3259,7 +3259,7 @@ w_stage(void)
@@ -139,57 +139,82 @@ index ae43562..09b5133 100644
  	htt_bank = htt_blk + ring;
  	htt_bank_pa = pa + ring;
  	htt_buf = htt_blk + ring + bank;
-@@ -3916,6 +3933,49 @@ htt_start(void)
+@@ -3916,6 +3933,74 @@ htt_start(void)
  /* lavender (mk_wlanrxstat.py): how the access point's transmissions arrive (the LVR line, lv_wlan_stat=1) */
  static uint32_t rs_ppdu, rs_ht, rs_40, rs_sgi, rs_stbc, rs_agg, rs_leg, rs_other, rs_msdu, rs_mcs[8], rs_txc;
  
 +/*
 + * lavender (mk_wlanorder.py): do the frames of a traffic class arrive in the order of their sequence numbers
-+ * (the LVO line, lv_wlan_stat=1). Unicast data frames only: group-addressed ones count separately on the air.
++ * (the LVO line, lv_wlan_stat=1). From the receive descriptor, as ath10k reads it (the 802.11 header in the
++ * payload has lost its QoS field to the native-wifi decapsulation): MPDU start info0 - retry bit 14, sequence
++ * number bits 16-27 - and info1 bits 28-31, the traffic class; they stand in a frame's first part (MSDU end
++ * info0 bit 14). Unicast data only: attention bit 2 group-addressed, 7 null data, 8 management, 9 control.
 + */
-+static uint32_t ro_next, ro_same, ro_gaps, ro_skipped, ro_widest, ro_late, ro_retry, ro_err, ro_offl, ro_frag;
++static uint32_t ro_mpdu, ro_next, ro_same, ro_gaps, ro_skipped, ro_widest, ro_late, ro_dup, ro_reset, ro_retry, ro_err;
++static uint32_t ro_offl, ro_frag, ro_tids;
 +static uint32_t ro_have, ro_most, ro_most_ms, ro_big;
-+static uint16_t ro_last[17];
++static uint16_t ro_last[17];                    /* the newest number of each class (16: frames without one) */
++static uint8_t ro_run[17];                      /* older numbers in a row */
 +static uint64_t ro_turn_abs;
 +
 +static void
-+ro_note(const uint8_t *f, uint32_t att)
++ro_note(const uint8_t *desc)
 +{
++	uint32_t att, m0, m1, e0;
++	memcpy(&att, desc + 4 * OFF_ATTENTION, 4);
++	memcpy(&m0, desc + 4 * OFF_MPDU_START, 4);
++	memcpy(&m1, desc + 4 * (OFF_MPDU_START + 2), 4);
++	memcpy(&e0, desc + 4 * (OFF_MSDU_END + 4), 4);
 +	if (att & 0x78030000u) {
 +		ro_err++;                               /* FCS, decrypt, TKIP MIC, MPDU / MSDU length, overflow */
 +	}
-+	if ((f[0] & 0x0C) != 0x08 || (f[4] & 1)) {
++	if (att & 0x00000384u) {
 +		return;
 +	}
-+	uint32_t tid = (f[0] & 0x80) ? (f[((f[1] & 3) == 3) ? 30 : 24] & 0xFu) : 16;
-+	uint16_t seq = (uint16_t)((f[22] | f[23] << 8) >> 4);
-+	ro_retry += (f[1] >> 3) & 1u;
++	if (!(e0 & (1u << 14))) {
++		ro_same++;                              /* one more part of the same frame (A-MSDU) */
++		return;
++	}
++	uint32_t tid = (att & (1u << 6)) ? 16 : (m1 >> 28);
++	uint16_t seq = (uint16_t)((m0 >> 16) & 0xFFFu);
++	ro_mpdu++;
++	ro_retry += (m0 >> 14) & 1u;
++	ro_tids |= 1u << tid;
 +	if (!(ro_have & (1u << tid))) {
 +		ro_have |= 1u << tid;
 +		ro_last[tid] = seq;
 +		ro_next++;
 +		return;
 +	}
-+	uint32_t d = (uint32_t)(seq - ro_last[tid]) & 0xFFFu;
-+	if (d == 0) {
-+		ro_same++;
-+	} else if (d == 1) {
-+		ro_next++;
-+	} else if (d < 2048) {
-+		ro_gaps++;
-+		ro_skipped += d - 1;
-+		ro_widest = d - 1 > ro_widest ? d - 1 : ro_widest;
-+	} else {
-+		ro_late++;
-+		return;                                 /* an older number: the newest stays the reference */
++	uint32_t d = (uint32_t)(seq - ro_last[tid] - 1) & 0xFFFu;      /* 0: the number after the newest one */
++	if (d < 2048) {
++		if (d == 0) {
++			ro_next++;
++		} else {
++			ro_gaps++;
++			ro_skipped += d;
++			ro_widest = d > ro_widest ? d : ro_widest;
++		}
++		ro_last[tid] = seq;
++		ro_run[tid] = 0;
++		return;
 +	}
-+	ro_last[tid] = seq;
++	if (d == 0xFFFu) {
++		ro_dup++;                               /* the newest number once more */
++	} else {
++		ro_late++;                              /* a number from before the newest one */
++	}
++	if (++ro_run[tid] >= 16) {                  /* nothing but older numbers: the sender began anew */
++		ro_reset++;
++		ro_last[tid] = seq;
++		ro_run[tid] = 0;
++	}
 +}
 +
  static void
  htt_rx(const uint8_t *p, uint32_t len)
  {
-@@ -3945,14 +4005,24 @@ htt_rx(const uint8_t *p, uint32_t len)
+@@ -3945,14 +4030,24 @@ htt_rx(const uint8_t *p, uint32_t len)
  		htt_tx_compl(p, len);
  		return;
  	}
@@ -215,28 +240,29 @@ index ae43562..09b5133 100644
  			    ((pa - htt_buf_pa) % HTT_BUF_SIZE) != 0) {
  				continue;
  			}
-@@ -3965,6 +4035,7 @@ htt_rx(const uint8_t *p, uint32_t len)
+@@ -3965,6 +4060,7 @@ htt_rx(const uint8_t *p, uint32_t len)
  				uint32_t att, i1, i2, i3;
  				memcpy(&att, desc + 4 * OFF_ATTENTION, 4);
  				rs_msdu++;
-+				ro_note(desc + 4 * OFF_MSDU_PAYLOAD, att);      /* (mk_wlanorder.py) */
++				ro_note(desc);                          /* (mk_wlanorder.py) */
  				if (att & 1) {
  					memcpy(&i1, desc + 4 * (OFF_PPDU_START + 5), 4);
  					memcpy(&i2, desc + 4 * (OFF_PPDU_START + 6), 4);
-@@ -5743,6 +5814,12 @@ lv_wlan_stat_tick(void)
+@@ -5743,6 +5839,13 @@ lv_wlan_stat_tick(void)
  		    rs_mcs[3], rs_mcs[4], rs_mcs[5], rs_mcs[6], rs_mcs[7], rs_txc);
  		rs_ppdu = rs_ht = rs_40 = rs_sgi = rs_stbc = rs_agg = rs_leg = rs_other = rs_msdu = rs_txc = 0;
  		bzero(rs_mcs, sizeof(rs_mcs));
 +		/* lavender (mk_wlanorder.py) */
-+		LOG("LVO order: next %u same %u gaps %u (skipped %u, widest %u) late %u | retry %u err %u | ind offload %u frag %u | turn: most %u frames after %u ms, %u turns of 64+ | ring %u",
-+		    ro_next, ro_same, ro_gaps, ro_skipped, ro_widest, ro_late, ro_retry, ro_err, ro_offl, ro_frag, ro_most,
-+		    ro_most_ms, ro_big, htt_bufs);
-+		ro_next = ro_same = ro_gaps = ro_skipped = ro_widest = ro_late = ro_retry = ro_err = ro_offl = ro_frag = 0;
++		LOG("LVO order: frames %u next %u gaps %u (skipped %u, widest %u) late %u again %u reset %u | parts %u retry %u err %u | classes %#x | ind offload %u frag %u | turn: most %u frames after %u ms, %u turns of 64+ | ring %u",
++		    ro_mpdu, ro_next, ro_gaps, ro_skipped, ro_widest, ro_late, ro_dup, ro_reset, ro_same, ro_retry, ro_err,
++		    ro_tids, ro_offl, ro_frag, ro_most, ro_most_ms, ro_big, htt_bufs);
++		ro_mpdu = ro_next = ro_same = ro_gaps = ro_skipped = ro_widest = ro_late = ro_dup = ro_reset = 0;
++		ro_retry = ro_err = ro_offl = ro_frag = ro_tids = 0;
 +		ro_most = ro_most_ms = ro_big = 0;
  	}
  	l_rx = rx_up;
  	l_rxb = rx_up_bytes;
-@@ -5792,7 +5869,7 @@ wlan_radio_reset(void)
+@@ -5792,7 +5895,7 @@ wlan_radio_reset(void)
  extern "C" int
  topaz_wlan_raw(uint32_t kind, uint32_t id, const uint8_t *d, uint32_t len)
  {
@@ -245,7 +271,7 @@ index ae43562..09b5133 100644
  		return EBUSY;
  	}
  	memcpy(raw_buf, d, len);
-@@ -5817,6 +5894,9 @@ raw_pump(void)
+@@ -5817,6 +5920,9 @@ raw_pump(void)
  			wm_send(&m);
  			LOG("t=%u ms: raw: wlfw request %#x, %u bytes: sent", g_ms, raw_id, raw_len);
  		}
@@ -255,7 +281,7 @@ index ae43562..09b5133 100644
  	}
  	if (raw_kind != 0) {
  		raw_log_until = g_ms + 3000;
-@@ -5838,7 +5918,20 @@ radio_poll(unsigned ms)
+@@ -5838,7 +5944,20 @@ radio_poll(unsigned ms)
  	if (!ce_up) {
  		return;
  	}

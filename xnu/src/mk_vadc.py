@@ -1,11 +1,17 @@
 r"""lavender: the board's thermistors for iOS's thermal model, and the temperatures the model computes (patch 1365).
 
 The user's report (2026-12-10): a web page "lags badly" after a few minutes of use. The log of that session: from
-6.5 minutes on thermalmonitord cut the CPU power target every 5 s (65 W -> 1.1 W: Gold at 1113 MHz, the GPU at
-300 MHz) and did not give it back for the 6 minutes that were left, though the SoC had cooled to 44-50 C at once.
+6.8 minutes on thermalmonitord cut the CPU power target every 5 s (65 W -> 1.1 W in 2.5 minutes: Gold at 1113 MHz,
+the GPU at 300 MHz) and did not give it back, though the SoC had cooled to 44-50 C at once.
 Its model reads "PMU tdev1-5 / tcal / tjunc" (an iPhone's board thermistors), the gas gauge and the NAND - and
-mk_thermalhid.py fed all twelve from the one sensor we had, the battery thermistor: slow by its mass (it took
-minutes to fall under the controller's target, and the controller's integral term minutes more).
+mk_thermalhid.py fed all twelve from the one sensor we had, the battery thermistor. For "PMU tcal" that is wrong
+in kind: it is the PMU's calibration resistor, not a thermistor. thermalmonitord expects 51.82 C from it, takes
+the difference to what it reads (slowly: a filter of about ten minutes) as the ADC's error and adds it to every
+"TP.." board sensor. With the battery's 38-40 C there, the board sensors crept up by 12-14 C over the first ten
+minutes of uptime, and the skin temperatures the model computes from them crossed their targets with the phone at
+40 C: after half an hour of uptime almost any battery reading held the CPU and GPU at the floor. The same control
+caps the backlight and the charger. (Seen in numbers with lv_vtemp_log=1: four computed temperatures that use a
+"TP.." sensor ran 2.8-3.0 C above their inputs 161 s after boot, the ones that do not use one stayed exact.)
 
 The phone has what the model expects: six 100k thermistors on PM660's VADC (the stock device tree's vadc@3100:
 xo_therm 0x4c, msm_therm 0x4d, emmc_therm 0x4e, pa_therm0 0x4f, backlight_therm 0x50, quiet_therm 0x51) and the
@@ -19,9 +25,10 @@ PMIC's die (0x06) - the sensors MIUI's own thermal-engine steers by (msm_therm 4
    The 30 s "temp:" line gets a second one: "temp: board: xo .. msm .. emmc .. pa .. backlight .. quiet .. pmic ..
    battery ..". lv_vadc=0: off.
 2. SweetHID.cpp: each of the twelve board sensors has a source: 0 the battery thermistor, 1 xo, 2 msm, 3 emmc,
-   4 pa, 5 backlight, 6 quiet, 7 the PMIC's die. lv_temp_map=0x... : four bits a sensor, from the low end tdev1,
-   tdev2, tdev3, tdev4, tdev5, tcal, tjunc, TG0B, TG0V, NAND, mic1, mic2. A source that does not answer (or reads
-   outside -30..120 C) falls back to the battery.
+   4 pa, 5 backlight, 6 quiet, 7 the PMIC's die, 8 the calibration resistor's fixed reading (lv_tcal, hundredths
+   of a degree, default 5182). lv_temp_map=0x... : four bits a sensor, from the low end tdev1, tdev2, tdev3,
+   tdev4, tdev5, tcal, tjunc, TG0B, TG0V, NAND, mic1, mic2; default 0x800000: tcal fixed, the rest the battery.
+   A source that does not answer (or reads outside -30..120 C) falls back to the battery.
 3. AppleVTempDispatcher (LavenderMetrics.cpp): the service thermalmonitord sends every temperature it computes to
    (545 "Could not send temperature" errors a session without it). lv_vtemp_log=N: every Nth round of them as a
    line "LVVT key temp key temp ..." (default 0: none). lv_vtemp=0: no service.
@@ -268,9 +275,16 @@ extern "C" void lv_vtemp_publish(IOService *provider);                /* Lavende
 /*
  * (mk_vadc.py) where each board sensor reads, four bits a sensor from the low end in the table's order (tdev1-5,
  * tcal, tjunc, TG0B, TG0V, NAND, mic1, mic2): 0 the battery thermistor, 1 xo, 2 msm, 3 emmc, 4 pa, 5 backlight,
- * 6 quiet, 7 the PMIC's die. lv_temp_map=0x...
+ * 6 quiet, 7 the PMIC's die, 8 a fixed reading. lv_temp_map=0x...
+ *
+ * "PMU tcal" is the PMU's calibration resistor: thermalmonitord takes 51.82 C minus its reading (through a slow
+ * filter) as the ADC's error and adds it to every "TP.." board sensor. Fed from the battery thermistor it made the
+ * board sensors creep up by 12-14 C in ten minutes and the model throttle a cool phone to the floor. So it reads
+ * the fixed 51.82 (lv_tcal, hundredths of a degree).
  */
-#define LV_TEMP_MAP         0x0ull
+#define LV_TEMP_MAP         0x800000ull
+#define LV_TEMP_FIXED       8u
+static int lv_tcal_centi = 5182;
 
 #define LV_TEMP_BATTERY     0u                  /* mask 0: the battery thermistor */
 '''), (
@@ -291,19 +305,34 @@ extern "C" void lv_vtemp_publish(IOService *provider);                /* Lavende
 		IOLog("temp hid: '%s' first read: %d.%d C\\n", fName, t / 10, (t < 0 ? -t : t) % 10);
 	}
 ''',
-    '''	if (fMask == LV_TEMP_BATTERY) {
-		if (fSrc == 0 || lv_board_tenths(fSrc - 1, &t) != 0) {  /* (mk_vadc.py) a board thermistor, else the battery's */
-			t = sweet_batt_tenths();
+    '''	if (fMask == LV_TEMP_BATTERY && fSrc == LV_TEMP_FIXED) {
+		t = lv_tcal_centi / 10;                 /* (mk_vadc.py) the calibration resistor: not a temperature, no fake */
+		cal = lv_tcal_centi % 10;
+	} else {
+		if (fMask == LV_TEMP_BATTERY) {
+			if (fSrc == 0 || lv_board_tenths(fSrc - 1, &t) != 0) {  /* (mk_vadc.py) a board thermistor, else the battery's */
+				t = sweet_batt_tenths();
+			}
+		} else if (lv_tsens_read(fMask, fMax == 1, &t) != 0) {
+			return NULL;
 		}
-	} else if (lv_tsens_read(fMask, fMax == 1, &t) != 0) {
-		return NULL;
+		t += lv_temp_fake * 10;                 /* (mk_thermalact.py: DIAG lv:tempfake) */
 	}
-	t += lv_temp_fake * 10;                 /* (mk_thermalact.py: DIAG lv:tempfake) */
 	t += lv_temp_one[(fId - 0x100) % 48] * 10;      /* (mk_vadc.py: DIAG lv:tempone) */
 	if (!fSeen) {
 		fSeen = true;
 		IOLog("temp hid: '%s' (source %u) first read: %d.%d C\\n", fName, fSrc, t / 10, (t < 0 ? -t : t) % 10);
 	}
+'''), (
+    '''	int t = 0;
+	if (type != kIOHIDEventTypeTemperature) {
+''',
+    '''	int t = 0, cal = 0;                     /* tenths, and (mk_vadc.py) hundredths on top */
+	if (type != kIOHIDEventTypeTemperature) {
+'''), (
+    '''	return IOHIDEvent::temperatureEvent(mach_absolute_time(), (IOFixed)(t * 65536 / 10), 0);
+''',
+    '''	return IOHIDEvent::temperatureEvent(mach_absolute_time(), (IOFixed)(((t * 10 + cal) * 65536 + 50) / 100), 0);
 '''), (
     '''	uint32_t on = 1;
 	unsigned n = 0;
@@ -313,6 +342,7 @@ extern "C" void lv_vtemp_publish(IOService *provider);                /* Lavende
 	unsigned n = 0, board = 0;
 	uint64_t map = LV_TEMP_MAP;             /* (mk_vadc.py) */
 	(void)PE_parse_boot_argn("lv_temp_map", &map, sizeof(map));
+	(void)PE_parse_boot_argn("lv_tcal", &lv_tcal_centi, sizeof(lv_tcal_centi));
 	(void)PE_parse_boot_argn("lv_temp_hid", &on, sizeof(on));
 '''), (
     '''		s->fMask = lv_temp_hid_map[i].mask;
@@ -320,7 +350,7 @@ extern "C" void lv_vtemp_publish(IOService *provider);                /* Lavende
     '''		s->fMask = lv_temp_hid_map[i].mask;
 		if (s->fMask == LV_TEMP_BATTERY) {
 			uint32_t src = (uint32_t)(map >> (4 * board++)) & 0xFu;     /* (mk_vadc.py) */
-			s->fSrc = src > 7 ? 0 : src;
+			s->fSrc = src > LV_TEMP_FIXED ? 0 : src;
 		}
 '''), (
     '''	lv_therm_act_publish(this);             /* (mk_thermalact.py) */

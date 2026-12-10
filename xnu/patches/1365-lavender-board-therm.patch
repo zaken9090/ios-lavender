@@ -1,15 +1,15 @@
-From 2a620f5c50f80530e57b33decc9d86815281cea4 Mon Sep 17 00:00:00 2001
+From bce68933e5d79e59fae931e27d1903b1632caec2 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 10:14:17 +0000
+Date: Thu, 10 Dec 2026 11:03:17 +0000
 Subject: [PATCH] lavender 1365 board thermistors
 
-PM660 VADC: the board's thermistors as sources of iOS's board sensors (lv_temp_map), AppleVTempDispatcher, DIAG lv:tempone (xnu/src/mk_vadc.py).
+PMU tcal reads the calibration resistor's fixed 51.82 C (lv_tcal): fed from the battery it made thermalmonitord throttle a cool phone. PM660 VADC: the board's thermistors as sources of iOS's board sensors (lv_temp_map), AppleVTempDispatcher, DIAG lv:tempone (xnu/src/mk_vadc.py).
 ---
  bsd/dev/sweet_usb.c                  |   9 ++
  iokit/Kernel/arm/LavenderMetrics.cpp |  82 ++++++++++++
  iokit/Kernel/arm/LavenderThermal.cpp | 192 +++++++++++++++++++++++++++
- iokit/Kernel/arm/hid/SweetHID.cpp    |  31 ++++-
- 4 files changed, 309 insertions(+), 5 deletions(-)
+ iokit/Kernel/arm/hid/SweetHID.cpp    |  56 ++++++--
+ 4 files changed, 328 insertions(+), 11 deletions(-)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 8a5a818..468291a 100644
@@ -346,10 +346,10 @@ index e9af395..1be2323 100644
  	}
  }
 diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
-index 7721d50..eb44c6e 100644
+index 7721d50..5311f33 100644
 --- a/iokit/Kernel/arm/hid/SweetHID.cpp
 +++ b/iokit/Kernel/arm/hid/SweetHID.cpp
-@@ -571,6 +571,16 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
+@@ -571,6 +571,23 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
   */
  extern "C" int lv_tsens_read(uint32_t mask, int max, int *tenths);    /* LavenderThermal.cpp */
  extern "C" int sweet_batt_tenths(void);                               /* SweetBattery.cpp */
@@ -360,13 +360,20 @@ index 7721d50..eb44c6e 100644
 +/*
 + * (mk_vadc.py) where each board sensor reads, four bits a sensor from the low end in the table's order (tdev1-5,
 + * tcal, tjunc, TG0B, TG0V, NAND, mic1, mic2): 0 the battery thermistor, 1 xo, 2 msm, 3 emmc, 4 pa, 5 backlight,
-+ * 6 quiet, 7 the PMIC's die. lv_temp_map=0x...
++ * 6 quiet, 7 the PMIC's die, 8 a fixed reading. lv_temp_map=0x...
++ *
++ * "PMU tcal" is the PMU's calibration resistor: thermalmonitord takes 51.82 C minus its reading (through a slow
++ * filter) as the ADC's error and adds it to every "TP.." board sensor. Fed from the battery thermistor it made the
++ * board sensors creep up by 12-14 C in ten minutes and the model throttle a cool phone to the floor. So it reads
++ * the fixed 51.82 (lv_tcal, hundredths of a degree).
 + */
-+#define LV_TEMP_MAP         0x0ull
++#define LV_TEMP_MAP         0x800000ull
++#define LV_TEMP_FIXED       8u
++static int lv_tcal_centi = 5182;
  
  #define LV_TEMP_BATTERY     0u                  /* mask 0: the battery thermistor */
  #define LV_TS_GOLD          0x0078u             /* TSENS 3-6: Gold cores */
-@@ -611,7 +621,7 @@ class SweetHIDTemp : public IOHIDEventService {
+@@ -611,7 +628,7 @@ class SweetHIDTemp : public IOHIDEventService {
  	OSDeclareDefaultStructors(SweetHIDTemp);
  public:
  	const char *fName;
@@ -375,27 +382,45 @@ index 7721d50..eb44c6e 100644
  	int fMax;
  	bool fSeen;
  	virtual IOHIDEvent *copyEvent(IOHIDEventType type, IOHIDEvent *matching, IOOptionBits options) APPLE_KEXT_OVERRIDE;
-@@ -636,14 +646,17 @@ SweetHIDTemp::copyEvent(IOHIDEventType type, IOHIDEvent *matching __unused, IOOp
+@@ -631,21 +648,29 @@ extern "C" void lv_therm_act_publish(IOService *provider);     /* LavenderMetric
+ IOHIDEvent *
+ SweetHIDTemp::copyEvent(IOHIDEventType type, IOHIDEvent *matching __unused, IOOptionBits options __unused)
+ {
+-	int t = 0;
++	int t = 0, cal = 0;                     /* tenths, and (mk_vadc.py) hundredths on top */
+ 	if (type != kIOHIDEventTypeTemperature) {
  		return NULL;
  	}
- 	if (fMask == LV_TEMP_BATTERY) {
+-	if (fMask == LV_TEMP_BATTERY) {
 -		t = sweet_batt_tenths();
-+		if (fSrc == 0 || lv_board_tenths(fSrc - 1, &t) != 0) {  /* (mk_vadc.py) a board thermistor, else the battery's */
-+			t = sweet_batt_tenths();
+-	} else if (lv_tsens_read(fMask, fMax == 1, &t) != 0) {
+-		return NULL;
++	if (fMask == LV_TEMP_BATTERY && fSrc == LV_TEMP_FIXED) {
++		t = lv_tcal_centi / 10;                 /* (mk_vadc.py) the calibration resistor: not a temperature, no fake */
++		cal = lv_tcal_centi % 10;
++	} else {
++		if (fMask == LV_TEMP_BATTERY) {
++			if (fSrc == 0 || lv_board_tenths(fSrc - 1, &t) != 0) {  /* (mk_vadc.py) a board thermistor, else the battery's */
++				t = sweet_batt_tenths();
++			}
++		} else if (lv_tsens_read(fMask, fMax == 1, &t) != 0) {
++			return NULL;
 +		}
- 	} else if (lv_tsens_read(fMask, fMax == 1, &t) != 0) {
- 		return NULL;
++		t += lv_temp_fake * 10;                 /* (mk_thermalact.py: DIAG lv:tempfake) */
  	}
- 	t += lv_temp_fake * 10;                 /* (mk_thermalact.py: DIAG lv:tempfake) */
+-	t += lv_temp_fake * 10;                 /* (mk_thermalact.py: DIAG lv:tempfake) */
 +	t += lv_temp_one[(fId - 0x100) % 48] * 10;      /* (mk_vadc.py: DIAG lv:tempone) */
  	if (!fSeen) {
  		fSeen = true;
 -		IOLog("temp hid: '%s' first read: %d.%d C\n", fName, t / 10, (t < 0 ? -t : t) % 10);
 +		IOLog("temp hid: '%s' (source %u) first read: %d.%d C\n", fName, fSrc, t / 10, (t < 0 ? -t : t) % 10);
  	}
- 	return IOHIDEvent::temperatureEvent(mach_absolute_time(), (IOFixed)(t * 65536 / 10), 0);
+-	return IOHIDEvent::temperatureEvent(mach_absolute_time(), (IOFixed)(t * 65536 / 10), 0);
++	return IOHIDEvent::temperatureEvent(mach_absolute_time(), (IOFixed)(((t * 10 + cal) * 65536 + 50) / 100), 0);
  }
-@@ -689,7 +702,9 @@ bool
+ 
+ /* a callback sensor: one fresh reading to the open clients (thermalmonitord's event callback) */
+@@ -689,7 +714,10 @@ bool
  SweetHIDThermal::start(IOService *provider)
  {
  	uint32_t on = 1;
@@ -403,21 +428,22 @@ index 7721d50..eb44c6e 100644
 +	unsigned n = 0, board = 0;
 +	uint64_t map = LV_TEMP_MAP;             /* (mk_vadc.py) */
 +	(void)PE_parse_boot_argn("lv_temp_map", &map, sizeof(map));
++	(void)PE_parse_boot_argn("lv_tcal", &lv_tcal_centi, sizeof(lv_tcal_centi));
  	(void)PE_parse_boot_argn("lv_temp_hid", &on, sizeof(on));
  	if (!on || !IOService::start(provider)) {
  		return false;
-@@ -701,6 +716,10 @@ SweetHIDThermal::start(IOService *provider)
+@@ -701,6 +729,10 @@ SweetHIDThermal::start(IOService *provider)
  		}
  		s->fName = lv_temp_hid_map[i].name;
  		s->fMask = lv_temp_hid_map[i].mask;
 +		if (s->fMask == LV_TEMP_BATTERY) {
 +			uint32_t src = (uint32_t)(map >> (4 * board++)) & 0xFu;     /* (mk_vadc.py) */
-+			s->fSrc = src > 7 ? 0 : src;
++			s->fSrc = src > LV_TEMP_FIXED ? 0 : src;
 +		}
  		s->fMax = lv_temp_hid_map[i].max;
  		s->fId = 0x100 + i;
  		if (s->init() && s->attach(this)) {
-@@ -727,8 +746,10 @@ SweetHIDThermal::start(IOService *provider)
+@@ -727,8 +759,10 @@ SweetHIDThermal::start(IOService *provider)
  		}
  	}
  	lv_therm_act_publish(this);             /* (mk_thermalact.py) */
