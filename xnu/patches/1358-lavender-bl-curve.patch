@@ -1,0 +1,40 @@
+From 0d141a52e2f253ad613039928e2d8e0a0dcf554b Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 03:37:13 +0000
+Subject: [PATCH] lavender 1358 bl curve
+
+The brightness slider follows x^3 (lv_bl_gamma; xnu/src/mk_blcurve.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 7205d27..f3ba75a 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -2453,10 +2453,19 @@ sweet_bl_props(IOService *bl)
+ 		bl->setProperty("backlight-calibration-parameters", cal);
+ 		cal->release();
+ 	}
+-	/* the slider, 17 points evenly over 0..1: nits = min + (max - min) * x^2.2 */
+-	static const uint16_t curve[17] = {     /* x^2.2 in 1/10000 */
+-		0, 22, 103, 252, 474, 774, 1156, 1622, 2176, 2820, 3556, 4385, 5310, 6333, 7454, 8676, 10000
++	/*
++	 * the slider, 17 points evenly over 0..1: nits = min + (max - min) * x^g in 1/10000.
++	 * lavender (mk_blcurve.py): lv_bl_gamma = 22, 26 or 30 (default: iPhones are near x^3, and with x^2.2
++	 * the top fifth of the slider changed the light only 1.6 times).
++	 */
++	static const uint16_t curves[3][17] = {
++		{ 0, 22, 103, 252, 474, 774, 1156, 1622, 2176, 2820, 3556, 4385, 5310, 6333, 7454, 8676, 10000 },     /* x^2.2 */
++		{ 0, 7, 45, 129, 272, 486, 781, 1166, 1649, 2240, 2946, 3775, 4733, 5828, 7067, 8455, 10000 },     /* x^2.6 */
++		{ 0, 2, 20, 66, 156, 305, 527, 837, 1250, 1780, 2441, 3250, 4219, 5364, 6699, 8240, 10000 },     /* x^3.0 */
+ 	};
++	uint32_t gamma = 30;
++	(void)PE_parse_boot_argn("lv_bl_gamma", &gamma, sizeof(gamma));
++	const uint16_t *curve = curves[gamma <= 22 ? 0 : gamma <= 26 ? 1 : 2];
+ 	uint32_t table[17];
+ 	for (unsigned i = 0; i < 17; i++) {
+ 		uint64_t n = ((uint64_t)LV_BL_MIN_NITS << 16) +
+-- 
+2.53.0
+
