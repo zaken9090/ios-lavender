@@ -1,14 +1,14 @@
-From 0be1b877d159aee79db23b253e3793ade54be60a Mon Sep 17 00:00:00 2001
+From e0aead1d857034b8177bc83751cd8dd2b7a9df71 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 01:41:35 +0000
+Date: Thu, 10 Dec 2026 01:52:17 +0000
 Subject: [PATCH] lavender 1355 cam id
 
 DIAG lv:camid: the camera modules powered for a moment, both CCI buses scanned, the chip IDs printed (xnu/src/mk_camid.py).
 ---
  bsd/conf/files      |   1 +
- bsd/dev/sweet_cam.c | 407 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 408 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |   3 +
- 3 files changed, 411 insertions(+)
+ 3 files changed, 412 insertions(+)
  create mode 100644 bsd/dev/sweet_cam.c
 
 diff --git a/bsd/conf/files b/bsd/conf/files
@@ -25,10 +25,10 @@ index 5f5d7b9..9bcc19f 100644
  bsd/dev/unix_startup.c			standard
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 new file mode 100644
-index 0000000..1b0dc11
+index 0000000..2b2dd5a
 --- /dev/null
 +++ b/bsd/dev/sweet_cam.c
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,408 @@
 +/*
 + * lavender (xnu/src/mk_camid.py): DIAG lv:camid - power the camera modules, scan the two CCI buses, print
 + * the chip IDs, put everything back. Register use after Linux: clk/qcom/mmcc-sdm660.c, i2c/busses/
@@ -48,6 +48,7 @@ index 0000000..1b0dc11
 +extern int lv_pmic_byte(int write, unsigned addr, uint8_t *val);        /* bsd/dev/sweet_usb.c: slave << 16 | register */
 +extern bool topaz_rpm_write(uint32_t set, uint32_t type, uint32_t id, uint32_t key, uint32_t value);
 +extern void IOSleep(unsigned milliseconds);
++extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 +void lv_cam_id(void);
 +
 +#define GCC_PA          0x00100000u

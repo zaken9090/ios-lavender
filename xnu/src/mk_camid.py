@@ -62,6 +62,7 @@ extern void thread_set_thread_name(struct thread *th, const char *name);
 extern int lv_pmic_byte(int write, unsigned addr, uint8_t *val);        /* bsd/dev/sweet_usb.c: slave << 16 | register */
 extern bool topaz_rpm_write(uint32_t set, uint32_t type, uint32_t id, uint32_t key, uint32_t value);
 extern void IOSleep(unsigned milliseconds);
+extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 void lv_cam_id(void);
 
 #define GCC_PA          0x00100000u
