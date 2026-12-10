@@ -5,13 +5,16 @@ invisible edge" while their icons go on. Screenshots with the finger held (run a
 cut along one line about a hundred pixels under the search field; above it only the icons are drawn, blurred.
 
 While the page moves CoreAnimation draws it into one group and lays that group in two parts: the page itself
-with "img"/"cim", and the strip under the search field with "vrb" (function 39), the blur whose radius varies
-(eagl's vblur_draw_begin()). patch_groupside.py keeps the tiles' plates beside the group and puts them under
-the group only at an "img"/"cim" lay - the strip got none.
+with "img"/"cim" onto the scene, and the strip under the search field through the blur whose radius varies:
+the group is drawn ("img") into a smaller, empty texture, the blur's picture (704 x 256), its levels are made
+of that, and "vrb" (function 39, eagl's vblur_draw_begin()) lays them by the mask. patch_groupside.py keeps the
+tiles' plates beside the group and puts them under the group at an "img"/"cim" lay, over a copy of what is
+behind - in the blur's picture nothing is behind, so the strip got none.
 
-Now a "vrb" draw that reads such a group gets the plates first as well: the same draw with our program over a
-copy of what is behind (CoreAnimation's matrix for draws with no program, texture coordinates in pixels), then
-CoreAnimation's own draw. The plates in the strip are not blurred (the icons are): their edges stay sharp for
+Now (1) a group with a side that is drawn into a texture holding nothing yet takes its side along, into a side
+of that texture's (the same draw with a plain program), and (2) a "vrb" draw that reads a picture with such a
+side gets the plates first: the same draw with our program over a copy of what is behind (CoreAnimation's
+matrix for draws with no program, texture coordinates in pixels), then CoreAnimation's own draw. The plates in the strip are not blurred (the icons are): their edges stay sharp for
 those hundred pixels.
 
 Boot-arg glsidevrb=0: as before.
@@ -51,7 +54,7 @@ static const char gside_pass_fragment[] =
     "in highp vec2 texcoord;''' + NL + '''"
     "out lowp vec4 result;''' + NL + '''"
     "void main() {''' + NL + '''"
-    "  result = texture(texture0, texcoord * texmat.xy + texmat.zw);''' + NL + '''"
+    "  result = color.a * texture(texture0, texcoord * texmat.xy + texmat.zw);''' + NL + '''"
     "}''' + NL + '''";
 
 static bool
@@ -81,7 +84,7 @@ gside_pass_made(struct eagl *e)
 sub('''	if (e->program == 0 && function == FUNCTION_VIBRANT_MATRIX && function_given[function] == 20 && e->bound[0] != 0 &&
 	    e->bound[0] != e->colour && into != NULL) {
 		/* a vibrant layer drawn into a group: its coverage, beside it, where the group holds nothing */
-''', '''	if (into != NULL && e->program != 0 && function == GSIDE_SMALLER) {
+''', '''	if (into != NULL && e->program != 0 && (function == GSIDE_SMALLER || into->state == GROUP_FRESH)) {
 		into->side_laid &= (uint8_t)~2;         /* (patch_sidevrb.py: the blur's picture is made anew; its side below, if any) */
 	}
 	if (e->program == 0 && function == FUNCTION_VIBRANT_MATRIX && function_given[function] == 20 && e->bound[0] != 0 &&
@@ -92,12 +95,14 @@ sub('''	} else if (e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colo
 	    from->state == GROUP_SIDE && from->side != 0) {
 		/* a group with a side drawn onto something: its plates first */
 		if (!(function == 1 || function == 3) || !group_uniform(e, "vertex_matrix", matrix) || !gside_programs(e)) {
-''', '''	} else if (gside_vrb_on && e->program != 0 && function == GSIDE_SMALLER && into != NULL && e->bound[0] != 0 &&
+''', '''	} else if (gside_vrb_on && e->program != 0 && into != NULL && (function == GSIDE_SMALLER ||
+	    ((function == 1 || function == 3) && into->state == GROUP_FRESH)) && e->bound[0] != 0 &&
 	    e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL && from != into && from->state == GROUP_SIDE &&
 	    from->side != 0 && group_uniform(e, "vertex_matrix", matrix) && gside_programs(e) && gside_pass_made(e)) {
 		/*
-		 * (patch_sidevrb.py) a group with a side made smaller into another texture - the picture the blur whose radius
-		 * varies is made of: its side goes along, into a side of that texture's, by the same draw
+		 * (patch_sidevrb.py) a group with a side drawn into another texture that holds nothing yet ("img"/"cim": there is
+		 * nothing behind to put its plates over), or made smaller into one - the picture the blur whose radius varies
+		 * is made of: its side goes along, into a side of that texture's, by the same draw
 		 */
 		GLint tw = 0, th = 0, binding = 0;
 		GLfloat clear[4];
@@ -162,8 +167,8 @@ sub('''	} else if (e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colo
 		glGetIntegerv(GL_BLEND_DST_ALPHA, &e->group_blend_func[3]);
 		glDisable(GL_BLEND);
 		if (gside_passed++ < 4) {
-			say("redwood-gl: groupside: frame %u: group %u made smaller into %u (%dx%d): its side goes along''' + NL + '''", e->frames + 1,
-			    e->bound[0], e->colour, tw, th);
+			say("redwood-gl: groupside: frame %u: group %u drawn into the empty %u (%dx%d) by function %u: its side goes along''' + NL + '''", e->frames + 1,
+			    e->bound[0], e->colour, tw, th, function);
 		}
 		into->state = GROUP_SIDE;
 		gside_end = 1 | 2;
