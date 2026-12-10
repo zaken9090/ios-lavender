@@ -13,6 +13,7 @@ New, with lv_usb_mux=1 (default 0 for now: the descriptors change, and the test 
                         (16-byte header, magic 0xfeedface), SETUP, and TCP packets (SYN -> a kernel
                         socket to 127.0.0.1:port, SYN|ACK when it is connected, ACK + data both ways with
                         the window = room in a 64 KiB buffer per connection, RST = closed). 16 connections.
+                        Port 7 is answered by the multiplexer itself: every byte comes back (a test).
 Lines "LV MUX: ...": a host session, every connection with its port and byte counts when it closes.
 
 The PC side for tests is tools/lvmux.py (a usbmuxd for this interface). The Apple product id (so that Apple's
@@ -326,6 +327,7 @@ void lv_mux_host_gone(void);
 #define MUX_CONNS       16
 #define MUX_INBUF       0x10000u        /* per connection: from the host, not yet in the socket */
 #define MUX_CHUNK       8000u           /* data in one packet to the host */
+#define MUX_ECHO_PORT   7
 #define MUX_F_SYN       0x02
 #define MUX_F_RST       0x04
 #define MUX_F_ACK       0x10
@@ -343,6 +345,7 @@ struct mux_conn {
 	uint8_t   *in;
 	uint32_t  in_len, in_off;
 	int       carry;                /* a byte held back so that no packet is a multiple of 512 long */
+	bool      echo;                 /* port 7: answered here, every byte goes back (a test of the cable path) */
 	bool      ack_owed;
 	uint64_t  t0, to_dev, to_host;
 };
@@ -619,6 +622,14 @@ mux_open(uint16_t hport, uint16_t dport, uint32_t seq, uint32_t win)
 	c->carry = -1;
 	c->t0 = mach_absolute_time();
 	c->in = kalloc_data(MUX_INBUF, Z_WAITOK);
+	if (dport == MUX_ECHO_PORT && c->in != NULL) {
+		c->echo = true;
+		c->state = 2;
+		mux_active++;
+		(void)mux_tcp(c, MUX_F_SYN | MUX_F_ACK, NULL, 0);
+		c->seq++;
+		return;
+	}
 	e = c->in != NULL ? sock_socket(PF_INET, SOCK_STREAM, IPPROTO_TCP, mux_upcall, NULL, &c->so) : ENOMEM;
 	if (e == 0) {
 		bzero(&sin, sizeof(sin));
@@ -746,6 +757,32 @@ mux_service(struct mux_conn *c, uint8_t *buf)
 	}
 	if (c->state != 2) {
 		return false;
+	}
+	if (c->echo) {
+		while (c->in_off < c->in_len && mux_tx_room() && c->seq - c->host_acked < c->host_win) {
+			uint32_t n = c->in_len - c->in_off;
+			n = n > MUX_CHUNK ? MUX_CHUNK : n;
+			if (n > 1 && ((mux_v2 ? 16u : 8u) + 20 + n) % 512 == 0) {
+				n--;
+			}
+			(void)mux_tcp(c, MUX_F_ACK, c->in + c->in_off, n);
+			c->in_off += n;
+			c->seq += n;
+			c->to_dev += n;
+			c->to_host += n;
+			c->ack_owed = false;
+			moved = true;
+		}
+		if (c->in_off != 0 && c->in_off == c->in_len) {
+			c->in_off = c->in_len = 0;
+			c->ack_owed = true;
+		}
+		if (c->ack_owed && mux_tx_room()) {
+			c->ack_owed = false;
+			(void)mux_tcp(c, MUX_F_ACK, NULL, 0);
+			moved = true;
+		}
+		return moved;
 	}
 	/* the host's bytes into the socket */
 	while (c->in_off < c->in_len) {

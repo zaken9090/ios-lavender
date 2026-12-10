@@ -1,14 +1,14 @@
-From d155d1098175d4a1998c32d6afef4bd6978f9b16 Mon Sep 17 00:00:00 2001
+From 89f9b0e64344f71b9c4a352f1a8e1173e55f60f5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 00:15:26 +0000
+Date: Thu, 10 Dec 2026 00:36:28 +0000
 Subject: [PATCH] lavender 1353 usb mux
 
 A second USB interface with Apple's multiplexer protocol on it: the host opens connections to TCP ports of the phone (lockdownd); lv_usb_mux (xnu/src/mk_usbmux.py).
 ---
  bsd/conf/files      |   1 +
- bsd/dev/sweet_mux.c | 600 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_mux.c | 636 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c | 181 ++++++++++++-
- 3 files changed, 774 insertions(+), 8 deletions(-)
+ 3 files changed, 810 insertions(+), 8 deletions(-)
  create mode 100644 bsd/dev/sweet_mux.c
 
 diff --git a/bsd/conf/files b/bsd/conf/files
@@ -25,10 +25,10 @@ index c2864ab..5f5d7b9 100644
  bsd/dev/unix_startup.c			standard
 diff --git a/bsd/dev/sweet_mux.c b/bsd/dev/sweet_mux.c
 new file mode 100644
-index 0000000..e45f4a1
+index 0000000..433dedb
 --- /dev/null
 +++ b/bsd/dev/sweet_mux.c
-@@ -0,0 +1,600 @@
+@@ -0,0 +1,636 @@
 +/*
 + * lavender (xnu/src/mk_usbmux.py): the device side of Apple's USB multiplexer.
 + *
@@ -76,6 +76,7 @@ index 0000000..e45f4a1
 +#define MUX_CONNS       16
 +#define MUX_INBUF       0x10000u        /* per connection: from the host, not yet in the socket */
 +#define MUX_CHUNK       8000u           /* data in one packet to the host */
++#define MUX_ECHO_PORT   7
 +#define MUX_F_SYN       0x02
 +#define MUX_F_RST       0x04
 +#define MUX_F_ACK       0x10
@@ -93,6 +94,7 @@ index 0000000..e45f4a1
 +	uint8_t   *in;
 +	uint32_t  in_len, in_off;
 +	int       carry;                /* a byte held back so that no packet is a multiple of 512 long */
++	bool      echo;                 /* port 7: answered here, every byte goes back (a test of the cable path) */
 +	bool      ack_owed;
 +	uint64_t  t0, to_dev, to_host;
 +};
@@ -369,6 +371,14 @@ index 0000000..e45f4a1
 +	c->carry = -1;
 +	c->t0 = mach_absolute_time();
 +	c->in = kalloc_data(MUX_INBUF, Z_WAITOK);
++	if (dport == MUX_ECHO_PORT && c->in != NULL) {
++		c->echo = true;
++		c->state = 2;
++		mux_active++;
++		(void)mux_tcp(c, MUX_F_SYN | MUX_F_ACK, NULL, 0);
++		c->seq++;
++		return;
++	}
 +	e = c->in != NULL ? sock_socket(PF_INET, SOCK_STREAM, IPPROTO_TCP, mux_upcall, NULL, &c->so) : ENOMEM;
 +	if (e == 0) {
 +		bzero(&sin, sizeof(sin));
@@ -496,6 +506,32 @@ index 0000000..e45f4a1
 +	}
 +	if (c->state != 2) {
 +		return false;
++	}
++	if (c->echo) {
++		while (c->in_off < c->in_len && mux_tx_room() && c->seq - c->host_acked < c->host_win) {
++			uint32_t n = c->in_len - c->in_off;
++			n = n > MUX_CHUNK ? MUX_CHUNK : n;
++			if (n > 1 && ((mux_v2 ? 16u : 8u) + 20 + n) % 512 == 0) {
++				n--;
++			}
++			(void)mux_tcp(c, MUX_F_ACK, c->in + c->in_off, n);
++			c->in_off += n;
++			c->seq += n;
++			c->to_dev += n;
++			c->to_host += n;
++			c->ack_owed = false;
++			moved = true;
++		}
++		if (c->in_off != 0 && c->in_off == c->in_len) {
++			c->in_off = c->in_len = 0;
++			c->ack_owed = true;
++		}
++		if (c->ack_owed && mux_tx_room()) {
++			c->ack_owed = false;
++			(void)mux_tcp(c, MUX_F_ACK, NULL, 0);
++			moved = true;
++		}
++		return moved;
 +	}
 +	/* the host's bytes into the socket */
 +	while (c->in_off < c->in_len) {

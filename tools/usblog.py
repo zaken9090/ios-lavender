@@ -82,10 +82,10 @@ PIPE_TRANSFER_TIMEOUT = 0x03
 ERROR_SEM_TIMEOUT = 121
 
 
-def device_path():
-    """Path of the first present device interface with our GUID, or None."""
+def device_path(guid_text=GUID_TEXT):
+    """Path of the first present device interface with that GUID (default: the log interface), or None."""
     guid = GUID()
-    ole32.CLSIDFromString(GUID_TEXT, ctypes.byref(guid))
+    ole32.CLSIDFromString(guid_text, ctypes.byref(guid))
     devs = setupapi.SetupDiGetClassDevsW(ctypes.byref(guid), None, None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)
     if devs == INVALID:
         return None
