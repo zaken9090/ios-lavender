@@ -1,15 +1,21 @@
 --- a/src/gallium/drivers/freedreno/a5xx/fd5_format.c
 +++ b/src/gallium/drivers/freedreno/a5xx/fd5_format.c
-@@ -340,6 +340,13 @@
+@@ -340,6 +340,19 @@
  enum a5xx_tex_fmt
  fd5_pipe2tex(enum pipe_format format)
  {
 +   /*
-+    * lavender: no ASTC from the hardware. On the Adreno 512 it decoded CoreAnimation's ASTC snapshots tinted purple
-+    * and void-extent blocks to zero (lvmtl self-test T19); without it Mesa's state tracker offers ASTC all the same
-+    * and decodes it to RGBA8 itself (st_astc_format_fallback), which PosterBoard's gallery (.atx snapshots) needs.
++    * lavender: ASTC from the hardware only with FD_A5XX_ASTC=1 (eagl: boot-arg glhwastc=1). Without it Mesa's state
++    * tracker offers ASTC all the same and decodes it to RGBA8 itself (st_astc_format_fallback) - on the CPU, ~210 ms
++    * for a full-screen wallpaper snapshot (two at every unlock). lvmtl's self-test T19 (one void-extent block, fetched
++    * by a compute kernel) read zero from the hardware's ASTC.
 +    */
-+   if (util_format_is_compressed(format) && util_format_description(format)->layout == UTIL_FORMAT_LAYOUT_ASTC)
++   static int lv_hw_astc = -1;
++
++   if (lv_hw_astc < 0)
++      lv_hw_astc = debug_get_bool_option("FD_A5XX_ASTC", false);
++   if (!lv_hw_astc && util_format_is_compressed(format) &&
++       util_format_description(format)->layout == UTIL_FORMAT_LAYOUT_ASTC)
 +      return TFMT5_NONE;
     if (!formats[format].present)
        return TFMT5_NONE;
