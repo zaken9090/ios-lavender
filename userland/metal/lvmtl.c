@@ -1430,6 +1430,7 @@ lvmtl_cstest(void)
       for (int c = 0; c < 3; c++) {
          struct pipe_resource ta = ti;
          ta.format = PIPE_FORMAT_ASTC_4x4;
+         ta.width0 = ta.height0 = 4;      /* one block: the template is T8's 281x609 here, whose centre was never written */
          ta.bind = PIPE_BIND_SAMPLER_VIEW;
          struct pipe_resource *astc = screen->is_format_supported(screen, ta.format, ta.target, 0, 0, ta.bind) ?
             screen->resource_create(screen, &ta) : NULL;

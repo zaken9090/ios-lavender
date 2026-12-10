@@ -5,15 +5,14 @@
  fd5_pipe2tex(enum pipe_format format)
  {
 +   /*
-+    * lavender: ASTC from the hardware only with FD_A5XX_ASTC=1 (eagl: boot-arg glhwastc=1). Without it Mesa's state
-+    * tracker offers ASTC all the same and decodes it to RGBA8 itself (st_astc_format_fallback) - on the CPU, ~210 ms
-+    * for a full-screen wallpaper snapshot (two at every unlock). lvmtl's self-test T19 (one void-extent block, fetched
-+    * by a compute kernel) read zero from the hardware's ASTC.
++    * lavender: FD_A5XX_ASTC=0 (boot-arg glhwastc=0, set by eagl and LVMetal) - no ASTC from the hardware; Mesa's state
++    * tracker then offers ASTC all the same and decodes it to RGBA8 itself (st_astc_format_fallback) on the CPU: ~210 ms
++    * for a full-screen wallpaper snapshot, two at every unlock. Default: the GPU samples the blocks as they are.
 +    */
 +   static int lv_hw_astc = -1;
 +
 +   if (lv_hw_astc < 0)
-+      lv_hw_astc = debug_get_bool_option("FD_A5XX_ASTC", false);
++      lv_hw_astc = debug_get_bool_option("FD_A5XX_ASTC", true);
 +   if (!lv_hw_astc && util_format_is_compressed(format) &&
 +       util_format_description(format)->layout == UTIL_FORMAT_LAYOUT_ASTC)
 +      return TFMT5_NONE;

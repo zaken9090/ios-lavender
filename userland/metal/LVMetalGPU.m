@@ -234,6 +234,9 @@ lv_gpu(void)
 			fprintf(stderr, "LVMetal: libOSMesa has no lvmtl entry points\n");
 			return;
 		}
+		if (!lv_bootarg("glhwastc", 1)) {
+			setenv("FD_A5XX_ASTC", "0", 1);         /* as eagl (userland/gpu/patch_hwastc.py): no ASTC from the GPU */
+		}
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {
