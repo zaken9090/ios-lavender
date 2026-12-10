@@ -1,9 +1,17 @@
-r"""lavender: the boot logo stays until the lock screen has faded in (patch 1357).
+r"""lavender: the boot logo stays until the lock screen is whole and iOS has set its backlight level (patch 1357).
 
-The logo gave way to the lock screen at the first frame with the wallpaper. iOS fades the lock screen in
-after a wake, so the user saw it appear a little dark and get brighter a moment later. Now the logo stays
-until the frames (nine sample points) have not become brighter for lv_logo_settle ms (default 300; 0 = as
-before), 2 s at most. When iOS stops drawing, the vsync timer ends the wait and shows the last frame.
+The logo gave way to the lock screen at the first frame with the wallpaper. With sweetbl=1 the user saw the
+lock screen appear a little dark and get brighter a moment later: after its second display-on (the side
+button under the logo, mk_logowake.py) iOS sets the backlight level about a second after the first whole
+frame; until then the logo's end sent the highest level asked earlier (mk_logobl.py).
+
+Now the logo stays
+  - until the frames (nine sample points) have not become brighter for lv_logo_settle ms (default 300, 2 s
+    at most; 0 = at the first frame with the wallpaper, as before), and
+  - after a second display-on with a backlight level from iOS under the logo: until iOS raises the level
+    again, lv_logo_blwait ms after the first whole frame at most (default 2500). That level goes out as it
+    is; without it the highest earlier one, as before.
+The vsync timer ends the wait when no frame comes any more.
 
 usage: python mk_logosettle.py XNU_TREE   (after mk_logobl.py)
 """
@@ -32,24 +40,38 @@ sub('''	if (logo != NULL) {
 }
 
 /*
- * lavender (xnu/src/mk_logosettle.py): iOS fades the lock screen in after a wake. The logo stays until the
- * frames have not become brighter for lv_logo_settle ms (2 s at most); the vsync timer ends the wait when
- * no frame comes any more.
+ * lavender (xnu/src/mk_logosettle.py): the logo stays until the lock screen's frames have not become
+ * brighter for lv_logo_settle ms (2 s at most) and, after iOS's second display-on, until iOS has raised its
+ * backlight level again (lv_logo_blwait ms after the first whole frame at most). The vsync timer ends the
+ * wait when no frame comes any more.
  */
-static int lv_logo_settle = -1;
+static int lv_logo_settle = -1, lv_logo_blwait = 2500;
 static uint32_t lv_settle_first, lv_settle_sum;
-static uint64_t lv_settle_t0, lv_settle_due, lv_settle_max;
+static uint64_t lv_settle_t0, lv_settle_due, lv_settle_max, lv_settle_blmax;
+static bool lv_bl_seen;                 /* iOS set a backlight level under the logo */
+static bool lv_bl_wait, lv_bl_rose;     /* iOS lit the display a second time under the logo; its level went up since */
+static uint32_t lv_bl_low;              /* the lowest level since then */
+
+static bool
+lv_logo_ready(uint64_t now)
+{
+	if (lv_settle_due == 0 || now < lv_settle_due) {
+		return false;
+	}
+	return !lv_bl_wait || !lv_bl_seen || lv_bl_rose || now > lv_settle_blmax;
+}
 
 static void
 lv_logo_settle_say(void)
 {
 	uint64_t ns = 0;
 	absolutetime_to_nanoseconds(mach_absolute_time() - lv_settle_t0, &ns);
-	IOLog("LV LOGO +%u ms: the lock screen has faded in (brightness %u -> %u in %u ms)\\n", lv_logo_since(),
-	    lv_settle_first, lv_settle_sum, (uint32_t)(ns / 1000000));
+	IOLog("LV LOGO +%u ms: the lock screen is whole (brightness %u -> %u, %u ms); iOS's backlight level: %s\\n", lv_logo_since(),
+	    lv_settle_first, lv_settle_sum, (uint32_t)(ns / 1000000),
+	    !lv_bl_wait || !lv_bl_seen ? "not waited for" : lv_bl_rose ? "set" : "none in time");
 }
 
-/* a frame with the wallpaper is behind the logo: has the fade-in ended? */
+/* a frame with the wallpaper is behind the logo: may the logo go? */
 static bool
 lv_logo_settled(uint32_t w, uint32_t h)
 {
@@ -58,6 +80,7 @@ lv_logo_settled(uint32_t w, uint32_t h)
 	if (lv_logo_settle < 0) {
 		lv_logo_settle = 300;
 		PE_parse_boot_argn("lv_logo_settle", &lv_logo_settle, sizeof(lv_logo_settle));
+		PE_parse_boot_argn("lv_logo_blwait", &lv_logo_blwait, sizeof(lv_logo_blwait));
 	}
 	if (lv_logo_settle == 0) {
 		return true;
@@ -73,12 +96,14 @@ lv_logo_settled(uint32_t w, uint32_t h)
 			lv_settle_first = sum;
 			nanoseconds_to_absolutetime(2000000000ull, &t);
 			lv_settle_max = now + t;
+			nanoseconds_to_absolutetime((uint64_t)(lv_logo_blwait > 0 ? lv_logo_blwait : 0) * 1000000ull, &t);
+			lv_settle_blmax = now + t;
 		}
 		lv_settle_sum = sum;
 		nanoseconds_to_absolutetime((uint64_t)lv_logo_settle * 1000000ull, &t);
 		lv_settle_due = now + t < lv_settle_max ? now + t : lv_settle_max;
 	}
-	if (now < lv_settle_due) {
+	if (!lv_logo_ready(now)) {
 		return false;
 	}
 	lv_logo_settle_say();
@@ -89,11 +114,31 @@ sub('''	if (lit >= 6 && !lv_rewake_hold()) {    /* lavender: mk_logowake.py */''
     '''	if (lit >= 6 && !lv_rewake_hold() && lv_logo_settled(fb->fWidth, fb->fHeight)) {    /* lavender: mk_logowake.py, mk_logosettle.py */''')
 sub('''	if (lv_logo_state == 1 && now > lv_logo_until) {
 		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\\n", lv_logo_since());''',
-    '''	if (lv_logo_state == 1 && lv_settle_due != 0 && now > lv_settle_due) {
-		lv_logo_settle_say();           /* lavender (mk_logosettle.py): no frame since; the last one is behind the logo */
+    '''	if (lv_logo_state == 1 && lv_logo_ready(now)) {
+		lv_logo_settle_say();           /* lavender (mk_logosettle.py): the last frame is behind the logo */
 		IOLog("LV LOGO +%u ms: the lock screen shown\\n", lv_logo_since());
 		lv_logo_end(fb);
 	} else if (lv_logo_state == 1 && now > lv_logo_until) {
 		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\\n", lv_logo_since());''')
+# iOS's level under the logo: did it go up after the second display-on?
+sub('''		lv_logo_blheld = true;          /* lavender (mk_logobl.py): not under the boot logo */
+''', '''		lv_logo_blheld = true;          /* lavender (mk_logobl.py): not under the boot logo */
+		lv_bl_seen = true;              /* lavender (mk_logosettle.py) */
+		if (lv_bl_wait && (uint32_t)level < lv_bl_low) {
+			lv_bl_low = (uint32_t)level;
+		} else if (lv_bl_wait && (uint32_t)level > lv_bl_low + 40) {
+			lv_bl_rose = true;      /* iOS lights the backlight for its second period */
+		}
+''')
+sub('''		if (lv_bl_floor > fb->fBlLevel) {
+			fb->fBlLevel = lv_bl_floor;     /* the highest one: the latest may be the dim before iOS's display-off */''',
+    '''		if (!lv_bl_rose && lv_bl_floor > fb->fBlLevel) {        /* (mk_logosettle.py: iOS's new level as it is) */
+			fb->fBlLevel = lv_bl_floor;     /* the highest one: the latest may be the dim before iOS's display-off */''')
+sub('''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\\n", lv_logo_since());
+''', '''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\\n", lv_logo_since());
+				lv_bl_low = fFB->fBlLevel;      /* lavender (mk_logosettle.py): wait for iOS's backlight level */
+				lv_bl_rose = false;
+				lv_bl_wait = true;
+''')
 open(path, 'w', newline='').write(s)
 print('mk_logosettle: ok')
