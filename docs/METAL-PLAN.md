@@ -295,4 +295,6 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   default (lv_metal_compute=0: none, N: the first N). Runs md1210a-c, no boot-args: Metal named, the switcher's
   cards hold the apps' content, the cards behind have the wallpaper's tone, no GPU fault, no exit; home swipes
   57.3 fps with / 56.9 without (lv_metal_plugin=0), apps and switcher 57.8 / 58.2, lock and unlock 53.6 / 53.9.
-  Not measured with Metal on: idle power.
+  Idle with the display off (pw.ps1, 300 s settle + 180 s, one run each: pm1210a with, pm1210b lv_metal_plugin=0): quiet
+  seconds 550 mW with / 521 without, inside the usual run-to-run spread (the first run 2 C warmer); no LVMetal process
+  has CPU time in the quiet seconds.
