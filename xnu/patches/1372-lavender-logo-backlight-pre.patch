@@ -1,6 +1,6 @@
-From e620a77532045a84380067be87e2940af05d0806 Mon Sep 17 00:00:00 2001
+From c6b303004179dfa5e0def1c0fe45e3ee2667dafd Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 10 Dec 2026 20:51:19 +0000
+Date: Thu, 10 Dec 2026 20:59:31 +0000
 Subject: [PATCH] lavender 1372 logo backlight before the end
 
 The backlight goes from the logo level to the one iOS wants while the logo is still up (lv_logo_blpre, 400 ms; xnu/src/mk_logoblpre.py).
@@ -9,10 +9,10 @@ The backlight goes from the logo level to the one iOS wants while the logo is st
  1 file changed, 48 insertions(+)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index fb11080..e99d09a 100644
+index d50c68c..56334e5 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -1337,6 +1337,40 @@ lv_ramp_init(AppleCLCD *fb)
+@@ -1340,6 +1340,40 @@ lv_ramp_init(AppleCLCD *fb)
  static int lv_sleepramp_ms = -1;
  static uint64_t lv_sleep_hold;          /* until then no level from iOS goes to the panel (blWork) */
  
@@ -53,7 +53,7 @@ index fb11080..e99d09a 100644
  /* false: *still went 0 on the way (a display-on dropped that display-off), the level iOS wants is back */
  static bool
  lv_sleep_ramp(AppleCLCD *fb, volatile UInt32 *still)
-@@ -2347,6 +2381,20 @@ AppleCLCD::setProperties(OSObject *properties)
+@@ -2350,6 +2384,20 @@ AppleCLCD::setProperties(OSObject *properties)
  		if (lv_bl_wait && (uint32_t)level < lv_bl_low) {
  			lv_bl_low = (uint32_t)level;
  		} else if (lv_bl_wait && (uint32_t)level > lv_bl_low + 40) {
