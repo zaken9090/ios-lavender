@@ -1,0 +1,38 @@
+From e442487588521df3d365da9fb32e45ff444592da Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 10 Dec 2026 01:07:23 +0000
+Subject: [PATCH] lavender 1354 logo wake bl
+
+The live first lock screen also when iOS lights the display only once (sweetbl=1): every display-on request starts iOS's period (xnu/src/mk_logowake2.py).
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 139018c..592e849 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -2974,6 +2974,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 			 * while there are no buttons or touch to wake the panel again.
+ 			 */
+ 			lv_logo_args();                 /* lavender: mk_bootlogo.py */
++			if (!off && lv_logo_state != 2 && lv_rewake == 0) {
++				lv_rewake_on = mach_absolute_time();    /* lavender (mk_logowake2.py): also the first one */
++			}
+ 			if (!off && lv_logo_state == 0 && lv_logo_ms > 0 && lv_logo_buf == NULL && fFB->fVig0 != NULL) {
+ 				uint64_t win = 0;
+ 				lv_logo_buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+@@ -2990,7 +2993,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 					nanoseconds_to_absolutetime(120000000000ull, &win);
+ 					lv_logo_armed_until = mach_absolute_time() + win;
+ 				}
+-			} else if (off && lv_logo_state == 1 && OSCompareAndSwap(1, 2, &lv_rewake)) {
++			} else if (off && lv_logo_state == 1 && lv_rewake_call != NULL &&
++			    (OSCompareAndSwap(1, 2, &lv_rewake) || (lv_logo_lock && lv_rewake_ms > 0 && OSCompareAndSwap(0, 2, &lv_rewake)))) {
++				/* (mk_logowake2.py: or lock-screen frames have begun and iOS's period is over before the wallpaper) */
+ 				/* lavender (mk_logowake.py): the off the logo waited for: not done, the button instead */
+ 				(void)OSCompareAndSwap(0, 1, &lv_logo_offwait);
+ 				IOLog("LV LOGO +%u ms: iOS's display off under the logo: the side button for a new period\n", lv_logo_since());
+-- 
+2.53.0
+
