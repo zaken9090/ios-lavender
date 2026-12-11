@@ -1,0 +1,42 @@
+From 29d71bfb3fa85b0cf3295cc40e0e0c6f70340b05 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 17:15:09 +0000
+Subject: [PATCH] lavender 1386 isp drvlog torch
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 1791d13..8c2e06d 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -82,6 +82,7 @@ AppleH10CamInUserClient::clientClose(void)
+ 
+ /* lavender (xnu/src/mk_isp2.py): firmware commands answered like an ISP with lv_isp_ch channels */
+ static uint32_t s_isp_ch = 1;
++static uint32_t s_isp_drvlog = 0;       /* lavender (mk_isp4.py): driver logging flags, bit 4 = H10ISP verbose */
+ static uint32_t s_isp_sensor = 0x149;   /* lavender (mk_isp3.py): a sensor ID H10ISP knows */
+ 
+ static void
+@@ -176,6 +177,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 	    args->structureOutput != NULL && args->structureOutputSize > 4) {
+ 		((uint8_t *)args->structureOutput)[4] = 1;      /* ISP_GetModuleParams: the module is there */
+ 	}
++	if (selector == 36 && args->scalarOutputCount >= 1) {
++		args->scalarOutput[0] = s_isp_drvlog;
++	}
+ 	if (selector == 39 && args->scalarOutputCount >= 1) {
+ 		args->scalarOutput[0] = s_isp_ch;               /* ISP_GetNumChannels */
+ 	}
+@@ -196,6 +200,7 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
+ 	PE_parse_boot_argn("lv_isp_ch", &s_isp_ch, sizeof(s_isp_ch));
+ 	PE_parse_boot_argn("lv_isp_sensor", &s_isp_sensor, sizeof(s_isp_sensor));
++	PE_parse_boot_argn("lv_isp_drvlog", &s_isp_drvlog, sizeof(s_isp_drvlog));
+ 	AppleH10CamIn *svc = OSTypeAlloc(AppleH10CamIn);
+ 	IOService *root = IOService::getPlatform();
+ 	if (svc == NULL || root == NULL || !svc->init() || !svc->attach(root) || !svc->start(root)) {
+-- 
+2.53.0
+
