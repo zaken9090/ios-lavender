@@ -1534,4 +1534,12 @@ lv_thumb(id enc, unsigned commit)
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences { return [self commandBuffer]; }
 - (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)d { (void)d; return [self commandBuffer]; }
 - (void)insertDebugCaptureBoundary { }
+/* queue priorities (SPI; the capture pipeline's CMMTLCommandQueue forwards them): one GPU queue here, kept only */
+- (void)setGPUPriority:(NSUInteger)p { _gpuPriority = p; }
+- (NSUInteger)getGPUPriority { return _gpuPriority; }
+- (void)setBackgroundGPUPriority:(NSUInteger)p { _bgPriority = p; }
+- (NSUInteger)getBackgroundGPUPriority { return _bgPriority; }
+- (BOOL)setBackgroundGPUPriority:(NSUInteger)p offset:(uint16_t)o { (void)o; _bgPriority = p; return YES; }
+- (void)setCompletionQueue:(dispatch_queue_t)q { (void)q; }
+- (void)setSubmissionQueue:(dispatch_queue_t)q { (void)q; }
 @end

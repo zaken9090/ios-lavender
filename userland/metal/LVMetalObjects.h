@@ -133,7 +133,9 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @property (nonatomic) NSUInteger dispatches;
 @end
 
-@interface LVCommandQueue : LVObject <MTLCommandQueue>
+@interface LVCommandQueue : LVObject <MTLCommandQueue> {
+	NSUInteger _gpuPriority, _bgPriority;
+}
 @end
 
 @interface LVCommandBuffer : LVObject <MTLCommandBuffer> {
