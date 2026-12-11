@@ -1,0 +1,52 @@
+From 1b17617f40385b884e48b46012b625537e48071d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 12:03:50 +0000
+Subject: [PATCH] lavender 1378 lv:wait 24 frames
+
+---
+ osfmk/kern/kern_stackshot.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/osfmk/kern/kern_stackshot.c b/osfmk/kern/kern_stackshot.c
+index d464121..888be29 100644
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -3799,7 +3799,7 @@ lv_wait_dump(task_t task, int pid, const char *name)
+ 	task_unlock(task);
+ 	printf("LV WAIT %s pid %d: %u threads, shared cache slide %#x\n", name, pid, total, slide);
+ 	for (unsigned i = 0; i < n; i++) {
+-		uint64_t pc = 0, lr = 0, fp = 0, bt[12] = {}, otid = 0;
++		uint64_t pc = 0, lr = 0, fp = 0, bt[24] = {}, otid = 0;
+ 		unsigned nb = 0, hops = 0, oflags = 0, ttype = 0;
+ 		int opid = -1;
+ 		char oname[MAXCOMLEN + 1] = "-";
+@@ -3844,7 +3844,7 @@ lv_wait_dump(task_t task, int pid, const char *name)
+ 			lr = get_saved_state_lr(th->machine.upcb);
+ 			fp = get_saved_state_fp(th->machine.upcb);
+ 		}
+-		while (nb < 12 && fp != 0 && (fp & 7) == 0) {
++		while (nb < 24 && fp != 0 && (fp & 7) == 0) {
+ 			uint64_t fr[2];
+ 			if (vm_map_read_user(task->map, fp, fr, sizeof(fr)) != KERN_SUCCESS) {
+ 				break;
+@@ -3856,10 +3856,14 @@ lv_wait_dump(task_t task, int pid, const char *name)
+ 			fp = fr[0];
+ 		}
+ 		printf("LV WAIT tid %llu state %#x hint %d event %#llx | owner %s pid %d tid %llu (ts type %u flags %#x hops %u) | "
+-		    "pc %#llx lr %#llx | bt %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n",
++		    "pc %#llx lr %#llx\n",
+ 		    thread_tid(th), th->state, th->block_hint, (uint64_t)th->wait_event, oname, opid, otid, ttype, oflags, hops,
+-		    pc & 0x0000007fffffffffULL, lr & 0x0000007fffffffffULL,
+-		    bt[0], bt[1], bt[2], bt[3], bt[4], bt[5], bt[6], bt[7], bt[8], bt[9], bt[10], bt[11]);
++		    pc & 0x0000007fffffffffULL, lr & 0x0000007fffffffffULL);
++		for (unsigned b = 0; b < nb; b += 12) {
++			printf("LV WAIT bt %llu: %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n",
++			    thread_tid(th), bt[b], bt[b + 1], bt[b + 2], bt[b + 3], bt[b + 4], bt[b + 5], bt[b + 6], bt[b + 7],
++			    bt[b + 8], bt[b + 9], bt[b + 10], bt[b + 11]);
++		}
+ 		thread_deallocate(th);
+ 	}
+ }
+-- 
+2.53.0
+
