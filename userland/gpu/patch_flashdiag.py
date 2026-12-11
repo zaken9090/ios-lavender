@@ -265,11 +265,54 @@ fd_hook(const char *cls, const char *sel, IMP imp, IMP *orig)
 	return 1;
 }
 
+/* SpringBoard side: AVFlashlight (AVFCapture) */
+static IMP fd_o_avset, fd_o_avon, fd_o_avavail;
+
+static char
+fd_avset(id self, SEL sel, float level, id *err)
+{
+	fprintf(stderr, "topaz flash: AVFlashlight setFlashlightLevel %.3f: enter\n", (double)level);
+	char r = ((char (*)(id, SEL, float, id *))fd_o_avset)(self, sel, level, err);
+	char e[200];
+	fd_desc(err ? (CFTypeRef)*err : NULL, e, sizeof(e));
+	fprintf(stderr, "topaz flash: AVFlashlight setFlashlightLevel %.3f -> %d error %s\n", (double)level, r, r ? "-" : e);
+	return r;
+}
+
+static char
+fd_avon(id self, SEL sel, id *err)
+{
+	char r = ((char (*)(id, SEL, id *))fd_o_avon)(self, sel, err);
+	char e[200];
+	fd_desc(err ? (CFTypeRef)*err : NULL, e, sizeof(e));
+	fprintf(stderr, "topaz flash: AVFlashlight turnPowerOn -> %d error %s\n", r, r ? "-" : e);
+	return r;
+}
+
+static char
+fd_avavail(id self, SEL sel)
+{
+	char r = ((char (*)(id, SEL))fd_o_avavail)(self, sel);
+	static int n;
+	if (n++ < 6) {
+		fprintf(stderr, "topaz flash: AVFlashlight isAvailable -> %d\n", r);
+	}
+	return r;
+}
+
 static void *
 fd_thread(void *arg)
 {
 	(void)arg;
 	for (int i = 0; i < 600; i++) {
+		if (objc_getClass("AVFlashlight") != NULL && objc_getClass("BWFigCaptureDeviceVendor") == NULL) {
+			int n = 0;
+			n += fd_hook("AVFlashlight", "setFlashlightLevel:withError:", (IMP)fd_avset, &fd_o_avset);
+			n += fd_hook("AVFlashlight", "turnPowerOnWithError:", (IMP)fd_avon, &fd_o_avon);
+			n += fd_hook("AVFlashlight", "isAvailable", (IMP)fd_avavail, &fd_o_avavail);
+			fprintf(stderr, "topaz flash: %d of 3 AVFlashlight methods wrapped after %d ms\n", n, i * 200);
+			return NULL;
+		}
 		if (objc_getClass("BWFigCaptureDeviceVendor") != NULL && objc_getClass("BWFigCaptureStream") != NULL) {
 			int n = 0;
 			fd_t_dev.sel = "copyDeviceForClient:informClientWhenDeviceAvailableAgain:error:";
@@ -306,11 +349,16 @@ static void
 topaz_inject(void)
 {''')
 
-sub('''			setenv("OSMESA_SOFTWARE", "1", 1);''', '''			setenv("OSMESA_SOFTWARE", "1", 1);
-			if (strstr(soft, " lv_flashdiag=1") != NULL) {
+sub('''		if (sysctlbyname("kern.bootargs", soft + 1, &ssize, NULL, 0) == 0 && lv_gl_soft(name, soft)) {''',
+    '''		if (strcmp(name, "SpringBoard") == 0 || strcmp(name, "mediaserverd") == 0) {
+			char fdb[1024] = " ";
+			size_t fs = sizeof(fdb) - 2;
+			if (sysctlbyname("kern.bootargs", fdb + 1, &fs, NULL, 0) == 0 && strstr(fdb, " lv_flashdiag=1") != NULL) {
 				pthread_t t;
 				pthread_create(&t, NULL, fd_thread, NULL);
 				pthread_detach(t);
-			}''')
+			}
+		}
+		if (sysctlbyname("kern.bootargs", soft + 1, &ssize, NULL, 0) == 0 && lv_gl_soft(name, soft)) {''')
 open(path, 'w').write(s)
 print('patch_flashdiag: ok')
