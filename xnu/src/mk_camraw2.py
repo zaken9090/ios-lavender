@@ -141,9 +141,34 @@ cam_smmu(void)
 		printf("LV CAM: rdi: no Venus context bank (S2CR 0x%08x) or no free SMR: camera path not started\n", cb);
 		return false;
 	}
-	smmu_wr(0xc00 + 4 * free_slot, cb & 0xff);              /* translate, that bank */
-	smmu_wr(0x800 + 4 * free_slot, (1u << 31) | (3u << 16) | 0xc00);
-	printf("LV CAM: rdi: SMR%u = 0x%08x -> CB%u\n", free_slot, smmu_rd(0x800 + 4 * free_slot), cb & 0xff);
+	/*
+	 * cr1212a: one SMR with mask 3 read back 0 (the hypervisor did not take it) and the VFE's first write
+	 * reset the phone. lv_cam_smr=1 (default): one SMR a stream, no mask; 2: the masked one. Each is read back;
+	 * when one did not take, the path is not started.
+	 */
+	uint32_t how = 1;
+	(void)PE_parse_boot_argn("lv_cam_smr", &how, sizeof(how));
+	for (uint32_t sid = 0xc00; sid < (how == 2 ? 0xc01u : 0xc04u); sid++) {
+		uint32_t val = (1u << 31) | (how == 2 ? (3u << 16) : 0) | sid, slot = ~0u;
+		for (uint32_t i = 1; i < nsmr && i < 128 && slot == ~0u; i++) {
+			if ((smmu_rd(0x800 + 4 * i) >> 31) == 0) {
+				slot = i;
+			}
+		}
+		if (slot == ~0u) {
+			printf("LV CAM: rdi: no free SMR for stream 0x%x\n", sid);
+			return false;
+		}
+		smmu_wr(0xc00 + 4 * slot, cb & 0xff);           /* translate, that bank */
+		smmu_wr(0x800 + 4 * slot, val);
+		uint32_t back = smmu_rd(0x800 + 4 * slot), s2cr = smmu_rd(0xc00 + 4 * slot);
+		printf("LV CAM: rdi: SMR%u = 0x%08x (wrote 0x%08x), S2CR 0x%08x -> CB%u\n", slot, back, val, s2cr, cb & 0xff);
+		if (back != val) {
+			printf("LV CAM: rdi: the stream entry did not take: camera path not started\n");
+			return false;
+		}
+	}
+	(void)free_slot;
 	return true;
 }
 
