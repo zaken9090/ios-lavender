@@ -103,6 +103,8 @@ jobs:
         run: |
           # meson/ninja come from pip in the Mesa script's venv: Homebrew's meson pulls a Python that the Intel
           # (Tier 3) image builds from source for 40 min and then fails to link (run 48799637938)
+          # no Homebrew self-update / dependent upgrades: on 2026-12-11 they built Python 3.15 from source for 40 min
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
           brew install bison
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
