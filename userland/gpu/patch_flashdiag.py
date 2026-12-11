@@ -151,8 +151,7 @@ fd_attr(id self, SEL sel, id key, id *out)
 	char a[160], b[160];
 	fd_desc((CFTypeRef)key, a, sizeof(a));
 	fd_desc(out ? (CFTypeRef)*out : NULL, b, sizeof(b));
-	fprintf(stderr, "topaz flash: %s copyAttribute %s -> %d value %s
-", class_getName(object_getClass(self)), a, r, b);
+	fprintf(stderr, "topaz flash: %s copyAttribute %s -> %d value %s\n", class_getName(object_getClass(self)), a, r, b);
 	return r;
 }
 
@@ -176,8 +175,7 @@ fd_hook_attr(void)
 		if (m != NULL) {
 			fd_attr_cls[fd_nattr] = all[i];
 			fd_o_attr[fd_nattr++] = method_setImplementation(m, (IMP)fd_attr);
-			fprintf(stderr, "topaz flash: wrapped -[%s copyAttributeForKey:withValueOut:]
-", class_getName(all[i]));
+			fprintf(stderr, "topaz flash: wrapped -[%s copyAttributeForKey:withValueOut:]\n", class_getName(all[i]));
 		}
 	}
 	free(all);
