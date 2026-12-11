@@ -1,0 +1,65 @@
+From 2598c98fbf5be21c50a2430d604e0fd39525f4a0 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 20:19:15 +0000
+Subject: [PATCH] lavender 1390 torch level while lit
+
+---
+ bsd/dev/sweet_torch.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/sweet_torch.c b/bsd/dev/sweet_torch.c
+index 04abd05..4a3c3da 100644
+--- a/bsd/dev/sweet_torch.c
++++ b/bsd/dev/sweet_torch.c
+@@ -18,6 +18,7 @@ extern int lv_pmic_byte(int write, unsigned addr, uint8_t *val);        /* bsd/d
+ static volatile UInt32 torch_busy;
+ static volatile uint32_t torch_stop;
+ static uint32_t torch_ma, torch_ms;
++static volatile uint32_t torch_new_ma;  /* lavender (mk_isp7.py): a new current while lit until off */
+ 
+ static int
+ treg(int write, unsigned reg, uint8_t *v)
+@@ -31,7 +32,7 @@ void lv_torch_cmd(const char *arg);
+ static void
+ torch_sleep_ms(uint32_t ms)
+ {
+-	for (uint32_t t = 0; t < ms && !torch_stop; t += 50) {          /* (lv:torch 0 ends it within 50 ms) */
++	for (uint32_t t = 0; t < ms && !torch_stop && torch_new_ma == 0; t += 50) {    /* (lv:torch 0 ends it within 50 ms) */
+ 		IOSleep(ms - t < 50 ? ms - t : 50);
+ 	}
+ }
+@@ -82,6 +83,20 @@ torch_thread(void *arg, wait_result_t wr)
+ 	/* lavender (mk_isp6.py): torch_ms 0 = until lv:torch 0 (the flashlight) */
+ 	for (uint32_t t = 0; !bad && (torch_ms == 0 || t < torch_ms) && !torch_stop; t += 250) {
+ 		torch_sleep_ms(torch_ms == 0 || torch_ms - t >= 250 ? 250 : torch_ms - t);
++		if (torch_new_ma != 0) {
++			/* (mk_isp7.py) the flashlight's new level */
++			uint32_t ma = torch_new_ma;
++
++			torch_new_ma = 0;
++			if (ma != torch_ma) {
++				torch_ma = ma;
++				v = (uint8_t)(torch_ma / 5 - 1);
++				for (unsigned ch = 0; ch < 2; ch++) {
++					bad |= treg(1, 0x43 + ch, &v);
++				}
++				printf("LV TORCH: now %u mA a LED (writes %s)\n", torch_ma, bad ? "FAILED" : "ok");
++			}
++		}
+ 		if (t % 1000 == 0 && t < 3000) {
+ 			(void)treg(0, 0x08, &st[0]);
+ 			(void)treg(0, 0x09, &st[1]);
+@@ -130,6 +145,10 @@ lv_torch_cmd(const char *arg)
+ 		return;
+ 	}
+ 	if (!OSCompareAndSwap(0, 1, &torch_busy)) {
++		if (torch_ms == 0 && n[1] == 0 && !torch_stop) {
++			torch_new_ma = n[0] < 5 ? 5 : n[0] > TORCH_MAX_MA ? TORCH_MAX_MA : n[0];      /* (mk_isp7.py) */
++			return;
++		}
+ 		printf("LV TORCH: already lit\n");
+ 		return;
+ 	}
+-- 
+2.53.0
+
