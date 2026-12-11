@@ -1,0 +1,41 @@
+From 88a1a79e2d37d90f7ad08cf5334a6826775f387b Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 18:56:10 +0000
+Subject: [PATCH] lavender 1388 isp platform
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 8c2e06d..09f3b68 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -28,6 +28,8 @@ isp_ms(void)
+ 	return (unsigned)(ns / 1000000);
+ }
+ 
++static uint32_t s_isp_platform = 0xc0;  /* lavender (mk_isp5.py): H10ISP platform without a motion manager */
++
+ class AppleH10CamIn : public IOService {
+ 	OSDeclareDefaultStructors(AppleH10CamIn);
+ public:
+@@ -43,6 +45,15 @@ AppleH10CamIn::start(IOService *provider)
+ 		return false;
+ 	}
+ 	setProperty(kIOUserClientClassKey, "AppleH10CamInUserClient");
++	PE_parse_boot_argn("lv_isp_platform", &s_isp_platform, sizeof(s_isp_platform));
++	if (s_isp_platform != 0) {
++		uint8_t pt = (uint8_t)s_isp_platform;
++		OSData *d = OSData::withBytes(&pt, 1);
++		if (d != NULL) {
++			setProperty("sensor-type", d);
++			d->release();
++		}
++	}
+ 	registerService();
+ 	return true;
+ }
+-- 
+2.53.0
+
