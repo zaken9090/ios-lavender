@@ -1,0 +1,57 @@
+From 50d3ee5e8fa3860cf97e4647f6e32fdb0241bfbb Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 13:19:24 +0000
+Subject: [PATCH] lavender 1381 lv:wait port receiver
+
+---
+ osfmk/kern/kern_stackshot.c | 19 ++++++++++++++-----
+ 1 file changed, 14 insertions(+), 5 deletions(-)
+
+diff --git a/osfmk/kern/kern_stackshot.c b/osfmk/kern/kern_stackshot.c
+index 8ad0a00..abbb4a6 100644
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -3800,9 +3800,9 @@ lv_wait_dump(task_t task, int pid, const char *name)
+ 	printf("LV WAIT %s pid %d: %u threads, shared cache slide %#x\n", name, pid, total, slide);
+ 	for (unsigned i = 0; i < n; i++) {
+ 		uint64_t pc = 0, lr = 0, fp = 0, bt[24] = {}, otid = 0;
+-		unsigned nb = 0, hops = 0, oflags = 0, ttype = 0;
+-		int opid = -1;
+-		char oname[MAXCOMLEN + 1] = "-";
++		unsigned nb = 0, hops = 0, oflags = 0, ttype = 0, rwp = 0;
++		int opid = -1, rpid = -1;
++		char oname[MAXCOMLEN + 1] = "-", rname[MAXCOMLEN + 1] = "-";
+ 
+ 		th = list[i];
+ 		if (th->state & TH_WAIT) {
+@@ -3828,6 +3828,15 @@ lv_wait_dump(task_t task, int pid, const char *name)
+ 			if (last != NULL) {
+ 				ttype = atomic_load_explicit(&last->ts_type_gencount, memory_order_relaxed) & 0xff;
+ 			}
++			if (last != NULL && ttype == TURNSTILE_SYNC_IPC && last->ts_proprietor != 0) {
++				ipc_port_t rport = (ipc_port_t)last->ts_proprietor;
++				ipc_space_t rsp = ip_in_a_space(rport) ? rport->ip_receiver : NULL;
++				if (rsp != NULL && rsp->is_task != NULL) {
++					rpid = task_pid(rsp->is_task);
++					proc_name(rpid, rname, sizeof(rname));
++				}
++				rwp = rport->ip_has_watchport;
++			}
+ 			if (opid < 0 && last != NULL && ttype == TURNSTILE_SYNC_IPC && last->ts_proprietor != 0) {
+ 				ipc_port_t port = (ipc_port_t)last->ts_proprietor;
+ 				ipc_space_t sp = ip_in_a_space(port) ? port->ip_receiver : NULL;   /* no lock: ip_get_receiver asserts it */
+@@ -3856,9 +3865,9 @@ lv_wait_dump(task_t task, int pid, const char *name)
+ 			fp = fr[0];
+ 		}
+ 		printf("LV WAIT tid %llu state %#x hint %d event %#llx | owner %s pid %d tid %llu (ts type %u flags %#x hops %u) | "
+-		    "pc %#llx lr %#llx\n",
++		    "pc %#llx lr %#llx | port rcv %s pid %d wp %u\n",
+ 		    thread_tid(th), th->state, th->block_hint, (uint64_t)th->wait_event, oname, opid, otid, ttype, oflags, hops,
+-		    pc & 0x0000007fffffffffULL, lr & 0x0000007fffffffffULL);
++		    pc & 0x0000007fffffffffULL, lr & 0x0000007fffffffffULL, rname, rpid, rwp);
+ 		for (unsigned b = 0; b < nb; b += 12) {
+ 			printf("LV WAIT bt %llu: %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx\n",
+ 			    thread_tid(th), bt[b], bt[b + 1], bt[b + 2], bt[b + 3], bt[b + 4], bt[b + 5], bt[b + 6], bt[b + 7],
+-- 
+2.53.0
+
