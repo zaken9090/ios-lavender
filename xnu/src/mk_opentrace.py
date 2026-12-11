@@ -61,9 +61,9 @@ int
 open(proc_t p, struct open_args *uap, int32_t *retval)
 {''')
 patch(V, '''int
-openat_internal(vfs_context_t ctx, user_addr_t path, int flags, int mode,''', '''static void lv_opentrace(vfs_context_t ctx, user_addr_t path, enum uio_seg segflg, int flags, int error);
+openat_internal(vfs_context_t ctx, user_addr_t path, int flags, int mode,''', '''void lv_opentrace(vfs_context_t ctx, user_addr_t path, enum uio_seg segflg, int flags, int error);
 
-int
+static int
 openat_internal(vfs_context_t ctx, user_addr_t path, int flags, int mode,''')
 patch(V, '''	error = open1at(ctx, ndp, flags, vap, NULL, NULL, retval, fd, AUTH_OPEN_NOAUTHFD);
 
