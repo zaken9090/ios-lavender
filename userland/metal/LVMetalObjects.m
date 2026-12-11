@@ -1528,6 +1528,67 @@ lv_thumb(id enc, unsigned commit)
 }
 @end
 
+/* ---- MTLHeap ---- */
+NSUInteger
+lv_texture_bytes(MTLTextureDescriptor *d)
+{
+	NSUInteger bpp = lv_bpp(d.pixelFormat);
+	NSUInteger n = (d.width ? d.width : 1) * (d.height ? d.height : 1) * (d.depth ? d.depth : 1) *
+	    (d.arrayLength ? d.arrayLength : 1) * (bpp ? bpp : 8);
+	if (d.textureType == MTLTextureTypeCube || d.textureType == MTLTextureTypeCubeArray) {
+		n *= 6;
+	}
+	if (d.mipmapLevelCount > 1) {
+		n += n / 3;
+	}
+	return (n + 0xffff) & ~(NSUInteger)0xffff;
+}
+
+@implementation LVHeap
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLHeapDescriptor *)d
+{
+	if ((self = [super initWithDevice:device])) {
+		_size = d.size;
+		_options = d.resourceOptions;
+		_type = d.type;
+	}
+	return self;
+}
+- (MTLStorageMode)storageMode { return (MTLStorageMode)((_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift); }
+- (MTLCPUCacheMode)cpuCacheMode { return (MTLCPUCacheMode)(_options & MTLResourceCPUCacheModeMask); }
+- (MTLHazardTrackingMode)hazardTrackingMode
+{
+	return (MTLHazardTrackingMode)((_options & MTLResourceHazardTrackingModeMask) >> MTLResourceHazardTrackingModeShift);
+}
+- (MTLResourceOptions)resourceOptions { return _options; }
+- (MTLHeapType)type { return _type; }
+- (NSUInteger)size { return _size; }
+- (NSUInteger)usedSize { return _used; }
+- (NSUInteger)currentAllocatedSize { return _size; }
+- (NSUInteger)maxAvailableSizeWithAlignment:(NSUInteger)a { (void)a; return _used < _size ? _size - _used : 0; }
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)s { (void)s; return MTLPurgeableStateNonVolatile; }
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
+{
+	_used += (length + 0xffff) & ~(NSUInteger)0xffff;
+	return [self.device newBufferWithLength:length options:options];
+}
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options offset:(NSUInteger)o
+{
+	(void)o;
+	return [self newBufferWithLength:length options:options];
+}
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d
+{
+	_used += lv_texture_bytes(d);
+	return [self.device newTextureWithDescriptor:d];
+}
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)o
+{
+	(void)o;
+	return [self newTextureWithDescriptor:d];
+}
+@end
+
 /* ---- MTLCommandQueue ---- */
 @implementation LVCommandQueue
 - (id<MTLCommandBuffer>)commandBuffer { return [[LVCommandBuffer alloc] initWithQueue:self]; }

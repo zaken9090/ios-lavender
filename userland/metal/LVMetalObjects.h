@@ -133,6 +133,16 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @property (nonatomic) NSUInteger dispatches;
 @end
 
+/* MTLHeap: every resource is its own allocation (no aliasing); the heap only counts (the capture pipeline uses heaps) */
+@interface LVHeap : LVObject <MTLHeap> {
+	NSUInteger _size, _used;
+	MTLResourceOptions _options;
+	MTLHeapType _type;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLHeapDescriptor *)d;
+@end
+NSUInteger lv_texture_bytes(MTLTextureDescriptor *d);
+
 @interface LVCommandQueue : LVObject <MTLCommandQueue> {
 	NSUInteger _gpuPriority, _bgPriority;
 }

@@ -476,6 +476,24 @@ lv_pbdiag_install(void)
 	return t;
 }
 
+/* heaps (the camera capture pipeline, CMImaging) */
+- (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)d
+{
+	fprintf(stderr, "LVMetal: heap of %lu bytes (type %ld)\n", (unsigned long)d.size, (long)d.type);
+	return [[LVHeap alloc] initWithDevice:(id<MTLDevice>)self descriptor:d];
+}
+
+- (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)length options:(MTLResourceOptions)options
+{
+	(void)options;
+	return (MTLSizeAndAlign){ (length + 0xffff) & ~(NSUInteger)0xffff, 0x10000 };
+}
+
+- (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)d
+{
+	return (MTLSizeAndAlign){ lv_texture_bytes(d), 0x10000 };
+}
+
 /* Metal SPI, asked by ImageIO for ATX files with pre-twiddled ASTC (LVTextureLayout) */
 - (id)newTextureLayoutWithDescriptor:(MTLTextureDescriptor *)d isHeapOrBufferBacked:(BOOL)backed
 {
