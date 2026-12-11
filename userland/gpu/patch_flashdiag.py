@@ -28,6 +28,8 @@ topaz_inject(void)
 #include <objc/message.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <dlfcn.h>
+#include <string.h>
 #include <CoreFoundation/CoreFoundation.h>
 
 static void
@@ -164,7 +166,12 @@ static float
 fd_tmax(id self, SEL sel)
 {
 	float r = ((float (*)(id, SEL))fd_o_tmax)(self, sel);
-	fprintf(stderr, "topaz flash: thermal maxTorchLevel %.3f\n", (double)r);
+	Dl_info di;
+	void *ra = __builtin_return_address(0);
+	memset(&di, 0, sizeof(di));
+	dladdr(ra, &di);
+	fprintf(stderr, "topaz flash: thermal maxTorchLevel %.3f (from %s+%#lx)\n", (double)r, di.dli_sname ? di.dli_sname : "?",
+	    di.dli_saddr ? (unsigned long)((char *)ra - (char *)di.dli_saddr) : 0UL);
 	return r;
 }
 
