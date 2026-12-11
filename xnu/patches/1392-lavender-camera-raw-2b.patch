@@ -1,31 +1,28 @@
-From dbca0de1bf54d9c8ba162117e2699d8a7e1dfb1d Mon Sep 17 00:00:00 2001
+From 47effe30431311dba25a3dd3542934f865981fa7 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 11 Dec 2026 21:49:13 +0000
+Date: Fri, 11 Dec 2026 21:50:03 +0000
 Subject: [PATCH] lavender 1392 camera raw stage 2b
 
 lv:camraw brings up CSIPHY1, CSID1, ISPIF and VFE0 RDI0 as Linux camss does for SDM660, the VFE streams on the Venus context bank, one RAW10 frame into a pool buffer, sent to the host like a screenshot (xnu/src/mk_camraw2.py).
 ---
- bsd/dev/sweet_cam.c | 384 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 378 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |  24 +++
- 2 files changed, 408 insertions(+)
+ 2 files changed, 402 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index da796d7..04ccca1 100644
+index da796d7..77933c8 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -13,6 +13,11 @@
+@@ -13,6 +13,8 @@
  #include <pexpert/pexpert.h>
  #include <libkern/OSAtomic.h>
  #include <kern/kalloc.h>
-+#include <arm/caches_internal.h>
-+#include <vm/pmap.h>
-+#include <vm/vm_kern.h>
-+extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
++extern void *topaz_pool_alloc(uint64_t size, uint64_t *pa);
 +extern void lv_usb_shot_raw(uint64_t pa, uint32_t w, uint32_t h, uint32_t stride);
  
  extern void thread_set_thread_name(struct thread *th, const char *name);
  extern int lv_pmic_byte(int write, unsigned addr, uint8_t *val);        /* bsd/dev/sweet_usb.c: slave << 16 | register */
-@@ -555,6 +560,375 @@ cam_write_table(const struct cam_table *t, const char *what)
+@@ -555,6 +557,372 @@ cam_write_table(const struct cam_table *t, const char *what)
  	return (int)bad;
  }
  
@@ -153,22 +150,20 @@ index da796d7..04ccca1 100644
 +		cr_smmu = ml_io_map(MSMMU_PA, 0x1000);
 +	}
 +	if (cr_buf == 0) {
-+		vm_offset_t va = 0;
-+		if (kmem_alloc_contig(kernel_map, &va, RDI_BUF, PAGE_MASK, (ppnum_t)atop_64(0xC0000000ull), 0,
-+		    KMA_DATA | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
-+			ppnum_t pn = pmap_find_phys(kernel_pmap, (addr64_t)va);
-+			if (pn != 0 && ptoa_64(pn) + RDI_BUF <= 0xC0000000ull) {
-+				cr_buf = va;
-+				cr_buf_pa = ptoa_64(pn);
-+			}
++		uint64_t pa = 0;
++		void *va = topaz_pool_alloc(RDI_BUF, &pa);       /* zeroed, Normal NC, below 4 GB; kept */
++		if (va != NULL && pa + RDI_BUF <= 0xC0000000ull) {
++			cr_buf = (vm_offset_t)va;
++			cr_buf_pa = pa;
++		} else if (va != NULL) {
++			printf("LV CAM: rdi: pool memory at 0x%llx, above 3 GB\n", pa);
 +		}
 +	}
 +	if (!cr_phy || !cr_csid || !cr_ispif || !cr_mux || !cr_vfe || !cr_vbif || !cr_smmu || !cr_buf) {
-+		printf("LV CAM: rdi: map or buffer failed\n");
++		printf("LV CAM: rdi: map or buffer failed (buffer 0x%llx)\n", cr_buf_pa);
 +		return false;
 +	}
 +	memset((void *)cr_buf, 0xa5, RDI_BUF);
-+	flush_dcache64((addr64_t)cr_buf_pa, RDI_BUF, TRUE);
 +	if (!cam_smmu()) {
 +		return false;
 +	}
@@ -377,7 +372,6 @@ index da796d7..04ccca1 100644
 +	IOSleep(2);
 +	cam_rdi_clk_off();
 +	/* the frame */
-+	flush_dcache64((addr64_t)cr_buf_pa, RDI_BUF, TRUE);
 +	const uint8_t *b = (const uint8_t *)cr_buf;
 +	uint32_t changed = 0, first = ~0u, last = 0;
 +	uint64_t sum = 0;
@@ -401,7 +395,7 @@ index da796d7..04ccca1 100644
  static void
  cam_raw_run(void)
  {
-@@ -571,7 +945,12 @@ cam_raw_run(void)
+@@ -571,7 +939,12 @@ cam_raw_run(void)
  	absolutetime_to_nanoseconds(t1 - t0, &ns);
  	printf("LV CAM: init + mode written in %llu ms, %d errors\n", ns / 1000000, bad);
  	(void)cam_reg(1, 0x10, 0x0005, 2, 1, &fc[0]);
@@ -414,7 +408,7 @@ index da796d7..04ccca1 100644
  	for (unsigned i = 0; i < 12; i++) {
  		uint32_t mode = 0xff;
  		fc[i] = 0xffff;
-@@ -586,6 +965,11 @@ cam_raw_run(void)
+@@ -586,6 +959,11 @@ cam_raw_run(void)
  	printf("LV CAM: frame counts every 100 ms: %u %u %u %u %u %u %u %u %u %u %u %u -> %s\n", fc[0], fc[1], fc[2], fc[3], fc[4],
  	    fc[5], fc[6], fc[7], fc[8], fc[9], fc[10], fc[11], fc[11] != fc[0] && fc[11] != 0xffff ? "STREAMING" : "not streaming");
  	(void)cam_write_table(&cam_stop, "stop");

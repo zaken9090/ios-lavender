@@ -9,7 +9,7 @@ driver does for SDM660 (drivers/media/platform/qcom/camss: csiphy-3ph-1-0, csid-
 Clocks from GPLL0 (csi1, csi1 PHY timer, csiphy 200 MHz; vfe0 120 MHz), VFE0 power domain, the VBIF values
 of the stock device tree. The VFE masters (MMSS SMMU streams 0xc00-0xc03) get one stream entry (mask 3) on
 the context bank the Venus streams use (identity, set up by LavenderVenus at boot); without it the camera
-path is not started. The buffer: 4 MiB physically contiguous below 3 GiB, filled with 0xA5 first.
+path is not started. The buffer: 4 MiB of the kernel pool (Normal NC, contiguous, below 3 GiB), filled with 0xA5 first.
 
 Then the sensor streams for 2 s while the kernel polls the status registers (CSIPHY status, CSID / ISPIF /
 VFE interrupt status, latched but not routed): "LV CAM: rdi: ..." lines count start-of-frames, frames
@@ -70,10 +70,7 @@ lv_usb_shot_raw(uint64_t pa, uint32_t w, uint32_t h, uint32_t stride)
 patch(f'{tree}/bsd/dev/sweet_cam.c', [
     (r'''#include <kern/kalloc.h>
 ''', r'''#include <kern/kalloc.h>
-#include <arm/caches_internal.h>
-#include <vm/pmap.h>
-#include <vm/vm_kern.h>
-extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+extern void *topaz_pool_alloc(uint64_t size, uint64_t *pa);
 extern void lv_usb_shot_raw(uint64_t pa, uint32_t w, uint32_t h, uint32_t stride);
 '''),
     (r'''static void
@@ -202,22 +199,20 @@ cam_rdi_on(void)
 		cr_smmu = ml_io_map(MSMMU_PA, 0x1000);
 	}
 	if (cr_buf == 0) {
-		vm_offset_t va = 0;
-		if (kmem_alloc_contig(kernel_map, &va, RDI_BUF, PAGE_MASK, (ppnum_t)atop_64(0xC0000000ull), 0,
-		    KMA_DATA | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) == KERN_SUCCESS) {
-			ppnum_t pn = pmap_find_phys(kernel_pmap, (addr64_t)va);
-			if (pn != 0 && ptoa_64(pn) + RDI_BUF <= 0xC0000000ull) {
-				cr_buf = va;
-				cr_buf_pa = ptoa_64(pn);
-			}
+		uint64_t pa = 0;
+		void *va = topaz_pool_alloc(RDI_BUF, &pa);       /* zeroed, Normal NC, below 4 GB; kept */
+		if (va != NULL && pa + RDI_BUF <= 0xC0000000ull) {
+			cr_buf = (vm_offset_t)va;
+			cr_buf_pa = pa;
+		} else if (va != NULL) {
+			printf("LV CAM: rdi: pool memory at 0x%llx, above 3 GB\n", pa);
 		}
 	}
 	if (!cr_phy || !cr_csid || !cr_ispif || !cr_mux || !cr_vfe || !cr_vbif || !cr_smmu || !cr_buf) {
-		printf("LV CAM: rdi: map or buffer failed\n");
+		printf("LV CAM: rdi: map or buffer failed (buffer 0x%llx)\n", cr_buf_pa);
 		return false;
 	}
 	memset((void *)cr_buf, 0xa5, RDI_BUF);
-	flush_dcache64((addr64_t)cr_buf_pa, RDI_BUF, TRUE);
 	if (!cam_smmu()) {
 		return false;
 	}
@@ -426,7 +421,6 @@ cam_rdi_off(void)
 	IOSleep(2);
 	cam_rdi_clk_off();
 	/* the frame */
-	flush_dcache64((addr64_t)cr_buf_pa, RDI_BUF, TRUE);
 	const uint8_t *b = (const uint8_t *)cr_buf;
 	uint32_t changed = 0, first = ~0u, last = 0;
 	uint64_t sum = 0;
