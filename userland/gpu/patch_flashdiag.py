@@ -76,7 +76,26 @@ fd_orig(struct fd_tab *t, id self)
 	return NULL;
 }
 
-static struct fd_tab fd_t_dev, fd_t_flstream, fd_t_streams, fd_t_setprop;
+static struct fd_tab fd_t_dev, fd_t_flstream, fd_t_streams, fd_t_setprop, fd_t_reg, fd_t_back;
+
+static int
+fd_reg(id self, SEL sel, int pid, id desc, int prio, char steal, char share, id handler)
+{
+	char a[160];
+	fd_desc((CFTypeRef)desc, a, sizeof(a));
+	fprintf(stderr, "topaz flash: registerClient pid %d %s priority %d steal %d share %d: enter\n", pid, a, prio, steal, share);
+	int r = ((int (*)(id, SEL, int, id, int, char, char, id))fd_orig(&fd_t_reg, self))(self, sel, pid, desc, prio, steal,
+	    share, handler);
+	fprintf(stderr, "topaz flash: registerClient -> %d\n", r);
+	return r;
+}
+
+static void
+fd_back(id self, SEL sel, id dev, int client, char inform)
+{
+	fprintf(stderr, "topaz flash: takeBackDevice %p client %d inform %d\n", (void *)dev, client, inform);
+	((void (*)(id, SEL, id, int, char))fd_orig(&fd_t_back, self))(self, sel, dev, client, inform);
+}
 #define fd_o_dev fd_orig(&fd_t_dev, self)
 #define fd_o_flstream fd_orig(&fd_t_flstream, self)
 #define fd_o_streams fd_orig(&fd_t_streams, self)
@@ -261,8 +280,13 @@ fd_thread(void *arg)
 			fd_t_streams.wrap = (IMP)fd_streams;
 			fd_t_setprop.sel = "setProperty:value:";
 			fd_t_setprop.wrap = (IMP)fd_setprop;
-			struct fd_tab *tabs[] = { &fd_t_dev, &fd_t_flstream, &fd_t_streams, &fd_t_setprop };
-			fd_hook_all(tabs, 4);
+			fd_t_reg.sel = "registerClientWithPID:clientDescription:clientPriority:canStealFromClientsWithSamePriority:"
+			    "deviceSharingWithOtherClientsAllowed:deviceAvailabilityChangedHandler:";
+			fd_t_reg.wrap = (IMP)fd_reg;
+			fd_t_back.sel = "takeBackDevice:forClient:informClientWhenDeviceAvailableAgain:";
+			fd_t_back.wrap = (IMP)fd_back;
+			struct fd_tab *tabs[] = { &fd_t_dev, &fd_t_flstream, &fd_t_streams, &fd_t_setprop, &fd_t_reg, &fd_t_back };
+			fd_hook_all(tabs, 6);
 			n += 4;
 			n += fd_hook("BWFigCaptureStream", "supportedProperties", (IMP)fd_supp, &fd_o_supp);
 			n += fd_hook("FigCaptureThermalMonitor", "maxTorchLevel", (IMP)fd_tmax, &fd_o_tmax);
