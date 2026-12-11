@@ -1,0 +1,51 @@
+From 93f054ab54bfa85f48e90b1c600c36bf941aae54 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 18:23:04 +0000
+Subject: [PATCH] lavender 1387 stderr list
+
+---
+ bsd/kern/sys_generic.c | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/kern/sys_generic.c b/bsd/kern/sys_generic.c
+index bdd165b..4b79cb0 100644
+--- a/bsd/kern/sys_generic.c
++++ b/bsd/kern/sys_generic.c
+@@ -700,7 +700,7 @@ write_internal(struct proc *p, int fd, user_addr_t buf, user_size_t nbyte,
+ 
+ /* lavender (xnu/src/mk_stderr.py): sweetstderr=NAME prints that process's stderr writes */
+ extern boolean_t PE_parse_boot_argn(const char *arg_string, void *arg_ptr, int max_arg);
+-static char sweet_stderr_name[32];
++static char sweet_stderr_name[64];
+ static int sweet_stderr_on = -1;
+ 
+ static int
+@@ -710,7 +710,24 @@ sweet_stderr_wanted(struct proc *p)
+ 		sweet_stderr_on = PE_parse_boot_argn("sweetstderr", sweet_stderr_name, sizeof(sweet_stderr_name)) &&
+ 		    sweet_stderr_name[0] != 0;
+ 	}
+-	return sweet_stderr_on > 0 && strncmp(p->p_comm, sweet_stderr_name, strlen(sweet_stderr_name)) == 0;
++	if (sweet_stderr_on <= 0) {
++		return 0;
++	}
++	/* lavender (mk_stderr2.py): a comma list of name prefixes */
++	for (const char *w = sweet_stderr_name; *w != 0;) {
++		size_t n = 0;
++		while (w[n] != 0 && w[n] != ',') {
++			n++;
++		}
++		if (n != 0 && strncmp(p->p_comm, w, n) == 0) {
++			return 1;
++		}
++		w += n;
++		if (*w == ',') {
++			w++;
++		}
++	}
++	return 0;
+ }
+ 
+ static int
+-- 
+2.53.0
+
