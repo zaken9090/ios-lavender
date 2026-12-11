@@ -90,6 +90,20 @@ def main():
                 else:
                     rd.shot = None
                     print("steps: no screenshot from", step, file=sys.stderr)
+            elif w[0] == "camraw":
+                # camraw NAME [MODE]: lv:camraw, its raw frame (xnu 1392) into dump/cam_TAG_NAME.raw
+                rd.shot_done.clear()
+                rd.shot = bytearray()
+                bench.cmd(phone, "lv:camraw" + (" " + w[2] if len(w) > 2 else ""), 0.5)
+                if rd.shot_done.wait(60):
+                    raw, cw, ch, cs = rd.shot_raw
+                    path = os.path.join(os.path.dirname(os.path.abspath(a.log)) if a.log else ".", f"cam_{a.tag}_{w[1]}.raw")
+                    with open(path, "wb") as f:
+                        f.write(raw)
+                    print("steps: raw frame %ux%u, %u bytes a line: %s" % (cw, ch, cs, path), file=sys.stderr)
+                else:
+                    rd.shot = None
+                    print("steps: no raw frame from", step, file=sys.stderr)
             elif w[0] == "cmd":
                 bench.cmd(phone, step[4:], 0.5)
             elif w[0] == "wait":
