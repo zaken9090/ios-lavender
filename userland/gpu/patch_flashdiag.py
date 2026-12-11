@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""lavender: flashlight diagnostics in mediaserverd (boot-arg lv_flashdiag=1, default off).
+
+CMCapture's own logs are off in release iOS. With lv_flashdiag=1 the loader (topaz_inject.c) starts a
+thread in mediaserverd that waits for CMCapture's classes and wraps a few methods of the flashlight path
+(capture device vendor, capture stream, thermal and power monitors); each call is printed to stderr
+("topaz flash: ..."), which sweetstderr=mediaserverd puts in the kernel log.
+
+usage: patch_flashdiag.py work/gpu/topaz_inject.c
+"""
+import sys
+
+path = sys.argv[1]
+s = open(path).read()
+
+
+def sub(old, new):
+    global s
+    assert s.count(old) == 1, (old[:70], s.count(old))
+    s = s.replace(old, new)
+
+
+sub('''__attribute__((constructor))
+static void
+topaz_inject(void)
+{''', r'''/* lavender (userland/gpu/patch_flashdiag.py): flashlight path diagnostics, lv_flashdiag=1 */
+#include <objc/runtime.h>
+#include <objc/message.h>
+#include <pthread.h>
+#include <CoreFoundation/CoreFoundation.h>
+
+static void
+fd_desc(CFTypeRef o, char *out, size_t n)
+{
+	out[0] = 0;
+	if (o == NULL) {
+		snprintf(out, n, "nil");
+		return;
+	}
+	CFStringRef d = CFCopyDescription(o);
+	if (d == NULL || !CFStringGetCString(d, out, (CFIndex)n, kCFStringEncodingUTF8)) {
+		snprintf(out, n, "%p", o);
+	}
+	if (d != NULL) {
+		CFRelease(d);
+	}
+	for (char *p = out; *p; p++) {
+		if (*p == '\n') {
+			*p = ' ';
+		}
+	}
+}
+
+static IMP fd_o_dev, fd_o_flstream, fd_o_streams, fd_o_setprop, fd_o_tmax, fd_o_pmax, fd_o_supp;
+
+static id
+fd_dev(id self, SEL sel, int client, char inform, int *err)
+{
+	id r = ((id (*)(id, SEL, int, char, int *))fd_o_dev)(self, sel, client, inform, err);
+	fprintf(stderr, "topaz flash: copyDeviceForClient %d -> %p err %d\n", client, (void *)r, err ? *err : 0);
+	return r;
+}
+
+static id
+fd_flstream(id self, SEL sel, int pos, int type, id dev)
+{
+	id r = ((id (*)(id, SEL, int, int, id))fd_o_flstream)(self, sel, pos, type, dev);
+	fprintf(stderr, "topaz flash: copyStreamForFlashlight position %d type %d device %p -> %p\n", pos, type,
+	    (void *)dev, (void *)r);
+	return r;
+}
+
+static id
+fd_streams(id self, SEL sel, id pos, id types, char loss, id dev, char ctl, int *err)
+{
+	id r = ((id (*)(id, SEL, id, id, char, id, char, int *))fd_o_streams)(self, sel, pos, types, loss, dev, ctl, err);
+	char a[256], b[256], c[512];
+	fd_desc((CFTypeRef)pos, a, sizeof(a));
+	fd_desc((CFTypeRef)types, b, sizeof(b));
+	fd_desc((CFTypeRef)r, c, sizeof(c));
+	fprintf(stderr, "topaz flash: copyStreams positions %s types %s control %d -> %s err %d\n", a, b, ctl, c,
+	    err ? *err : 0);
+	return r;
+}
+
+static int
+fd_setprop(id self, SEL sel, id key, id value)
+{
+	int r = ((int (*)(id, SEL, id, id))fd_o_setprop)(self, sel, key, value);
+	char a[128], b[128];
+	fd_desc((CFTypeRef)key, a, sizeof(a));
+	fd_desc((CFTypeRef)value, b, sizeof(b));
+	fprintf(stderr, "topaz flash: stream %p setProperty %s = %s -> %d\n", (void *)self, a, b, r);
+	return r;
+}
+
+static id
+fd_supp(id self, SEL sel)
+{
+	id r = ((id (*)(id, SEL))fd_o_supp)(self, sel);
+	static int n;
+	if (n++ < 4) {
+		char a[64];
+		snprintf(a, sizeof(a), "%ld", r ? (long)CFDictionaryGetCount((CFDictionaryRef)r) : -1L);
+		CFStringRef k = CFStringCreateWithCString(NULL, "TorchLevel", kCFStringEncodingUTF8);
+		int has = r != NULL && CFGetTypeID(r) == CFDictionaryGetTypeID() && CFDictionaryContainsKey((CFDictionaryRef)r, k);
+		CFRelease(k);
+		fprintf(stderr, "topaz flash: stream %p supportedProperties: %s keys, TorchLevel %s\n", (void *)self, a,
+		    has ? "yes" : "no");
+	}
+	return r;
+}
+
+static float
+fd_tmax(id self, SEL sel)
+{
+	float r = ((float (*)(id, SEL))fd_o_tmax)(self, sel);
+	fprintf(stderr, "topaz flash: thermal maxTorchLevel %.3f\n", (double)r);
+	return r;
+}
+
+static float
+fd_pmax(id self, SEL sel)
+{
+	float r = ((float (*)(id, SEL))fd_o_pmax)(self, sel);
+	fprintf(stderr, "topaz flash: power maxTorchLevel %.3f\n", (double)r);
+	return r;
+}
+
+static int
+fd_hook(const char *cls, const char *sel, IMP imp, IMP *orig)
+{
+	Class c = objc_getClass(cls);
+	Method m = c ? class_getInstanceMethod(c, sel_registerName(sel)) : NULL;
+	if (m == NULL) {
+		return 0;
+	}
+	*orig = method_setImplementation(m, imp);
+	return 1;
+}
+
+static void *
+fd_thread(void *arg)
+{
+	(void)arg;
+	for (int i = 0; i < 600; i++) {
+		if (objc_getClass("BWFigCaptureDeviceVendor") != NULL && objc_getClass("BWFigCaptureStream") != NULL) {
+			int n = 0;
+			n += fd_hook("BWFigCaptureDeviceVendor", "copyDeviceForClient:informClientWhenDeviceAvailableAgain:error:",
+			    (IMP)fd_dev, &fd_o_dev);
+			n += fd_hook("BWFigCaptureDeviceVendor", "copyStreamForFlashlightWithPosition:deviceType:forDevice:",
+			    (IMP)fd_flstream, &fd_o_flstream);
+			n += fd_hook("BWFigCaptureDeviceVendor",
+			    "_copyStreamsWithPositions:deviceTypes:allowsStreamControlLoss:forDevice:requestControl:error:",
+			    (IMP)fd_streams, &fd_o_streams);
+			n += fd_hook("BWFigCaptureStream", "setProperty:value:", (IMP)fd_setprop, &fd_o_setprop);
+			n += fd_hook("BWFigCaptureStream", "supportedProperties", (IMP)fd_supp, &fd_o_supp);
+			n += fd_hook("FigCaptureThermalMonitor", "maxTorchLevel", (IMP)fd_tmax, &fd_o_tmax);
+			n += fd_hook("FigCapturePowerMonitor", "maxTorchLevel", (IMP)fd_pmax, &fd_o_pmax);
+			fprintf(stderr, "topaz flash: %d of 7 methods wrapped after %d ms\n", n, i * 200);
+			return NULL;
+		}
+		usleep(200000);
+	}
+	fprintf(stderr, "topaz flash: CMCapture classes never seen\n");
+	return NULL;
+}
+
+__attribute__((constructor))
+static void
+topaz_inject(void)
+{''')
+
+sub('''			setenv("OSMESA_SOFTWARE", "1", 1);''', '''			setenv("OSMESA_SOFTWARE", "1", 1);
+			if (strstr(soft, " lv_flashdiag=1") != NULL) {
+				pthread_t t;
+				pthread_create(&t, NULL, fd_thread, NULL);
+				pthread_detach(t);
+			}''')
+open(path, 'w').write(s)
+print('patch_flashdiag: ok')

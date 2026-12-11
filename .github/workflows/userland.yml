@@ -73,6 +73,7 @@ jobs:
           python3 userland/gpu/patch_sumwho.py work/gpu/eagl.c
           python3 userland/gpu/patch_eaglshare.py work/gpu/eagl.c
           python3 userland/gpu/patch_glsoft.py work/gpu/topaz_inject.c
+          python3 userland/gpu/patch_flashdiag.py work/gpu/topaz_inject.c
           python3 userland/gpu/patch_sumevery.py work/gpu/eagl.c
           python3 userland/gpu/patch_snaplog.py work/gpu/eagl.c
           python3 userland/gpu/patch_xr.py work/gpu/eagl.c
