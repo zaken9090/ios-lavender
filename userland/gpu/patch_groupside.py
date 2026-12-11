@@ -339,6 +339,23 @@ gside_box(struct eagl *e, const GLfloat *m, int *x0, int *y0, int *x1, int *y1)
 }
 
 /*
+ * A draw that only cuts out of the target (blending GL_ZERO, ...: CoreAnimation's rounded-corner cut) lays no group, whatever
+ * is still bound on unit 0 - the expanded flashlight slider cut its corners with a segment's group left bound, and the
+ * group's plates were drawn in the corners (white caps).
+ */
+static bool
+gside_cut(void)
+{
+	GLint src = GL_ONE;
+
+	if (!glIsEnabled(GL_BLEND)) {
+		return false;
+	}
+	glGetIntegerv(GL_BLEND_SRC_RGB, &src);
+	return src == GL_ZERO;
+}
+
+/*
  * group_draw_begin() with no fetch: -1 for a draw that is none of ours (the rest of group_draw_begin() then), 2 for
  * one of ours: our draw is made now with CoreAnimation's arrays, group_draw_end() after it, and then CoreAnimation's
  * own draw as it would have been made - for a vcm draw into a group, its coverage into the side first; for a group
@@ -439,7 +456,7 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 		into->state = GROUP_SIDE;
 		gside_end = 1 | 4;
 	} else if (e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL &&
-	    from->state == GROUP_SIDE && from->side != 0) {
+	    from->state == GROUP_SIDE && from->side != 0 && !gside_cut()) {
 		/* a group with a side drawn onto something: its plates first */
 		if (!(function == 1 || function == 3) || !group_uniform(e, "vertex_matrix", matrix) || !gside_programs(e)) {
 			if (gside_missed++ < 8) {
