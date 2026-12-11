@@ -27,6 +27,7 @@ topaz_inject(void)
 #include <objc/runtime.h>
 #include <objc/message.h>
 #include <pthread.h>
+#include <stdlib.h>
 #include <CoreFoundation/CoreFoundation.h>
 
 static void
@@ -127,6 +128,61 @@ fd_pmax(id self, SEL sel)
 	return r;
 }
 
+static IMP fd_o_attr[8];
+static Class fd_attr_cls[8];
+static int fd_nattr;
+
+static int
+fd_attr(id self, SEL sel, id key, id *out)
+{
+	IMP o = NULL;
+	for (int i = 0; i < fd_nattr; i++) {
+		for (Class c = object_getClass(self); c != NULL; c = class_getSuperclass(c)) {
+			if (c == fd_attr_cls[i]) {
+				o = fd_o_attr[i];
+				break;
+			}
+		}
+		if (o != NULL) {
+			break;
+		}
+	}
+	int r = o ? ((int (*)(id, SEL, id, id *))o)(self, sel, key, out) : -1;
+	char a[160], b[160];
+	fd_desc((CFTypeRef)key, a, sizeof(a));
+	fd_desc(out ? (CFTypeRef)*out : NULL, b, sizeof(b));
+	fprintf(stderr, "topaz flash: %s copyAttribute %s -> %d value %s
+", class_getName(object_getClass(self)), a, r, b);
+	return r;
+}
+
+static void
+fd_hook_attr(void)
+{
+	SEL s = sel_registerName("copyAttributeForKey:withValueOut:");
+	int n = objc_getClassList(NULL, 0);
+	Class *all = malloc(sizeof(Class) * (size_t)n);
+	n = objc_getClassList(all, n);
+	for (int i = 0; i < n && fd_nattr < 8; i++) {
+		Method m = NULL;
+		unsigned cnt = 0;
+		Method *ml = class_copyMethodList(all[i], &cnt);
+		for (unsigned j = 0; j < cnt; j++) {
+			if (method_getName(ml[j]) == s) {
+				m = ml[j];
+			}
+		}
+		free(ml);
+		if (m != NULL) {
+			fd_attr_cls[fd_nattr] = all[i];
+			fd_o_attr[fd_nattr++] = method_setImplementation(m, (IMP)fd_attr);
+			fprintf(stderr, "topaz flash: wrapped -[%s copyAttributeForKey:withValueOut:]
+", class_getName(all[i]));
+		}
+	}
+	free(all);
+}
+
 static int
 fd_hook(const char *cls, const char *sel, IMP imp, IMP *orig)
 {
@@ -157,6 +213,7 @@ fd_thread(void *arg)
 			n += fd_hook("BWFigCaptureStream", "supportedProperties", (IMP)fd_supp, &fd_o_supp);
 			n += fd_hook("FigCaptureThermalMonitor", "maxTorchLevel", (IMP)fd_tmax, &fd_o_tmax);
 			n += fd_hook("FigCapturePowerMonitor", "maxTorchLevel", (IMP)fd_pmax, &fd_o_pmax);
+			fd_hook_attr();
 			fprintf(stderr, "topaz flash: %d of 7 methods wrapped after %d ms\n", n, i * 200);
 			return NULL;
 		}
