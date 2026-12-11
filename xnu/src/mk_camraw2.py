@@ -479,8 +479,7 @@ cam_raw_run(void)
 	{
 		uint8_t e[4] = { 0x02, 0x02, (uint8_t)(exp >> 8), (uint8_t)exp }, g[4] = { 0x02, 0x04, (uint8_t)(gain >> 8), (uint8_t)gain };
 		int re = cci_write(1, 0x10, e, 4), rg = cci_write(1, 0x10, g, 4);
-		printf("LV CAM: exposure %u lines (%d), analog gain 0x%x (%d)
-", exp, re, gain, rg);
+		printf("LV CAM: exposure %u lines (%d), analog gain 0x%x (%d)\n", exp, re, gain, rg);
 	}
 	bool rdi = cam_rdi != 0 && cam_res >= 2 && cam_rdi_on();
 	bad += cam_write_table(&cam_start, "start");

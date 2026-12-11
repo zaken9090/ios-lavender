@@ -1,16 +1,16 @@
-From e017a9d081a434c7716305e990177d9fe4ce3484 Mon Sep 17 00:00:00 2001
+From 6ff53a609e96306ad2d4e87b4c8e98add89c2175 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 11 Dec 2026 22:27:16 +0000
+Date: Fri, 11 Dec 2026 22:27:48 +0000
 Subject: [PATCH] lavender 1392 camera raw stage 2b
 
 lv:camraw brings up CSIPHY1, CSID1, ISPIF and VFE0 RDI0 as Linux camss does for SDM660, the VFE streams on the Venus context bank (each stream entry read back), exposure and gain (lv_cam_exp, lv_cam_gain), one RAW10 frame into a pool buffer, sent to the host like a screenshot (xnu/src/mk_camraw2.py).
 ---
- bsd/dev/sweet_cam.c | 413 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 412 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |  24 +++
- 2 files changed, 437 insertions(+)
+ 2 files changed, 436 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index da796d7..7381daf 100644
+index da796d7..9a2f4c3 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -13,6 +13,8 @@
@@ -420,7 +420,7 @@ index da796d7..7381daf 100644
  static void
  cam_raw_run(void)
  {
-@@ -571,7 +964,22 @@ cam_raw_run(void)
+@@ -571,7 +964,21 @@ cam_raw_run(void)
  	absolutetime_to_nanoseconds(t1 - t0, &ns);
  	printf("LV CAM: init + mode written in %llu ms, %d errors\n", ns / 1000000, bad);
  	(void)cam_reg(1, 0x10, 0x0005, 2, 1, &fc[0]);
@@ -432,8 +432,7 @@ index da796d7..7381daf 100644
 +	{
 +		uint8_t e[4] = { 0x02, 0x02, (uint8_t)(exp >> 8), (uint8_t)exp }, g[4] = { 0x02, 0x04, (uint8_t)(gain >> 8), (uint8_t)gain };
 +		int re = cci_write(1, 0x10, e, 4), rg = cci_write(1, 0x10, g, 4);
-+		printf("LV CAM: exposure %u lines (%d), analog gain 0x%x (%d)
-+", exp, re, gain, rg);
++		printf("LV CAM: exposure %u lines (%d), analog gain 0x%x (%d)\n", exp, re, gain, rg);
 +	}
 +	bool rdi = cam_rdi != 0 && cam_res >= 2 && cam_rdi_on();
  	bad += cam_write_table(&cam_start, "start");
@@ -443,7 +442,7 @@ index da796d7..7381daf 100644
  	for (unsigned i = 0; i < 12; i++) {
  		uint32_t mode = 0xff;
  		fc[i] = 0xffff;
-@@ -586,6 +994,11 @@ cam_raw_run(void)
+@@ -586,6 +993,11 @@ cam_raw_run(void)
  	printf("LV CAM: frame counts every 100 ms: %u %u %u %u %u %u %u %u %u %u %u %u -> %s\n", fc[0], fc[1], fc[2], fc[3], fc[4],
  	    fc[5], fc[6], fc[7], fc[8], fc[9], fc[10], fc[11], fc[11] != fc[0] && fc[11] != 0xffff ? "STREAMING" : "not streaming");
  	(void)cam_write_table(&cam_stop, "stop");
