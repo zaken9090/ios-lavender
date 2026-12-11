@@ -1,0 +1,84 @@
+From c036f684711be83b89bbbbd256627bbb5022d667 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 13:43:37 +0000
+Subject: [PATCH] lavender 1382 recorder servers
+
+---
+ bsd/dev/topaz_fw.c | 61 ++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 61 insertions(+)
+
+diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
+index cbc2d1c..68d0f8a 100644
+--- a/bsd/dev/topaz_fw.c
++++ b/bsd/dev/topaz_fw.c
+@@ -478,6 +478,67 @@ lavender_userland_install(void)
+ 				printf("LVINSTALL VirtualAudio.plugin back to HAL: %d\n", sweet_rename(va_off, va_on));
+ 			}
+ 		}
++		{
++			/* lavender (xnu/src/mk_recorder.py): lv_recorder=1 drops the root tweak StartRecorderServer=false */
++			static const char *const ssc[] = {
++				"/System/Library/Frameworks/MediaToolbox.framework/D22/SubServerConfiguration.plist",
++				"/System/Library/Frameworks/MediaToolbox.framework/D221/SubServerConfiguration.plist",
++				"/System/Library/Frameworks/MediaToolbox.framework/Default/SubServerConfiguration.plist",
++			};
++			static const char key[] = "<key>StartRecorderServer</key>";
++			uint32_t rec = 0;
++			PE_parse_boot_argn("lv_recorder", &rec, sizeof(rec));
++			for (unsigned i = 0; rec != 0 && !restore && i < sizeof(ssc) / sizeof(ssc[0]); i++) {
++				void *data = NULL;
++				size_t len = 0;
++				if (topaz_fw_read(ssc[i], &data, &len) != 0) {
++					continue;
++				}
++				char *t = (char *)data;
++				char *k = len > sizeof(key) ? strnstr(t, key, len) : NULL;
++				char *v = k != NULL ? k + sizeof(key) - 1 : NULL;
++				while (v != NULL && v < t + len && (*v == ' ' || *v == '\t' || *v == '\n' || *v == '\r')) {
++					v++;
++				}
++				size_t vl = 0;
++				if (v != NULL && v + 8 <= t + len && memcmp(v, "<false/>", 8) == 0) {
++					vl = 8;
++				} else if (v != NULL && v + 7 <= t + len && memcmp(v, "<true/>", 7) == 0) {
++					vl = 7;
++				}
++				if (vl != 0) {
++					char kept[112];
++					snprintf(kept, sizeof(kept), "%s.lv-orig", ssc[i]);
++					int kerr = lv_exists(kept) ? 0 : lv_copy(ssc[i], kept);
++					/* the key's line goes: from the start of its line to the end of the value's line */
++					char *a = k;
++					while (a > t && (a[-1] == ' ' || a[-1] == '\t')) {
++						a--;
++					}
++					char *b = v + vl;
++					while (b < t + len && (*b == ' ' || *b == '\t' || *b == '\r')) {
++						b++;
++					}
++					if (b < t + len && *b == '\n') {
++						b++;
++					}
++					size_t nlen = len - (size_t)(b - a);
++					memmove(a, b, (size_t)(t + len - b));
++					int err = kerr == 0 ? lv_write(ssc[i], (const uint8_t *)t, nlen) : kerr;
++					printf("LVINSTALL StartRecorderServer key out of %s: keep %d, write %d\n", ssc[i], kerr, err);
++				}
++				topaz_fw_free(data, len);
++			}
++			if (restore) {
++				for (unsigned i = 0; i < sizeof(ssc) / sizeof(ssc[0]); i++) {
++					char kept[112];
++					snprintf(kept, sizeof(kept), "%s.lv-orig", ssc[i]);
++					if (lv_exists(kept)) {
++						printf("LVINSTALL restore %s -> %d\n", ssc[i], lv_copy(kept, ssc[i]));
++					}
++				}
++			}
++		}
+ 		if (0) {
+ 		} else if (mgreset == 3 && lv_exists(LV_MG ".lv-new")) {
+ 			int a = lv_exists(mg) ? sweet_rename(mg, LV_MG ".lv-old") : 0;
+-- 
+2.53.0
+
