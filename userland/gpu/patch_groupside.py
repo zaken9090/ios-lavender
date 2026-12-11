@@ -405,97 +405,6 @@ gside_more_lay(struct eagl *e)
 }
 
 /*
- * A vcm draw (CoreAnimation's colour matrix over what is behind) whose layer is a group with vibrant layers beside it:
- * the group's own layers are inside that layer, over it - the expanded flashlight slider's bottom segment (its fill).
- * gside_vcm_note() before the draw notes the group; gside_vcm_after() draws its layers over the target after it.
- */
-static struct group_texture *gside_vcm_group;
-static GLuint gside_vcm_name;
-
-static void
-gside_vcm_note(struct eagl *e)
-{
-	unsigned function = ca_context != NULL ? *(*(uint8_t **)((char *)ca_context + 0x10) + 0x10) : 90;
-	struct group_texture *g;
-
-	gside_vcm_group = NULL;
-	if (!gside_on || fetch_offered || e->program != 0 || function != FUNCTION_VIBRANT_MATRIX || function_given[function] != 20 ||
-	    e->bound[0] == 0 || e->bound[0] == e->colour || e->framebuffer == 0 || group_of(e, e->colour) != NULL) {
-		return;                 /* (into a group: as before) */
-	}
-	if ((g = group_of(e, e->bound[0])) != NULL && g->state == GROUP_SIDE && g->side != 0) {
-		gside_vcm_group = g;
-		gside_vcm_name = e->bound[0];
-	}
-}
-
-static void
-gside_vcm_after(struct eagl *e)
-{
-	static const GLfloat identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-	static unsigned said;
-	struct group_texture *g = gside_vcm_group;
-	struct gside_more *m;
-	GLint program = 0, unit7 = 0, en[3], width = 1, height = 1, x0, y0, x1, y1;
-	GLboolean blend;
-	GLfloat texmat[4] = { 1, 1, 0, 0 };
-
-	gside_vcm_group = NULL;
-	if (g == NULL || !gside_programs(e) || !gside_box(e, e->matrix, &x0, &y0, &x1, &y1)) {
-		return;
-	}
-	glGetIntegerv(0x8b8d, &program);      /* GL_CURRENT_PROGRAM */
-	blend = glIsEnabled(GL_BLEND);
-	glActiveTexture(GL_TEXTURE0);
-	(glBindTexture)(GL_TEXTURE_2D, g->side);
-	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
-	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
-	texmat[0] = 1.f / (GLfloat)(width > 0 ? width : 1);
-	texmat[1] = 1.f / (GLfloat)(height > 0 ? height : 1);
-	glActiveTexture(GL_TEXTURE0 + GSIDE_UNIT);
-	glGetIntegerv(GL_TEXTURE_BINDING_2D, &unit7);
-	glActiveTexture(GL_TEXTURE0 + e->unit);
-	for (GLuint i = 0; i < 3; i++) {
-		glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &en[i]);
-	}
-	glUseProgram(gside_over);
-	glUniformMatrix4fv(gside_over_matrix, 1, 0, e->matrix != NULL ? e->matrix : identity);
-	glUniform4fv(gside_over_texmat, 1, texmat);
-	glUniform1i(gside_over_behind, GSIDE_UNIT);
-	glUniform2f(gside_over_origin, (GLfloat)x0, (GLfloat)y0);
-	glDisable(GL_BLEND);            /* (the program blends) */
-	m = gside_more_of(g, gside_vcm_name, false);
-	for (int i = -1; i < (m != NULL ? m->n : 0); i++) {
-		gside_copy_box(e, x0, y0, x1, y1);
-		glActiveTexture(GL_TEXTURE0);
-		(glBindTexture)(GL_TEXTURE_2D, i < 0 ? g->side : m->side[i]);
-		glActiveTexture(GL_TEXTURE0 + e->unit);
-		glUniform4fv(gside_over_colours, 5, i < 0 ? g->colours : m->colours[i]);
-		if (gside_indices == NULL) {
-			glDrawArrays(gside_mode, gside_first, gside_count);
-		} else {
-			glDrawElements(gside_mode, gside_count, gside_type, gside_indices);
-		}
-	}
-	g->side_laid = 1;
-	if (said++ < 4) {
-		say("redwood-gl: groupside: frame %u: group %u is the layer of a vcm draw: its vibrant layers over it (%d,%d %dx%d)@NL@",
-		    e->frames + 1, gside_vcm_name, x0, y0, x1 - x0, y1 - y0);
-	}
-	/* CoreAnimation's state again */
-	glActiveTexture(GL_TEXTURE0 + GSIDE_UNIT);
-	(glBindTexture)(GL_TEXTURE_2D, (GLuint)unit7);
-	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, e->bound[0]);
-	glActiveTexture(GL_TEXTURE0 + e->unit);
-	if (blend) {
-		glEnable(GL_BLEND);
-	}
-	glUseProgram((GLuint)program);
-	(void)en;
-}
-
-/*
  * A draw that only cuts out of the target (blending GL_ZERO, ...: CoreAnimation's rounded-corner cut) lays no group, whatever
  * is still bound on unit 0 - the expanded flashlight slider cut its corners with a segment's group left bound, and the
  * group's plates were drawn in the corners (white caps).
@@ -742,7 +651,6 @@ sub('''	} else if (group_draw_begin(e, enabled)) {
 			glDrawArrays(mode, first, count);       /* lavender (patch_groupside.py): the group's vibrant layer, then the group */
 			group_draw_end(e, enabled);
 		}
-		gside_vcm_note(e);     /* lavender (patch_groupside.py) */
 		plain = plain_draw_begin(e, enabled);''')
 sub('''	} else if (group_draw_begin(e, enabled)) {
 		glDrawElements(mode, count, type, indices);
@@ -757,20 +665,7 @@ sub('''	} else if (group_draw_begin(e, enabled)) {
 			glDrawElements(mode, count, type, indices);     /* lavender (patch_groupside.py): the group's vibrant layer, then the group */
 			group_draw_end(e, enabled);
 		}
-		gside_vcm_note(e);     /* lavender (patch_groupside.py) */
 		plain = plain_draw_begin(e, enabled);''')
-
-# after a vcm draw whose layer is a group with vibrant layers beside it: those layers over it
-sub('''ablated:
-		if (plain) {
-			plain_draw_end(e, enabled);
-		}
-	}''', '''ablated:
-		if (plain) {
-			plain_draw_end(e, enabled);
-		}
-		gside_vcm_after(e);     /* lavender (patch_groupside.py) */
-	}''', 2)
 
 # the boot-arg
 sub('''		group_vibrant_on = strstr(arguments, "glgroup=0") == NULL;''', '''		group_vibrant_on = strstr(arguments, "glgroup=0") == NULL;
