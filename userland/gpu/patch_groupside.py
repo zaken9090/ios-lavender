@@ -444,7 +444,7 @@ gside_vcm_after(struct eagl *e)
 	if (g == NULL || !gside_programs(e) || !gside_box(e, e->matrix, &x0, &y0, &x1, &y1)) {
 		return;
 	}
-	glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+	glGetIntegerv(0x8b8d, &program);      /* GL_CURRENT_PROGRAM */
 	blend = glIsEnabled(GL_BLEND);
 	glActiveTexture(GL_TEXTURE0);
 	(glBindTexture)(GL_TEXTURE_2D, g->side);
