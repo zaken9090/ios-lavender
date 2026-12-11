@@ -472,6 +472,16 @@ cam_raw_run(void)
     (r'''	(void)cam_reg(1, 0x10, 0x0005, 2, 1, &fc[0]);
 	bad += cam_write_table(&cam_start, "start");''', r'''	(void)cam_reg(1, 0x10, 0x0005, 2, 1, &fc[0]);
 	(void)PE_parse_boot_argn("lv_cam_rdi", &cam_rdi, sizeof(cam_rdi));
+	/* exposure (lines) and analog gain (0x20 = 1x), SMIA registers 0x0202 / 0x0204: lv_cam_exp, lv_cam_gain */
+	uint32_t exp = 2000, gain = 0x80;
+	(void)PE_parse_boot_argn("lv_cam_exp", &exp, sizeof(exp));
+	(void)PE_parse_boot_argn("lv_cam_gain", &gain, sizeof(gain));
+	{
+		uint8_t e[4] = { 0x02, 0x02, (uint8_t)(exp >> 8), (uint8_t)exp }, g[4] = { 0x02, 0x04, (uint8_t)(gain >> 8), (uint8_t)gain };
+		int re = cci_write(1, 0x10, e, 4), rg = cci_write(1, 0x10, g, 4);
+		printf("LV CAM: exposure %u lines (%d), analog gain 0x%x (%d)
+", exp, re, gain, rg);
+	}
 	bool rdi = cam_rdi != 0 && cam_res >= 2 && cam_rdi_on();
 	bad += cam_write_table(&cam_start, "start");
 	if (rdi) {
