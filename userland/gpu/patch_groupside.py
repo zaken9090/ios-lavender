@@ -352,7 +352,7 @@ gside_cut(void)
 		return false;
 	}
 	glGetIntegerv(GL_BLEND_SRC_RGB, &src);
-	return src == GL_ZERO;
+	return src == 0;               /* GL_ZERO */
 }
 
 /*
