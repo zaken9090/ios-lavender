@@ -1,6 +1,6 @@
-From c712c329b1c1bd589df6ca288d938b7bccf21471 Mon Sep 17 00:00:00 2001
+From 9ebfed5686d5fd9e1916673de69cde2097b3b241 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 11 Dec 2026 19:12:25 +0000
+Date: Fri, 11 Dec 2026 19:28:20 +0000
 Subject: [PATCH] lavender 1389 isp torch ops
 
 ---
@@ -27,7 +27,7 @@ index 13537f5..04abd05 100644
  			(void)treg(0, 0x09, &st[1]);
  			(void)treg(0, 0x0a, &st[2]);
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 09f3b68..768477d 100644
+index 09f3b68..4542b18 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -104,6 +104,22 @@ isp_put32(uint8_t *b, uint32_t len, uint32_t off, uint32_t v)
@@ -63,7 +63,7 @@ index 09f3b68..768477d 100644
 +			memcpy(&l0, buf + 12, 2);
 +			memcpy(&l1, buf + 14, 2);
 +		}
-+		isp_torch(l0 > l1 ? l0 : l1);
++		isp_torch(((uint32_t)(l0 > l1 ? l0 : l1) * 100) >> 15);   /* Q15 levels */
 +		what = l0 || l1 ? "torch LED levels: on" : "torch LED levels: off";
 +		break;
 +	}

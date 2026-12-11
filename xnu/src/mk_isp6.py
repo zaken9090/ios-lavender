@@ -1,7 +1,7 @@
 r"""lavender: the ISP torch commands light the PM660L flash LEDs (patch 1389).
 
-When the flashlight sets TorchLevel, H10ISP sends SetIndividualTorchLEDLevels (0x612: two u16 LED levels
-at +12/+14, 108 for the Control Centre level 0.85) or SetTorchManualLevel (0x605/0x607), and DisableTorch
+When the flashlight sets TorchLevel, H10ISP sends SetIndividualTorchLEDLevels (0x612: two Q15 u16 LED levels
+at +12/+14, 0x6c00 for the Control Centre level 0.85) or SetTorchManualLevel (0x605/0x607), and DisableTorch
 (0x602) to turn it off. The driver lights both LEDs with lv_isp_torch_ma (default 60) mA scaled by the
 larger level (100 = lv_isp_torch_ma, at most the 100 mA cap of the flash code) until the off command:
 lv_torch_cmd() with 0 ms now means "until lv:torch 0".
@@ -63,7 +63,7 @@ isp_command('''),
 			memcpy(&l0, buf + 12, 2);
 			memcpy(&l1, buf + 14, 2);
 		}
-		isp_torch(l0 > l1 ? l0 : l1);
+		isp_torch(((uint32_t)(l0 > l1 ? l0 : l1) * 100) >> 15);   /* Q15 levels */
 		what = l0 || l1 ? "torch LED levels: on" : "torch LED levels: off";
 		break;
 	}
