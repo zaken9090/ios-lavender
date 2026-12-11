@@ -29,6 +29,7 @@ topaz_inject(void)
 #include <pthread.h>
 #include <stdlib.h>
 #include <dlfcn.h>
+#include <mach/mach.h>
 #include <string.h>
 #include <CoreFoundation/CoreFoundation.h>
 
@@ -80,14 +81,83 @@ fd_orig(struct fd_tab *t, id self)
 
 static struct fd_tab fd_t_dev, fd_t_flstream, fd_t_streams, fd_t_setprop, fd_t_reg, fd_t_back;
 
+/* a call that does not come back within 3 s: print the stack of the thread that made it */
+struct fd_watch {
+	mach_port_t th;
+	volatile int done;
+	const char *what;
+};
+
+static void *
+fd_watcher(void *arg)
+{
+	struct fd_watch *w = arg;
+	for (int t = 0; t < 30 && !w->done; t++) {
+		usleep(100000);
+	}
+	if (w->done) {
+		free(w);
+		return NULL;
+	}
+	if (thread_suspend(w->th) != KERN_SUCCESS) {
+		fprintf(stderr, "topaz flash: %s hangs, thread not suspended\n", w->what);
+		return NULL;
+	}
+	arm_thread_state64_t st;
+	mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+	if (thread_get_state(w->th, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt) == KERN_SUCCESS) {
+		uintptr_t pc = (uintptr_t)arm_thread_state64_get_pc(st) & 0x0000000fffffffffUL;
+		uintptr_t lr = (uintptr_t)arm_thread_state64_get_lr(st) & 0x0000000fffffffffUL;
+		uintptr_t fp = (uintptr_t)arm_thread_state64_get_fp(st);
+		uintptr_t f[24];
+		int n = 0;
+		f[n++] = pc;
+		f[n++] = lr;
+		for (int i = 0; i < 20 && fp != 0 && (fp & 7) == 0; i++) {
+			uintptr_t *p = (uintptr_t *)fp;
+			uintptr_t ret = p[1] & 0x0000000fffffffffUL;
+			if (ret == 0) {
+				break;
+			}
+			f[n++] = ret;
+			fp = p[0];
+		}
+		for (int i = 0; i < n; i++) {
+			Dl_info di;
+			memset(&di, 0, sizeof(di));
+			dladdr((void *)f[i], &di);
+			const char *img = di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
+			fprintf(stderr, "topaz flash: %s hangs: #%d %s %s+%#lx (image+%#lx)\n", w->what, i, img ? img + 1 : "?",
+			    di.dli_sname ? di.dli_sname : "?", di.dli_saddr ? (unsigned long)(f[i] - (uintptr_t)di.dli_saddr) : 0UL,
+			    di.dli_fbase ? (unsigned long)(f[i] - (uintptr_t)di.dli_fbase) : 0UL);
+		}
+	}
+	thread_resume(w->th);
+	return NULL;
+}
+
+static struct fd_watch *
+fd_watch_start(const char *what)
+{
+	struct fd_watch *w = calloc(1, sizeof(*w));
+	pthread_t t;
+	w->th = mach_thread_self();
+	w->what = what;
+	pthread_create(&t, NULL, fd_watcher, w);
+	pthread_detach(t);
+	return w;
+}
+
 static int
 fd_reg(id self, SEL sel, int pid, id desc, int prio, char steal, char share, id handler)
 {
 	char a[160];
 	fd_desc((CFTypeRef)desc, a, sizeof(a));
 	fprintf(stderr, "topaz flash: registerClient pid %d %s priority %d steal %d share %d: enter\n", pid, a, prio, steal, share);
+	struct fd_watch *w = fd_watch_start("registerClient");
 	int r = ((int (*)(id, SEL, int, id, int, char, char, id))fd_orig(&fd_t_reg, self))(self, sel, pid, desc, prio, steal,
 	    share, handler);
+	w->done = 1;
 	fprintf(stderr, "topaz flash: registerClient -> %d\n", r);
 	return r;
 }
