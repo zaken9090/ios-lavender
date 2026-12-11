@@ -79,7 +79,21 @@ jobs:
         run: |
           # no Homebrew self-update / dependent upgrades: on 2026-12-11 they built Python 3.15 from source for 40 min
           export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-          brew install jq gum bash cmake ninja ccache
+          # Intel macOS 15 is Homebrew Tier 3 now: formulas without a bottle are built from source together with
+          # upgrades of their dependencies (ccache took cmake, libssh2, xz... > 1 h). Only what is missing, bottles only.
+          for f in jq bash cmake ninja ccache; do
+            command -v "$f" >/dev/null 2>&1 && [ "$f" != bash ] && continue
+            brew install --force-bottle "$f" || echo "no bottle for $f"
+          done
+          command -v ninja >/dev/null 2>&1 || pip3 install --break-system-packages ninja || pip3 install ninja
+          # gum is only used for the interactive macOS-version menu, which CI never reaches
+          command -v gum >/dev/null 2>&1 || { printf '#!/bin/sh
+exit 0
+' | sudo tee /usr/local/bin/gum >/dev/null; sudo chmod +x /usr/local/bin/gum; }
+          command -v ccache >/dev/null 2>&1 || { printf '#!/bin/sh
+exec "$@"
+' | sudo tee /usr/local/bin/ccache >/dev/null; sudo chmod +x /usr/local/bin/ccache; echo "no ccache: compiling uncached"; }
+          for f in jq gum bash cmake ninja ccache; do echo "$f: $(command -v $f)"; done
           # The build script only checks that `xcodes` exists; Xcode is preinstalled.
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
@@ -135,9 +149,9 @@ jobs:
           TOPAZ_4K: ${{ inputs.topaz_mixed != '1' && (inputs.topaz_4k || '0') == '1' && '1' || '' }}
           TOPAZ_MIXED: ${{ inputs.topaz_mixed == '1' && '1' || '' }}
         run: |
-          ccache -z
+          ccache -z 2>/dev/null || true
           bash build.sh
-          ccache -s
+          ccache -s 2>/dev/null || true
 
       - name: Package patched source and generated headers
         if: always()
