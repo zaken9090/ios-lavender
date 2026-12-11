@@ -1,0 +1,51 @@
+From 4fc81817699d4fdab585492cb6f3cac36c1bf448 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 17:00:31 +0000
+Subject: [PATCH] lavender 1385 isp module
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 77ae640..1791d13 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -82,6 +82,7 @@ AppleH10CamInUserClient::clientClose(void)
+ 
+ /* lavender (xnu/src/mk_isp2.py): firmware commands answered like an ISP with lv_isp_ch channels */
+ static uint32_t s_isp_ch = 1;
++static uint32_t s_isp_sensor = 0x149;   /* lavender (mk_isp3.py): a sensor ID H10ISP knows */
+ 
+ static void
+ isp_put32(uint8_t *b, uint32_t len, uint32_t off, uint32_t v)
+@@ -123,6 +124,7 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 		break;
+ 	case 0x10d:
+ 		if (a0 < s_isp_ch) {
++			isp_put32(buf, len, 0x20, s_isp_sensor);
+ 			isp_put32(buf, len, 0x3c, a0 == 0 ? 1 : 0);
+ 			isp_put32(buf, len, 0x60, 1);
+ 		}
+@@ -170,6 +172,10 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 	if (args->structureOutput != NULL && args->structureOutputSize != 0) {
+ 		bzero(args->structureOutput, args->structureOutputSize);
+ 	}
++	if (selector == 14 && args->scalarInputCount >= 1 && args->scalarInput[0] < s_isp_ch &&
++	    args->structureOutput != NULL && args->structureOutputSize > 4) {
++		((uint8_t *)args->structureOutput)[4] = 1;      /* ISP_GetModuleParams: the module is there */
++	}
+ 	if (selector == 39 && args->scalarOutputCount >= 1) {
+ 		args->scalarOutput[0] = s_isp_ch;               /* ISP_GetNumChannels */
+ 	}
+@@ -189,6 +195,7 @@ lv_isp_start(void)
+ 	}
+ 	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
+ 	PE_parse_boot_argn("lv_isp_ch", &s_isp_ch, sizeof(s_isp_ch));
++	PE_parse_boot_argn("lv_isp_sensor", &s_isp_sensor, sizeof(s_isp_sensor));
+ 	AppleH10CamIn *svc = OSTypeAlloc(AppleH10CamIn);
+ 	IOService *root = IOService::getPlatform();
+ 	if (svc == NULL || root == NULL || !svc->init() || !svc->attach(root) || !svc->start(root)) {
+-- 
+2.53.0
+
