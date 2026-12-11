@@ -100,7 +100,9 @@ jobs:
 
       - name: Deps
         run: |
-          brew install meson ninja bison
+          # meson/ninja come from pip in the Mesa script's venv: Homebrew's meson pulls a Python that the Intel
+          # (Tier 3) image builds from source for 40 min and then fails to link (run 48799637938)
+          brew install bison
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
 
@@ -124,6 +126,8 @@ jobs:
           # lavender: Mesa with link-time optimisation and tuned for the Gold cores (A73), where backboardd runs
           sed -i '' 's/--buildtype=release -Db_ndebug=true/--buildtype=release -Db_ndebug=true -Db_lto=true -Dc_args=-mcpu=cortex-a73 -Dcpp_args=-mcpu=cortex-a73/' mk-mesa-mac.sh
           grep -n "b_lto" mk-mesa-mac.sh
+          sed -i '' 's/venv\/bin\/pip -q install mako pyyaml packaging/venv\/bin\/pip -q install mako pyyaml packaging meson ninja/' mk-mesa-mac.sh
+          grep -n "pip -q install" mk-mesa-mac.sh
           mkdir -p build-mesa
           # the script puts /opt/homebrew's bison first; on Intel Homebrew lives in /usr/local
           export PATH="$(brew --prefix bison)/bin:$PATH"
