@@ -101,7 +101,7 @@ gside_blend_behind(void)
 
 # gside_begin(): the new case, before the one of a group with a side laid onto something
 sub('''	} else if (e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL &&
-	    from->state == GROUP_SIDE && from->side != 0) {
+	    from->state == GROUP_SIDE && from->side != 0 && !gside_cut()) {
 		/* a group with a side drawn onto something: its plates first */
 ''', '''	} else if (gside_under_on && e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colour && into != NULL &&
 	    into->state == GROUP_SIDE && into->side != 0 && !into->side_laid && gside_blend_behind() &&
@@ -135,7 +135,7 @@ sub('''	} else if (e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colo
 		}
 		gside_end = 4;
 	} else if (e->program != 0 && e->bound[0] != 0 && e->bound[0] != e->colour && (from = group_of(e, e->bound[0])) != NULL &&
-	    from->state == GROUP_SIDE && from->side != 0) {
+	    from->state == GROUP_SIDE && from->side != 0 && !gside_cut()) {
 		/* a group with a side drawn onto something: its plates first */
 '''.replace('@NL@', NL))
 
