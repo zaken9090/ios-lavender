@@ -304,16 +304,22 @@ static void *
 fd_thread(void *arg)
 {
 	(void)arg;
-	for (int i = 0; i < 600; i++) {
-		if (objc_getClass("AVFlashlight") != NULL && objc_getClass("BWFigCaptureDeviceVendor") == NULL) {
+	static int once;
+	if (__sync_fetch_and_add(&once, 1) != 0) {
+		return NULL;
+	}
+	int av = 0, cm = 0;
+	for (int i = 0; i < 600 && !(av && cm); i++) {
+		if (!av && objc_getClass("AVFlashlight") != NULL) {
 			int n = 0;
 			n += fd_hook("AVFlashlight", "setFlashlightLevel:withError:", (IMP)fd_avset, &fd_o_avset);
 			n += fd_hook("AVFlashlight", "turnPowerOnWithError:", (IMP)fd_avon, &fd_o_avon);
 			n += fd_hook("AVFlashlight", "isAvailable", (IMP)fd_avavail, &fd_o_avavail);
 			fprintf(stderr, "topaz flash: %d of 3 AVFlashlight methods wrapped after %d ms\n", n, i * 200);
-			return NULL;
+			av = 1;
 		}
-		if (objc_getClass("BWFigCaptureDeviceVendor") != NULL && objc_getClass("BWFigCaptureStream") != NULL) {
+		if (!cm && objc_getClass("BWFigCaptureDeviceVendor") != NULL && objc_getClass("BWFigCaptureStream") != NULL) {
+			cm = 1;
 			int n = 0;
 			fd_t_dev.sel = "copyDeviceForClient:informClientWhenDeviceAvailableAgain:error:";
 			fd_t_dev.wrap = (IMP)fd_dev;
@@ -336,11 +342,10 @@ fd_thread(void *arg)
 			n += fd_hook("FigCapturePowerMonitor", "maxTorchLevel", (IMP)fd_pmax, &fd_o_pmax);
 			fd_hook_attr();
 			fprintf(stderr, "topaz flash: %d of 7 methods wrapped after %d ms\n", n, i * 200);
-			return NULL;
 		}
 		usleep(200000);
 	}
-	fprintf(stderr, "topaz flash: CMCapture classes never seen\n");
+	fprintf(stderr, "topaz flash: AVFlashlight %s, CMCapture %s\n", av ? "wrapped" : "never seen", cm ? "wrapped" : "never seen");
 	return NULL;
 }
 
