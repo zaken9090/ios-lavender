@@ -54,7 +54,8 @@ sub('''	GLfloat colours[20];            /* ... and that layer's colour matrix */
     '''	GLfloat colours[20];            /* ... and that layer's colour matrix */
 	GLuint side;                    /* lavender (patch_groupside.py): GROUP_SIDE - the layer's coverage, a texture of ours */
 	GLint side_w, side_h;
-	uint8_t side_laid;              /* ... drawn onto something since its coverage was started (the next vcm draw starts it anew) */''')
+	uint8_t side_laid;              /* ... drawn onto something since its coverage was started (the next vcm draw starts it anew) */
+	uint8_t side_more;              /* ... vibrant layers of other matrices: gside_more[side_more - 1] (0: none) */''')
 
 # memo: a group with a plate beside it is not replayed (its lay is two draws)
 sub('''	    e->groups[b0].state == GROUP_VIBRANT) {
@@ -103,6 +104,9 @@ group_draw_end(struct eagl *e, const GLint enabled[4])
 {''', '''static void
 group_draw_end(struct eagl *e, const GLint enabled[4])
 {
+	if (gside_end & 8) {
+		gside_more_lay(e);              /* lavender (patch_groupside.py): the group's vibrant layers of other matrices */
+	}
 	if (gside_end & 1) {
 		/* lavender (patch_groupside.py): CoreAnimation's framebuffer again */
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)gside_read);
@@ -140,7 +144,24 @@ static const void *gside_indices;       /* ... and the draw (set by the draw fun
 static GLenum gside_type;
 static GLint gside_first;
 static GLsizei gside_count;
+static GLenum gside_mode;
 static unsigned gside_kept, gside_laid, gside_missed;
+/*
+ * A group can get vibrant layers of more than one matrix (the expanded flashlight slider: its separators and its
+ * fill): the first is the group's own side, the others are kept here, by group, each with its own coverage.
+ */
+#define GSIDE_MORE      16
+#define GSIDE_LAYERS    3
+static struct gside_more {
+	GLuint group;                   /* (CoreAnimation's texture name; 0: free) */
+	int n;
+	GLuint side[GSIDE_LAYERS];
+	GLint w, h;
+	GLfloat colours[GSIDE_LAYERS][20];
+} gside_more[GSIDE_MORE];
+static unsigned gside_more_next;
+static struct gside_more *gside_more_at;        /* the lay at hand (group_draw_end() draws its layers) */
+static int gside_more_box[4];
 static const char gside_cover_fragment[] =
     "#version 300 es\n"
     "uniform lowp sampler2D texture0;\n"
@@ -338,6 +359,51 @@ gside_box(struct eagl *e, const GLfloat *m, int *x0, int *y0, int *x1, int *y1)
 	return *x1 > *x0 && *y1 > *y0;
 }
 
+/* A group's layers of other matrices (texture name: CoreAnimation's), made if asked; NULL if it has none. */
+static struct gside_more *
+gside_more_of(struct group_texture *g, GLuint name, bool make)
+{
+	struct gside_more *m = g->side_more != 0 ? &gside_more[g->side_more - 1] : NULL;
+
+	if (m != NULL && m->group == name) {
+		return m;
+	}
+	if (!make) {
+		return NULL;
+	}
+	m = &gside_more[gside_more_next % GSIDE_MORE];          /* (the oldest: its group, if any, loses them) */
+	g->side_more = (uint8_t)(gside_more_next % GSIDE_MORE + 1);
+	gside_more_next++;
+	m->group = name;
+	m->n = 0;
+	m->w = m->h = 0;
+	return m;
+}
+
+/* group_draw_end(): after the lay's first layer, the group's others - each over a copy of what is now behind */
+static void
+gside_more_lay(struct eagl *e)
+{
+	struct gside_more *m = gside_more_at;
+	GLint unit7 = gside_unit7;
+
+	(void)e;
+	for (int i = 0; m != NULL && i < m->n; i++) {
+		gside_copy_box(e, gside_more_box[0], gside_more_box[1], gside_more_box[2], gside_more_box[3]);
+		gside_unit7 = unit7;            /* (gside_copy_box() notes unit 7 anew: ours now) */
+		glActiveTexture(GL_TEXTURE0);
+		(glBindTexture)(GL_TEXTURE_2D, m->side[i]);
+		glActiveTexture(GL_TEXTURE0 + e->unit);
+		glUniform4fv(gside_over_colours, 5, m->colours[i]);
+		if (gside_indices == NULL) {
+			glDrawArrays(gside_mode, gside_first, gside_count);
+		} else {
+			glDrawElements(gside_mode, gside_count, gside_type, gside_indices);
+		}
+	}
+	gside_more_at = NULL;
+}
+
 /*
  * A draw that only cuts out of the target (blending GL_ZERO, ...: CoreAnimation's rounded-corner cut) lays no group, whatever
  * is still bound on unit 0 - the expanded flashlight slider cut its corners with a segment's group left bound, and the
@@ -375,14 +441,30 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 		/* a vibrant layer drawn into a group: its coverage, beside it, where the group holds nothing */
 		GLint width = 1, height = 1, tw = 0, th = 0, binding = 0;
 		GLfloat clear[4] = { 0, 0, 0, 0 };
-		bool anew = into->state != GROUP_SIDE || into->side_laid;
+		bool anew = into->state != GROUP_SIDE || into->side_laid, fresh = false;
+		struct gside_more *more = NULL;
+		int layer = -1;
+		GLuint side;
 
 		if (!anew && memcmp(into->colours, function_values[function], sizeof(into->colours)) != 0) {
-			if (gside_missed++ < 4) {
-				say("redwood-gl: groupside: frame %u: group %u gets vibrant layers of two matrices: the second as before@NL@",
-				    e->frames + 1, e->colour);
+			/* a layer of another matrix: kept beside the group too, by itself */
+			if ((more = gside_more_of(into, e->colour, true)) != NULL) {
+				for (int i = 0; i < more->n && layer < 0; i++) {
+					layer = memcmp(more->colours[i], function_values[function], sizeof(more->colours[i])) == 0 ? i : -1;
+				}
+				if (layer < 0 && more->n < GSIDE_LAYERS) {
+					layer = more->n++;
+					fresh = true;
+					memcpy(more->colours[layer], function_values[function], sizeof(more->colours[layer]));
+				}
 			}
-			return -1;
+			if (layer < 0) {
+				if (gside_missed++ < 4) {
+					say("redwood-gl: groupside: frame %u: group %u gets vibrant layers of too many matrices: this one as before@NL@",
+					    e->frames + 1, e->colour);
+				}
+				return -1;
+			}
 		}
 		if (!gside_programs(e)) {
 			return -1;
@@ -409,9 +491,33 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 			into->side_h = th;
 			anew = true;
 		}
+		if (anew) {
+			layer = -1;             /* (a new start: the other layers are gone too) */
+			if ((more = gside_more_of(into, e->colour, false)) != NULL) {
+				more->n = 0;
+			}
+		}
+		if (layer >= 0 && tw > 0 && th > 0 && (fresh || more->w != tw || more->h != th)) {
+			if (more->side[layer] == 0) {
+				glGenTextures(1, &more->side[layer]);
+			}
+			(glBindTexture)(GL_TEXTURE_2D, more->side[layer]);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+			glTexParameteri(GL_TEXTURE_2D, 0x2801, 0x2601);
+			glTexParameteri(GL_TEXTURE_2D, 0x2800, 0x2601);
+			glTexParameteri(GL_TEXTURE_2D, 0x2802, 0x812f);
+			glTexParameteri(GL_TEXTURE_2D, 0x2803, 0x812f);
+			if (more->w != tw || more->h != th) {
+				more->n = layer + 1;    /* (the others were of another size: started anew when they come) */
+				more->w = tw;
+				more->h = th;
+			}
+			fresh = true;
+		}
 		(glBindTexture)(GL_TEXTURE_2D, (GLuint)binding);
 		glActiveTexture(GL_TEXTURE0 + e->unit);
-		if (tw <= 0 || th <= 0 || into->side == 0 || !gside_box(e, e->matrix, &x0, &y0, &x1, &y1)) {
+		side = layer >= 0 ? more->side[layer] : into->side;
+		if (tw <= 0 || th <= 0 || side == 0 || !gside_box(e, e->matrix, &x0, &y0, &x1, &y1)) {
 			return -1;
 		}
 		clear_now(e);
@@ -420,8 +526,8 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &gside_read);
 		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &gside_draw);
 		glBindFramebuffer(GL_FRAMEBUFFER, gside_fb);
-		(glFramebufferTexture2D)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, into->side, 0);
-		if (anew) {
+		(glFramebufferTexture2D)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, side, 0);
+		if (anew || fresh) {
 			GLboolean boxed = glIsEnabled(GL_SCISSOR_TEST);
 
 			glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
@@ -432,8 +538,10 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 			if (boxed) {
 				glEnable(GL_SCISSOR_TEST);
 			}
-			memcpy(into->colours, function_values[function], sizeof(into->colours));
-			into->side_laid = 0;
+			if (anew) {
+				memcpy(into->colours, function_values[function], sizeof(into->colours));
+				into->side_laid = 0;
+			}
 		}
 		texmat[0] = 1.f / (GLfloat)(width > 0 ? width : 1);
 		texmat[1] = 1.f / (GLfloat)(height > 0 ? height : 1);
@@ -503,6 +611,13 @@ gside_begin(struct eagl *e, unsigned function, struct group_texture *into, GLint
 			into->state = GROUP_NONE;       /* (something is drawn into it now) */
 		}
 		gside_end = 2 | 4;
+		if ((gside_more_at = gside_more_of(from, e->bound[0], false)) != NULL && gside_more_at->n > 0) {
+			gside_more_box[0] = x0;         /* (its other layers after this draw: group_draw_end()) */
+			gside_more_box[1] = y0;
+			gside_more_box[2] = x1;
+			gside_more_box[3] = y1;
+			gside_end |= 8;
+		}
 	} else {
 		return -1;
 	}
@@ -527,7 +642,7 @@ sub('''	} else if (group_draw_begin(e, enabled)) {
 		glDrawArrays(mode, first, count);
 		group_draw_end(e, enabled);
 	} else {
-		plain = plain_draw_begin(e, enabled);''', '''	} else if ((gside_first = first, gside_count = count, gside_indices = NULL, gside_type = 0,
+		plain = plain_draw_begin(e, enabled);''', '''	} else if ((gside_mode = mode, gside_first = first, gside_count = count, gside_indices = NULL, gside_type = 0,
 	    gside_grouped = group_draw_begin(e, enabled)) == 1) {
 		glDrawArrays(mode, first, count);
 		group_draw_end(e, enabled);
@@ -541,7 +656,7 @@ sub('''	} else if (group_draw_begin(e, enabled)) {
 		glDrawElements(mode, count, type, indices);
 		group_draw_end(e, enabled);
 	} else {
-		plain = plain_draw_begin(e, enabled);''', '''	} else if ((gside_first = 0, gside_count = count, gside_indices = indices, gside_type = type,
+		plain = plain_draw_begin(e, enabled);''', '''	} else if ((gside_mode = mode, gside_first = 0, gside_count = count, gside_indices = indices, gside_type = type,
 	    gside_grouped = group_draw_begin(e, enabled)) == 1) {
 		glDrawElements(mode, count, type, indices);
 		group_draw_end(e, enabled);
