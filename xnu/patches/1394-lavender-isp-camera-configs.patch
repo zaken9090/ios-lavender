@@ -1,0 +1,104 @@
+From 1e91b96d7a1949c2767ea6b1c1f782e78463833a Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 23:05:26 +0000
+Subject: [PATCH] lavender 1394 isp camera configs
+
+H10ISP capture stream: sensor 0x353 with nine camera configs (CAMERA_CONFIG_GET / CURRENT / SELECT), zoom factor 1.0, face detection 10 (xnu/src/mk_isp8.py).
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 63 ++++++++++++++++++++++++++++++--
+ 1 file changed, 59 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 4542b18..579f62e 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -94,7 +94,7 @@ AppleH10CamInUserClient::clientClose(void)
+ /* lavender (xnu/src/mk_isp2.py): firmware commands answered like an ISP with lv_isp_ch channels */
+ static uint32_t s_isp_ch = 1;
+ static uint32_t s_isp_drvlog = 0;       /* lavender (mk_isp4.py): driver logging flags, bit 4 = H10ISP verbose */
+-static uint32_t s_isp_sensor = 0x149;   /* lavender (mk_isp3.py): a sensor ID H10ISP knows */
++static uint32_t s_isp_sensor = 0x353;   /* (mk_isp8.py: a preset table without LiDAR) */   /* lavender (mk_isp3.py): a sensor ID H10ISP knows */
+ 
+ static void
+ isp_put32(uint8_t *b, uint32_t len, uint32_t off, uint32_t v)
+@@ -120,6 +120,41 @@ isp_torch(uint32_t level)
+ 	lv_torch_cmd(t);
+ }
+ 
++/* lavender (mk_isp8.py): the sensor configs the 0x353 presets use - w, h, binning h/v */
++static const uint16_t isp_cfgs[9][4] = {
++	{ 4224, 3024, 0, 0 }, { 4032, 3024, 0, 0 }, { 4224, 2376, 0, 0 }, { 2112, 1188, 1, 1 }, { 2112, 2376, 1, 0 },
++	{ 2112, 2376, 1, 0 }, { 4224, 3024, 0, 0 }, { 4224, 3024, 0, 0 }, { 2112, 1512, 1, 1 },
++};
++#define ISP_NCFG        9
++static uint32_t s_isp_cfg_sel = 8;
++
++static void
++isp_put16(uint8_t *b, uint32_t len, uint32_t off, uint16_t v)
++{
++	if (off + 2 <= len) {
++		memcpy(b + off, &v, 2);
++	}
++}
++
++/* the 0xa0-byte sCIspCameraConfig of index i at b + at */
++static void
++isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t i)
++{
++	if (i >= ISP_NCFG || at + 0xa0 > len) {
++		return;
++	}
++	bzero(b + at, 0xa0);
++	isp_put16(b, len, at + 0x0, isp_cfgs[i][0]);
++	isp_put16(b, len, at + 0x2, isp_cfgs[i][1]);
++	isp_put16(b, len, at + 0x4, isp_cfgs[i][0]);
++	isp_put16(b, len, at + 0x6, isp_cfgs[i][1]);
++	isp_put16(b, len, at + 0x8, isp_cfgs[i][2]);
++	isp_put16(b, len, at + 0xa, isp_cfgs[i][3]);
++	isp_put16(b, len, at + 0xc, 0x1e00);            /* 30 fps max, 8.8 */
++	isp_put16(b, len, at + 0xe, 0x0100);            /* 1 fps min */
++	isp_put32(b, len, at + 0x44, 1);                /* 10-bit raw */
++}
++
+ static IOReturn
+ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ {
+@@ -154,12 +189,32 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 		if (a0 < s_isp_ch) {
+ 			isp_put32(buf, len, 0x20, s_isp_sensor);
+ 			isp_put32(buf, len, 0x3c, a0 == 0 ? 1 : 0);
+-			isp_put32(buf, len, 0x60, 1);
++			isp_put32(buf, len, 0x60, ISP_NCFG);
+ 		}
+-		what = "channel info: torch on channel 0, 1 config";
++		what = "channel info: torch on channel 0, 9 configs";
+ 		break;
+ 	case 0x106:
+-		what = "camera config (zeros)";
++		isp_config(buf, len, 0x10, a1);
++		what = a1 < ISP_NCFG ? "camera config" : "camera config: no such index";
++		break;
++	case 0x105:
++		isp_put32(buf, len, 0xc, s_isp_cfg_sel);
++		isp_config(buf, len, 0x10, s_isp_cfg_sel);
++		what = "current camera config";
++		break;
++	case 0x107:
++		if (a1 < ISP_NCFG) {
++			s_isp_cfg_sel = a1;
++		}
++		what = "camera config select";
++		break;
++	case 0x814:
++		isp_put16(buf, len, 0xc, 0x400);
++		what = "relative zoom factor 1.0";
++		break;
++	case 0xd02:
++		isp_put32(buf, len, 0x10, 10);
++		what = "face detection: 10 faces";
+ 		break;
+ 	case 0x142:
+ 		what = "config extra (zeros)";
+-- 
+2.53.0
+
