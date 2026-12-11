@@ -87,12 +87,8 @@ jobs:
           done
           command -v ninja >/dev/null 2>&1 || pip3 install --break-system-packages ninja || pip3 install ninja
           # gum is only used for the interactive macOS-version menu, which CI never reaches
-          command -v gum >/dev/null 2>&1 || { printf '#!/bin/sh
-exit 0
-' | sudo tee /usr/local/bin/gum >/dev/null; sudo chmod +x /usr/local/bin/gum; }
-          command -v ccache >/dev/null 2>&1 || { printf '#!/bin/sh
-exec "$@"
-' | sudo tee /usr/local/bin/ccache >/dev/null; sudo chmod +x /usr/local/bin/ccache; echo "no ccache: compiling uncached"; }
+          command -v gum >/dev/null 2>&1 || { printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/gum >/dev/null; sudo chmod +x /usr/local/bin/gum; }
+          command -v ccache >/dev/null 2>&1 || { printf '#!/bin/sh\nexec "$@"\n' | sudo tee /usr/local/bin/ccache >/dev/null; sudo chmod +x /usr/local/bin/ccache; echo "no ccache: compiling uncached"; }
           for f in jq gum bash cmake ninja ccache; do echo "$f: $(command -v $f)"; done
           # The build script only checks that `xcodes` exists; Xcode is preinstalled.
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
