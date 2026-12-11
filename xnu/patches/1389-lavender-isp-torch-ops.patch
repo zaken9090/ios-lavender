@@ -1,0 +1,94 @@
+From c712c329b1c1bd589df6ca288d938b7bccf21471 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 19:12:25 +0000
+Subject: [PATCH] lavender 1389 isp torch ops
+
+---
+ bsd/dev/sweet_torch.c            |  7 +++---
+ iokit/Kernel/arm/LavenderIsp.cpp | 38 ++++++++++++++++++++++++++++++++
+ 2 files changed, 42 insertions(+), 3 deletions(-)
+
+diff --git a/bsd/dev/sweet_torch.c b/bsd/dev/sweet_torch.c
+index 13537f5..04abd05 100644
+--- a/bsd/dev/sweet_torch.c
++++ b/bsd/dev/sweet_torch.c
+@@ -79,9 +79,10 @@ torch_thread(void *arg, wait_result_t wr)
+ 		bad |= treg(1, 0x4c, &v);
+ 	}
+ 	printf("LV TORCH: on, %u mA a LED for %u ms (writes %s)\n", torch_ma, torch_ms, bad ? "FAILED" : "ok");
+-	for (uint32_t t = 0; !bad && t < torch_ms && !torch_stop; t += 250) {
+-		torch_sleep_ms(torch_ms - t < 250 ? torch_ms - t : 250);
+-		if (t % 1000 == 0) {
++	/* lavender (mk_isp6.py): torch_ms 0 = until lv:torch 0 (the flashlight) */
++	for (uint32_t t = 0; !bad && (torch_ms == 0 || t < torch_ms) && !torch_stop; t += 250) {
++		torch_sleep_ms(torch_ms == 0 || torch_ms - t >= 250 ? 250 : torch_ms - t);
++		if (t % 1000 == 0 && t < 3000) {
+ 			(void)treg(0, 0x08, &st[0]);
+ 			(void)treg(0, 0x09, &st[1]);
+ 			(void)treg(0, 0x0a, &st[2]);
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 09f3b68..768477d 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -104,6 +104,22 @@ isp_put32(uint8_t *b, uint32_t len, uint32_t off, uint32_t v)
+ 	}
+ }
+ 
++extern "C" void lv_torch_cmd(const char *arg);   /* lavender (mk_isp6.py): bsd/dev/sweet_torch.c */
++static uint32_t s_isp_torch_ma = 60;
++
++static void
++isp_torch(uint32_t level)
++{
++	char t[24];
++	uint32_t ma = level * s_isp_torch_ma / 100;
++	if (level == 0) {
++		lv_torch_cmd("0");
++		return;
++	}
++	snprintf(t, sizeof(t), "%u 0", ma < 5 ? 5 : ma);
++	lv_torch_cmd(t);
++}
++
+ static IOReturn
+ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ {
+@@ -148,6 +164,27 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 	case 0x142:
+ 		what = "config extra (zeros)";
+ 		break;
++	case 0x612: {           /* SetIndividualTorchLEDLevels: two u16 levels at +12 */
++		uint16_t l0 = 0, l1 = 0;
++		if (len >= 16) {
++			memcpy(&l0, buf + 12, 2);
++			memcpy(&l1, buf + 14, 2);
++		}
++		isp_torch(l0 > l1 ? l0 : l1);
++		what = l0 || l1 ? "torch LED levels: on" : "torch LED levels: off";
++		break;
++	}
++	case 0x605:
++	case 0x607:             /* SetTorchManualLevel: level at +12 (0 = keep what 0x612 set) */
++		if (a1 != 0) {
++			isp_torch(a1);
++		}
++		what = "torch manual level";
++		break;
++	case 0x602:
++		isp_torch(0);
++		what = "torch off";
++		break;
+ 	default:
+ 		break;
+ 	}
+@@ -211,6 +248,7 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
+ 	PE_parse_boot_argn("lv_isp_ch", &s_isp_ch, sizeof(s_isp_ch));
+ 	PE_parse_boot_argn("lv_isp_sensor", &s_isp_sensor, sizeof(s_isp_sensor));
++	PE_parse_boot_argn("lv_isp_torch_ma", &s_isp_torch_ma, sizeof(s_isp_torch_ma));
+ 	PE_parse_boot_argn("lv_isp_drvlog", &s_isp_drvlog, sizeof(s_isp_drvlog));
+ 	AppleH10CamIn *svc = OSTypeAlloc(AppleH10CamIn);
+ 	IOService *root = IOService::getPlatform();
+-- 
+2.53.0
+
