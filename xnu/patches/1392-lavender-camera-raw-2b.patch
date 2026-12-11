@@ -1,9 +1,9 @@
-From 96913b4d5f2a03e2402d8ece2587f3c50a67d32d Mon Sep 17 00:00:00 2001
+From dbca0de1bf54d9c8ba162117e2699d8a7e1dfb1d Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 11 Dec 2026 21:36:09 +0000
+Date: Fri, 11 Dec 2026 21:49:13 +0000
 Subject: [PATCH] lavender 1392 camera raw stage 2b
 
-lv:camraw brings up CSIPHY1, CSID1, ISPIF and VFE0 RDI0 as Linux camss does for SDM660, the VFE streams on the Venus context bank, one RAW10 frame into a contiguous buffer, sent to the host like a screenshot (xnu/src/mk_camraw2.py).
+lv:camraw brings up CSIPHY1, CSID1, ISPIF and VFE0 RDI0 as Linux camss does for SDM660, the VFE streams on the Venus context bank, one RAW10 frame into a pool buffer, sent to the host like a screenshot (xnu/src/mk_camraw2.py).
 ---
  bsd/dev/sweet_cam.c | 384 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |  24 +++

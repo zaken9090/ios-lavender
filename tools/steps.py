@@ -102,7 +102,13 @@ def main():
                         f.write(raw)
                     print("steps: raw frame %ux%u, %u bytes a line: %s" % (cw, ch, cs, path), file=sys.stderr)
                 else:
-                    rd.shot = None
+                    held, rd.shot = rd.shot, None       # the log lines held while a frame was expected
+                    if held:
+                        with rd.lock:
+                            rd.buf += held
+                        if rd.log:
+                            rd.log.write(held)
+                            rd.log.flush()
                     print("steps: no raw frame from", step, file=sys.stderr)
             elif w[0] == "cmd":
                 bench.cmd(phone, step[4:], 0.5)
