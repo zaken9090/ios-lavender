@@ -1,0 +1,185 @@
+From 138ec028d72d80ec3bbc720f35334302a11eccb5 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 11 Dec 2026 11:27:35 +0000
+Subject: [PATCH] lavender 1377 isp log
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 132 +++++++++++++++++++++++++++++++
+ iokit/Kernel/arm/TopazModem.cpp  |   2 +
+ iokit/conf/files.arm64           |   1 +
+ 3 files changed, 135 insertions(+)
+ create mode 100644 iokit/Kernel/arm/LavenderIsp.cpp
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+new file mode 100644
+index 0000000..1cbafc7
+--- /dev/null
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -0,0 +1,132 @@
++/*
++ * lavender (xnu/src/mk_isp1.py): AppleH10CamIn for iOS's camera stack, stage 4 start - every user-client call
++ * written down and answered with success (lv_isp=1).
++ */
++#include <IOKit/IOLib.h>
++#include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <IOKit/IOKitKeys.h>
++#include <IOKit/IOPlatformExpert.h>
++#include <kern/clock.h>
++#include <pexpert/pexpert.h>
++#include <sys/param.h>
++#include <libkern/OSAtomic.h>
++
++extern "C" int proc_selfname(char *buf, int size);
++extern "C" void lv_isp_start(void);
++
++#define LOG(fmt, ...)       IOLog("LV ISP: " fmt "\n", ##__VA_ARGS__)
++
++static uint32_t s_isp_log = 300;
++static volatile SInt32 s_isp_calls;
++
++static unsigned
++isp_ms(void)
++{
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	return (unsigned)(ns / 1000000);
++}
++
++class AppleH10CamIn : public IOService {
++	OSDeclareDefaultStructors(AppleH10CamIn);
++public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AppleH10CamIn, IOService);
++
++bool
++AppleH10CamIn::start(IOService *provider)
++{
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	setProperty(kIOUserClientClassKey, "AppleH10CamInUserClient");
++	registerService();
++	return true;
++}
++
++class AppleH10CamInUserClient : public IOUserClient {
++	OSDeclareDefaultStructors(AppleH10CamInUserClient);
++
++	char fWho[24];
++
++public:
++	bool initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties) APPLE_KEXT_OVERRIDE;
++	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++	    IOExternalMethodDispatch *dispatch, OSObject *target, void *reference) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AppleH10CamInUserClient, IOUserClient);
++
++bool
++AppleH10CamInUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties)
++{
++	if (!IOUserClient::initWithTask(owningTask, securityID, type, properties)) {
++		return false;
++	}
++	proc_selfname(fWho, sizeof(fWho));
++	LOG("t=%u open type %u by %s", isp_ms(), (unsigned)type, fWho);
++	return true;
++}
++
++IOReturn
++AppleH10CamInUserClient::clientClose(void)
++{
++	LOG("t=%u closed by %s", isp_ms(), fWho);
++	terminate();
++	return kIOReturnSuccess;
++}
++
++IOReturn
++AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
++{
++	SInt32 n = OSIncrementAtomic(&s_isp_calls);
++	if ((uint32_t)n < s_isp_log) {
++		char sc[80] = "", st[72] = "";
++		size_t u = 0;
++		for (uint32_t i = 0; i < args->scalarInputCount && i < 6 && u < sizeof(sc) - 20; i++) {
++			u += (size_t)snprintf(sc + u, sizeof(sc) - u, " %llx", (unsigned long long)args->scalarInput[i]);
++		}
++		const uint8_t *in = (const uint8_t *)args->structureInput;
++		u = 0;
++		for (uint32_t i = 0; in != NULL && i < args->structureInputSize && i < 32 && u < sizeof(st) - 3; i++) {
++			u += (size_t)snprintf(st + u, sizeof(st) - u, "%02x", in[i]);
++		}
++		LOG("t=%u #%d sel %u by %s: scalars in %u [%s ] struct in %u%s [%s] out scalars %u struct %u%s%s",
++		    isp_ms(), (int)n, selector, fWho, args->scalarInputCount, sc, args->structureInputSize,
++		    args->structureInputDescriptor != NULL ? " (descriptor)" : "", st, args->scalarOutputCount,
++		    args->structureOutputSize, args->structureOutputDescriptor != NULL ? " (descriptor)" : "",
++		    args->asyncWakePort != MACH_PORT_NULL ? " async" : "");
++	}
++	for (uint32_t i = 0; i < args->scalarOutputCount; i++) {
++		args->scalarOutput[i] = 0;
++	}
++	if (args->structureOutput != NULL && args->structureOutputSize != 0) {
++		bzero(args->structureOutput, args->structureOutputSize);
++	}
++	return kIOReturnSuccess;
++}
++
++extern "C" void
++lv_isp_start(void)
++{
++	uint32_t on = 0;
++	PE_parse_boot_argn("lv_isp", &on, sizeof(on));
++	if (on == 0) {
++		return;
++	}
++	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
++	AppleH10CamIn *svc = OSTypeAlloc(AppleH10CamIn);
++	IOService *root = IOService::getPlatform();
++	if (svc == NULL || root == NULL || !svc->init() || !svc->attach(root) || !svc->start(root)) {
++		LOG("AppleH10CamIn did not start");
++		OSSafeReleaseNULL(svc);
++		return;
++	}
++	svc->release();
++	LOG("t=%u AppleH10CamIn published (lv_isp=%u: every call logged and answered with success)", isp_ms(), on);
++}
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index e187a78..a13b91e 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -2565,6 +2565,7 @@ extern "C" void lv_bt_start(void);
+ extern "C" void lv_audio_start(void);
+ extern "C" void lv_thermal_start(void);
+ extern "C" void lv_venus_start(void);
++extern "C" void lv_isp_start(void);
+ extern "C" void lv_metrics_start(void);
+ 
+ extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);    /* bsd/dev/sweet_usb.c */
+@@ -7180,6 +7181,7 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+ 			lv_bt_start();                          /* LavenderBT.cpp (bt=1) */
+ 			lv_audio_start();                       /* LavenderAudio.cpp (audio=1) */
+ 			lv_venus_start();                       /* LavenderVenus.cpp (lv_venus=N) */
++			lv_isp_start();                         /* LavenderIsp.cpp (lv_isp=1, mk_isp1.py) */
+ 			}
+ 			if (sk_last & 1) {
+ 				uint32_t sz = 0;
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+index 6954cff..3db6166 100644
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -24,6 +24,7 @@ iokit/Kernel/arm/LavenderBT.cpp                                  optional iokitc
+ iokit/Kernel/arm/LavenderAudio.cpp                               optional iokitcpp
+ iokit/Kernel/arm/LavenderThermal.cpp                             optional iokitcpp
+ iokit/Kernel/arm/LavenderVenus.cpp                               optional iokitcpp
++iokit/Kernel/arm/LavenderIsp.cpp                                 optional iokitcpp
+ iokit/Kernel/arm/LavenderMetrics.cpp                             optional iokitcpp
+ iokit/Kernel/arm/LavenderIOAudio2.cpp                            optional iokitcpp
+ iokit/Kernel/arm/SweetSurface.cpp                                optional iokitcpp
+-- 
+2.53.0
+
