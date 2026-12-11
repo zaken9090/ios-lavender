@@ -52,13 +52,42 @@ fd_desc(CFTypeRef o, char *out, size_t n)
 	}
 }
 
-static IMP fd_o_dev, fd_o_flstream, fd_o_streams, fd_o_setprop, fd_o_tmax, fd_o_pmax, fd_o_supp;
+static IMP fd_o_tmax, fd_o_pmax, fd_o_supp;
+
+/* every class that implements one of the wrapped selectors gets the wrapper; the original is found by class */
+struct fd_tab {
+	const char *sel;
+	IMP wrap;
+	int n;
+	Class c[16];
+	IMP o[16];
+};
+
+static IMP
+fd_orig(struct fd_tab *t, id self)
+{
+	for (Class c = object_getClass(self); c != NULL; c = class_getSuperclass(c)) {
+		for (int i = 0; i < t->n; i++) {
+			if (t->c[i] == c) {
+				return t->o[i];
+			}
+		}
+	}
+	return NULL;
+}
+
+static struct fd_tab fd_t_dev, fd_t_flstream, fd_t_streams, fd_t_setprop;
+#define fd_o_dev fd_orig(&fd_t_dev, self)
+#define fd_o_flstream fd_orig(&fd_t_flstream, self)
+#define fd_o_streams fd_orig(&fd_t_streams, self)
+#define fd_o_setprop fd_orig(&fd_t_setprop, self)
+#define FD_CLS class_getName(object_getClass(self))
 
 static id
 fd_dev(id self, SEL sel, int client, char inform, int *err)
 {
 	id r = ((id (*)(id, SEL, int, char, int *))fd_o_dev)(self, sel, client, inform, err);
-	fprintf(stderr, "topaz flash: copyDeviceForClient %d -> %p err %d\n", client, (void *)r, err ? *err : 0);
+	fprintf(stderr, "topaz flash: %s copyDeviceForClient %d -> %p err %d\n", FD_CLS, client, (void *)r, err ? *err : 0);
 	return r;
 }
 
@@ -66,7 +95,7 @@ static id
 fd_flstream(id self, SEL sel, int pos, int type, id dev)
 {
 	id r = ((id (*)(id, SEL, int, int, id))fd_o_flstream)(self, sel, pos, type, dev);
-	fprintf(stderr, "topaz flash: copyStreamForFlashlight position %d type %d device %p -> %p\n", pos, type,
+	fprintf(stderr, "topaz flash: %s copyStreamForFlashlight position %d type %d device %p -> %p\n", FD_CLS, pos, type,
 	    (void *)dev, (void *)r);
 	return r;
 }
@@ -91,7 +120,7 @@ fd_setprop(id self, SEL sel, id key, id value)
 	char a[128], b[128];
 	fd_desc((CFTypeRef)key, a, sizeof(a));
 	fd_desc((CFTypeRef)value, b, sizeof(b));
-	fprintf(stderr, "topaz flash: stream %p setProperty %s = %s -> %d\n", (void *)self, a, b, r);
+	fprintf(stderr, "topaz flash: %s %p setProperty %s = %s -> %d\n", FD_CLS, (void *)self, a, b, r);
 	return r;
 }
 
@@ -181,6 +210,30 @@ fd_hook_attr(void)
 	free(all);
 }
 
+static void
+fd_hook_all(struct fd_tab **tabs, int nt)
+{
+	int n = objc_getClassList(NULL, 0);
+	Class *all = malloc(sizeof(Class) * (size_t)n);
+	n = objc_getClassList(all, n);
+	for (int i = 0; i < n; i++) {
+		unsigned cnt = 0;
+		Method *ml = class_copyMethodList(all[i], &cnt);
+		for (unsigned j = 0; j < cnt; j++) {
+			for (int k = 0; k < nt; k++) {
+				struct fd_tab *t = tabs[k];
+				if (method_getName(ml[j]) == sel_registerName(t->sel) && t->n < 16) {
+					t->c[t->n] = all[i];
+					t->o[t->n++] = method_setImplementation(ml[j], t->wrap);
+					fprintf(stderr, "topaz flash: wrapped -[%s %s]\n", class_getName(all[i]), t->sel);
+				}
+			}
+		}
+		free(ml);
+	}
+	free(all);
+}
+
 static int
 fd_hook(const char *cls, const char *sel, IMP imp, IMP *orig)
 {
@@ -200,14 +253,17 @@ fd_thread(void *arg)
 	for (int i = 0; i < 600; i++) {
 		if (objc_getClass("BWFigCaptureDeviceVendor") != NULL && objc_getClass("BWFigCaptureStream") != NULL) {
 			int n = 0;
-			n += fd_hook("BWFigCaptureDeviceVendor", "copyDeviceForClient:informClientWhenDeviceAvailableAgain:error:",
-			    (IMP)fd_dev, &fd_o_dev);
-			n += fd_hook("BWFigCaptureDeviceVendor", "copyStreamForFlashlightWithPosition:deviceType:forDevice:",
-			    (IMP)fd_flstream, &fd_o_flstream);
-			n += fd_hook("BWFigCaptureDeviceVendor",
-			    "_copyStreamsWithPositions:deviceTypes:allowsStreamControlLoss:forDevice:requestControl:error:",
-			    (IMP)fd_streams, &fd_o_streams);
-			n += fd_hook("BWFigCaptureStream", "setProperty:value:", (IMP)fd_setprop, &fd_o_setprop);
+			fd_t_dev.sel = "copyDeviceForClient:informClientWhenDeviceAvailableAgain:error:";
+			fd_t_dev.wrap = (IMP)fd_dev;
+			fd_t_flstream.sel = "copyStreamForFlashlightWithPosition:deviceType:forDevice:";
+			fd_t_flstream.wrap = (IMP)fd_flstream;
+			fd_t_streams.sel = "_copyStreamsWithPositions:deviceTypes:allowsStreamControlLoss:forDevice:requestControl:error:";
+			fd_t_streams.wrap = (IMP)fd_streams;
+			fd_t_setprop.sel = "setProperty:value:";
+			fd_t_setprop.wrap = (IMP)fd_setprop;
+			struct fd_tab *tabs[] = { &fd_t_dev, &fd_t_flstream, &fd_t_streams, &fd_t_setprop };
+			fd_hook_all(tabs, 4);
+			n += 4;
 			n += fd_hook("BWFigCaptureStream", "supportedProperties", (IMP)fd_supp, &fd_o_supp);
 			n += fd_hook("FigCaptureThermalMonitor", "maxTorchLevel", (IMP)fd_tmax, &fd_o_tmax);
 			n += fd_hook("FigCapturePowerMonitor", "maxTorchLevel", (IMP)fd_pmax, &fd_o_pmax);
