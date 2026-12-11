@@ -79,6 +79,17 @@ def main():
                 # the kernel moves the finger inside the USB handler: the next command waits for it
                 held = (int(w[5]) + int(w[6] if len(w) > 6 else 0)) / 1000.0 if w[0] == "swipe" else 0
                 bench.cmd(phone, "lv:" + step, 0.6 + held)
+            elif w[0] == "swshot":
+                # swshot NAME X1 Y1 X2 Y2 MS HOLD AT: a screenshot AT ms into the hold (xnu 1375)
+                rd.shot_done.clear()
+                rd.shot = bytearray()
+                bench.cmd(phone, "lv:swipe " + " ".join(w[2:]), 0.6 + (int(w[6]) + int(w[7])) / 1000.0)
+                if rd.shot_done.wait(20):
+                    raw, sw, sh, stride = rd.shot_raw
+                    usblog.save_png(os.path.join(bench.SHOTS, f"ui_{a.tag}_{w[1]}.png"), raw, sw, sh, stride)
+                else:
+                    rd.shot = None
+                    print("steps: no screenshot from", step, file=sys.stderr)
             elif w[0] == "cmd":
                 bench.cmd(phone, step[4:], 0.5)
             elif w[0] == "wait":
