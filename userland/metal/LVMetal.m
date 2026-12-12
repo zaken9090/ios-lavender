@@ -636,8 +636,7 @@ lv_mtl_new_library(id self, SEL cmd, id arg, NSError **error)
 
 - (void)forwardInvocation:(NSInvocation *)inv
 {
-	id none = nil;
-	[inv setReturnValue:&none];
+	lv_forward_zero(self, inv);
 }
 
 @end

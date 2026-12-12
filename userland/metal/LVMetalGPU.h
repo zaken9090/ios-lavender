@@ -68,3 +68,6 @@ int lv_bootarg(const char *name, int def);
 @protocol LVGPUResource
 - (lvmtl_res *)lv_gpuRes;     /* uploads pending CPU writes (textures) */
 @end
+
+/* a forwarded call nobody implements: its return value zeroed, whatever its type (void: nothing), the selector logged */
+void lv_forward_zero(id obj, NSInvocation *inv);

@@ -1044,8 +1044,7 @@ lv_library_note(const void *bytes, size_t size)
 
 - (void)forwardInvocation:(NSInvocation *)inv
 {
-	id none = nil;
-	[inv setReturnValue:&none];
+	lv_forward_zero(self, inv);
 }
 @end
 
@@ -1372,4 +1371,24 @@ lv_stitch_hooks(void)
 		}
 	}));
 	fprintf(stderr, "LVMetal: visible function reflection hook %s\n", flag != NULL ? "on" : "on (no flag ivar)");
+}
+
+void
+lv_forward_zero(id obj, NSInvocation *inv)
+{
+	NSMethodSignature *sig = inv.methodSignature;
+	NSUInteger len = sig.methodReturnLength;
+	static int said;
+	if (said++ < 64) {
+		fprintf(stderr, "LVMetal: %s -%s forwarded: %s return of %lu bytes zeroed
+", object_getClassName(obj),
+		    sel_getName(inv.selector), sig.methodReturnType, (unsigned long)len);
+	}
+	if (len == 0 || sig.methodReturnType[0] == 'v') {
+		return;
+	}
+	uint8_t zero[256] = { 0 };
+	if (len <= sizeof(zero)) {
+		[inv setReturnValue:zero];
+	}
 }

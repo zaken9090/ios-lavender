@@ -205,8 +205,7 @@ typedef struct {
 
 - (void)forwardInvocation:(NSInvocation *)inv
 {
-	id none = nil;
-	[inv setReturnValue:&none];
+	lv_forward_zero(self, inv);
 }
 
 - (uint64_t)globalTraceObjectID { return (uint64_t)(uintptr_t)self; }
