@@ -222,6 +222,15 @@ lv_camdiag_install(void)
 		{ "BWMultiStreamCameraSourceNode", "_updateOutputIDMappingsForStreamingOutputs", 'i' },
 		{ "BWFigVideoCaptureStream", "setActiveFormatIndex:", 'i' },
 		{ "BWFigCaptureStream", "_setProperty:value:requireSupported:", 'p' },
+		{ "BWFigCaptureStream", "setProperty:value:", 'p' },
+		{ "BWFigCaptureStream", "getProperty:error:", 'g' },
+		{ "FigCaptureCameraSourcePipeline", "allocateSharedBufferPools", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "allocateOrReuseBufferPoolsFromSourceNode:", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "_bringStreamUpToDate", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "_updateDepthConfiguration", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "_updateMetadataConfigurations", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "_verifyColorSpacePropertiesForAllOutputs", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "_verifyColorSpacePropertiesForOutputID:matchVideoOutputsColorInfo:", 'i' },
 		{ "BWGraph", "commitConfigurationWithID:error:", 'b' },
 		{ "BWGraph", "start:", 'b' },
 		{ "FigCapturePreviewSinkPipeline", NULL, '@' },
@@ -237,6 +246,9 @@ lv_camdiag_install(void)
 			continue;
 		}
 		done[i] = 1;
+		if (t[i].sel != NULL && class_getInstanceMethod(c, sel_registerName(t[i].sel)) == NULL) {
+			fprintf(stderr, "LVMetal: camdiag: no -[%s %s] (direct method?)\n", t[i].cls, t[i].sel);
+		}
 		unsigned n = 0;
 		Method *ms = class_copyMethodList(c, &n);
 		for (unsigned k = 0; k < n; k++) {
@@ -257,6 +269,7 @@ lv_camdiag_install(void)
 			    uintptr_t d, uintptr_t e, uintptr_t f) {
 				uintptr_t r = ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
 				    me, s, a, b, c2, d, e, f);
+				lv_camdiag_install();   /* (classes that came later) */
 				static int said;
 				if (said++ < 400) {
 					if (kind == '@') {
@@ -265,6 +278,12 @@ lv_camdiag_install(void)
 						NSError *err = (strstr(nm, "error:") != NULL && b != 0) ? (__bridge NSError *)*(void **)(void *)b : nil;
 						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %d %s\n", cn, nm, (int)(r & 0xff),
 						    err != nil ? [[err description] UTF8String] : "");
+					} else if (kind == 'g') {
+						id v = (__bridge id)(void *)r;
+						int ge = b != 0 ? *(int *)(void *)b : 0;
+						NSString *ds = v != nil ? [[v description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] : @"nil";
+						fprintf(stderr, "LVMetal: camdiag: get %s -> err %d %.600s\n",
+						    a != 0 ? [[(__bridge id)(void *)a description] UTF8String] : "?", ge, ds.UTF8String);
 					} else if (kind == 'p') {
 						fprintf(stderr, "LVMetal: camdiag: -[%s %s] %s -> %d\n", cn, nm,
 						    a != 0 ? [[(__bridge id)(void *)a description] UTF8String] : "?", (int)r);
