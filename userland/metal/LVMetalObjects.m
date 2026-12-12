@@ -374,7 +374,22 @@ typedef struct {
 			_gpuTried = YES;
 			if (_iosurface != NULL) {
 				_gpu = g->texture_iosurface(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat);
-				if (_gpu == NULL && _textureType == MTLTextureType2D && IOSurfaceGetPlaneCount(_iosurface) <= 1) {
+				if (_gpu == NULL && _textureType == MTLTextureType2D && _pixelFormat == 540 &&
+				    IOSurfaceGetPlaneCount(_iosurface) == 2) {
+					/*
+					 * The camera's preview frames (VideoToolbox's rotation kernel reads the whole 420v/420f surface as one
+					 * YCbCr texture, pixel format 540): no such GPU format here, so an RGBA8 copy holding Y, Cb, Cr, 1 per
+					 * pixel, made on the CPU when the surface changed (read-only: nothing written back).
+					 */
+					_gpu = g->texture_create(70, (unsigned)_textureType, (unsigned)_width, (unsigned)_height, 1, 1, 1,
+					    (unsigned)(_usage | MTLTextureUsageShaderRead));
+					_staged = _stagedYUV = _gpu != NULL;
+					_stagedSeed = IOSurfaceGetSeed(_iosurface) + 1;
+					fprintf(stderr, "LVMetal: IOSurface %u (%lux%lu, two planes) as a YCbCr texture: %s\n",
+					    IOSurfaceGetID(_iosurface), (unsigned long)_width, (unsigned long)_height, _staged ? "staged" : "no");
+				}
+				if (_gpu == NULL && _textureType == MTLTextureType2D) {
+					/* (a plane of a two-plane surface too: the camera's rotated preview planes, R32Uint views) */
 					/*
 					 * Rows the GPU cannot take (VideoToolbox's 650-pixel R8 surfaces: 656 bytes, not a multiple of 64):
 					 * a GPU texture of its own, filled from the surface when the surface changed and written back after
@@ -401,8 +416,28 @@ typedef struct {
 		}
 		if (_staged && IOSurfaceGetSeed(_iosurface) != _stagedSeed) {
 			if (IOSurfaceLock(_iosurface, kIOSurfaceLockReadOnly, NULL) == 0) {
-				g->texture_upload(_gpu, 0, 0, 0, 0, 0, (unsigned)_width, (unsigned)_height, 1, IOSurfaceGetBaseAddress(_iosurface),
-				    IOSurfaceGetBytesPerRow(_iosurface), IOSurfaceGetBytesPerRow(_iosurface) * _height);
+				if (_stagedYUV) {
+					const uint8_t *y = IOSurfaceGetBaseAddressOfPlane(_iosurface, 0);
+					const uint8_t *c = IOSurfaceGetBaseAddressOfPlane(_iosurface, 1);
+					size_t yb = IOSurfaceGetBytesPerRowOfPlane(_iosurface, 0), cb = IOSurfaceGetBytesPerRowOfPlane(_iosurface, 1);
+					size_t w = _width & ~(NSUInteger)1, h = _height & ~(NSUInteger)1;
+					uint32_t *rgba = malloc(w * h * 4);
+					if (rgba != NULL && y != NULL && c != NULL) {
+						for (size_t r = 0; r < h; r++) {
+							const uint8_t *yr = y + r * yb, *cr = c + (r / 2) * cb;
+							uint32_t *o = rgba + r * w;
+							for (size_t x = 0; x < w; x++) {
+								o[x] = (uint32_t)yr[x] | (uint32_t)cr[x & ~(size_t)1] << 8 | (uint32_t)cr[x | 1] << 16 | 0xff000000u;
+							}
+						}
+						g->texture_upload(_gpu, 0, 0, 0, 0, 0, (unsigned)w, (unsigned)h, 1, rgba, (unsigned)(w * 4),
+						    (unsigned)(w * 4 * h));
+					}
+					free(rgba);
+				} else {
+					g->texture_upload(_gpu, 0, 0, 0, 0, 0, (unsigned)_width, (unsigned)_height, 1, [self lv_stagedBase],
+					    [self lv_stagedRowBytes], [self lv_stagedRowBytes] * _height);
+				}
 				IOSurfaceUnlock(_iosurface, kIOSurfaceLockReadOnly, NULL);
 			}
 			_stagedSeed = IOSurfaceGetSeed(_iosurface);
@@ -452,11 +487,26 @@ static NSMutableArray *lv_staged_written;
 		if (g == NULL || g->texture_download == NULL || IOSurfaceLock(t->_iosurface, 0, NULL) != 0) {
 			continue;
 		}
-		g->texture_download(t->_gpu, 0, 0, 0, 0, (unsigned)t->_width, (unsigned)t->_height, IOSurfaceGetBaseAddress(t->_iosurface),
-		    IOSurfaceGetBytesPerRow(t->_iosurface));
+		if (!t->_stagedYUV) {
+			g->texture_download(t->_gpu, 0, 0, 0, 0, (unsigned)t->_width, (unsigned)t->_height, [t lv_stagedBase],
+			    [t lv_stagedRowBytes]);
+		}
 		IOSurfaceUnlock(t->_iosurface, 0, NULL);
 		t->_stagedSeed = IOSurfaceGetSeed(t->_iosurface);      /* (what it holds is the GPU copy) */
 	}
+}
+
+/* a staged texture's surface memory: its plane's in a surface of several planes */
+- (uint8_t *)lv_stagedBase
+{
+	return IOSurfaceGetPlaneCount(_iosurface) > 1 ? (uint8_t *)IOSurfaceGetBaseAddressOfPlane(_iosurface, _iosurfacePlane)
+	    : (uint8_t *)IOSurfaceGetBaseAddress(_iosurface);
+}
+
+- (unsigned)lv_stagedRowBytes
+{
+	return (unsigned)(IOSurfaceGetPlaneCount(_iosurface) > 1 ? IOSurfaceGetBytesPerRowOfPlane(_iosurface, _iosurfacePlane)
+	    : IOSurfaceGetBytesPerRow(_iosurface));
 }
 
 - (uint8_t *)lv_base

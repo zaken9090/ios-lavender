@@ -39,6 +39,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	BOOL _gpuWritten;               /* the GPU drew into it (render target, image): getBytes reads the GPU's copy */
 	BOOL _staged;                   /* an IOSurface the GPU cannot take as it is: a GPU copy, kept in step (lv_gpuRes) */
 	uint32_t _stagedSeed;
+	BOOL _stagedYUV;                /* a whole 4:2:0 two-plane surface (pixel format 540): a Y Cb Cr 1 RGBA8 copy */
 	id _memOwner;                   /* a texture on a buffer's memory (newTextureWithDescriptor:offset:bytesPerRow:): the buffer */
 }
 @property (nonatomic, readonly) MTLTextureType textureType;
