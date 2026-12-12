@@ -1,13 +1,13 @@
-From 41437268ea5662aa8a8dd5bd62094ccd4b1cf4eb Mon Sep 17 00:00:00 2001
+From 41f35cf899319a74ae55b264e3e06e09505526a5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 07:11:03 +0000
+Date: Sat, 12 Dec 2026 07:20:47 +0000
 Subject: [PATCH] lavender 1400 camera live frames
 
 The sensor streams while H10ISP runs; frames debayered into the preview buffers, simple AE (xnu/src/mk_camlive.py).
 ---
  bsd/dev/sweet_cam.c              | 180 ++++++++++++++++++++++++++++++-
- iokit/Kernel/arm/LavenderIsp.cpp | 118 +++++++++++++++++++-
- 2 files changed, 293 insertions(+), 5 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 129 +++++++++++++++++++++-
+ 2 files changed, 304 insertions(+), 5 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index a6dfe7b..00f64be 100644
@@ -219,10 +219,10 @@ index a6dfe7b..00f64be 100644
 +}
 +#endif
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 748df76..86ccb94 100644
+index 748df76..628f93c 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -123,12 +123,19 @@ static uint32_t s_isp_nbuf;
+@@ -123,12 +123,20 @@ static uint32_t s_isp_nbuf;
  static IOLock *s_isp_lock;
  static thread_call_t s_isp_tc;
  static volatile uint32_t s_isp_run;     /* streaming: sel 58 .. sel 59 */
@@ -240,10 +240,11 @@ index 748df76..86ccb94 100644
 +extern "C" void lv_cam_live_ae(uint32_t mean);
 +static uint32_t s_cam_wb_r = 346, s_cam_wb_b = 561;     /* 1/256: the grey-world gains of run cr1212c */
 +static uint8_t s_cam_gamma[256];
++static uint32_t s_cam_seq_lines = ~0u;
  
  static bool
  isp_is_picture(uint32_t f)
-@@ -173,6 +180,96 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
+@@ -173,6 +181,106 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
  	return AppleH10CamInUserClient::sendFrame(ref, a, n);
  }
  
@@ -293,7 +294,17 @@ index 748df76..86ccb94 100644
 +	uint64_t ysum = 0;
 +	for (uint32_t y = 0; y < H; y++) {
 +		uint32_t ry = ((uint64_t)y * rh / H) & ~1u;
-+		const uint8_t *r0 = raw + (uint64_t)ry * rs, *r1 = r0 + rs;
++		/* the two raw lines into cached memory first: the RDI buffer is uncached, byte reads cost ~90 ns each */
++		static uint8_t lines[2][8192];
++		static uint32_t have = ~0u;
++		if (have != ry || seq != s_cam_seq_lines) {
++			uint32_t n = rs < sizeof(lines[0]) ? rs : (uint32_t)sizeof(lines[0]);
++			memcpy(lines[0], raw + (uint64_t)ry * rs, n);
++			memcpy(lines[1], raw + (uint64_t)(ry + 1) * rs, n);
++			have = ry;
++			s_cam_seq_lines = seq;
++		}
++		const uint8_t *r0 = lines[0], *r1 = lines[1];
 +		uint8_t *yo = va + yp->offset + (uint64_t)y * yp->bytesPerRow;
 +		uint8_t *co = (y & 1) ? NULL : va + cp->offset + (uint64_t)(y / 2) * cp->bytesPerRow;
 +		for (uint32_t x = 0; x < W; x++) {
@@ -340,7 +351,7 @@ index 748df76..86ccb94 100644
  static void
  isp_frame_tick(thread_call_param_t, thread_call_param_t)
  {
-@@ -204,7 +301,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -204,7 +312,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  		uint64_t now = mach_absolute_time();
  		SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid);
  		if (si != NULL) {
@@ -354,7 +365,7 @@ index 748df76..86ccb94 100644
  		}
  		uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
  		if (m != NULL) {
-@@ -278,6 +380,9 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+@@ -278,6 +391,9 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
  static void
  isp_stop_frames(void)
  {
@@ -364,7 +375,7 @@ index 748df76..86ccb94 100644
  	s_isp_run = 0;
  	if (s_isp_lock != NULL) {
  		IOLockLock(s_isp_lock);
-@@ -536,7 +641,12 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -536,7 +652,12 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  	}
  	if (selector == 58 && s_isp_frames != 0 && s_isp_tc != NULL) {
  		s_isp_run = 1;
@@ -378,7 +389,7 @@ index 748df76..86ccb94 100644
  		isp_arm();
  	}
  	if (selector == 59) {
-@@ -561,6 +671,8 @@ lv_isp_start(void)
+@@ -561,6 +682,8 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_isp_drvlog", &s_isp_drvlog, sizeof(s_isp_drvlog));
  	PE_parse_boot_argn("lv_isp_frames", &s_isp_frames, sizeof(s_isp_frames));
  	PE_parse_boot_argn("lv_isp_fps", &s_isp_fps, sizeof(s_isp_fps));

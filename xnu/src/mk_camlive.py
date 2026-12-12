@@ -229,6 +229,7 @@ extern "C" int lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, 
 extern "C" void lv_cam_live_ae(uint32_t mean);
 static uint32_t s_cam_wb_r = 346, s_cam_wb_b = 561;     /* 1/256: the grey-world gains of run cr1212c */
 static uint8_t s_cam_gamma[256];
+static uint32_t s_cam_seq_lines = ~0u;
 ''')
 
 sub('''static void
@@ -278,7 +279,17 @@ isp_fill_camera(SweetSurface *s)
 	uint64_t ysum = 0;
 	for (uint32_t y = 0; y < H; y++) {
 		uint32_t ry = ((uint64_t)y * rh / H) & ~1u;
-		const uint8_t *r0 = raw + (uint64_t)ry * rs, *r1 = r0 + rs;
+		/* the two raw lines into cached memory first: the RDI buffer is uncached, byte reads cost ~90 ns each */
+		static uint8_t lines[2][8192];
+		static uint32_t have = ~0u;
+		if (have != ry || seq != s_cam_seq_lines) {
+			uint32_t n = rs < sizeof(lines[0]) ? rs : (uint32_t)sizeof(lines[0]);
+			memcpy(lines[0], raw + (uint64_t)ry * rs, n);
+			memcpy(lines[1], raw + (uint64_t)(ry + 1) * rs, n);
+			have = ry;
+			s_cam_seq_lines = seq;
+		}
+		const uint8_t *r0 = lines[0], *r1 = lines[1];
 		uint8_t *yo = va + yp->offset + (uint64_t)y * yp->bytesPerRow;
 		uint8_t *co = (y & 1) ? NULL : va + cp->offset + (uint64_t)(y / 2) * cp->bytesPerRow;
 		for (uint32_t x = 0; x < W; x++) {
