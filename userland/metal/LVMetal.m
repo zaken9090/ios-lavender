@@ -258,7 +258,27 @@ lv_camdiag_install(void)
 				continue;
 			}
 			const char *ty = method_getTypeEncoding(ms[k]);
-			if (ty != NULL && (strchr(ty, 'f') != NULL || strchr(ty, 'd') != NULL || strchr(ty, '{') != NULL)) {
+			/* only integer / pointer arguments, at most 6 (the rest would be on the stack) */
+			int bad = 0, args = 0;
+			for (const char *q = nm; *q; q++) {
+				args += *q == ':';
+			}
+			for (const char *q = ty; q != NULL && *q; q++) {
+				if (*q == '^') {             /* a pointer: skip what it points to */
+					q++;
+					if (*q == '{') {
+						while (*q && *q != '}') {
+							q++;
+						}
+					}
+					if (*q == 0) {
+						break;
+					}
+					continue;
+				}
+				bad |= *q == 'f' || *q == 'd' || *q == '{';
+			}
+			if (ty != NULL && (bad || args > 6)) {
 				fprintf(stderr, "LVMetal: camdiag: skip -[%s %s] (%s)\n", t[i].cls, nm, ty);
 				continue;
 			}
