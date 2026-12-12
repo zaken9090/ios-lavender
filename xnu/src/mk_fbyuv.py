@@ -221,6 +221,67 @@ sub('''	if (lv_copy_drawn == 0) {
 	if (lv_copy_drawn == 0) {
 		/* lavender (mk_blankkeep.py)''')
 
+# ---------------------------------------------------------------- TopazAdreno.cpp: a cacheable view of the pool
+path2 = f'{tree}/iokit/Kernel/arm/TopazAdreno.cpp'
+t = open(path2, newline='').read()
+old = '''extern "C" uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);
+'''
+assert t.count(old) == 1
+t = t.replace(old, '''/*
+ * lavender (mk_fbyuv.py): a cacheable kernel view of a pool chunk, for CPU reads of GPU-drawn surfaces after an
+ * invalidate (the display's copy path: 32-bit reads through the write-combined view cost ~100 ms a full screen).
+ * A descriptor of its own (the cache mode is the descriptor's), mapped once and kept.
+ */
+static uint8_t *gpu_chunk_cva[GPU_POOL_CHUNKS];
+extern "C" void *topaz_gpu_pool_cached(uint64_t pa);
+void *
+topaz_gpu_pool_cached(uint64_t pa)
+{
+	if (pa < GPU_POOL_BASE || pa >= GPU_POOL_BASE + GPU_POOL_SIZE) {
+		return NULL;
+	}
+	unsigned c = (unsigned)((pa - GPU_POOL_BASE) / GPU_POOL_CHUNK);
+	if (gpu_chunk_cva[c] == NULL) {
+		IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(GPU_POOL_BASE + c * GPU_POOL_CHUNK, GPU_POOL_CHUNK,
+		    kIODirectionInOut | (kIOCopybackCache << kIOMemoryBufferCacheShift), TASK_NULL);
+		IOMemoryMap *map = md != NULL ? md->map(kIOMapCopybackCache) : NULL;
+		if (map == NULL) {
+			OSSafeReleaseNULL(md);
+			return NULL;
+		}
+		gpu_chunk_cva[c] = (uint8_t *)map->getVirtualAddress();     /* (kept for good, with md) */
+		IOLog("LVGPU pool chunk %u: a cacheable view at %p for CPU reads\\n", c, gpu_chunk_cva[c]);
+	}
+	return gpu_chunk_cva[c] + (pa - GPU_POOL_BASE - c * GPU_POOL_CHUNK);
+}
+
+extern "C" uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);
+''')
+open(path2, 'w', newline='').write(t)
+
+# the copy path reads GPU pool layers through it
+sub('''extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */''',
+    '''extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
+extern "C" void *topaz_gpu_pool_cached(uint64_t pa);   /* (mk_fbyuv.py) TopazAdreno.cpp */
+extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);''')
+sub('''		if (sweet_fb_fit_on() && src != 0 && bpe == 4 && s->elementWidth == 1 && s->elementHeight == 1 &&
+		    s->memory != NULL && s->offset < s->memory->getLength()) {''', '''		/* lavender (mk_fbyuv.py): a GPU pool layer read through the cacheable view, invalidated first (lv_fb_cachedread=0: no) */
+		static int cachedRead = -1;
+		if (cachedRead < 0) {
+			cachedRead = 1;
+			PE_parse_boot_argn("lv_fb_cachedread", &cachedRead, sizeof(cachedRead));
+		}
+		if (cachedRead && sweet_fb_fit_on() && src != 0 && s->gpuPool && s->scanoutPhys != 0 && s->memory != NULL) {
+			uint8_t *c = (uint8_t *)topaz_gpu_pool_cached(s->scanoutPhys);
+			uint64_t n = (uint64_t)s->bytesPerRow * s->height;
+			if (c != NULL && s->offset + n <= s->memory->getLength() && n < (1ull << 31)) {
+				sweet_dcache_flush((vm_offset_t)(c + s->offset), (unsigned)n);
+				src = (uintptr_t)c;
+			}
+		}
+		if (sweet_fb_fit_on() && src != 0 && bpe == 4 && s->elementWidth == 1 && s->elementHeight == 1 &&
+		    s->memory != NULL && s->offset < s->memory->getLength()) {''')
+
 # a swap names only the layers it changes: the others keep their surface (as Apple's display coprocessor does)
 sub('''void
 AppleCLCD::swap(const uint8_t *rec)
