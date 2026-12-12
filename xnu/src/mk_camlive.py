@@ -79,7 +79,7 @@ cam_live_run(void)
 	}
 	(void)cam_reg(1, cam_addr, cam_front ? 0x3500 : 0x0202, 2, cam_front ? 3 : 2, &e1);
 	(void)cam_reg(1, cam_addr, cam_front ? 0x3508 : 0x0204, 2, 2, &g1);
-	printf("LV CAM: live: the table's exposure 0x%x gain 0x%x; after ours (ae %u) 0x%x 0x%x\n", e0, g0, ae, e1, g1);
+	printf("LV CAM: live: the table's exposure 0x%x gain 0x%x; after ours (ae %u) 0x%x 0x%x\\n", e0, g0, ae, e1, g1);
 	if (!cam_rdi_on()) {
 		printf("LV CAM: live: no RDI path\\n");
 		return;
