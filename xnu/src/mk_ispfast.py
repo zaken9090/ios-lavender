@@ -8,7 +8,7 @@ when the gains change (the AE moves the digital gain), do them with one load eac
 Measured, the conversion was bound by memory, not by that arithmetic: ~23 ms of a frame went to copying raw lines out
 of the Normal non-cacheable RDI buffer and most of the rest to byte stores into the write-combined pool surface. The raw
 buffer is now read through a cacheable view of it (invalidated once a frame) and each output row is built in cached
-memory and copied out whole. The frame tick keeps a fixed cadence (it was armed a period after each conversion).
+memory and copied out whole. The frame tick keeps a fixed cadence (it was armed a period after each conversion). A frame carries the host time it is ready at, not the time its conversion began (lv_isp_stamp=0).
 
 usage: python mk_ispfast.py XNU_TREE
 """
@@ -113,6 +113,31 @@ sub('''	uint64_t dl;
 		next = now + 1;
 	}
 	thread_call_enter_delayed(s_isp_tc, next);''')
+
+# the frame's host time: taken before a ~45 ms conversion, the frame came to mediaserverd already old
+sub('''		SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid);
+		if (si != NULL) {
+			int mean = s_isp_frames == 2 ? isp_fill_camera(si) : -1;''', '''		SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid);
+		if (si != NULL) {
+			int mean = s_isp_frames == 2 ? isp_fill_camera(si) : -1;
+			if (s_isp_stamp) {
+				now = mach_absolute_time();    /* lavender (mk_ispfast.py): the time the frame is ready */
+			}''')
+sub('''static uint32_t s_isp_fps = 30;''', '''static uint32_t s_isp_fps = 30;
+static uint32_t s_isp_stamp = 1;        /* lavender (mk_ispfast.py): lv_isp_stamp=0 stamps frames before the conversion */
+static uint32_t s_isp_back;             /* buffers mediaserverd gave back */''')
+sub('''	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));''', '''	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
+	PE_parse_boot_argn("lv_isp_stamp", &s_isp_stamp, sizeof(s_isp_stamp));''')
+sub('''		IOLockLock(s_isp_lock);
+		if (s_isp_nbuf < ISP_NBUF) {
+			s_isp_buf[s_isp_nbuf++] = b;
+		}''', '''		IOLockLock(s_isp_lock);
+		s_isp_back++;
+		if (s_isp_nbuf < ISP_NBUF) {
+			s_isp_buf[s_isp_nbuf++] = b;
+		}''')
+sub('''			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x", isp_ms(), fno, bi.sid, bi.pool, bm.sid, r);''', '''			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
+			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);''')
 
 path2 = f'{tree}/bsd/dev/sweet_cam.c'
 t = open(path2, newline='').read()

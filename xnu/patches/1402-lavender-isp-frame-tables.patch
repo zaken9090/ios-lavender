@@ -1,12 +1,12 @@
-From 094d8081c8dbdd8c3d4d5fd67d0cc6017cedc0ff Mon Sep 17 00:00:00 2001
+From ea73e3bd5dddc5db5d1deea1a8237c1b8b55840e Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 14:55:46 +0000
+Date: Sat, 12 Dec 2026 16:11:21 +0000
 Subject: [PATCH] lavender 1402 isp frame tables
 
 ---
  bsd/dev/sweet_cam.c              |  8 ++++
- iokit/Kernel/arm/LavenderIsp.cpp | 70 +++++++++++++++++++++++++++-----
- 2 files changed, 67 insertions(+), 11 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 80 +++++++++++++++++++++++++++-----
+ 2 files changed, 76 insertions(+), 12 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index 06a0be6..cdebb3f 100644
@@ -28,10 +28,19 @@ index 06a0be6..cdebb3f 100644
  lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *seq, uint32_t *front)
  {
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index c1f8983..3da9ba4 100644
+index c1f8983..6f0ce09 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -134,6 +134,7 @@ extern "C" void lv_cam_live_start(unsigned front);
+@@ -125,6 +125,8 @@ static thread_call_t s_isp_tc;
+ static volatile uint32_t s_isp_run;     /* streaming: sel 58 .. sel 59 */
+ static uint32_t s_isp_frames = 2;       /* lv_isp_frames: 2 the camera (mk_camlive.py), 1 test pattern, 0 off */
+ static uint32_t s_isp_fps = 30;
++static uint32_t s_isp_stamp = 1;        /* lavender (mk_ispfast.py): lv_isp_stamp=0 stamps frames before the conversion */
++static uint32_t s_isp_back;             /* buffers mediaserverd gave back */
+ static uint32_t s_isp_fno;
+ static uint32_t s_isp_sent;
+ 
+@@ -134,6 +136,7 @@ extern "C" void lv_cam_live_start(unsigned front);
  extern "C" void lv_cam_live_stop(void);
  extern "C" int lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *seq, uint32_t *front);
  extern "C" void lv_cam_live_ae(uint32_t mean);
@@ -39,7 +48,7 @@ index c1f8983..3da9ba4 100644
  static uint32_t s_cam_wb_r = 346, s_cam_wb_b = 561;     /* 1/256: the grey-world gains of run cr1212c */
  static uint8_t s_cam_gamma[256];
  static uint32_t s_cam_seq_lines = ~0u;
-@@ -148,9 +149,15 @@ isp_is_picture(uint32_t f)
+@@ -148,9 +151,15 @@ isp_is_picture(uint32_t f)
  static void
  isp_arm(void)
  {
@@ -58,7 +67,7 @@ index c1f8983..3da9ba4 100644
  }
  
  /* a moving pattern: luma bands that move every frame, chroma bands (one memset per row: cheap at 4032x3024) */
-@@ -196,6 +203,29 @@ isp_fill_camera(SweetSurface *s)
+@@ -196,6 +205,29 @@ isp_fill_camera(SweetSurface *s)
  		return -1;
  	}
  	uint64_t t0 = mach_absolute_time();
@@ -88,7 +97,7 @@ index c1f8983..3da9ba4 100644
  	if (s_cam_gamma[255] == 0) {
  		for (uint32_t i = 0; i < 256; i++) {      /* about x^(1/2.2): a square-root curve with a linear foot */
  			uint32_t v = i < 4 ? i * 4 : 0;
-@@ -227,6 +257,20 @@ isp_fill_camera(SweetSurface *s)
+@@ -227,6 +259,20 @@ isp_fill_camera(SweetSurface *s)
  	/* Bayer: main GRBG (G R / B G), front BGGR (B G / G R) */
  	uint64_t ysum = 0;
  	int64_t gg = (int64_t)s_cam_dg << 8, gr = (int64_t)s_cam_dg * s_cam_wb_r, gb = (int64_t)s_cam_dg * s_cam_wb_b;
@@ -109,7 +118,7 @@ index c1f8983..3da9ba4 100644
  	for (uint32_t y = 0; y < H; y++) {
  		uint32_t ry = ((uint64_t)y * rh / H) & ~1u;
  		/* the two raw lines into cached memory first: the RDI buffer is uncached, byte reads cost ~90 ns each */
-@@ -240,8 +284,11 @@ isp_fill_camera(SweetSurface *s)
+@@ -240,8 +286,11 @@ isp_fill_camera(SweetSurface *s)
  			s_cam_seq_lines = seq;
  		}
  		const uint8_t *r0 = lines[0], *r1 = lines[1];
@@ -123,7 +132,7 @@ index c1f8983..3da9ba4 100644
  		for (uint32_t x = 0; x < W; x++) {
  			uint32_t b = colb[x];
  			uint32_t k = b >> 24, l = (b & 0xffffff) - k + 4;      /* k: the pixel in its group of 4; l: the low bits' byte */
-@@ -254,12 +301,9 @@ isp_fill_camera(SweetSurface *s)
+@@ -254,12 +303,9 @@ isp_fill_camera(SweetSurface *s)
  			} else {
  				G = (p00 + p11) >> 1; R = p01; B = p10;
  			}
@@ -139,7 +148,7 @@ index c1f8983..3da9ba4 100644
  			int Y = (77 * R + 150 * G + 29 * B) >> 8;
  			ysum += (uint32_t)Y;
  			yo[x] = (uint8_t)(full ? Y : 16 + ((Y * 219) >> 8));
-@@ -273,6 +317,10 @@ isp_fill_camera(SweetSurface *s)
+@@ -273,6 +319,10 @@ isp_fill_camera(SweetSurface *s)
  				co[x + 1] = (uint8_t)(cr < 0 ? 0 : cr > 255 ? 255 : cr);
  			}
  		}
@@ -150,6 +159,42 @@ index c1f8983..3da9ba4 100644
  	}
  	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
  	sweet_surface_touch(s);
+@@ -323,6 +373,9 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid);
+ 		if (si != NULL) {
+ 			int mean = s_isp_frames == 2 ? isp_fill_camera(si) : -1;
++			if (s_isp_stamp) {
++				now = mach_absolute_time();    /* lavender (mk_ispfast.py): the time the frame is ready */
++			}
+ 			if (mean < 0) {
+ 				isp_fill_pattern(si, fno);      /* (no camera frame yet: the pattern) */
+ 			} else if (fno % 4 == 0) {
+@@ -355,7 +408,8 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		io_user_reference_t a[4] = { fno, 0, bm.sid, bi.sid };
+ 		IOReturn r = isp_send_async(ref, a, 4);
+ 		if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
+-			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x", isp_ms(), fno, bi.sid, bi.pool, bm.sid, r);
++			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
++			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);
+ 		}
+ 	}
+ 	isp_arm();
+@@ -397,6 +451,7 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+ 			sf->release();
+ 		}
+ 		IOLockLock(s_isp_lock);
++		s_isp_back++;
+ 		if (s_isp_nbuf < ISP_NBUF) {
+ 			s_isp_buf[s_isp_nbuf++] = b;
+ 		}
+@@ -690,6 +745,7 @@ lv_isp_start(void)
+ 		return;
+ 	}
+ 	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
++	PE_parse_boot_argn("lv_isp_stamp", &s_isp_stamp, sizeof(s_isp_stamp));
+ 	PE_parse_boot_argn("lv_isp_ch", &s_isp_ch, sizeof(s_isp_ch));
+ 	PE_parse_boot_argn("lv_isp_sensor", &s_isp_sensor, sizeof(s_isp_sensor));
+ 	PE_parse_boot_argn("lv_isp_torch_ma", &s_isp_torch_ma, sizeof(s_isp_torch_ma));
 -- 
 2.53.0
 
