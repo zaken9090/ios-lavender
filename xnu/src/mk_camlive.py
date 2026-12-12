@@ -238,6 +238,7 @@ extern "C" void lv_cam_live_ae(uint32_t mean);
 static uint32_t s_cam_wb_r = 346, s_cam_wb_b = 561;     /* 1/256: the grey-world gains of run cr1212c */
 static uint8_t s_cam_gamma[256];
 static uint32_t s_cam_seq_lines = ~0u;
+static uint32_t s_cam_dg = 1024;        /* digital gain, 1/256 (x4 to start); the ISP's part of the AE */
 ''')
 
 sub('''static void
@@ -279,12 +280,13 @@ isp_fill_camera(SweetSurface *s)
 	if (colw != W || colb[W - 1] == 0) {
 		for (uint32_t x = 0; x < W; x++) {
 			uint32_t rx = ((uint64_t)x * rw / W) & ~1u;
-			colb[x] = (rx >> 2) * 5 + (rx & 3);     /* rx even: rx + 1 is the next byte (same group) */
+			colb[x] = ((rx >> 2) * 5 + (rx & 3)) | (rx & 3) << 24;  /* rx even: rx + 1 is the next byte (same group) */
 		}
 		colw = W;
 	}
 	/* Bayer: main GRBG (G R / B G), front BGGR (B G / G R) */
 	uint64_t ysum = 0;
+	int64_t gg = (int64_t)s_cam_dg << 8, gr = (int64_t)s_cam_dg * s_cam_wb_r, gb = (int64_t)s_cam_dg * s_cam_wb_b;
 	for (uint32_t y = 0; y < H; y++) {
 		uint32_t ry = ((uint64_t)y * rh / H) & ~1u;
 		/* the two raw lines into cached memory first: the RDI buffer is uncached, byte reads cost ~90 ns each */
@@ -302,16 +304,19 @@ isp_fill_camera(SweetSurface *s)
 		uint8_t *co = (y & 1) ? NULL : va + cp->offset + (uint64_t)(y / 2) * cp->bytesPerRow;
 		for (uint32_t x = 0; x < W; x++) {
 			uint32_t b = colb[x];
-			int p00 = r0[b], p01 = r0[b + 1], p10 = r1[b], p11 = r1[b + 1];
+			uint32_t k = b >> 24, l = (b & 0xffffff) - k + 4;      /* k: the pixel in its group of 4; l: the low bits' byte */
+			b &= 0xffffff;
+			int p00 = r0[b] << 2 | ((r0[l] >> (2 * k)) & 3), p01 = r0[b + 1] << 2 | ((r0[l] >> (2 * k + 2)) & 3);
+			int p10 = r1[b] << 2 | ((r1[l] >> (2 * k)) & 3), p11 = r1[b + 1] << 2 | ((r1[l] >> (2 * k + 2)) & 3);
 			int R, G, B;
 			if (front) {
 				B = p00; G = (p01 + p10) >> 1; R = p11;
 			} else {
 				G = (p00 + p11) >> 1; R = p01; B = p10;
 			}
-			R = ((R - 16) * (int)s_cam_wb_r) >> 8;
-			G = G - 16;
-			B = ((B - 16) * (int)s_cam_wb_b) >> 8;
+			R = (int)(((R - 64) * gr) >> 18);         /* 10 bits, black 64, digital gain x white balance -> 8 bits */
+			G = (int)(((G - 64) * gg) >> 18);
+			B = (int)(((B - 64) * gb) >> 18);
 			R = s_cam_gamma[R < 0 ? 0 : R > 255 ? 255 : R];
 			G = s_cam_gamma[G < 0 ? 0 : G > 255 ? 255 : G];
 			B = s_cam_gamma[B < 0 ? 0 : B > 255 ? 255 : B];
@@ -339,8 +344,8 @@ isp_fill_camera(SweetSurface *s)
 		const uint8_t *ym = va + yp->offset + (uint64_t)(H / 2) * yp->bytesPerRow + W / 2;
 		const uint8_t *cm = va + cp->offset + (uint64_t)(H / 4) * cp->bytesPerRow + (W / 2 & ~1u);
 		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu ms, luma %llu; raw mid %02x %02x %02x %02x %02x, "
-		    "out mid Y %u Cb %u Cr %u (planes %ux%u bpr %u, %ux%u bpr %u)", n, seq, rw, rh, W, H, full ? "420f" : "420v",
-		    ns / 1000000, ysum / ((uint64_t)W * H), mid[0], mid[1], mid[2], mid[3], mid[4], ym[0], cm[0], cm[1], yp->width,
+		    "digital gain %u/256, out mid Y %u Cb %u Cr %u (planes %ux%u bpr %u, %ux%u bpr %u)", n, seq, rw, rh, W, H, full ? "420f" : "420v",
+		    ns / 1000000, ysum / ((uint64_t)W * H), mid[0], mid[1], mid[2], mid[3], mid[4], s_cam_dg, ym[0], cm[0], cm[1], yp->width,
 		    yp->height, yp->bytesPerRow, cp->width, cp->height, cp->bytesPerRow);
 	}
 	return (int)(ysum / ((uint64_t)W * H));
@@ -357,6 +362,12 @@ sub('''		if (si != NULL) {
 				isp_fill_pattern(si, fno);      /* (no camera frame yet: the pattern) */
 			} else if (fno % 4 == 0) {
 				lv_cam_live_ae((uint32_t)mean);
+				/* digital gain: an eighth of the way to luma 110 per step, x1..x64 */
+				if (mean < 95 || mean > 125) {
+					uint64_t want = (uint64_t)s_cam_dg * 110 / (uint32_t)(mean ? mean : 1);
+					want = (s_cam_dg * 7ull + want) / 8;
+					s_cam_dg = (uint32_t)(want < 256 ? 256 : want > 16384 ? 16384 : want);
+				}
 			}
 		}''')
 
