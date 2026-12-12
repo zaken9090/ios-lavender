@@ -44,19 +44,17 @@ void lv_cam_live_stop(void);
 int lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *seq, uint32_t *front);
 void lv_cam_live_ae(uint32_t mean);
 
-static void
+static int
 cam_live_expose(uint32_t exp, uint32_t gain)
 {
 	if (cam_front) {
 		/* OV13855: exposure 0x3500..0x3502 in 1/16 lines, gain 0x3508/0x3509 (0x80 = 1x) */
 		uint8_t e[5] = { 0x35, 0x00, (uint8_t)(exp >> 12), (uint8_t)(exp >> 4), (uint8_t)(exp << 4) };
 		uint8_t g[4] = { 0x35, 0x08, (uint8_t)((gain * 4) >> 8), (uint8_t)(gain * 4) };
-		(void)cci_write(1, 0x36, e, 5);
-		(void)cci_write(1, 0x36, g, 4);
+		return cci_write(1, 0x36, e, 5) | cci_write(1, 0x36, g, 4) << 4;
 	} else {
 		uint8_t e[4] = { 0x02, 0x02, (uint8_t)(exp >> 8), (uint8_t)exp }, g[4] = { 0x02, 0x04, (uint8_t)(gain >> 8), (uint8_t)gain };
-		(void)cci_write(1, 0x10, e, 4);
-		(void)cci_write(1, 0x10, g, 4);
+		return cci_write(1, 0x10, e, 4) | cci_write(1, 0x10, g, 4) << 4;
 	}
 }
 
@@ -95,7 +93,8 @@ cam_live_run(void)
 	bad += cam_write_table(&cam_start, "start");
 	printf("LV CAM: live: %s camera streaming %ux%u (%d table errors)\\n", cam_front ? "front" : "main", RDI_W, RDI_H, bad);
 	uint64_t t0 = mach_absolute_time();
-	uint32_t sof = 0, done = 0, ovf = 0, said = 0;
+	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0;
+	int werr = 0;
 	cam_live_up = 1;
 	while (cam_live_on) {
 		uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
@@ -119,14 +118,18 @@ cam_live_run(void)
 		if (ae && (exp != cam_live_want_exp || gain != cam_live_want_gain)) {
 			exp = cam_live_want_exp;
 			gain = cam_live_want_gain;
-			cam_live_expose(exp, gain);
+			werr |= cam_live_expose(exp, gain);
+			nset++;
 		}
 		uint64_t ns = 0;
 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
 		if (ns / 1000000000ull >= said + 5) {
 			said = (uint32_t)(ns / 1000000000ull);
-			printf("LV CAM: live: %u s: start of frame %u, frames written %u, overflow %u; exposure %u gain 0x%x\\n", said, sof,
-			    done, ovf, exp, gain);
+			uint32_t re = 0, rg = 0;
+			(void)cam_reg(1, cam_addr, cam_front ? 0x3500 : 0x0202, 2, cam_front ? 3 : 2, &re);
+			(void)cam_reg(1, cam_addr, cam_front ? 0x3508 : 0x0204, 2, 2, &rg);
+			printf("LV CAM: live: %u s: start of frame %u, frames written %u, overflow %u; exposure %u gain 0x%x (%u writes, "
+			    "errors 0x%x; the sensor has 0x%x 0x%x)\\n", said, sof, done, ovf, exp, gain, nset, werr, re, rg);
 		}
 		IOSleep(2);
 	}
@@ -144,6 +147,21 @@ sub('''		if (cam_mode) {
 			cam_live_run();
 		} else if (cam_mode) {
 			cam_raw_run();''')
+
+sub('''	if (!OSCompareAndSwap(0, 1, &cam_busy)) {
+		printf("LV CAM: still running\\n");
+		return;
+	}
+	while (*arg == ' ') {''', '''	if (!OSCompareAndSwap(0, 1, &cam_busy)) {
+		if (cam_live_up && cr_buf_pa != 0) {    /* (mk_camlive.py) the live frame, as it is in the buffer now */
+			printf("LV CAM: live: the frame buffer now (frame %u)\\n", cam_live_seq);
+			lv_usb_shot_raw(cr_buf_pa, RDI_W, RDI_H, RDI_STRIDE);
+			return;
+		}
+		printf("LV CAM: still running\\n");
+		return;
+	}
+	while (*arg == ' ') {''')
 
 s += '''
 #ifdef ARM64_BOARD_CONFIG_SWEET
