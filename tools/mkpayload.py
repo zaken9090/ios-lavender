@@ -128,7 +128,7 @@ FW_ZAPMEM = 0x10000
 USERLAND_FILES = ("libOSMesa.8.dylib", "libtopaz-gl.dylib", "libtopaz-inject.dylib", "backboardd", "LVMetal", "LVMetal.plist",
                   "LVMetal.cache")   # LVMetal.cache: tools/metalcache.py, local only (made from Apple metallibs)
 # files for the iOS root the kernel writes in place (patch 1035), kept out of the repo (Apple's, changed)
-ROOT_FILES = ("launchd.plist", "CoreWiFi.plist")  # CoreWiFi.plist: DIAG, xnu/src/mk_rootff.py
+ROOT_FILES = ("launchd.plist", "CoreWiFi.plist", "coremedia.plist")  # CoreWiFi.plist: DIAG, xnu/src/mk_rootff.py; coremedia.plist: DIAG, mk_rootcm.py
 
 
 def fw_archive(folder, userland=None, rootfiles=None):

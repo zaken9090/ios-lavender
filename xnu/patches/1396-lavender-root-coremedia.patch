@@ -1,0 +1,60 @@
+From e06f4d390c8f7d94acd7eda77f975662233c67c3 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 12 Dec 2026 01:38:02 +0000
+Subject: [PATCH] lavender 1396 root coremedia prefs
+
+Optional com.apple.coremedia preferences (CMCapture / H10ISP debug switches) among the root files; a marker when there was none (xnu/src/mk_rootcm.py).
+---
+ bsd/dev/topaz_fw.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
+index 68d0f8a..a759873 100644
+--- a/bsd/dev/topaz_fw.c
++++ b/bsd/dev/topaz_fw.c
+@@ -449,6 +449,8 @@ lavender_userland_install(void)
+ 		{ "launchd.plist", "/System/Library/xpc/launchd.plist" },
+ 		/* lavender (mk_rootff.py): CoreWiFi DebugLogging, only when the payload has it */
+ 		{ "CoreWiFi.plist", "/System/Library/FeatureFlags/Domain/CoreWiFi.plist" },
++		/* lavender (mk_rootcm.py): CMCapture / H10ISP debug switches, only when the payload has them */
++		{ "coremedia.plist", "/private/var/mobile/Library/Preferences/com.apple.coremedia.plist" },
+ 	};
+ 	uint32_t restore = 0;
+ 	PE_parse_boot_argn("lv_rootrestore", &restore, sizeof(restore));
+@@ -548,9 +550,18 @@ lavender_userland_install(void)
+ 	for (unsigned i = 0; i < sizeof(rootf) / sizeof(rootf[0]); i++) {
+ 		char kept[96];
+ 		snprintf(kept, sizeof(kept), "%s.lv-orig", rootf[i].path);
++		char none[96];
++		snprintf(none, sizeof(none), "%s.lv-none", rootf[i].path);
+ 		if (restore) {
+ 			if (lv_exists(kept)) {
+ 				printf("LVINSTALL restore %s -> %d\n", rootf[i].path, lv_copy(kept, rootf[i].path));
++			} else if (lv_exists(none) && lv_exists(rootf[i].path)) {
++				/* (mk_rootcm.py) there was no file before ours: ours moved away */
++				extern int sweet_rename(const char *from, const char *to);
++				char off[96];
++				snprintf(off, sizeof(off), "%s.lv-off", rootf[i].path);
++				printf("LVINSTALL restore %s: none before, moved to .lv-off -> %d\n", rootf[i].path,
++				    sweet_rename(rootf[i].path, off));
+ 			}
+ 			continue;
+ 		}
+@@ -558,6 +569,14 @@ lavender_userland_install(void)
+ 		if (d == NULL || lv_same(rootf[i].path, d, size)) {
+ 			continue;
+ 		}
++		if (!lv_exists(kept) && !lv_exists(rootf[i].path)) {
++			/* (mk_rootcm.py) nothing there to keep: a marker, then ours */
++			int wn = lv_exists(none) ? 0 : lv_write(none, (const uint8_t *)"", 0);
++			int w = lv_write(rootf[i].path, d, size);
++			printf("LVINSTALL %s (none before, marker %d) -> %d\n", rootf[i].path, wn, w);
++			changed += w == 0;
++			continue;
++		}
+ 		if (!lv_exists(kept)) {
+ 			int err = lv_copy(rootf[i].path, kept);
+ 			printf("LVINSTALL keep %s as %s -> %d\n", rootf[i].path, kept, err);
+-- 
+2.53.0
+
