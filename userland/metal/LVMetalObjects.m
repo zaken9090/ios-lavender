@@ -378,7 +378,7 @@ typedef struct {
 				    IOSurfaceGetPlaneCount(_iosurface) == 2) {
 					/*
 					 * The camera's preview frames (VideoToolbox's rotation kernel reads the whole 420v/420f surface as one
-					 * YCbCr texture, pixel format 540): no such GPU format here, so an RGBA8 copy holding Y, Cb, Cr, 1 per
+					 * YCbCr texture, pixel format 540): no such GPU format here, so an RGBA8 copy holding Cr, Y, Cb, 1 per
 					 * pixel, made on the CPU when the surface changed (read-only: nothing written back).
 					 */
 					_gpu = g->texture_create(70, (unsigned)_textureType, (unsigned)_width, (unsigned)_height, 1, 1, 1,
@@ -427,7 +427,8 @@ typedef struct {
 							const uint8_t *yr = y + r * yb, *cr = c + (r / 2) * cb;
 							uint32_t *o = rgba + r * w;
 							for (size_t x = 0; x < w; x++) {
-								o[x] = (uint32_t)yr[x] | (uint32_t)cr[x & ~(size_t)1] << 8 | (uint32_t)cr[x | 1] << 16 | 0xff000000u;
+								/* as Apple's YCbCr formats sample: G = Y, B = Cb, R = Cr */
+								o[x] = (uint32_t)cr[x | 1] | (uint32_t)yr[x] << 8 | (uint32_t)cr[x & ~(size_t)1] << 16 | 0xff000000u;
 							}
 						}
 						g->texture_upload(_gpu, 0, 0, 0, 0, 0, (unsigned)w, (unsigned)h, 1, rgba, (unsigned)(w * 4),
