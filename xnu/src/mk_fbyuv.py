@@ -431,5 +431,263 @@ AppleCLCD::swap(const uint8_t *rec)
 		rec = mergedRec;
 	}''')
 
+# ---------------------------------------------------------------- the camera preview composed by the MDP (lv_fb_hwcam)
+sub("""void
+AppleCLCD::swap(const uint8_t *rec)
+{""", """/*
+ * lavender (mk_fbyuv.py): a frame of two layers - a two-plane 4:2:0 one (the camera preview) under a 32-bit one (the
+ * UI, premultiplied) - is composed by the MDP: the 4:2:0 surface goes to pipe VIG1 (its 10-bit CSC to RGB, its QSEED3
+ * scaler), staged at the base of layer mixer 0, and VIG0 (the UI, as for a direct frame) blends over it with its own
+ * alpha. No CPU pass at all; boot-arg lv_fb_hwcam=0: the CPU path (sweet_fit_yuv). The registers are those of the
+ * MDSS 3.2 SSPP / LM / CTL blocks (the ABL leaves VIG0 staged over the border colour, VIG1 unused).
+ */
+static int lv_hwcam = -1;
+static bool lv_cam_on, lv_cam_want;
+static uint32_t lv_flush_bits = 0x20001;        /* CTL0 flush: VIG0 + CTL; with the camera also VIG1 + LM0 */
+static volatile uint32_t *lv_vig1, *lv_lm0;
+static uint32_t lv_layer0_saved, lv_blend_saved, lv_lmop_saved, lv_blend_off, lv_cam_frames;
+
+static bool
+lv_hwcam_enabled(void)
+{
+	if (lv_hwcam < 0) {
+		lv_hwcam = 1;
+		PE_parse_boot_argn("lv_fb_hwcam", &lv_hwcam, sizeof(lv_hwcam));
+	}
+	return lv_hwcam != 0;
+}
+
+static bool
+lv_cam_surface(SweetSurface *s)
+{
+	return s != NULL && (s->pixelFormat == 0x34323066u || s->pixelFormat == 0x34323076u) && s->planeCount == 2 &&
+	       s->gpuPool && s->scanoutPhys != 0;
+}
+
+/* VIG1 + the mixer for the 4:2:0 surface s, source rect a and logical rect b (swap record) */
+static bool
+lv_cam_program(volatile uint32_t *ctl0, SweetSurface *s, const uint8_t *a, const uint8_t *b, uint32_t pw, uint32_t ph,
+    uint32_t lw, uint32_t lh)
+{
+	if (lv_vig1 == NULL) {
+		lv_vig1 = (volatile uint32_t *)ml_io_map(0x0c907000, 0x2000);
+	}
+	if (lv_lm0 == NULL) {
+		lv_lm0 = (volatile uint32_t *)ml_io_map(0x0c945000, 0x1000);
+	}
+	if (lv_vig1 == NULL || lv_lm0 == NULL || ctl0 == NULL || lw == 0 || lh == 0) {
+		return false;
+	}
+	const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
+	int32_t sx = (int32_t)get32(a, 0) & ~1, sy = (int32_t)get32(a, 4) & ~1, sw = (int32_t)get32(a, 8) & ~1, sh = (int32_t)get32(a, 12) & ~1;
+	int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4), dw = (int32_t)get32(b, 8), dh = (int32_t)get32(b, 12);
+	if (sx < 0 || sy < 0 || sw <= 0 || sh <= 0 || sx + sw > (int32_t)yp->width || sy + sh > (int32_t)yp->height || dw <= 0 ||
+	    dh <= 0 || dx < 0 || dy < 0) {
+		return false;
+	}
+	int64_t ox = (int64_t)dx * pw / lw, oy = (int64_t)dy * ph / lh, ow = (int64_t)dw * pw / lw, oh = (int64_t)dh * ph / lh;
+	ow = ox + ow > pw ? pw - ox : ow;
+	oh = oy + oh > ph ? ph - oy : oh;
+	ow &= ~1ll;
+	oh &= ~1ll;
+	uint64_t ya = s->scanoutPhys + yp->offset, ca = s->scanoutPhys + cp->offset;
+	if (ow <= 0 || oh <= 0 || ca + (uint64_t)cp->bytesPerRow * cp->height >= (1ull << 32) || ((ya | ca) & 0xf) != 0 ||
+	    yp->bytesPerRow > 0xffff || cp->bytesPerRow > 0xffff) {
+		return false;
+	}
+	bool full = s->pixelFormat == 0x34323066u;
+	volatile uint32_t *v = lv_vig1, *sc = v + 0xa00 / 4, *csc = v + 0x1a00 / 4, *lm = lv_lm0;
+	v[0x00 / 4] = ((uint32_t)sh << 16) | (uint32_t)sw;                      /* SRC_SIZE */
+	v[0x04 / 4] = (yp->height << 16) | yp->width;                           /* SRC_IMG_SIZE */
+	v[0x08 / 4] = ((uint32_t)sy << 16) | (uint32_t)sx;                      /* SRC_XY */
+	v[0x0c / 4] = ((uint32_t)oh << 16) | (uint32_t)ow;                      /* OUT_SIZE */
+	v[0x10 / 4] = ((uint32_t)oy << 16) | (uint32_t)ox;                      /* OUT_XY */
+	v[0x14 / 4] = (uint32_t)ya;                                             /* SRC0_ADDR: Y */
+	v[0x18 / 4] = (uint32_t)ca;                                             /* SRC1_ADDR: CbCr */
+	v[0x24 / 4] = (cp->bytesPerRow << 16) | yp->bytesPerRow;                /* YSTRIDE0 */
+	/* SRC_FORMAT: 4:2:0, pseudo-planar, 8-bit Y/Cb/Cr, two elements, tight, 2 bytes, YUV config; unpack Cb Cr */
+	v[0x30 / 4] = (3u << 23) | (2u << 19) | 0x3fu | (1u << 12) | (1u << 17) | (1u << 9) | (1u << 15);
+	v[0x34 / 4] = 0x0201;
+	v[0x38 / 4] = 1u << 31;                                                 /* SRC_OP_MODE: scaler */
+	for (uint32_t pl = 0; pl < 3; pl++) {                                   /* pixel extension: none */
+		uint32_t w = pl == 1 ? (uint32_t)sw / 2 : (uint32_t)sw, h = pl == 1 ? (uint32_t)sh / 2 : (uint32_t)sh;
+		v[(0x100 + 16 * pl) / 4] = 0;
+		v[(0x104 + 16 * pl) / 4] = 0;
+		v[(0x108 + 16 * pl) / 4] = (h << 16) | w;
+	}
+	sc[0x0c / 4] = 0;                                                       /* PHASE_INIT */
+	sc[0x10 / 4] = (uint32_t)(((uint64_t)sw << 21) / (uint64_t)ow);         /* PHASE_STEP_Y_H */
+	sc[0x14 / 4] = (uint32_t)(((uint64_t)sh << 21) / (uint64_t)oh);         /* PHASE_STEP_Y_V */
+	sc[0x18 / 4] = (uint32_t)(((uint64_t)(sw / 2) << 21) / (uint64_t)ow);   /* PHASE_STEP_UV_H */
+	sc[0x1c / 4] = (uint32_t)(((uint64_t)(sh / 2) << 21) / (uint64_t)oh);   /* PHASE_STEP_UV_V */
+	sc[0x20 / 4] = 0x03040304;                                              /* PRELOAD */
+	sc[0x40 / 4] = ((uint32_t)sh << 16) | (uint32_t)sw;                     /* SRC_SIZE_Y_RGB_A */
+	sc[0x44 / 4] = ((uint32_t)(sh / 2) << 16) | (uint32_t)(sw / 2);         /* SRC_SIZE_UV */
+	sc[0x48 / 4] = ((uint32_t)oh << 16) | (uint32_t)ow;                     /* DST_SIZE */
+	sc[0x04 / 4] = 1u | (1u << 12) | (1u << 14) | (3u << 16) | (3u << 24) | (1u << 31);  /* on, YUV, 8-bit, bilinear */
+	/* CSC_10: BT.601 full range ('420f') or video range ('420v') to RGB */
+	static const uint16_t mfr[9] = { 0x200, 0, 0x2ce, 0x200, 0xff50, 0xfe92, 0x200, 0x38b, 0 };
+	static const uint16_t mlr[9] = { 0x254, 0, 0x331, 0x254, 0xff37, 0xfe60, 0x254, 0x409, 0 };
+	static const uint16_t lfr[6] = { 0, 0x3ff, 0, 0x3ff, 0, 0x3ff }, llr[6] = { 0x40, 0x3ac, 0x40, 0x3c0, 0x40, 0x3c0 };
+	static const uint16_t bfr[3] = { 0, 0xfe00, 0xfe00 }, blr[3] = { 0xffc0, 0xfe00, 0xfe00 };
+	const uint16_t *m = full ? mfr : mlr, *l = full ? lfr : llr, *bv = full ? bfr : blr;
+	volatile uint32_t *c = csc + 1;                                         /* CSC_10 base (+0x1a04) */
+	c[0] = m[0] | (uint32_t)m[1] << 16;
+	c[1] = m[2] | (uint32_t)m[3] << 16;
+	c[2] = m[4] | (uint32_t)m[5] << 16;
+	c[3] = m[6] | (uint32_t)m[7] << 16;
+	c[4] = m[8];
+	for (uint32_t i = 0; i < 3; i++) {
+		c[0x14 / 4 + i] = (uint32_t)l[2 * i] << 16 | l[2 * i + 1];      /* pre clamp */
+		c[0x20 / 4 + i] = 0x3ffu;                                       /* post clamp: 0 .. 0x3ff */
+		c[0x2c / 4 + i] = bv[i];                                        /* pre bias */
+		c[0x38 / 4 + i] = 0;                                            /* post bias */
+	}
+	csc[0] = (1u << 1) | 1u;                                                /* CSC_10: YCbCr in, on */
+	if (!lv_cam_on) {
+		lv_layer0_saved = ctl0[0];
+		uint32_t st = lv_layer0_saved & 7;                              /* VIG0's stage (1 base, 2 stage 0, ...) */
+		if (st < 2 || st > 5) {
+			return false;
+		}
+		lv_blend_off = 0x20 + 0x30 * (st - 2);
+		lv_blend_saved = lm[lv_blend_off / 4];
+		lv_lmop_saved = lm[0];
+		lv_cam_frames = 0;
+	}
+	uint32_t st = lv_layer0_saved & 7;
+	lm[lv_blend_off / 4] = (2u << 8) | (1u << 10);                          /* fg const 0xff, bg = 1 - fg pixel alpha */
+	lm[lv_blend_off / 4 + 1] = 0xff;
+	lm[lv_blend_off / 4 + 2] = 0;
+	lm[0] = lv_lmop_saved | (1u << (st - 2 + 1));                           /* keep the fg alpha of that stage */
+	ctl0[0] = (lv_layer0_saved & ~((1u << 24) | (7u << 3))) | (1u << 3);    /* VIG1 at the base, no border */
+	__asm__ volatile("dsb sy" ::: "memory");
+	if (!lv_cam_on) {
+		IOLog("SWEET FB: the MDP composes the camera layer: VIG1 %ux%u at %u,%u of %ux%u -> %lldx%lld at %lld,%lld (%s range)\\n",
+		    sw, sh, sx, sy, yp->width, yp->height, ow, oh, ox, oy, full ? "full" : "video");
+	}
+	lv_cam_on = true;
+	lv_flush_bits = 0x20043;
+	return true;
+}
+
+/* back to VIG0 alone over the border colour */
+static void
+lv_cam_off(volatile uint32_t *ctl0)
+{
+	if (!lv_cam_on || ctl0 == NULL || lv_lm0 == NULL) {
+		return;
+	}
+	ctl0[0] = lv_layer0_saved;
+	lv_lm0[lv_blend_off / 4] = lv_blend_saved;
+	lv_lm0[0] = lv_lmop_saved;
+	__asm__ volatile("dsb sy" ::: "memory");
+	lv_cam_on = false;
+	lv_flush_bits = 0x20043;        /* (once more: the mixer and VIG1 latch the change) */
+	IOLog("SWEET FB: the camera layer is off the MDP after %u frames\\n", lv_cam_frames);
+}
+
+void
+AppleCLCD::swap(const uint8_t *rec)
+{""")
+
+# scanFrom: the camera stays only while directPresent asks for it; the flush covers VIG1 + LM0 then
+sub("""	scaleSet(fScaleWant);                   /* lavender: only a direct frame of the presented size is scaled */
+	fScaleWant = false;""", """	scaleSet(fScaleWant);                   /* lavender: only a direct frame of the presented size is scaled */
+	fScaleWant = false;
+	if (!lv_cam_want) {
+		lv_cam_off(fCtl0);              /* (mk_fbyuv.py) */
+	} else {
+		lv_cam_frames++;
+	}
+	if (fVig0 != NULL) {                    /* (mk_fbyuv.py) VIG0's scaler keeps the UI's alpha while the camera is under it */
+		volatile uint32_t *op = fVig0 + (0xa00 + 0x04) / 4;
+		uint32_t want = lv_cam_want && (*op & 1u) ? (*op | (1u << 10) | (1u << 30)) : (*op & ~((1u << 10) | (1u << 30)));
+		if (*op != want) {
+			*op = want;
+		}
+	}
+	lv_cam_want = false;""")
+sub("""		fCtl0[0x18 / 4] = 0x20001;      /* flush VIG0 + CTL: latched at the next vsync */""",
+    """		fCtl0[0x18 / 4] = lv_flush_bits;        /* flush VIG0 + CTL (+ VIG1 + LM0, mk_fbyuv.py): latched at the next vsync */
+		lv_flush_bits = lv_cam_on ? 0x20043 : 0x20001;""")
+sub("""		fb->fCtl0[0x18 / 4] = 0x20001;""", """		fb->fCtl0[0x18 / 4] = lv_flush_bits;    /* (mk_fbyuv.py) */
+		lv_flush_bits = lv_cam_on ? 0x20043 : 0x20001;""")
+
+# directEligible: the camera pair too
+sub("""	return fCtl0 != NULL && layer >= 0 && held[layer] != NULL && held[layer]->gpuPool && !fPowerOff && !fConsShown;""",
+    """	if (layer == -2 && lv_hwcam_enabled() && sweet_fb_fit_on()) {     /* (mk_fbyuv.py) a camera layer under a 32-bit one */
+		int cam = -1, ui = -1, n = 0;
+		for (uint32_t i = 0; i < 4 && i < SWEET_FB_LAYERS; i++) {
+			if (!(mask & (1u << i)) || held[i] == NULL) {
+				continue;
+			}
+			n++;
+			if (lv_cam_surface(held[i])) {
+				cam = (int)i;
+			} else if (held[i]->gpuPool && held[i]->bytesPerElement == 4) {
+				ui = (int)i;
+			}
+		}
+		return fCtl0 != NULL && n == 2 && cam >= 0 && ui >= 0 && !fPowerOff && !fConsShown;
+	}
+	return fCtl0 != NULL && layer >= 0 && held[layer] != NULL && held[layer]->gpuPool && !fPowerOff && !fConsShown;""")
+
+# directPresent: the pair -> VIG1 for the camera, the UI layer as the one direct layer
+sub("""	if (n != 1) {
+		return false;
+	}
+	SweetSurface *s = sweet_surface_copy(get32(rec, 0x54 + 4 * layer));""", """	if (n == 2 && lv_hwcam_enabled() && sweet_fb_fit_on()) {         /* (mk_fbyuv.py) */
+		uint32_t cam = 32, ui = 32;
+		for (uint32_t i = 0; i < SWEET_FB_LAYERS; i++) {
+			uint32_t id = (mask & (1u << i)) ? get32(rec, 0x54 + 4 * i) : 0;
+			SweetSurface *t = id != 0 ? sweet_surface_copy(id) : NULL;
+			if (t == NULL) {
+				continue;
+			}
+			if (lv_cam_surface(t)) {
+				cam = i;
+			} else if (t->gpuPool && t->bytesPerElement == 4) {
+				ui = i;
+			}
+			t->release();
+		}
+		SweetSurface *cs = cam < 32 && ui < 32 ? sweet_surface_copy(get32(rec, 0x54 + 4 * cam)) : NULL;
+		if (cs == NULL) {
+			return false;
+		}
+		(void)topaz_surface_drawn(cs, 100);
+		bool ok = lv_cam_program(fCtl0, cs, rec + 0x64 + 16 * cam, rec + 0xc4 + 16 * cam, fWidth, fHeight, fLogicalW, fLogicalH);
+		cs->release();
+		if (!ok) {
+			static uint32_t told;
+			if (told++ < 3) {
+				IOLog("SWEET FB: the camera layer could not go to the MDP: the CPU composes it\\n");
+			}
+			return false;
+		}
+		lv_cam_want = true;
+		layer = ui;
+		n = 1;
+	}
+	if (n != 1) {
+		return false;
+	}
+	SweetSurface *s = sweet_surface_copy(get32(rec, 0x54 + 4 * layer));""")
+sub("""	s->release();
+	return ok;
+}
+
+/*
+ * lavender (mk_dispdiag.py)""", """	s->release();
+	if (!ok) {
+		lv_cam_want = false;            /* (mk_fbyuv.py: the copy path shows this frame) */
+	}
+	return ok;
+}
+
+/*
+ * lavender (mk_dispdiag.py)""")
+
 open(path, 'w', newline='').write(s)
 print('mk_fbyuv: ok')
