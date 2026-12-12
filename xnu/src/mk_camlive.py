@@ -70,8 +70,16 @@ cam_live_run(void)
 		return;
 	}
 	int bad = cam_write_table(&cam_init, "init") + cam_write_table(&cam_mode_tab, "mode");
-	uint32_t exp = cam_live_want_exp, gain = cam_live_want_gain;
-	cam_live_expose(exp, gain);
+	uint32_t exp = cam_live_want_exp, gain = cam_live_want_gain, ae = 1, e0 = 0, g0 = 0, e1 = 0, g1 = 0;
+	(void)PE_parse_boot_argn("lv_cam_ae", &ae, sizeof(ae));
+	(void)cam_reg(1, cam_addr, cam_front ? 0x3500 : 0x0202, 2, cam_front ? 3 : 2, &e0);
+	(void)cam_reg(1, cam_addr, cam_front ? 0x3508 : 0x0204, 2, 2, &g0);
+	if (ae) {
+		cam_live_expose(exp, gain);
+	}
+	(void)cam_reg(1, cam_addr, cam_front ? 0x3500 : 0x0202, 2, cam_front ? 3 : 2, &e1);
+	(void)cam_reg(1, cam_addr, cam_front ? 0x3508 : 0x0204, 2, 2, &g1);
+	printf("LV CAM: live: the table's exposure 0x%x gain 0x%x; after ours (ae %u) 0x%x 0x%x\n", e0, g0, ae, e1, g1);
 	if (!cam_rdi_on()) {
 		printf("LV CAM: live: no RDI path\\n");
 		return;
@@ -102,7 +110,7 @@ cam_live_run(void)
 			wr(cr_vfe, 0x0ac, (uint32_t)cr_buf_pa);
 			wr(cr_vfe, 0x4ac, 2);
 		}
-		if (exp != cam_live_want_exp || gain != cam_live_want_gain) {
+		if (ae && (exp != cam_live_want_exp || gain != cam_live_want_gain)) {
 			exp = cam_live_want_exp;
 			gain = cam_live_want_gain;
 			cam_live_expose(exp, gain);
