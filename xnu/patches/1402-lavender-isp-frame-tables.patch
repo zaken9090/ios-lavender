@@ -1,12 +1,12 @@
-From ea73e3bd5dddc5db5d1deea1a8237c1b8b55840e Mon Sep 17 00:00:00 2001
+From bb5ad481c0143f40c536d3a84cb859880452a0df Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 16:11:21 +0000
+Date: Sat, 12 Dec 2026 16:27:50 +0000
 Subject: [PATCH] lavender 1402 isp frame tables
 
 ---
- bsd/dev/sweet_cam.c              |  8 ++++
- iokit/Kernel/arm/LavenderIsp.cpp | 80 +++++++++++++++++++++++++++-----
- 2 files changed, 76 insertions(+), 12 deletions(-)
+ bsd/dev/sweet_cam.c              |  8 +++
+ iokit/Kernel/arm/LavenderIsp.cpp | 89 +++++++++++++++++++++++++++-----
+ 2 files changed, 83 insertions(+), 14 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index 06a0be6..cdebb3f 100644
@@ -28,7 +28,7 @@ index 06a0be6..cdebb3f 100644
  lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *seq, uint32_t *front)
  {
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index c1f8983..6f0ce09 100644
+index c1f8983..c25d707 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -125,6 +125,8 @@ static thread_call_t s_isp_tc;
@@ -187,7 +187,24 @@ index c1f8983..6f0ce09 100644
  		if (s_isp_nbuf < ISP_NBUF) {
  			s_isp_buf[s_isp_nbuf++] = b;
  		}
-@@ -690,6 +745,7 @@ lv_isp_start(void)
+@@ -540,9 +595,14 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 	const char *what = "unknown, zeros";
+ 	switch (op) {
+ 	case 0x003:
+-		isp_put32(buf, len, 8, 24000000);
++		{
++			/* lavender (mk_ispfast.py): the rate of the clock the frames are stamped with (19.2 MHz here) */
++			mach_timebase_info_data_t tb;
++			clock_timebase_info(&tb);
++			isp_put32(buf, len, 8, tb.numer ? (uint32_t)(1000000000ull * tb.denom / tb.numer) : 24000000);
++		}
+ 		isp_put32(buf, len, 12, s_isp_ch);
+-		what = "config: 24 MHz timestamps, channels";
++		what = "config: timestamp clock rate, channels";
+ 		break;
+ 	case 0x10d:
+ 		if (isp_present(a0)) {
+@@ -690,6 +750,7 @@ lv_isp_start(void)
  		return;
  	}
  	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));

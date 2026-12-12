@@ -8,7 +8,7 @@ when the gains change (the AE moves the digital gain), do them with one load eac
 Measured, the conversion was bound by memory, not by that arithmetic: ~23 ms of a frame went to copying raw lines out
 of the Normal non-cacheable RDI buffer and most of the rest to byte stores into the write-combined pool surface. The raw
 buffer is now read through a cacheable view of it (invalidated once a frame) and each output row is built in cached
-memory and copied out whole. The frame tick keeps a fixed cadence (it was armed a period after each conversion). A frame carries the host time it is ready at, not the time its conversion began (lv_isp_stamp=0).
+memory and copied out whole. The frame tick keeps a fixed cadence (it was armed a period after each conversion). A frame carries the host time it is ready at, not the time its conversion began (lv_isp_stamp=0); the ISP clock rate given to mediaserverd is the rate of that host clock (it said 24 MHz).
 
 usage: python mk_ispfast.py XNU_TREE
 """
@@ -138,6 +138,15 @@ sub('''		IOLockLock(s_isp_lock);
 		}''')
 sub('''			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x", isp_ms(), fno, bi.sid, bi.pool, bm.sid, r);''', '''			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
 			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);''')
+
+# the ISP clock rate: frames are stamped with mach_absolute_time, which here ticks at 19.2 MHz, not 24
+sub('''		isp_put32(buf, len, 8, 24000000);''', '''		{
+			/* lavender (mk_ispfast.py): the rate of the clock the frames are stamped with (19.2 MHz here) */
+			mach_timebase_info_data_t tb;
+			clock_timebase_info(&tb);
+			isp_put32(buf, len, 8, tb.numer ? (uint32_t)(1000000000ull * tb.denom / tb.numer) : 24000000);
+		}''')
+sub('''		what = "config: 24 MHz timestamps, channels";''', '''		what = "config: timestamp clock rate, channels";''')
 
 path2 = f'{tree}/bsd/dev/sweet_cam.c'
 t = open(path2, newline='').read()
