@@ -1,0 +1,27 @@
+From d2af82c415130ddd1fec07e313fe743e6b1f6bbe Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 12 Dec 2026 03:02:42 +0000
+Subject: [PATCH] lavender 1397 isp output alignments
+
+Channel info +0xf0/+0xf4 (crop / output width alignment) = 2 (xnu/src/mk_isp10.py).
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index fd37716..95b9fb0 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -222,6 +222,9 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 			isp_put32(buf, len, 0x20, a0 == 0 ? s_isp_sensor : 0x354);
+ 			isp_put32(buf, len, 0x3c, a0 == 0 ? 1 : 0);
+ 			isp_put32(buf, len, 0x60, isp_ncfg(a0));
++			/* (mk_isp10.py) crop width / output width alignments: SetVideoOutputConfigurations divides by them */
++			isp_put32(buf, len, 0xf0, 2);
++			isp_put32(buf, len, 0xf4, 2);
+ 		}
+ 		what = a0 == 0 ? "channel info: back 0x343, torch" : a0 == 2 ? "channel info: front 0x354" : "channel info: none";
+ 		break;
+-- 
+2.53.0
+
