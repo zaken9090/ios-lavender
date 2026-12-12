@@ -151,6 +151,21 @@ sub('''	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
 			yuv_under = true;
 			lv_copy_drawn++;
 		}
+		static uint32_t said;
+		if (said < 6 && (full || video)) {
+			said++;
+			uint32_t l1 = get32(rec, 0x54 + 4), a1 = 0;
+			SweetSurface *u = l1 != 0 ? sweet_surface_copy(l1) : NULL;
+			uintptr_t ub = u != NULL && u->bytesPerElement == 4 ? u->kernelAddress() : 0;
+			if (ub != 0 && u->memory != NULL && (uint64_t)u->offset + (uint64_t)(u->height / 2) * u->bytesPerRow + u->width * 2 + 4 <=
+			    u->memory->getLength()) {
+				a1 = *(const uint32_t *)(ub + u->offset + (uint64_t)(u->height / 2) * u->bytesPerRow + (u->width / 2) * 4);
+			}
+			OSSafeReleaseNULL(u);
+			IOLog("SWEET FB: 4:2:0 layer %u surface %u: planes %u, base %s, memory %llu, Y %ux%u bpr %u at %u, C %ux%u bpr %u at %u: "
+			    "%s; layer 1 surface %u centre 0x%08x\\n", layer, id, s->planeCount, base ? "yes" : "no", len, yp->width, yp->height,
+			    yp->bytesPerRow, yp->offset, cp->width, cp->height, cp->bytesPerRow, cp->offset, yuv_under ? "drawn" : "NOT drawn", l1, a1);
+		}
 		s->release();
 	}
 

@@ -1,14 +1,14 @@
-From 7cc24f9e84cb9f546de884f6e47a3e2ba7de4759 Mon Sep 17 00:00:00 2001
+From 09bcdd9cad194e68f09ebc45e5e147778568b385 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 11:51:37 +0000
+Date: Sat, 12 Dec 2026 12:04:56 +0000
 Subject: [PATCH] lavender 1401 framebuffer 4:2:0 layers
 
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 111 +++++++++++++++++++++++++-
- 1 file changed, 107 insertions(+), 4 deletions(-)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 126 +++++++++++++++++++++++++-
+ 1 file changed, 122 insertions(+), 4 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index b03e7f6..79ef74e 100644
+index b03e7f6..88a6efc 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -123,7 +123,7 @@ sweet_fb_fit_on(void)
@@ -105,7 +105,7 @@ index b03e7f6..79ef74e 100644
  		}
  	}
  }
-@@ -3047,6 +3121,35 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3047,6 +3121,50 @@ AppleCLCD::present(const uint8_t *rec)
  		}
  	}
  
@@ -135,13 +135,28 @@ index b03e7f6..79ef74e 100644
 +			yuv_under = true;
 +			lv_copy_drawn++;
 +		}
++		static uint32_t said;
++		if (said < 6 && (full || video)) {
++			said++;
++			uint32_t l1 = get32(rec, 0x54 + 4), a1 = 0;
++			SweetSurface *u = l1 != 0 ? sweet_surface_copy(l1) : NULL;
++			uintptr_t ub = u != NULL && u->bytesPerElement == 4 ? u->kernelAddress() : 0;
++			if (ub != 0 && u->memory != NULL && (uint64_t)u->offset + (uint64_t)(u->height / 2) * u->bytesPerRow + u->width * 2 + 4 <=
++			    u->memory->getLength()) {
++				a1 = *(const uint32_t *)(ub + u->offset + (uint64_t)(u->height / 2) * u->bytesPerRow + (u->width / 2) * 4);
++			}
++			OSSafeReleaseNULL(u);
++			IOLog("SWEET FB: 4:2:0 layer %u surface %u: planes %u, base %s, memory %llu, Y %ux%u bpr %u at %u, C %ux%u bpr %u at %u: "
++			    "%s; layer 1 surface %u centre 0x%08x\n", layer, id, s->planeCount, base ? "yes" : "no", len, yp->width, yp->height,
++			    yp->bytesPerRow, yp->offset, cp->width, cp->height, cp->bytesPerRow, cp->offset, yuv_under ? "drawn" : "NOT drawn", l1, a1);
++		}
 +		s->release();
 +	}
 +
  	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
  		uint32_t id = get32(rec, 0x54 + 4 * layer);
  		const uint8_t *a = rec + 0x64 + 16 * layer;
-@@ -3087,7 +3190,7 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3087,7 +3205,7 @@ AppleCLCD::present(const uint8_t *rec)
  		    s->memory != NULL && s->offset < s->memory->getLength()) {
  			sweet_fit_copy(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH,
  			    (const uint8_t *)(src + s->offset), s->bytesPerRow, s->memory->getLength() - s->offset,
