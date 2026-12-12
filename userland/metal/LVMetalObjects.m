@@ -210,6 +210,7 @@ typedef struct {
 }
 
 - (uint64_t)globalTraceObjectID { return (uint64_t)(uintptr_t)self; }
+- (NSUInteger)protectionOptions { return 0; }   /* (MTLResourceOptions SPI, asked per heap / command buffer by CMCapture) */
 @end
 
 /* ---- MTLBuffer ---- */
@@ -505,6 +506,30 @@ static NSMutableArray *lv_staged_written;
 {
 	(void)pixelFormat;
 	return self;
+}
+
+/*
+ * views with another type / level / slice range (MPS CNN filters view a 2D-array texture as 2D): no real
+ * sub-views yet - the texture itself (slice 0, level 0 are right; other slices would read slice 0)
+ */
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)type
+                                         levels:(NSRange)levels slices:(NSRange)slices
+{
+	static int told;
+	if ((slices.location != 0 || levels.location != 0) && told++ < 8) {
+		fprintf(stderr, "LVMetal: texture view type %lu -> %lu, levels %lu+%lu, slices %lu+%lu: the whole texture\n",
+		    (unsigned long)_textureType, (unsigned long)type, (unsigned long)levels.location, (unsigned long)levels.length,
+		    (unsigned long)slices.location, (unsigned long)slices.length);
+	}
+	(void)pixelFormat;
+	return self;
+}
+
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)type
+                                         levels:(NSRange)levels slices:(NSRange)slices swizzle:(MTLTextureSwizzleChannels)sw
+{
+	(void)sw;
+	return [self newTextureViewWithPixelFormat:pixelFormat textureType:type levels:levels slices:slices];
 }
 
 /* clear to a colour (a render pass with loadAction Clear) */
