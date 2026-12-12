@@ -10,6 +10,10 @@ Now (fit path, sweetfb_fit=1): two-plane 420f / 420v layers are drawn first, YCb
 nearest-neighbour scaled from rect a to rect b; the 32-bit layers then go over them with source-over blending of
 their premultiplied alpha (only when such a layer was drawn; otherwise the plain copy as before).
 
+Swaps: the record's +0x104 mask names only the layers a swap changes (an id of 0 turns a layer off); the others keep
+their surface. The preview layer comes in a few swaps a second and the UI layer in the rest, so each swap alone
+showed the UI's transparent hole over nothing. Boot-arg lv_fb_keeplayers=0: each swap alone, as before.
+
 usage: python mk_fbyuv.py XNU_TREE
 """
 import sys
@@ -176,6 +180,43 @@ sub('''	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
 sub('''			    s->width, s->height, sx, sy, dx, dy, w, h);
 			lv_copy_drawn++;''', '''			    s->width, s->height, sx, sy, dx, dy, w, h, yuv_under);
 			lv_copy_drawn++;''')
+
+# a swap names only the layers it changes: the others keep their surface (as Apple's display coprocessor does)
+sub('''void
+AppleCLCD::swap(const uint8_t *rec)
+{''', '''void
+AppleCLCD::swap(const uint8_t *rec)
+{
+	/*
+	 * lavender (mk_fbyuv.py): the +0x104 mask names the layers this swap changes (a surface id of 0 turns one off); a
+	 * layer it does not name keeps what it showed. The camera preview layer comes in a few swaps a second, the UI
+	 * layer in the others. Boot-arg lv_fb_keeplayers=0: each swap alone, as before.
+	 */
+	static uint8_t keptRec[SWEET_FB_SWAP_REC_SIZE];
+	static uint32_t keptMask;
+	static int keepLayers = -1;
+	uint8_t mergedRec[SWEET_FB_SWAP_REC_SIZE];
+	if (keepLayers < 0) {
+		keepLayers = 1;
+		PE_parse_boot_argn("lv_fb_keeplayers", &keepLayers, sizeof(keepLayers));
+	}
+	if (keepLayers != 0) {
+		uint32_t m = get32(rec, 0x104);
+		memcpy(mergedRec, rec, sizeof(mergedRec));
+		for (uint32_t i = 0; i < 4 && i < SWEET_FB_LAYERS; i++) {
+			static const uint32_t field[5][2] = { { 0x54, 4 }, { 0x64, 16 }, { 0xa4, 4 }, { 0xb4, 4 }, { 0xc4, 16 } };
+			uint8_t *to = (m & (1u << i)) ? keptRec : mergedRec;
+			const uint8_t *from = (m & (1u << i)) ? rec : keptRec;
+			for (uint32_t f = 0; f < 5; f++) {
+				memcpy(to + field[f][0] + field[f][1] * i, from + field[f][0] + field[f][1] * i, field[f][1]);
+			}
+			if (m & (1u << i)) {
+				keptMask = get32(rec, 0x54 + 4 * i) != 0 ? keptMask | (1u << i) : keptMask & ~(1u << i);
+			}
+		}
+		memcpy(&mergedRec[0x104], &keptMask, sizeof(keptMask));
+		rec = mergedRec;
+	}''')
 
 open(path, 'w', newline='').write(s)
 print('mk_fbyuv: ok')

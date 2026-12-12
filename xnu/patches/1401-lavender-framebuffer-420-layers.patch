@@ -1,14 +1,14 @@
-From 09bcdd9cad194e68f09ebc45e5e147778568b385 Mon Sep 17 00:00:00 2001
+From ff0bc3585fb375a2e9e115b9fede531992259068 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 12:04:56 +0000
+Date: Sat, 12 Dec 2026 12:14:47 +0000
 Subject: [PATCH] lavender 1401 framebuffer 4:2:0 layers
 
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 126 +++++++++++++++++++++++++-
- 1 file changed, 122 insertions(+), 4 deletions(-)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 156 +++++++++++++++++++++++++-
+ 1 file changed, 152 insertions(+), 4 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index b03e7f6..88a6efc 100644
+index b03e7f6..44dce96 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -123,7 +123,7 @@ sweet_fb_fit_on(void)
@@ -105,7 +105,44 @@ index b03e7f6..88a6efc 100644
  		}
  	}
  }
-@@ -3047,6 +3121,50 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -1831,6 +1905,36 @@ sweet_fps_count(void)
+ void
+ AppleCLCD::swap(const uint8_t *rec)
+ {
++	/*
++	 * lavender (mk_fbyuv.py): the +0x104 mask names the layers this swap changes (a surface id of 0 turns one off); a
++	 * layer it does not name keeps what it showed. The camera preview layer comes in a few swaps a second, the UI
++	 * layer in the others. Boot-arg lv_fb_keeplayers=0: each swap alone, as before.
++	 */
++	static uint8_t keptRec[SWEET_FB_SWAP_REC_SIZE];
++	static uint32_t keptMask;
++	static int keepLayers = -1;
++	uint8_t mergedRec[SWEET_FB_SWAP_REC_SIZE];
++	if (keepLayers < 0) {
++		keepLayers = 1;
++		PE_parse_boot_argn("lv_fb_keeplayers", &keepLayers, sizeof(keepLayers));
++	}
++	if (keepLayers != 0) {
++		uint32_t m = get32(rec, 0x104);
++		memcpy(mergedRec, rec, sizeof(mergedRec));
++		for (uint32_t i = 0; i < 4 && i < SWEET_FB_LAYERS; i++) {
++			static const uint32_t field[5][2] = { { 0x54, 4 }, { 0x64, 16 }, { 0xa4, 4 }, { 0xb4, 4 }, { 0xc4, 16 } };
++			uint8_t *to = (m & (1u << i)) ? keptRec : mergedRec;
++			const uint8_t *from = (m & (1u << i)) ? rec : keptRec;
++			for (uint32_t f = 0; f < 5; f++) {
++				memcpy(to + field[f][0] + field[f][1] * i, from + field[f][0] + field[f][1] * i, field[f][1]);
++			}
++			if (m & (1u << i)) {
++				keptMask = get32(rec, 0x54 + 4 * i) != 0 ? keptMask | (1u << i) : keptMask & ~(1u << i);
++			}
++		}
++		memcpy(&mergedRec[0x104], &keptMask, sizeof(keptMask));
++		rec = mergedRec;
++	}
+ 	/*
+ 	 * lavender (mk_scanout.py): a surface that names another one ("lv-show") is shown as that one -
+ 	 * the finished frame's copy, which CoreAnimation never draws into.
+@@ -3047,6 +3151,50 @@ AppleCLCD::present(const uint8_t *rec)
  		}
  	}
  
@@ -156,7 +193,7 @@ index b03e7f6..88a6efc 100644
  	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
  		uint32_t id = get32(rec, 0x54 + 4 * layer);
  		const uint8_t *a = rec + 0x64 + 16 * layer;
-@@ -3087,7 +3205,7 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3087,7 +3235,7 @@ AppleCLCD::present(const uint8_t *rec)
  		    s->memory != NULL && s->offset < s->memory->getLength()) {
  			sweet_fit_copy(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH,
  			    (const uint8_t *)(src + s->offset), s->bytesPerRow, s->memory->getLength() - s->offset,
