@@ -37,7 +37,7 @@ sub('''/* mclk3 at 24 MHz: MMPLL10 at 576 MHz, divided by 24 */''', '''/*
  * is written) and reports its luma for the exposure.
  */
 static volatile uint32_t cam_live_on, cam_live_seq, cam_live_up;
-static volatile uint32_t cam_live_want_exp = 1000, cam_live_want_gain = 0x40;
+static volatile uint32_t cam_live_want_exp = 1000, cam_live_want_gain = 0x40, cam_live_vts = 1516;
 
 void lv_cam_live_start(unsigned front);
 void lv_cam_live_stop(void);
@@ -79,7 +79,13 @@ cam_live_run(void)
 	}
 	(void)cam_reg(1, cam_addr, cam_front ? 0x3500 : 0x0202, 2, cam_front ? 3 : 2, &e1);
 	(void)cam_reg(1, cam_addr, cam_front ? 0x3508 : 0x0204, 2, 2, &g1);
-	printf("LV CAM: live: the table's exposure 0x%x gain 0x%x; after ours (ae %u) 0x%x 0x%x\\n", e0, g0, ae, e1, g1);
+	uint32_t vts = 0;
+	(void)cam_reg(1, cam_addr, cam_front ? 0x380e : 0x0340, 2, 2, &vts);
+	if (vts > 100 && vts < 0x8000) {
+		cam_live_vts = vts;
+	}
+	printf("LV CAM: live: the table's exposure 0x%x gain 0x%x; after ours (ae %u) 0x%x 0x%x; frame %u lines\\n", e0, g0, ae, e1, g1,
+	    vts);
 	if (!cam_rdi_on()) {
 		printf("LV CAM: live: no RDI path\\n");
 		return;
@@ -198,11 +204,8 @@ lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *strid
 void
 lv_cam_live_ae(uint32_t mean)
 {
-	static uint32_t maxexp = 0;
-	if (maxexp == 0) {
-		maxexp = 1500;
-		(void)PE_parse_boot_argn("lv_cam_maxexp", &maxexp, sizeof(maxexp));
-	}
+	uint32_t maxexp = cam_live_vts - 16;    /* the whole frame */
+	(void)PE_parse_boot_argn("lv_cam_maxexp", &maxexp, sizeof(maxexp));
 	uint32_t m = mean ? mean : 1;
 	uint64_t total = (uint64_t)cam_live_want_exp * cam_live_want_gain;     /* exposure x gain (gain 0x20 = 1x) */
 	uint64_t want = total * 110 / m;
@@ -210,7 +213,7 @@ lv_cam_live_ae(uint32_t mean)
 		return;
 	}
 	want = (total * 3 + want) / 4;                  /* a quarter of the way per step */
-	uint64_t lo = 4ull * 0x20, hi = (uint64_t)maxexp * 0x200;
+	uint64_t lo = 4ull * 0x20, hi = (uint64_t)maxexp * (cam_front ? 0x1f0 : 0x200);      /* OV13855 15.5x, S5KGM1 16x */
 	want = want < lo ? lo : want > hi ? hi : want;
 	uint32_t lines = (uint32_t)(want / 0x20), gain = 0x20;
 	if (lines > maxexp) {
