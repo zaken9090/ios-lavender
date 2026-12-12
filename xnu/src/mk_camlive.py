@@ -327,8 +327,13 @@ isp_fill_camera(SweetSurface *s)
 	if (n++ % 60 == 0) {
 		uint64_t ns = 0;
 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu ms, luma %llu", n, seq, rw, rh, W, H, full ? "420f" : "420v",
-		    ns / 1000000, ysum / ((uint64_t)W * H));
+		const uint8_t *mid = raw + (uint64_t)(rh / 2) * rs + rs / 2;
+		const uint8_t *ym = va + yp->offset + (uint64_t)(H / 2) * yp->bytesPerRow + W / 2;
+		const uint8_t *cm = va + cp->offset + (uint64_t)(H / 4) * cp->bytesPerRow + (W / 2 & ~1u);
+		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu ms, luma %llu; raw mid %02x %02x %02x %02x %02x, "
+		    "out mid Y %u Cb %u Cr %u (planes %ux%u bpr %u, %ux%u bpr %u)", n, seq, rw, rh, W, H, full ? "420f" : "420v",
+		    ns / 1000000, ysum / ((uint64_t)W * H), mid[0], mid[1], mid[2], mid[3], mid[4], ym[0], cm[0], cm[1], yp->width,
+		    yp->height, yp->bytesPerRow, cp->width, cp->height, cp->bytesPerRow);
 	}
 	return (int)(ysum / ((uint64_t)W * H));
 }
@@ -353,7 +358,9 @@ sub('''static uint32_t s_isp_frames = 1;       /* lv_isp_frames: 1 test pattern,
 sub('''		s_isp_run = 1;
 		LOG("t=%u camera started: test-pattern frames at %u fps", isp_ms(), s_isp_fps);''', '''		s_isp_run = 1;
 		if (s_isp_frames == 2) {
-			lv_cam_live_start(args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 1 : 0);
+			uint32_t front = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 1 : 0;
+			(void)PE_parse_boot_argn("lv_cam_live_front", &front, sizeof(front));       /* test: the front sensor on any channel */
+			lv_cam_live_start(front);
 		}
 		LOG("t=%u camera started (channel %llu): %s frames at %u fps", isp_ms(),
 		    args->scalarInputCount >= 1 ? (unsigned long long)args->scalarInput[0] : 0ull,

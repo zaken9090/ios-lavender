@@ -1,13 +1,13 @@
-From 41f35cf899319a74ae55b264e3e06e09505526a5 Mon Sep 17 00:00:00 2001
+From 0779f8768a09dedc1030ca030f738ceb13ec64c0 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 07:20:47 +0000
+Date: Sat, 12 Dec 2026 07:33:29 +0000
 Subject: [PATCH] lavender 1400 camera live frames
 
 The sensor streams while H10ISP runs; frames debayered into the preview buffers, simple AE (xnu/src/mk_camlive.py).
 ---
  bsd/dev/sweet_cam.c              | 180 ++++++++++++++++++++++++++++++-
- iokit/Kernel/arm/LavenderIsp.cpp | 129 +++++++++++++++++++++-
- 2 files changed, 304 insertions(+), 5 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 136 ++++++++++++++++++++++-
+ 2 files changed, 311 insertions(+), 5 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index a6dfe7b..00f64be 100644
@@ -219,7 +219,7 @@ index a6dfe7b..00f64be 100644
 +}
 +#endif
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 748df76..628f93c 100644
+index 748df76..12ced6d 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -123,12 +123,20 @@ static uint32_t s_isp_nbuf;
@@ -244,7 +244,7 @@ index 748df76..628f93c 100644
  
  static bool
  isp_is_picture(uint32_t f)
-@@ -173,6 +181,106 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
+@@ -173,6 +181,111 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
  	return AppleH10CamInUserClient::sendFrame(ref, a, n);
  }
  
@@ -342,8 +342,13 @@ index 748df76..628f93c 100644
 +	if (n++ % 60 == 0) {
 +		uint64_t ns = 0;
 +		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-+		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu ms, luma %llu", n, seq, rw, rh, W, H, full ? "420f" : "420v",
-+		    ns / 1000000, ysum / ((uint64_t)W * H));
++		const uint8_t *mid = raw + (uint64_t)(rh / 2) * rs + rs / 2;
++		const uint8_t *ym = va + yp->offset + (uint64_t)(H / 2) * yp->bytesPerRow + W / 2;
++		const uint8_t *cm = va + cp->offset + (uint64_t)(H / 4) * cp->bytesPerRow + (W / 2 & ~1u);
++		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu ms, luma %llu; raw mid %02x %02x %02x %02x %02x, "
++		    "out mid Y %u Cb %u Cr %u (planes %ux%u bpr %u, %ux%u bpr %u)", n, seq, rw, rh, W, H, full ? "420f" : "420v",
++		    ns / 1000000, ysum / ((uint64_t)W * H), mid[0], mid[1], mid[2], mid[3], mid[4], ym[0], cm[0], cm[1], yp->width,
++		    yp->height, yp->bytesPerRow, cp->width, cp->height, cp->bytesPerRow);
 +	}
 +	return (int)(ysum / ((uint64_t)W * H));
 +}
@@ -351,7 +356,7 @@ index 748df76..628f93c 100644
  static void
  isp_frame_tick(thread_call_param_t, thread_call_param_t)
  {
-@@ -204,7 +312,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -204,7 +317,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  		uint64_t now = mach_absolute_time();
  		SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid);
  		if (si != NULL) {
@@ -365,7 +370,7 @@ index 748df76..628f93c 100644
  		}
  		uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
  		if (m != NULL) {
-@@ -278,6 +391,9 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+@@ -278,6 +396,9 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
  static void
  isp_stop_frames(void)
  {
@@ -375,13 +380,15 @@ index 748df76..628f93c 100644
  	s_isp_run = 0;
  	if (s_isp_lock != NULL) {
  		IOLockLock(s_isp_lock);
-@@ -536,7 +652,12 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -536,7 +657,14 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  	}
  	if (selector == 58 && s_isp_frames != 0 && s_isp_tc != NULL) {
  		s_isp_run = 1;
 -		LOG("t=%u camera started: test-pattern frames at %u fps", isp_ms(), s_isp_fps);
 +		if (s_isp_frames == 2) {
-+			lv_cam_live_start(args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 1 : 0);
++			uint32_t front = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 1 : 0;
++			(void)PE_parse_boot_argn("lv_cam_live_front", &front, sizeof(front));       /* test: the front sensor on any channel */
++			lv_cam_live_start(front);
 +		}
 +		LOG("t=%u camera started (channel %llu): %s frames at %u fps", isp_ms(),
 +		    args->scalarInputCount >= 1 ? (unsigned long long)args->scalarInput[0] : 0ull,
@@ -389,7 +396,7 @@ index 748df76..628f93c 100644
  		isp_arm();
  	}
  	if (selector == 59) {
-@@ -561,6 +682,8 @@ lv_isp_start(void)
+@@ -561,6 +689,8 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_isp_drvlog", &s_isp_drvlog, sizeof(s_isp_drvlog));
  	PE_parse_boot_argn("lv_isp_frames", &s_isp_frames, sizeof(s_isp_frames));
  	PE_parse_boot_argn("lv_isp_fps", &s_isp_fps, sizeof(s_isp_fps));
