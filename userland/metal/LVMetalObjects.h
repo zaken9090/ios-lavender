@@ -39,6 +39,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	BOOL _gpuWritten;               /* the GPU drew into it (render target, image): getBytes reads the GPU's copy */
 	BOOL _staged;                   /* an IOSurface the GPU cannot take as it is: a GPU copy, kept in step (lv_gpuRes) */
 	uint32_t _stagedSeed;
+	id _memOwner;                   /* a texture on a buffer's memory (newTextureWithDescriptor:offset:bytesPerRow:): the buffer */
 }
 @property (nonatomic, readonly) MTLTextureType textureType;
 @property (nonatomic, readonly) MTLPixelFormat pixelFormat;
@@ -47,6 +48,8 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @property (nonatomic, readonly) MTLStorageMode storageMode;
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface
                          plane:(NSUInteger)plane;
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLTextureDescriptor *)d memory:(uint8_t *)mem
+                   bytesPerRow:(NSUInteger)bpr owner:(id)owner;
 - (void)lv_clear:(MTLClearColor)c;
 - (void)lv_gpuWillWrite;        /* the command buffer being made writes it (a staged copy goes back after the commit) */
 + (void)lv_stagedBack;          /* after the commit's flush: staged copies the GPU wrote back into their surfaces */

@@ -257,6 +257,20 @@ typedef struct {
 - (MTLCPUCacheMode)cpuCacheMode { return MTLCPUCacheModeDefaultCache; }
 - (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeTracked; }
 - (void)didModifyRange:(NSRange)range { (void)range; }
+/* textures on this buffer's memory (CMCapture's pools: heaps of buffers seen as linear textures) */
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr
+{
+	if (offset >= _length) {
+		return nil;
+	}
+	return [[LVTexture alloc] initWithDevice:self.device descriptor:d memory:(uint8_t *)_mem + offset bytesPerRow:bpr owner:self];
+}
+- (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset
+                                     bytesPerRow:(NSUInteger)bpr bytesPerImage:(NSUInteger)bpi
+{
+	(void)bpi;
+	return [self newTextureWithDescriptor:d offset:offset bytesPerRow:bpr];
+}
 - (uint64_t)gpuAddress { return (uint64_t)(uintptr_t)_mem; }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { (void)state; return MTLPurgeableStateNonVolatile; }
 - (BOOL)isAliasable { return NO; }
@@ -308,9 +322,39 @@ typedef struct {
 	return self;
 }
 
+/* a linear texture on a buffer's memory (the camera pipeline's): rows of bpr bytes, the buffer kept alive */
+- (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLTextureDescriptor *)d memory:(uint8_t *)mem
+                   bytesPerRow:(NSUInteger)bpr owner:(id)owner
+{
+	MTLTextureDescriptor *one = [d copy];
+	one.textureType = MTLTextureType2D;
+	one.width = 1;
+	one.height = 1;
+	one.arrayLength = 1;
+	one.depth = 1;
+	if ((self = [self initWithDevice:device descriptor:one iosurface:NULL plane:0])) {
+		free(_mem);
+		NSUInteger bw, bh, bb;
+		lv_block(d.pixelFormat, &bw, &bh, &bb);
+		_textureType = MTLTextureType2D;
+		_width = d.width;
+		_height = d.height;
+		_depth = 1;
+		_arrayLength = 1;
+		_slices = 1;
+		_rows = (_height + bh - 1) / bh;
+		_rowBytes = bpr;
+		_mem = mem;
+		_memOwner = owner;
+	}
+	return self;
+}
+
 - (void)dealloc
 {
-	free(_mem);
+	if (_memOwner == nil) {
+		free(_mem);
+	}
 	if (_iosurface != NULL) {
 		CFRelease(_iosurface);
 	}
