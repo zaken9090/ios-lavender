@@ -724,5 +724,99 @@ u = u.replace(old, """	/*
 	}""")
 open(path3, 'w', newline='').write(u)
 
+# lv:shot: with the camera on the MDP, the screenshot is the two layers composed by the CPU (the MDP's own mix is not in RAM)
+sub("""void
+AppleCLCD::swap(const uint8_t *rec)
+{
+	/*
+	 * lavender (mk_fbyuv.py): the +0x104""", """static uint8_t lv_cam_rec[SWEET_FB_SWAP_REC_SIZE];     /* the swap record of the last camera frame */
+static uint32_t lv_cam_idx, lv_ui_idx;
+static IOBufferMemoryDescriptor *lv_shot_buf;
+
+extern "C" uint64_t sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride);
+uint64_t
+sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride)
+{
+	AppleCLCD *fb = sweet_cons_fb;
+	if (!lv_cam_on || fb == NULL || !sweet_fb_fit_on()) {
+		return 0;
+	}
+	vm_size_t sz = (vm_size_t)fb->fRowBytes * fb->fHeight;
+	if (lv_shot_buf == NULL) {
+		lv_shot_buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, sz, 0x00000000fffff000ull);
+	}
+	if (lv_shot_buf == NULL) {
+		return 0;
+	}
+	uint8_t *dst = (uint8_t *)lv_shot_buf->getBytesNoCopy();
+	bzero(dst, sz);
+	for (int pass = 0; pass < 2; pass++) {
+		uint32_t i = pass == 0 ? lv_cam_idx : lv_ui_idx;
+		SweetSurface *s = i < SWEET_FB_LAYERS ? sweet_surface_copy(get32(lv_cam_rec, 0x54 + 4 * i)) : NULL;
+		if (s == NULL) {
+			continue;
+		}
+		uint8_t *c = s->gpuPool && s->scanoutPhys != 0 ? (uint8_t *)topaz_gpu_pool_cached(s->scanoutPhys) : NULL;
+		uint64_t len = s->memory != NULL ? s->memory->getLength() : 0;
+		const uint8_t *a = lv_cam_rec + 0x64 + 16 * i, *b = lv_cam_rec + 0xc4 + 16 * i;
+		if (c != NULL && len > s->offset && len < (1ull << 31)) {
+			sweet_dcache_flush((vm_offset_t)c, (unsigned)len);
+			if (pass == 0) {
+				const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
+				sweet_fit_yuv(dst, fb->fRowBytes, fb->fWidth, fb->fHeight, fb->fLogicalW, fb->fLogicalH, c + yp->offset,
+				    yp->bytesPerRow, c + cp->offset, cp->bytesPerRow, yp->width, yp->height, s->pixelFormat == 0x34323066u,
+				    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
+				    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12));
+			} else {
+				sweet_fit_copy(dst, fb->fRowBytes, fb->fWidth, fb->fHeight, fb->fLogicalW, fb->fLogicalH, c + s->offset,
+				    s->bytesPerRow, len - s->offset, s->width, s->height, (int32_t)get32(a, 0), (int32_t)get32(a, 4),
+				    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12), true);
+			}
+		}
+		s->release();
+	}
+	sweet_dcache_flush((vm_offset_t)dst, (unsigned)sz);
+	*w = fb->fWidth;
+	*h = fb->fHeight;
+	*stride = fb->fRowBytes;
+	return lv_shot_buf->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+}
+
+void
+AppleCLCD::swap(const uint8_t *rec)
+{
+	/*
+	 * lavender (mk_fbyuv.py): the +0x104""")
+sub("""		lv_cam_want = true;
+		layer = ui;
+		n = 1;""", """		lv_cam_want = true;
+		memcpy(lv_cam_rec, rec, sizeof(lv_cam_rec));
+		lv_cam_idx = cam;
+		lv_ui_idx = ui;
+		layer = ui;
+		n = 1;""")
+
+path4 = f'{tree}/bsd/dev/sweet_usb.c'
+v = open(path4, newline='').read()
+old = """		uint32_t src = ud_vig0 != NULL ? ud_vig0[0x14 / 4] : 0, vsz = ud_vig0 != NULL ? ud_vig0[0x00 / 4] : 0;
+		if (src != 0 && src != (uint32_t)reg[0] && (vsz & 0xffff) != 0 && (vsz >> 16) != 0) {"""
+assert v.count(old) == 1
+v = v.replace(old, """		uint32_t src = ud_vig0 != NULL ? ud_vig0[0x14 / 4] : 0, vsz = ud_vig0 != NULL ? ud_vig0[0x00 / 4] : 0;
+		/* lavender (mk_fbyuv.py): the camera on VIG1 under VIG0: the two composed by the CPU for the screenshot */
+		uint32_t cw = 0, ch = 0, cs = 0;
+		uint64_t cpa = sweet_fb_shot_compose(&cw, &ch, &cs);
+		if (cpa != 0) {
+			ud.shot_pa = cpa;
+			sw = cw;
+			sh = ch;
+			ss = cs;
+		} else if (src != 0 && src != (uint32_t)reg[0] && (vsz & 0xffff) != 0 && (vsz >> 16) != 0) {""")
+old = """extern int sweet_fb_wled_diag(int raw);"""
+assert v.count(old) == 1
+v = v.replace(old, """extern uint64_t sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride);       /* (mk_fbyuv.py) */
+extern int sweet_fb_wled_diag(int raw);""")
+open(path4, 'w', newline='').write(v)
+
 open(path, 'w', newline='').write(s)
 print('mk_fbyuv: ok')
