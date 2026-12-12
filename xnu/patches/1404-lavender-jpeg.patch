@@ -1,0 +1,731 @@
+From 23893e3791579056c80e16440e1e32647d140095 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 12 Dec 2026 20:32:20 +0000
+Subject: [PATCH] lavender 1404 jpeg
+
+---
+ iokit/Kernel/arm/LavenderJpeg.cpp | 678 ++++++++++++++++++++++++++++++
+ iokit/Kernel/arm/TopazModem.cpp   |   2 +
+ iokit/conf/files.arm64            |   1 +
+ 3 files changed, 681 insertions(+)
+ create mode 100644 iokit/Kernel/arm/LavenderJpeg.cpp
+
+diff --git a/iokit/Kernel/arm/LavenderJpeg.cpp b/iokit/Kernel/arm/LavenderJpeg.cpp
+new file mode 100644
+index 0000000..641db4a
+--- /dev/null
++++ b/iokit/Kernel/arm/LavenderJpeg.cpp
+@@ -0,0 +1,678 @@
++/*
++ * lavender (xnu/src/mk_jpeg.py): AppleJPEGDriver - baseline JPEG encoding on the CPU for CMPhoto (lv_jpeg, default 1).
++ */
++#include <IOKit/IOLib.h>
++#include <IOKit/IOService.h>
++#include <IOKit/IOUserClient.h>
++#include <IOKit/IOKitKeys.h>
++#include <IOKit/IOPlatformExpert.h>
++#include <kern/clock.h>
++#include <pexpert/pexpert.h>
++#include <libkern/OSAtomic.h>
++#include <libkern/c++/OSNumber.h>
++#include "SweetSurface.h"
++
++extern "C" int proc_selfname(char *buf, int size);
++extern "C" void lv_jpeg_start(void);
++extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);
++extern "C" void *topaz_gpu_pool_cached(uint64_t pa);      /* TopazAdreno.cpp (mk_fbyuv.py) */
++
++#define LOG(fmt, ...)       IOLog("LV JPEG: " fmt "\n", ##__VA_ARGS__)
++
++static uint32_t s_jpeg_log = 20;
++static volatile SInt32 s_jpeg_n;
++static IOLock *s_jpeg_lock;             /* one encode at a time */
++
++/* ---- the encoder (mk_jpeg.py): no kernel calls, also built on the host for a test ---- */
++static const uint8_t lvj_zigzag[64] = {
++	0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
++	12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
++	35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
++	58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
++};
++static const int16_t lvj_dct[64] = {
++	2896, 2896, 2896, 2896, 2896, 2896, 2896, 2896,
++	4017, 3406, 2276, 799, -799, -2276, -3406, -4017,
++	3784, 1567, -1567, -3784, -3784, -1567, 1567, 3784,
++	3406, -799, -4017, -2276, 2276, 4017, 799, -3406,
++	2896, -2896, -2896, 2896, 2896, -2896, -2896, 2896,
++	2276, -4017, 799, 3406, -3406, -799, 4017, -2276,
++	1567, -3784, 3784, -1567, -1567, 3784, -3784, 1567,
++	799, -2276, 3406, -4017, 4017, -3406, 2276, -799
++};
++static const uint8_t lvj_dcl_bits[16] = {
++	0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0
++};
++static const uint8_t lvj_dcl_vals[12] = {
++	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
++};
++static const uint16_t lvj_dcl_code[256] = {
++	0, 2, 3, 4, 5, 6, 14, 30, 62, 126, 254, 510, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
++};
++static const uint8_t lvj_dcl_size[256] = {
++	2, 3, 3, 3, 3, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
++};
++static const uint8_t lvj_dcc_bits[16] = {
++	0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0
++};
++static const uint8_t lvj_dcc_vals[12] = {
++	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11
++};
++static const uint16_t lvj_dcc_code[256] = {
++	0, 1, 2, 6, 14, 30, 62, 126, 254, 510, 1022, 2046, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
++};
++static const uint8_t lvj_dcc_size[256] = {
++	2, 2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
++};
++static const uint8_t lvj_acl_bits[16] = {
++	0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125
++};
++static const uint8_t lvj_acl_vals[162] = {
++	1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7,
++	34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193, 21, 82, 209, 240,
++	36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40,
++	41, 42, 52, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72, 73,
++	74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105,
++	106, 115, 116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135, 136, 137,
++	138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165, 166, 167,
++	168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197,
++	198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226,
++	227, 228, 229, 230, 231, 232, 233, 234, 241, 242, 243, 244, 245, 246, 247, 248,
++	249, 250
++};
++static const uint16_t lvj_acl_code[256] = {
++	10, 0, 1, 4, 11, 26, 120, 248, 1014, 65410, 65411, 0, 0, 0, 0, 0,
++	0, 12, 27, 121, 502, 2038, 65412, 65413, 65414, 65415, 65416, 0, 0, 0, 0, 0,
++	0, 28, 249, 1015, 4084, 65417, 65418, 65419, 65420, 65421, 65422, 0, 0, 0, 0, 0,
++	0, 58, 503, 4085, 65423, 65424, 65425, 65426, 65427, 65428, 65429, 0, 0, 0, 0, 0,
++	0, 59, 1016, 65430, 65431, 65432, 65433, 65434, 65435, 65436, 65437, 0, 0, 0, 0, 0,
++	0, 122, 2039, 65438, 65439, 65440, 65441, 65442, 65443, 65444, 65445, 0, 0, 0, 0, 0,
++	0, 123, 4086, 65446, 65447, 65448, 65449, 65450, 65451, 65452, 65453, 0, 0, 0, 0, 0,
++	0, 250, 4087, 65454, 65455, 65456, 65457, 65458, 65459, 65460, 65461, 0, 0, 0, 0, 0,
++	0, 504, 32704, 65462, 65463, 65464, 65465, 65466, 65467, 65468, 65469, 0, 0, 0, 0, 0,
++	0, 505, 65470, 65471, 65472, 65473, 65474, 65475, 65476, 65477, 65478, 0, 0, 0, 0, 0,
++	0, 506, 65479, 65480, 65481, 65482, 65483, 65484, 65485, 65486, 65487, 0, 0, 0, 0, 0,
++	0, 1017, 65488, 65489, 65490, 65491, 65492, 65493, 65494, 65495, 65496, 0, 0, 0, 0, 0,
++	0, 1018, 65497, 65498, 65499, 65500, 65501, 65502, 65503, 65504, 65505, 0, 0, 0, 0, 0,
++	0, 2040, 65506, 65507, 65508, 65509, 65510, 65511, 65512, 65513, 65514, 0, 0, 0, 0, 0,
++	0, 65515, 65516, 65517, 65518, 65519, 65520, 65521, 65522, 65523, 65524, 0, 0, 0, 0, 0,
++	2041, 65525, 65526, 65527, 65528, 65529, 65530, 65531, 65532, 65533, 65534, 0, 0, 0, 0, 0
++};
++static const uint8_t lvj_acl_size[256] = {
++	4, 2, 2, 3, 4, 5, 7, 8, 10, 16, 16, 0, 0, 0, 0, 0,
++	0, 4, 5, 7, 9, 11, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 5, 8, 10, 12, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 6, 9, 12, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 6, 10, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 7, 11, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 7, 12, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 8, 12, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 9, 15, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 10, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 10, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 11, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	11, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0
++};
++static const uint8_t lvj_acc_bits[16] = {
++	0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119
++};
++static const uint8_t lvj_acc_vals[162] = {
++	0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113,
++	19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9, 35, 51, 82, 240,
++	21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38,
++	39, 40, 41, 42, 53, 54, 55, 56, 57, 58, 67, 68, 69, 70, 71, 72,
++	73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104,
++	105, 106, 115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135,
++	136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153, 154, 162, 163, 164, 165,
++	166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195,
++	196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218,
++	226, 227, 228, 229, 230, 231, 232, 233, 234, 242, 243, 244, 245, 246, 247, 248,
++	249, 250
++};
++static const uint16_t lvj_acc_code[256] = {
++	0, 1, 4, 10, 24, 25, 56, 120, 500, 1014, 4084, 0, 0, 0, 0, 0,
++	0, 11, 57, 246, 501, 2038, 4085, 65416, 65417, 65418, 65419, 0, 0, 0, 0, 0,
++	0, 26, 247, 1015, 4086, 32706, 65420, 65421, 65422, 65423, 65424, 0, 0, 0, 0, 0,
++	0, 27, 248, 1016, 4087, 65425, 65426, 65427, 65428, 65429, 65430, 0, 0, 0, 0, 0,
++	0, 58, 502, 65431, 65432, 65433, 65434, 65435, 65436, 65437, 65438, 0, 0, 0, 0, 0,
++	0, 59, 1017, 65439, 65440, 65441, 65442, 65443, 65444, 65445, 65446, 0, 0, 0, 0, 0,
++	0, 121, 2039, 65447, 65448, 65449, 65450, 65451, 65452, 65453, 65454, 0, 0, 0, 0, 0,
++	0, 122, 2040, 65455, 65456, 65457, 65458, 65459, 65460, 65461, 65462, 0, 0, 0, 0, 0,
++	0, 249, 65463, 65464, 65465, 65466, 65467, 65468, 65469, 65470, 65471, 0, 0, 0, 0, 0,
++	0, 503, 65472, 65473, 65474, 65475, 65476, 65477, 65478, 65479, 65480, 0, 0, 0, 0, 0,
++	0, 504, 65481, 65482, 65483, 65484, 65485, 65486, 65487, 65488, 65489, 0, 0, 0, 0, 0,
++	0, 505, 65490, 65491, 65492, 65493, 65494, 65495, 65496, 65497, 65498, 0, 0, 0, 0, 0,
++	0, 506, 65499, 65500, 65501, 65502, 65503, 65504, 65505, 65506, 65507, 0, 0, 0, 0, 0,
++	0, 2041, 65508, 65509, 65510, 65511, 65512, 65513, 65514, 65515, 65516, 0, 0, 0, 0, 0,
++	0, 16352, 65517, 65518, 65519, 65520, 65521, 65522, 65523, 65524, 65525, 0, 0, 0, 0, 0,
++	1018, 32707, 65526, 65527, 65528, 65529, 65530, 65531, 65532, 65533, 65534, 0, 0, 0, 0, 0
++};
++static const uint8_t lvj_acc_size[256] = {
++	2, 2, 3, 4, 5, 5, 6, 7, 9, 10, 12, 0, 0, 0, 0, 0,
++	0, 4, 6, 8, 9, 11, 12, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 5, 8, 10, 12, 15, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 5, 8, 10, 12, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 6, 9, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 6, 10, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 7, 11, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 7, 11, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 8, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 9, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 11, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	0, 14, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0,
++	10, 15, 16, 16, 16, 16, 16, 16, 16, 16, 16, 0, 0, 0, 0, 0
++};
++
++struct lvj_src {                /* the source picture: two planes, 8-bit */
++	const uint8_t *y, *c;   /* luma; interleaved Cb Cr */
++	uint32_t ybpr, cbpr;
++	uint32_t w, h;          /* the source size */
++	uint32_t csx, csy;      /* its chroma subsampling: 2 2 (4:2:0), 2 1 (4:2:2), 1 1 */
++	int video;              /* video range: widened */
++};
++
++struct lvj_out {
++	uint8_t *p;
++	uint32_t n, cap;
++	uint32_t acc, bits;     /* the bit writer */
++	int over;
++};
++
++static inline void
++lvj_byte(struct lvj_out *o, uint8_t b)
++{
++	if (o->n < o->cap) {
++		o->p[o->n] = b;
++	} else {
++		o->over = 1;
++	}
++	o->n++;
++}
++
++static void
++lvj_put(struct lvj_out *o, uint32_t code, uint32_t size)
++{
++	o->acc = (o->acc << size) | (code & ((1u << size) - 1));
++	o->bits += size;
++	while (o->bits >= 8) {
++		uint8_t b = (uint8_t)(o->acc >> (o->bits - 8));
++		lvj_byte(o, b);
++		if (b == 0xff) {
++			lvj_byte(o, 0);         /* byte stuffing */
++		}
++		o->bits -= 8;
++	}
++	o->acc &= (1u << o->bits) - 1;
++}
++
++static void
++lvj_marker(struct lvj_out *o, uint8_t m, uint32_t len)
++{
++	lvj_byte(o, 0xff);
++	lvj_byte(o, m);
++	if (len != 0) {
++		lvj_byte(o, (uint8_t)(len >> 8));
++		lvj_byte(o, (uint8_t)len);
++	}
++}
++
++static void
++lvj_dht(struct lvj_out *o, uint8_t id, const uint8_t *bits, const uint8_t *vals, uint32_t nv)
++{
++	lvj_marker(o, 0xc4, 2 + 1 + 16 + nv);
++	lvj_byte(o, id);
++	for (int i = 0; i < 16; i++) {
++		lvj_byte(o, bits[i]);
++	}
++	for (uint32_t i = 0; i < nv; i++) {
++		lvj_byte(o, vals[i]);
++	}
++}
++
++/* one 8x8 block of samples (0..255) -> quantised coefficients in natural order */
++static void
++lvj_fdct(const uint8_t *s, const uint8_t *q, int16_t *out)
++{
++	int32_t t[64];
++	for (int y = 0; y < 8; y++) {
++		for (int u = 0; u < 8; u++) {
++			int32_t a = 0;
++			for (int x = 0; x < 8; x++) {
++				a += ((int32_t)s[y * 8 + x] - 128) * lvj_dct[u * 8 + x];
++			}
++			t[y * 8 + u] = (a + (1 << 9)) >> 10;            /* 3 bits kept */
++		}
++	}
++	for (int u = 0; u < 8; u++) {
++		for (int v = 0; v < 8; v++) {
++			int32_t a = 0;
++			for (int y = 0; y < 8; y++) {
++				a += t[y * 8 + u] * lvj_dct[v * 8 + y];
++			}
++			/* a = F * 2^16; quantised with rounding to nearest */
++			int32_t d = (int32_t)(q[v * 8 + u] ? q[v * 8 + u] : 1) << 16;
++			int32_t r = a >= 0 ? (a + d / 2) / d : -((-a + d / 2) / d);
++			out[v * 8 + u] = (int16_t)r;
++		}
++	}
++}
++
++static inline uint32_t
++lvj_cat(int32_t v)
++{
++	uint32_t a = (uint32_t)(v < 0 ? -v : v), n = 0;
++	while (a != 0) {
++		n++;
++		a >>= 1;
++	}
++	return n;
++}
++
++static void
++lvj_block(struct lvj_out *o, const int16_t *c, int32_t *pred, int chroma)
++{
++	const uint16_t *dco = chroma ? lvj_dcc_code : lvj_dcl_code, *aco = chroma ? lvj_acc_code : lvj_acl_code;
++	const uint8_t *dsi = chroma ? lvj_dcc_size : lvj_dcl_size, *asi = chroma ? lvj_acc_size : lvj_acl_size;
++	int32_t diff = c[0] - *pred;
++	*pred = c[0];
++	uint32_t n = lvj_cat(diff);
++	lvj_put(o, dco[n], dsi[n]);
++	if (n != 0) {
++		lvj_put(o, (uint32_t)(diff < 0 ? diff - 1 : diff), n);
++	}
++	uint32_t run = 0;
++	for (int k = 1; k < 64; k++) {
++		int32_t v = c[lvj_zigzag[k]];
++		if (v == 0) {
++			run++;
++			continue;
++		}
++		while (run > 15) {
++			lvj_put(o, aco[0xf0], asi[0xf0]);
++			run -= 16;
++		}
++		n = lvj_cat(v);
++		uint32_t sym = (run << 4) | n;
++		lvj_put(o, aco[sym], asi[sym]);
++		lvj_put(o, (uint32_t)(v < 0 ? v - 1 : v), n);
++		run = 0;
++	}
++	if (run != 0) {
++		lvj_put(o, aco[0], asi[0]);
++	}
++}
++
++static inline uint8_t
++lvj_wide(int v, int video, int chroma)
++{
++	if (video) {
++		v = chroma ? 128 + (((v - 128) * 292) >> 8) : ((v - 16) * 298) >> 8;
++	}
++	return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
++}
++
++/*
++ * The whole file. sub: 0 4:2:0, 1 4:2:2, 2 4:4:4, 4 grey. (cx, cy, w, h): the part of the source written.
++ * Returns the length; o->over set when the destination was too small.
++ */
++static uint32_t
++lvj_encode(struct lvj_out *o, const struct lvj_src *s, uint32_t cx, uint32_t cy, uint32_t w, uint32_t h,
++    uint32_t sub, const uint8_t *ql, const uint8_t *qc)
++{
++	uint32_t hs = sub == 0 || sub == 1 ? 2 : 1, vs = sub == 0 ? 2 : 1, nc = sub == 4 ? 1 : 3;
++	if (sub == 4) {
++		hs = vs = 1;
++	}
++	o->n = 0;
++	o->acc = o->bits = 0;
++	o->over = 0;
++	lvj_marker(o, 0xd8, 0);                                         /* SOI */
++	lvj_marker(o, 0xe0, 16);                                        /* APP0 JFIF 1.1 */
++	static const uint8_t jfif[14] = { 'J', 'F', 'I', 'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
++	for (int i = 0; i < 14; i++) {
++		lvj_byte(o, jfif[i]);
++	}
++	for (uint32_t t = 0; t < (nc == 3 ? 2u : 1u); t++) {           /* DQT, zigzag order */
++		const uint8_t *q = t ? qc : ql;
++		lvj_marker(o, 0xdb, 67);
++		lvj_byte(o, (uint8_t)t);
++		for (int k = 0; k < 64; k++) {
++			lvj_byte(o, q[lvj_zigzag[k]] ? q[lvj_zigzag[k]] : 1);
++		}
++	}
++	lvj_marker(o, 0xc0, 8 + 3 * nc);                                /* SOF0 */
++	lvj_byte(o, 8);
++	lvj_byte(o, (uint8_t)(h >> 8));
++	lvj_byte(o, (uint8_t)h);
++	lvj_byte(o, (uint8_t)(w >> 8));
++	lvj_byte(o, (uint8_t)w);
++	lvj_byte(o, (uint8_t)nc);
++	for (uint32_t i = 0; i < nc; i++) {
++		lvj_byte(o, (uint8_t)(i + 1));
++		lvj_byte(o, i == 0 ? (uint8_t)((hs << 4) | vs) : 0x11);
++		lvj_byte(o, i == 0 ? 0 : 1);
++	}
++	lvj_dht(o, 0x00, lvj_dcl_bits, lvj_dcl_vals, 12);
++	lvj_dht(o, 0x10, lvj_acl_bits, lvj_acl_vals, 162);
++	if (nc == 3) {
++		lvj_dht(o, 0x01, lvj_dcc_bits, lvj_dcc_vals, 12);
++		lvj_dht(o, 0x11, lvj_acc_bits, lvj_acc_vals, 162);
++	}
++	lvj_marker(o, 0xda, 6 + 2 * nc);                                /* SOS */
++	lvj_byte(o, (uint8_t)nc);
++	for (uint32_t i = 0; i < nc; i++) {
++		lvj_byte(o, (uint8_t)(i + 1));
++		lvj_byte(o, i == 0 ? 0x00 : 0x11);
++	}
++	lvj_byte(o, 0);
++	lvj_byte(o, 63);
++	lvj_byte(o, 0);
++
++	uint32_t mw = 8 * hs, mh = 8 * vs;
++	int32_t pred[3] = { 0, 0, 0 };
++	uint8_t blk[64];
++	int16_t coef[64];
++	for (uint32_t my = 0; my < h; my += mh) {
++		for (uint32_t mx = 0; mx < w; mx += mw) {
++			for (uint32_t by = 0; by < vs; by++) {          /* luma blocks */
++				for (uint32_t bx = 0; bx < hs; bx++) {
++					for (uint32_t j = 0; j < 8; j++) {
++						uint32_t y = my + by * 8 + j;
++						y = cy + (y < h ? y : h - 1);
++						y = y < s->h ? y : s->h - 1;
++						const uint8_t *row = s->y + (uint64_t)y * s->ybpr;
++						for (uint32_t i = 0; i < 8; i++) {
++							uint32_t x = mx + bx * 8 + i;
++							x = cx + (x < w ? x : w - 1);
++							x = x < s->w ? x : s->w - 1;
++							blk[j * 8 + i] = lvj_wide(row[x], s->video, 0);
++						}
++					}
++					lvj_fdct(blk, ql, coef);
++					lvj_block(o, coef, &pred[0], 0);
++				}
++			}
++			for (uint32_t ch = 0; ch + 1 < nc; ch++) {      /* Cb, Cr: one block, the MCU's middle samples */
++				for (uint32_t j = 0; j < 8; j++) {
++					uint32_t y = my + j * vs;
++					y = cy + (y < h ? y : h - 1);
++					y = y < s->h ? y : s->h - 1;
++					const uint8_t *row = s->c + (uint64_t)(y / s->csy) * s->cbpr;
++					for (uint32_t i = 0; i < 8; i++) {
++						uint32_t x = mx + i * hs;
++						x = cx + (x < w ? x : w - 1);
++						x = x < s->w ? x : s->w - 1;
++						blk[j * 8 + i] = lvj_wide(row[(x / s->csx) * 2 + ch], s->video, 1);
++					}
++				}
++				lvj_fdct(blk, qc, coef);
++				lvj_block(o, coef, &pred[1 + ch], 1);
++			}
++		}
++	}
++	if (o->bits != 0) {
++		lvj_put(o, 0x7f, 8 - o->bits);                          /* pad with ones */
++	}
++	lvj_marker(o, 0xd9, 0);                                         /* EOI */
++	return o->n;
++}
++/* ---- end of the encoder ---- */
++
++class AppleJPEGDriver : public IOService {
++	OSDeclareDefaultStructors(AppleJPEGDriver);
++public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AppleJPEGDriver, IOService);
++
++static void
++lvj_num(IOService *s, const char *key, uint32_t v)
++{
++	OSNumber *n = OSNumber::withNumber(v, 32);
++	if (n != NULL) {
++		s->setProperty(key, n);
++		n->release();
++	}
++}
++
++bool
++AppleJPEGDriver::start(IOService *provider)
++{
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	setProperty(kIOUserClientClassKey, "AppleJPEGDriverUserClient");
++	lvj_num(this, "AppleJPEGNumCores", 1);
++	lvj_num(this, "AppleJPEGSupportsRSTLogging", 0);
++	lvj_num(this, "AppleJPEGSupportsAppleInterchangeFormats", 0);
++	lvj_num(this, "AppleJPEGSupportsMissingEOI", 0);
++	registerService();
++	return true;
++}
++
++class AppleJPEGDriverUserClient : public IOUserClient {
++	OSDeclareDefaultStructors(AppleJPEGDriverUserClient);
++	char fWho[24];
++public:
++	bool initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties) APPLE_KEXT_OVERRIDE;
++	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++	    IOExternalMethodDispatch *dispatch, OSObject *target, void *reference) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AppleJPEGDriverUserClient, IOUserClient);
++
++bool
++AppleJPEGDriverUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties)
++{
++	if (!IOUserClient::initWithTask(owningTask, securityID, type, properties)) {
++		return false;
++	}
++	proc_selfname(fWho, sizeof(fWho));
++	if ((uint32_t)s_jpeg_n < s_jpeg_log) {
++		LOG("open type %u by %s", (unsigned)type, fWho);
++	}
++	return true;
++}
++
++IOReturn
++AppleJPEGDriverUserClient::clientClose(void)
++{
++	terminate();
++	return kIOReturnSuccess;
++}
++
++static IOReturn
++lvj_request(const uint8_t *rq, uint32_t *len, const char *who, uint32_t n)
++{
++	uint32_t sid, did, dsize, w, h, flags, cx, cy, sub;
++	memcpy(&sid, rq, 4);
++	memcpy(&did, rq + 8, 4);
++	memcpy(&dsize, rq + 0x0c, 4);
++	memcpy(&w, rq + 0x14, 4);
++	memcpy(&h, rq + 0x18, 4);
++	memcpy(&flags, rq + 0x20, 4);
++	memcpy(&cx, rq + 0x24, 4);
++	memcpy(&cy, rq + 0x28, 4);
++	memcpy(&sub, rq + 0x2c, 4);
++	static const uint8_t flat[64] = { 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
++		16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
++		16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16 };
++	const uint8_t *ql = (flags & 8) ? rq + 0x5c : flat, *qc = (flags & 8) ? rq + 0x9c : flat;
++	SweetSurface *s = sweet_surface_copy(sid), *d = sweet_surface_copy(did);
++	IOReturn r = kIOReturnSuccess;
++	uint64_t t0 = mach_absolute_time();
++	uint32_t f = s != NULL ? s->pixelFormat : 0;
++	*len = 0;
++	if (sub != 0 && sub != 1 && sub != 2 && sub != 4) {
++		sub = 2;
++	}
++	if (s == NULL || d == NULL || w == 0 || h == 0) {
++		r = kIOReturnBadArgument;
++	} else if (s->planeCount < 2 || (f != 0x34323066 && f != 0x34323076 && f != 0x34323266 && f != 0x34323276)) {
++		r = kIOReturnUnsupported;               /* 420f 420v 422f 422v only */
++	} else {
++		uint8_t *sva = (uint8_t *)s->kernelAddress(), *dva = (uint8_t *)d->kernelAddress();
++		if (s->gpuPool && s->scanoutPhys != 0 && s->memory != NULL && s->memory->getLength() < (1ull << 31)) {
++			uint8_t *c = (uint8_t *)topaz_gpu_pool_cached(s->scanoutPhys);
++			if (c != NULL) {
++				sva = c;                        /* the pool's cacheable view, invalidated below */
++			}
++		}
++		if (sva == NULL || dva == NULL) {
++			r = kIOReturnNoMemory;
++		} else {
++			sweet_dcache_flush((vm_offset_t)sva, s->allocSize);
++			struct lvj_src src;
++			src.y = sva + s->planes[0].offset;
++			src.c = sva + s->planes[1].offset;
++			src.ybpr = s->planes[0].bytesPerRow;
++			src.cbpr = s->planes[1].bytesPerRow;
++			src.w = s->width;
++			src.h = s->height;
++			src.csx = 2;
++			src.csy = (f == 0x34323066 || f == 0x34323076) ? 2 : 1;
++			src.video = (f == 0x34323076 || f == 0x34323276);
++			uint32_t cap = d->allocSize;
++			if (dsize != 0 && dsize < cap) {
++				cap = dsize;
++			}
++			uint32_t off = d->planeCount ? d->planes[0].offset : d->offset;
++			struct lvj_out o = { dva + off, 0, cap > off ? cap - off : 0, 0, 0, 0 };
++			if (cx >= src.w || cy >= src.h) {
++				cx = cy = 0;
++			}
++			lvj_encode(&o, &src, cx, cy, w, h, sub, ql, qc);
++			if (o.over) {
++				r = kIOReturnOverrun;           /* CMPhoto grows the destination and asks again */
++			} else {
++				*len = o.n;
++				sweet_dcache_flush((vm_offset_t)dva, d->allocSize);
++				sweet_surface_touch(d);
++			}
++		}
++	}
++	if (n < s_jpeg_log) {
++		uint64_t ns;
++		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++		LOG("encode %u by %s: surface %u %ux%u '%c%c%c%c' crop (%u,%u) %ux%u sub %u flags %#x -> surface %u (%u): "
++		    "%#x, %u bytes in %llu us", n, who, sid, s ? s->width : 0, s ? s->height : 0, (f >> 24) & 0xff,
++		    (f >> 16) & 0xff, (f >> 8) & 0xff, f & 0xff, cx, cy, w, h, sub, flags, did, dsize, r, *len, ns / 1000);
++	}
++	OSSafeReleaseNULL(s);
++	OSSafeReleaseNULL(d);
++	return r;
++}
++
++IOReturn
++AppleJPEGDriverUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
++{
++	uint32_t n = (uint32_t)OSIncrementAtomic(&s_jpeg_n);
++	if (selector == 4) {
++		const uint8_t *rq = (const uint8_t *)args->structureInput;
++		uint8_t *out = (uint8_t *)args->structureOutput;
++		if (rq == NULL || args->structureInputSize < 0xdc || out == NULL || args->structureOutputSize < 0x14) {
++			return kIOReturnBadArgument;
++		}
++		uint32_t len = 0;
++		IOLockLock(s_jpeg_lock);
++		IOReturn r = lvj_request(rq, &len, fWho, n);
++		IOLockUnlock(s_jpeg_lock);
++		bzero(out, args->structureOutputSize);
++		memcpy(out + 0x10, &len, 4);
++		return r;
++	}
++	if (n < s_jpeg_log) {
++		LOG("sel %u by %s: in %u out %u: not made", selector, fWho, args->structureInputSize, args->structureOutputSize);
++	}
++	return kIOReturnUnsupported;
++}
++
++extern "C" void
++lv_jpeg_start(void)
++{
++	uint32_t on = 1;
++	PE_parse_boot_argn("lv_jpeg", &on, sizeof(on));
++	if (on == 0) {
++		return;
++	}
++	PE_parse_boot_argn("lv_jpeg_log", &s_jpeg_log, sizeof(s_jpeg_log));
++	s_jpeg_lock = IOLockAlloc();
++	AppleJPEGDriver *svc = OSTypeAlloc(AppleJPEGDriver);
++	IOService *root = IOService::getPlatform();
++	if (svc == NULL || root == NULL || !svc->init() || !svc->attach(root) || !svc->start(root)) {
++		LOG("AppleJPEGDriver did not start");
++		OSSafeReleaseNULL(svc);
++		return;
++	}
++	svc->release();
++	LOG("AppleJPEGDriver published (CPU baseline encoder)");
++}
+diff --git a/iokit/Kernel/arm/TopazModem.cpp b/iokit/Kernel/arm/TopazModem.cpp
+index eda03cb..7f35b4d 100644
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -2567,6 +2567,7 @@ extern "C" void lv_thermal_start(void);
+ extern "C" void lv_venus_start(void);
+ extern "C" void lv_isp_start(void);
+ extern "C" void lv_m2s_start(void);     /* lavender (mk_m2scaler.py): LavenderM2Scaler.cpp */
++extern "C" void lv_jpeg_start(void);    /* lavender (mk_jpeg.py): LavenderJpeg.cpp */
+ extern "C" void lv_metrics_start(void);
+ 
+ extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);    /* bsd/dev/sweet_usb.c */
+@@ -7184,6 +7185,7 @@ modem_watch(struct smem_part_hdr *part, unsigned seconds)
+ 			lv_venus_start();                       /* LavenderVenus.cpp (lv_venus=N) */
+ 			lv_isp_start();                         /* LavenderIsp.cpp (lv_isp=1, mk_isp1.py) */
+ 			lv_m2s_start();                         /* LavenderM2Scaler.cpp (lv_m2s=0 off, mk_m2scaler.py) */
++			lv_jpeg_start();                        /* LavenderJpeg.cpp (lv_jpeg=0 off, mk_jpeg.py) */
+ 			}
+ 			if (sk_last & 1) {
+ 				uint32_t sz = 0;
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+index bdd0e41..3b33824 100644
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -26,6 +26,7 @@ iokit/Kernel/arm/LavenderThermal.cpp                             optional iokitc
+ iokit/Kernel/arm/LavenderVenus.cpp                               optional iokitcpp
+ iokit/Kernel/arm/LavenderIsp.cpp                                 optional iokitcpp
+ iokit/Kernel/arm/LavenderM2Scaler.cpp                            optional iokitcpp
++iokit/Kernel/arm/LavenderJpeg.cpp                                optional iokitcpp
+ iokit/Kernel/arm/LavenderMetrics.cpp                             optional iokitcpp
+ iokit/Kernel/arm/LavenderIOAudio2.cpp                            optional iokitcpp
+ iokit/Kernel/arm/SweetSurface.cpp                                optional iokitcpp
+-- 
+2.53.0
+
