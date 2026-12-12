@@ -1,12 +1,12 @@
-From 5b54eb37cd09b93afc241e9bec229a45b577b2b4 Mon Sep 17 00:00:00 2001
+From 094d8081c8dbdd8c3d4d5fd67d0cc6017cedc0ff Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 14:44:25 +0000
+Date: Sat, 12 Dec 2026 14:55:46 +0000
 Subject: [PATCH] lavender 1402 isp frame tables
 
 ---
- bsd/dev/sweet_cam.c              |  8 +++++
- iokit/Kernel/arm/LavenderIsp.cpp | 58 +++++++++++++++++++++++++++-----
- 2 files changed, 58 insertions(+), 8 deletions(-)
+ bsd/dev/sweet_cam.c              |  8 ++++
+ iokit/Kernel/arm/LavenderIsp.cpp | 70 +++++++++++++++++++++++++++-----
+ 2 files changed, 67 insertions(+), 11 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index 06a0be6..cdebb3f 100644
@@ -28,7 +28,7 @@ index 06a0be6..cdebb3f 100644
  lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *seq, uint32_t *front)
  {
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index c1f8983..6fef613 100644
+index c1f8983..3da9ba4 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -134,6 +134,7 @@ extern "C" void lv_cam_live_start(unsigned front);
@@ -39,7 +39,26 @@ index c1f8983..6fef613 100644
  static uint32_t s_cam_wb_r = 346, s_cam_wb_b = 561;     /* 1/256: the grey-world gains of run cr1212c */
  static uint8_t s_cam_gamma[256];
  static uint32_t s_cam_seq_lines = ~0u;
-@@ -196,6 +197,29 @@ isp_fill_camera(SweetSurface *s)
+@@ -148,9 +149,15 @@ isp_is_picture(uint32_t f)
+ static void
+ isp_arm(void)
+ {
+-	uint64_t dl;
+-	clock_interval_to_deadline(1000 / (s_isp_fps ? s_isp_fps : 30), kMillisecondScale, &dl);
+-	thread_call_enter_delayed(s_isp_tc, dl);
++	/* lavender (mk_ispfast.py): one period after the previous tick, not after this one's work; late: at once */
++	static uint64_t next;
++	uint64_t now = mach_absolute_time(), period = 0;
++	nanoseconds_to_absolutetime(1000000000ull / (s_isp_fps ? s_isp_fps : 30), &period);
++	next = (next != 0 && next + 2 * period > now && next < now + period) ? next + period : now;
++	if (next <= now) {
++		next = now + 1;
++	}
++	thread_call_enter_delayed(s_isp_tc, next);
+ }
+ 
+ /* a moving pattern: luma bands that move every frame, chroma bands (one memset per row: cheap at 4032x3024) */
+@@ -196,6 +203,29 @@ isp_fill_camera(SweetSurface *s)
  		return -1;
  	}
  	uint64_t t0 = mach_absolute_time();
@@ -69,7 +88,7 @@ index c1f8983..6fef613 100644
  	if (s_cam_gamma[255] == 0) {
  		for (uint32_t i = 0; i < 256; i++) {      /* about x^(1/2.2): a square-root curve with a linear foot */
  			uint32_t v = i < 4 ? i * 4 : 0;
-@@ -227,6 +251,20 @@ isp_fill_camera(SweetSurface *s)
+@@ -227,6 +257,20 @@ isp_fill_camera(SweetSurface *s)
  	/* Bayer: main GRBG (G R / B G), front BGGR (B G / G R) */
  	uint64_t ysum = 0;
  	int64_t gg = (int64_t)s_cam_dg << 8, gr = (int64_t)s_cam_dg * s_cam_wb_r, gb = (int64_t)s_cam_dg * s_cam_wb_b;
@@ -90,7 +109,7 @@ index c1f8983..6fef613 100644
  	for (uint32_t y = 0; y < H; y++) {
  		uint32_t ry = ((uint64_t)y * rh / H) & ~1u;
  		/* the two raw lines into cached memory first: the RDI buffer is uncached, byte reads cost ~90 ns each */
-@@ -240,8 +278,11 @@ isp_fill_camera(SweetSurface *s)
+@@ -240,8 +284,11 @@ isp_fill_camera(SweetSurface *s)
  			s_cam_seq_lines = seq;
  		}
  		const uint8_t *r0 = lines[0], *r1 = lines[1];
@@ -104,7 +123,7 @@ index c1f8983..6fef613 100644
  		for (uint32_t x = 0; x < W; x++) {
  			uint32_t b = colb[x];
  			uint32_t k = b >> 24, l = (b & 0xffffff) - k + 4;      /* k: the pixel in its group of 4; l: the low bits' byte */
-@@ -254,12 +295,9 @@ isp_fill_camera(SweetSurface *s)
+@@ -254,12 +301,9 @@ isp_fill_camera(SweetSurface *s)
  			} else {
  				G = (p00 + p11) >> 1; R = p01; B = p10;
  			}
@@ -120,7 +139,7 @@ index c1f8983..6fef613 100644
  			int Y = (77 * R + 150 * G + 29 * B) >> 8;
  			ysum += (uint32_t)Y;
  			yo[x] = (uint8_t)(full ? Y : 16 + ((Y * 219) >> 8));
-@@ -273,6 +311,10 @@ isp_fill_camera(SweetSurface *s)
+@@ -273,6 +317,10 @@ isp_fill_camera(SweetSurface *s)
  				co[x + 1] = (uint8_t)(cr < 0 ? 0 : cr > 255 ? 255 : cr);
  			}
  		}

@@ -8,7 +8,7 @@ when the gains change (the AE moves the digital gain), do them with one load eac
 Measured, the conversion was bound by memory, not by that arithmetic: ~23 ms of a frame went to copying raw lines out
 of the Normal non-cacheable RDI buffer and most of the rest to byte stores into the write-combined pool surface. The raw
 buffer is now read through a cacheable view of it (invalidated once a frame) and each output row is built in cached
-memory and copied out whole.
+memory and copied out whole. The frame tick keeps a fixed cadence (it was armed a period after each conversion).
 
 usage: python mk_ispfast.py XNU_TREE
 """
@@ -100,6 +100,19 @@ sub('''				co[x] = (uint8_t)(cb < 0 ? 0 : cb > 255 ? 255 : cb);
 		if (cout != NULL) {
 			memcpy(cout, crow, W);
 		}''')
+
+# the frame tick on a fixed cadence: armed after a ~40 ms conversion, a 33 ms delay made a ~75 ms period (13 fps)
+sub('''	uint64_t dl;
+	clock_interval_to_deadline(1000 / (s_isp_fps ? s_isp_fps : 30), kMillisecondScale, &dl);
+	thread_call_enter_delayed(s_isp_tc, dl);''', '''	/* lavender (mk_ispfast.py): one period after the previous tick, not after this one's work; late: at once */
+	static uint64_t next;
+	uint64_t now = mach_absolute_time(), period = 0;
+	nanoseconds_to_absolutetime(1000000000ull / (s_isp_fps ? s_isp_fps : 30), &period);
+	next = (next != 0 && next + 2 * period > now && next < now + period) ? next + period : now;
+	if (next <= now) {
+		next = now + 1;
+	}
+	thread_call_enter_delayed(s_isp_tc, next);''')
 
 path2 = f'{tree}/bsd/dev/sweet_cam.c'
 t = open(path2, newline='').read()
