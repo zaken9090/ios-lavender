@@ -183,6 +183,26 @@ sub('''	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
 			    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12));
 			yuv_under = true;
 			lv_yuv_abs += mach_absolute_time() - lv_y0;
+			static bool dumped;
+			if (!dumped) {      /* (diagnostic) the MDP blocks a hardware composition of this would use */
+				dumped = true;
+				static const struct { uint32_t pa, n; const char *what; } blk[] = {
+					{ 0x0c902000, 0x40, "CTL0" }, { 0x0c945000, 0xc0, "LM0" }, { 0x0c905000, 0x60, "VIG0" },
+					{ 0x0c905200, 0x40, "VIG0+200" }, { 0x0c905300, 0x80, "VIG0+300" }, { 0x0c907000, 0x60, "VIG1" },
+					{ 0x0c907200, 0x40, "VIG1+200" }, { 0x0c907a00, 0x50, "VIG1+a00" },
+				};
+				for (uint32_t i = 0; i < sizeof(blk) / sizeof(blk[0]); i++) {
+					volatile uint32_t *r = (volatile uint32_t *)ml_io_map(blk[i].pa & ~0xfffu, 0x1000);
+					if (r == NULL) {
+						continue;
+					}
+					r += (blk[i].pa & 0xfffu) / 4;
+					for (uint32_t o = 0; o < blk[i].n; o += 32) {
+						IOLog("LV MDP %s +%#x: %08x %08x %08x %08x %08x %08x %08x %08x\\n", blk[i].what, o, r[o / 4], r[o / 4 + 1],
+						    r[o / 4 + 2], r[o / 4 + 3], r[o / 4 + 4], r[o / 4 + 5], r[o / 4 + 6], r[o / 4 + 7]);
+					}
+				}
+			}
 			lv_copy_drawn++;
 		}
 		static uint32_t said;
