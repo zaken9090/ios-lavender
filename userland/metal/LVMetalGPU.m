@@ -1380,8 +1380,7 @@ lv_forward_zero(id obj, NSInvocation *inv)
 	NSUInteger len = sig.methodReturnLength;
 	static int said;
 	if (said++ < 64) {
-		fprintf(stderr, "LVMetal: %s -%s forwarded: %s return of %lu bytes zeroed
-", object_getClassName(obj),
+		fprintf(stderr, "LVMetal: %s -%s forwarded: %s return of %lu bytes zeroed\n", object_getClassName(obj),
 		    sel_getName(inv.selector), sig.methodReturnType, (unsigned long)len);
 	}
 	if (len == 0 || sig.methodReturnType[0] == 'v') {
