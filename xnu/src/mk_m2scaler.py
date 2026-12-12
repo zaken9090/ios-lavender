@@ -20,11 +20,13 @@ range) and 32-bit BGRA, BT.601. Scaling is bilinear (nearest with the nearest-fi
 flip left-right, bit 1 flip up-down, bit 2 / 3 / 4 rotate 90 / 180 / 270 (the camera's Live Photo frames come
 1504x1128 with "rotate 90" into a 1128x1504 surface). Pool surfaces are write-combined (~90 ns a byte read):
 the source is copied into a cached buffer first and the result written out in one copy (a frame ~0.9 s -> ms),
-and the work goes in 64x64 tiles so a rotation stays in the cache.
+and the work goes in 64x64 tiles so a rotation stays in the cache. A same-size 4:2:0 -> 4:2:0 transform of whole
+surfaces (the camera's) moves bytes without the filter.
 
 Boot-args: lv_m2s=0 no service; lv_m2s_log=N first N requests logged (default 20); lv_m2s_cw=0 "rotate 90"
 turns counter-clockwise (default clockwise).
-Lines: "LV M2S: transfer N by PROC: surface A WxH 'fmt' (x,y wxh) -> surface B WxH 'fmt' (...) flags F in N us".
+Lines: "LV M2S: transfer N by PROC: surface A WxH 'fmt' (x,y wxh) -> surface B WxH 'fmt' (...) flags F in N us
+(moved|filtered; copy in N, work N)".
 
 usage: python mk_m2scaler.py XNU_TREE
 """
@@ -283,6 +285,63 @@ m2s_fetch(const struct m2pic *p, uint32_t fx, uint32_t fy, bool nearest, int *Y,
 	*V = v;
 }
 
+static uint64_t
+m2s_us(uint64_t t)
+{
+	uint64_t ns;
+	absolutetime_to_nanoseconds(t, &ns);
+	return ns / 1000;
+}
+
+/* the place in the unrotated picture (uw x uh) of destination pixel (i, j) of a dw x dh picture */
+static inline void
+m2s_place(int rot, uint32_t tf, uint32_t dw, uint32_t dh, uint32_t i, uint32_t j, uint32_t *u, uint32_t *v)
+{
+	uint32_t uw = (rot & 1) ? dh : dw, uh = (rot & 1) ? dw : dh;
+	switch (rot) {
+	case 1: *u = j; *v = dw - 1 - i; break;                 /* 90 clockwise */
+	case 2: *u = dw - 1 - i; *v = dh - 1 - j; break;
+	case 3: *u = dh - 1 - j; *v = i; break;
+	default: *u = i; *v = j; break;
+	}
+	if (tf & 1) {
+		*u = uw - 1 - *u;
+	}
+	if (tf & 2) {
+		*v = uh - 1 - *v;
+	}
+}
+
+/* 4:2:0 to 4:2:0 of the same size and range: luma bytes and chroma pairs moved, in 32x32 tiles */
+static void
+m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf)
+{
+	const struct sweet_surface_plane *sy = &s->s->planes[0], *sc = &s->s->planes[1];
+	const struct sweet_surface_plane *dyp = &d->s->planes[0], *dc = &d->s->planes[1];
+	for (int pl = 0; pl < 2; pl++) {
+		uint32_t w = pl ? d->w / 2 : d->w, h = pl ? d->h / 2 : d->h;
+		uint32_t sbpr = pl ? sc->bytesPerRow : sy->bytesPerRow, dbpr = pl ? dc->bytesPerRow : dyp->bytesPerRow;
+		const uint8_t *src = s->va + (pl ? sc->offset : sy->offset);
+		uint8_t *dst = d->va + (pl ? dc->offset : dyp->offset);
+		for (uint32_t tj = 0; tj < h; tj += 32) {
+			for (uint32_t ti = 0; ti < w; ti += 32) {
+				for (uint32_t j = tj; j < h && j < tj + 32; j++) {
+					uint8_t *row = dst + (uint64_t)j * dbpr;
+					for (uint32_t i = ti; i < w && i < ti + 32; i++) {
+						uint32_t u, v;
+						m2s_place(rot, tf, w, h, i, j, &u, &v);
+						if (pl == 0) {
+							row[i] = src[(uint64_t)v * sbpr + u];
+						} else {
+							memcpy(row + 2 * i, src + (uint64_t)v * sbpr + 2 * u, 2);
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 static IOReturn
 m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 {
@@ -301,7 +360,8 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 	s.s = sweet_surface_copy(sid);
 	d.s = sweet_surface_copy(did);
 	IOReturn r = kIOReturnSuccess;
-	uint64_t t0 = mach_absolute_time();
+	uint64_t t0 = mach_absolute_time(), t_in = 0, t_work = 0;
+	const char *path = "-";
 	if (s.s == NULL || d.s == NULL) {
 		r = kIOReturnBadArgument;
 		goto out;
@@ -356,6 +416,15 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 			}
 			d.va = db;
 		}
+		uint64_t t1 = mach_absolute_time();
+		/* the same size, same format, whole surfaces (the camera's rotation): bytes moved, no filter */
+		bool plain = s.kind == M2_YUV420 && d.kind == M2_YUV420 && s.full == d.full && x0 == 0 && y0 == 0 &&
+		    w16 == (uint64_t)s.w << 16 && h16 == (uint64_t)s.h << 16 && uw == s.w && uh == s.h &&
+		    dx == 0 && dy == 0 && dw == d.w && dh == d.h && s.va == sb;
+		if (plain) {
+			m2s_move420(&s, &d, rot, tf);
+			dh = 0;                                 /* the loop below has nothing to do */
+		}
 		/* 64x64 tiles: a rotation walks the source down a column */
 		for (uint32_t tj = 0; tj < dh; tj += 64) {
 		for (uint32_t ti = 0; ti < dw; ti += 64) {
@@ -377,18 +446,7 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 			}
 			for (uint32_t i = ti; i < dw && i < ti + 64; i++) {
 				uint32_t u, v;                  /* the place in the unrotated picture */
-				switch (rot) {
-				case 1: u = j; v = dw - 1 - i; break;                   /* 90 clockwise */
-				case 2: u = dw - 1 - i; v = dh - 1 - j; break;
-				case 3: u = dh - 1 - j; v = i; break;
-				default: u = i; v = j; break;
-				}
-				if (tf & 1) {
-					u = uw - 1 - u;
-				}
-				if (tf & 2) {
-					v = uh - 1 - v;
-				}
+				m2s_place(rot, tf, dw, dh, i, j, &u, &v);
 				uint32_t fx = x0 + u * stepx + stepx / 2, fy = y0 + v * stepy + stepy / 2;
 				fx = fx >= 0x8000 ? fx - 0x8000 : 0;
 				fy = fy >= 0x8000 ? fy - 0x8000 : 0;
@@ -418,11 +476,15 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 		}
 		}
 		}
+		uint64_t t2 = mach_absolute_time();
 		if (d.va != dva) {
 			memcpy(dva, d.va, d.s->allocSize);
 			d.va = dva;
 		}
 		sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
+		t_in = t1 - t0;
+		t_work = t2 - t1;
+		path = plain ? "moved" : "filtered";
 		sweet_surface_touch(d.s);
 	}
 out:
@@ -431,10 +493,10 @@ out:
 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
 		uint32_t sf = s.s ? s.s->pixelFormat : 0, df = d.s ? d.s->pixelFormat : 0;
 		LOG("transfer %u by %s: surface %u %ux%u '%c%c%c%c' (%llu,%llu %llux%llu /65536) -> surface %u %ux%u '%c%c%c%c' "
-		    "(%u,%u %ux%u) flags %#llx: %#x in %llu us", n, who, sid, s.s ? s.s->width : 0, s.s ? s.s->height : 0,
+		    "(%u,%u %ux%u) flags %#llx: %#x in %llu us (%s; copy in %llu, work %llu)", n, who, sid, s.s ? s.s->width : 0, s.s ? s.s->height : 0,
 		    (sf >> 24) & 0xff, (sf >> 16) & 0xff, (sf >> 8) & 0xff, sf & 0xff, sx, sy, sw, sh, did,
 		    d.s ? d.s->width : 0, d.s ? d.s->height : 0, (df >> 24) & 0xff, (df >> 16) & 0xff, (df >> 8) & 0xff, df & 0xff,
-		    dr[0], dr[1], dr[2], dr[3], flags, r, ns / 1000);
+		    dr[0], dr[1], dr[2], dr[3], flags, r, ns / 1000, path, m2s_us(t_in), m2s_us(t_work));
 	}
 	OSSafeReleaseNULL(s.s);
 	OSSafeReleaseNULL(d.s);
