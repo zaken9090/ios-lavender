@@ -16,10 +16,14 @@ The service here does the work on the CPU. User-client calls:
   sel 5  an ID
   sel 9  histogram: not made
 The colour conversion follows the two surfaces' pixel formats: 4:2:0 / 4:2:2 two-plane 8-bit (video or full
-range) and 32-bit BGRA, BT.601. Scaling is bilinear (nearest with the nearest-filter flag). Rotation / flip
-transforms are written down and not done yet.
+range) and 32-bit BGRA, BT.601. Scaling is bilinear (nearest with the nearest-filter flag). Transforms: bit 0
+flip left-right, bit 1 flip up-down, bit 2 / 3 / 4 rotate 90 / 180 / 270 (the camera's Live Photo frames come
+1504x1128 with "rotate 90" into a 1128x1504 surface). Pool surfaces are write-combined (~90 ns a byte read):
+the source is copied into a cached buffer first and the result written out in one copy (a frame ~0.9 s -> ms),
+and the work goes in 64x64 tiles so a rotation stays in the cache.
 
-Boot-args: lv_m2s=0 no service; lv_m2s_log=N first N requests logged (default 20).
+Boot-args: lv_m2s=0 no service; lv_m2s_log=N first N requests logged (default 20); lv_m2s_cw=0 "rotate 90"
+turns counter-clockwise (default clockwise).
 Lines: "LV M2S: transfer N by PROC: surface A WxH 'fmt' (x,y wxh) -> surface B WxH 'fmt' (...) flags F in N us".
 
 usage: python mk_m2scaler.py XNU_TREE
@@ -62,6 +66,23 @@ extern "C" void iokit_release_port_send(mach_port_t port);
 static uint32_t s_m2s_log = 20;
 static volatile SInt32 s_m2s_n;
 static IOLock *s_m2s_lock;              /* one transfer at a time */
+static uint32_t s_m2s_cw = 1;           /* lv_m2s_cw=0: transform "rotate 90" turns counter-clockwise */
+static uint8_t *s_m2s_buf[2];           /* cached copies of the source and the destination (under s_m2s_lock) */
+static vm_size_t s_m2s_bufsz[2];
+
+static uint8_t *
+m2s_scratch(int i, vm_size_t n)
+{
+	if (n > s_m2s_bufsz[i]) {
+		if (s_m2s_buf[i] != NULL) {
+			IOFreeData(s_m2s_buf[i], s_m2s_bufsz[i]);
+		}
+		n = round_page(n);
+		s_m2s_buf[i] = (uint8_t *)IOMallocData(n);
+		s_m2s_bufsz[i] = s_m2s_buf[i] != NULL ? n : 0;
+	}
+	return s_m2s_buf[i];
+}
 
 class AppleM2ScalerCSCDriver : public IOService {
 	OSDeclareDefaultStructors(AppleM2ScalerCSCDriver);
@@ -314,11 +335,31 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 			goto out;
 		}
 		bool nearest = (flags & 0x80) != 0;
-		uint32_t stepx = (uint32_t)(w16 / dw), stepy = (uint32_t)(h16 / dh);
+		/* transform: bit 0 flip left-right, bit 1 flip up-down, then one of bit 2 rotate 90, bit 3 180, bit 4 270 */
+		uint32_t tf = (uint32_t)flags & 0x1f;
+		int rot = (tf & 4) ? 1 : (tf & 8) ? 2 : (tf & 0x10) ? 3 : 0;
+		if (rot & 1 && !s_m2s_cw) {
+			rot ^= 2;
+		}
+		uint32_t uw = (rot & 1) ? dh : dw, uh = (rot & 1) ? dw : dh;      /* the picture before the rotation */
+		uint32_t stepx = (uint32_t)(w16 / uw), stepy = (uint32_t)(h16 / uh);
+		/* both surfaces through cached copies: pool surfaces are write-combined, a byte read there costs ~90 ns */
 		sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);         /* whoever wrote it, the CPU reads memory */
-		for (uint32_t j = 0; j < dh; j++) {
-			uint32_t fy = y0 + j * stepy + stepy / 2;
-			fy = fy >= 0x8000 ? fy - 0x8000 : 0;
+		uint8_t *sb = m2s_scratch(0, s.s->allocSize), *db = m2s_scratch(1, d.s->allocSize);
+		uint8_t *dva = d.va;
+		if (sb != NULL && db != NULL) {
+			memcpy(sb, s.va, s.s->allocSize);
+			s.va = sb;
+			if (dx != 0 || dy != 0 || dw != d.w || dh != d.h) {
+				sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
+				memcpy(db, d.va, d.s->allocSize);       /* what is outside the rectangle stays */
+			}
+			d.va = db;
+		}
+		/* 64x64 tiles: a rotation walks the source down a column */
+		for (uint32_t tj = 0; tj < dh; tj += 64) {
+		for (uint32_t ti = 0; ti < dw; ti += 64) {
+		for (uint32_t j = tj; j < dh && j < tj + 64; j++) {
 			uint32_t y = dy + j;
 			uint8_t *yrow = NULL, *crow = NULL, *brow = NULL;
 			bool cline = true;
@@ -334,18 +375,32 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 				uint32_t cy = d.kind == M2_YUV420 ? y / 2 : y;
 				crow = cy < cp->height ? d.va + cp->offset + (uint64_t)cy * cp->bytesPerRow : NULL;
 			}
-			for (uint32_t i = 0; i < dw; i++) {
-				uint32_t fx = x0 + i * stepx + stepx / 2;
+			for (uint32_t i = ti; i < dw && i < ti + 64; i++) {
+				uint32_t u, v;                  /* the place in the unrotated picture */
+				switch (rot) {
+				case 1: u = j; v = dw - 1 - i; break;                   /* 90 clockwise */
+				case 2: u = dw - 1 - i; v = dh - 1 - j; break;
+				case 3: u = dh - 1 - j; v = i; break;
+				default: u = i; v = j; break;
+				}
+				if (tf & 1) {
+					u = uw - 1 - u;
+				}
+				if (tf & 2) {
+					v = uh - 1 - v;
+				}
+				uint32_t fx = x0 + u * stepx + stepx / 2, fy = y0 + v * stepy + stepy / 2;
 				fx = fx >= 0x8000 ? fx - 0x8000 : 0;
+				fy = fy >= 0x8000 ? fy - 0x8000 : 0;
 				int Y, U, V;
 				m2s_fetch(&s, fx, fy, nearest, &Y, &U, &V);
 				uint32_t x = dx + i;
 				if (brow != NULL) {
-					int u = U - 128, v = V - 128;
+					int cu = U - 128, cv = V - 128;
 					uint8_t *px = brow + x * 4;
-					px[0] = (uint8_t)clamp8(Y + ((454 * u) >> 8));
-					px[1] = (uint8_t)clamp8(Y - ((88 * u + 183 * v) >> 8));
-					px[2] = (uint8_t)clamp8(Y + ((359 * v) >> 8));
+					px[0] = (uint8_t)clamp8(Y + ((454 * cu) >> 8));
+					px[1] = (uint8_t)clamp8(Y - ((88 * cu + 183 * cv) >> 8));
+					px[2] = (uint8_t)clamp8(Y + ((359 * cv) >> 8));
 					px[3] = 0xff;
 					continue;
 				}
@@ -360,6 +415,12 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 					crow[x + 1] = (uint8_t)V;
 				}
 			}
+		}
+		}
+		}
+		if (d.va != dva) {
+			memcpy(dva, d.va, d.s->allocSize);
+			d.va = dva;
 		}
 		sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
 		sweet_surface_touch(d.s);
@@ -431,6 +492,7 @@ lv_m2s_start(void)
 		return;
 	}
 	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));
+	PE_parse_boot_argn("lv_m2s_cw", &s_m2s_cw, sizeof(s_m2s_cw));
 	s_m2s_lock = IOLockAlloc();
 	AppleM2ScalerCSCDriver *svc = OSTypeAlloc(AppleM2ScalerCSCDriver);
 	IOService *root = IOService::getPlatform();
