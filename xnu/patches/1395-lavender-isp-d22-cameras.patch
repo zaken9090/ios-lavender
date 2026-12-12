@@ -1,0 +1,158 @@
+From 667059dae62f9ba37177d23720e3e6e20c353642 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 12 Dec 2026 01:18:35 +0000
+Subject: [PATCH] lavender 1395 isp d22 cameras
+
+H10ISP channels as D22 has them: 0 back 0x343 (nine configs), 2 front 0x354 (five), sensor sizes at +0x84/+0x88 so CMCapture finds its named formats (xnu/src/mk_isp9.py).
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 88 ++++++++++++++++++++++----------
+ 1 file changed, 61 insertions(+), 27 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 579f62e..fd37716 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -92,9 +92,9 @@ AppleH10CamInUserClient::clientClose(void)
+ }
+ 
+ /* lavender (xnu/src/mk_isp2.py): firmware commands answered like an ISP with lv_isp_ch channels */
+-static uint32_t s_isp_ch = 1;
++static uint32_t s_isp_ch = 3;   /* (mk_isp9.py: D22 channels 0 back, 1 telephoto (absent), 2 front) */
+ static uint32_t s_isp_drvlog = 0;       /* lavender (mk_isp4.py): driver logging flags, bit 4 = H10ISP verbose */
+-static uint32_t s_isp_sensor = 0x353;   /* (mk_isp8.py: a preset table without LiDAR) */   /* lavender (mk_isp3.py): a sensor ID H10ISP knows */
++static uint32_t s_isp_sensor = 0x343;   /* (mk_isp9.py: the back camera of D22) */   /* (mk_isp8.py: a preset table without LiDAR) */   /* lavender (mk_isp3.py): a sensor ID H10ISP knows */
+ 
+ static void
+ isp_put32(uint8_t *b, uint32_t len, uint32_t off, uint32_t v)
+@@ -120,13 +120,40 @@ isp_torch(uint32_t level)
+ 	lv_torch_cmd(t);
+ }
+ 
+-/* lavender (mk_isp8.py): the sensor configs the 0x353 presets use - w, h, binning h/v */
+-static const uint16_t isp_cfgs[9][4] = {
+-	{ 4224, 3024, 0, 0 }, { 4032, 3024, 0, 0 }, { 4224, 2376, 0, 0 }, { 2112, 1188, 1, 1 }, { 2112, 2376, 1, 0 },
+-	{ 2112, 2376, 1, 0 }, { 4224, 3024, 0, 0 }, { 4224, 3024, 0, 0 }, { 2112, 1512, 1, 1 },
++/*
++ * lavender (mk_isp9.py): the sensor configs the presets of the back (0x343) and front (0x354) sensors use -
++ * output w, h; sensor w, h (+0x84 / +0x88); binning h, v; max fps (8.8); FES flag (+0x78)
++ */
++struct isp_cfg {
++	uint16_t w, h, sw, sh, bh, bv, fps, fes;
++};
++static const struct isp_cfg isp_back[] = {
++	{ 4224, 3024, 4224, 3024, 0, 0, 0x1e00, 0 }, { 4032, 3024, 4032, 3024, 0, 0, 0x3c00, 0 },
++	{ 4224, 2376, 4224, 2376, 0, 0, 0x3c00, 0 }, { 2112, 1188, 2112, 1188, 1, 1, 0xf000, 0 },
++	{ 2112, 2376, 4224, 2376, 0, 0, 0x7800, 1 }, { 2112, 2376, 4224, 2376, 0, 0, 0x7800, 1 },
++	{ 4224, 3024, 4224, 3024, 0, 0, 0x1e00, 0 }, { 4224, 3024, 4224, 3024, 0, 0, 0x1e00, 0 },
++	{ 2112, 1512, 2112, 1512, 1, 1, 0x3c00, 0 },
++};
++static const struct isp_cfg isp_front[] = {
++	{ 3856, 2340, 3856, 2340, 0, 0, 0x1e00, 0 }, { 3122, 2336, 3122, 2336, 0, 0, 0x1e00, 0 },
++	{ 3840, 2160, 3840, 2160, 0, 0, 0x1e00, 0 }, { 3088, 2320, 3088, 2320, 0, 0, 0x1e00, 0 },
++	{ 3856, 1170, 3856, 1170, 0, 1, 0x3c00, 0 },
+ };
+ #define ISP_NCFG        9
+-static uint32_t s_isp_cfg_sel = 8;
++static uint32_t s_isp_cfg_sel[4] = { 8, 0, 3, 0 };
++
++/* a camera on the channel: 0 back, 2 front (1 telephoto and 3 infrared are not there) */
++static bool
++isp_present(uint32_t ch)
++{
++	return ch < s_isp_ch && (ch == 0 || ch == 2);
++}
++
++static uint32_t
++isp_ncfg(uint32_t ch)
++{
++	return ch == 0 ? sizeof(isp_back) / sizeof(isp_back[0]) : ch == 2 ? sizeof(isp_front) / sizeof(isp_front[0]) : 0;
++}
+ 
+ static void
+ isp_put16(uint8_t *b, uint32_t len, uint32_t off, uint16_t v)
+@@ -138,21 +165,26 @@ isp_put16(uint8_t *b, uint32_t len, uint32_t off, uint16_t v)
+ 
+ /* the 0xa0-byte sCIspCameraConfig of index i at b + at */
+ static void
+-isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t i)
++isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t ch, uint32_t i)
+ {
+-	if (i >= ISP_NCFG || at + 0xa0 > len) {
++	if (i >= isp_ncfg(ch) || at + 0xa0 > len) {
+ 		return;
+ 	}
++	const struct isp_cfg *c = ch == 0 ? &isp_back[i] : &isp_front[i];
+ 	bzero(b + at, 0xa0);
+-	isp_put16(b, len, at + 0x0, isp_cfgs[i][0]);
+-	isp_put16(b, len, at + 0x2, isp_cfgs[i][1]);
+-	isp_put16(b, len, at + 0x4, isp_cfgs[i][0]);
+-	isp_put16(b, len, at + 0x6, isp_cfgs[i][1]);
+-	isp_put16(b, len, at + 0x8, isp_cfgs[i][2]);
+-	isp_put16(b, len, at + 0xa, isp_cfgs[i][3]);
+-	isp_put16(b, len, at + 0xc, 0x1e00);            /* 30 fps max, 8.8 */
++	isp_put16(b, len, at + 0x0, c->w);
++	isp_put16(b, len, at + 0x2, c->h);
++	isp_put16(b, len, at + 0x4, c->w);
++	isp_put16(b, len, at + 0x6, c->h);
++	isp_put16(b, len, at + 0x8, c->bh);
++	isp_put16(b, len, at + 0xa, c->bv);
++	isp_put16(b, len, at + 0xc, c->fps);            /* max fps, 8.8 */
+ 	isp_put16(b, len, at + 0xe, 0x0100);            /* 1 fps min */
++	isp_put32(b, len, at + 0x3c, 0xffff);
+ 	isp_put32(b, len, at + 0x44, 1);                /* 10-bit raw */
++	b[at + 0x78] = (uint8_t)c->fes;
++	isp_put32(b, len, at + 0x84, c->sw);            /* the sensor's size: what CMCapture matches formats by */
++	isp_put32(b, len, at + 0x88, c->sh);
+ }
+ 
+ static IOReturn
+@@ -186,25 +218,27 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 		what = "config: 24 MHz timestamps, channels";
+ 		break;
+ 	case 0x10d:
+-		if (a0 < s_isp_ch) {
+-			isp_put32(buf, len, 0x20, s_isp_sensor);
++		if (isp_present(a0)) {
++			isp_put32(buf, len, 0x20, a0 == 0 ? s_isp_sensor : 0x354);
+ 			isp_put32(buf, len, 0x3c, a0 == 0 ? 1 : 0);
+-			isp_put32(buf, len, 0x60, ISP_NCFG);
++			isp_put32(buf, len, 0x60, isp_ncfg(a0));
+ 		}
+-		what = "channel info: torch on channel 0, 9 configs";
++		what = a0 == 0 ? "channel info: back 0x343, torch" : a0 == 2 ? "channel info: front 0x354" : "channel info: none";
+ 		break;
+ 	case 0x106:
+-		isp_config(buf, len, 0x10, a1);
+-		what = a1 < ISP_NCFG ? "camera config" : "camera config: no such index";
++		isp_config(buf, len, 0x10, a0, a1);
++		what = a1 < isp_ncfg(a0) ? "camera config" : "camera config: no such index";
+ 		break;
+ 	case 0x105:
+-		isp_put32(buf, len, 0xc, s_isp_cfg_sel);
+-		isp_config(buf, len, 0x10, s_isp_cfg_sel);
++		if (a0 < 4) {
++			isp_put32(buf, len, 0xc, s_isp_cfg_sel[a0]);
++			isp_config(buf, len, 0x10, a0, s_isp_cfg_sel[a0]);
++		}
+ 		what = "current camera config";
+ 		break;
+ 	case 0x107:
+-		if (a1 < ISP_NCFG) {
+-			s_isp_cfg_sel = a1;
++		if (a0 < 4 && a1 < isp_ncfg(a0)) {
++			s_isp_cfg_sel[a0] = a1;
+ 		}
+ 		what = "camera config select";
+ 		break;
+@@ -276,7 +310,7 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 	if (args->structureOutput != NULL && args->structureOutputSize != 0) {
+ 		bzero(args->structureOutput, args->structureOutputSize);
+ 	}
+-	if (selector == 14 && args->scalarInputCount >= 1 && args->scalarInput[0] < s_isp_ch &&
++	if (selector == 14 && args->scalarInputCount >= 1 && isp_present((uint32_t)args->scalarInput[0]) &&
+ 	    args->structureOutput != NULL && args->structureOutputSize > 4) {
+ 		((uint8_t *)args->structureOutput)[4] = 1;      /* ISP_GetModuleParams: the module is there */
+ 	}
+-- 
+2.53.0
+
