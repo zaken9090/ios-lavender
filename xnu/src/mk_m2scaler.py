@@ -19,7 +19,8 @@ The colour conversion follows the two surfaces' pixel formats: 4:2:0 / 4:2:2 two
 range) and 32-bit BGRA, BT.601. Scaling is bilinear (nearest with the nearest-filter flag). Transforms: bit 0
 flip left-right, bit 1 flip up-down, bit 2 / 3 / 4 rotate 90 / 180 / 270 (the camera's Live Photo frames come
 1504x1128 with "rotate 90" into a 1128x1504 surface). Pool surfaces are write-combined (~90 ns a byte read):
-the source is copied into a cached buffer first and the result written out in one copy (a frame ~0.9 s -> ms),
+a GPU-pool source (the camera's frames) is read through the pool's cacheable view after an invalidate, any other
+source is copied into a cached buffer first and the result written out in one copy (a frame ~0.9 s -> ms),
 and the work goes in 64x64 tiles so a rotation stays in the cache. A same-size 4:2:0 -> 4:2:0 transform of whole
 surfaces (the camera's) moves bytes without the filter.
 
@@ -62,6 +63,7 @@ extern "C" int proc_selfname(char *buf, int size);
 extern "C" void lv_m2s_start(void);
 extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);
 extern "C" void iokit_release_port_send(mach_port_t port);
+extern "C" void *topaz_gpu_pool_cached(uint64_t pa);      /* TopazAdreno.cpp (mk_fbyuv.py) */
 
 #define LOG(fmt, ...)       IOLog("LV M2S: " fmt "\n", ##__VA_ARGS__)
 
@@ -327,13 +329,22 @@ m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf)
 			for (uint32_t ti = 0; ti < w; ti += 32) {
 				for (uint32_t j = tj; j < h && j < tj + 32; j++) {
 					uint8_t *row = dst + (uint64_t)j * dbpr;
-					for (uint32_t i = ti; i < w && i < ti + 32; i++) {
-						uint32_t u, v;
-						m2s_place(rot, tf, w, h, i, j, &u, &v);
-						if (pl == 0) {
-							row[i] = src[(uint64_t)v * sbpr + u];
-						} else {
-							memcpy(row + 2 * i, src + (uint64_t)v * sbpr + 2 * u, 2);
+					/* along a destination row the source moves by a fixed step (any rotation / flip) */
+					uint32_t u, v, u1, v1, end = ti + 32 < w ? ti + 32 : w;
+					m2s_place(rot, tf, w, h, ti, j, &u, &v);
+					m2s_place(rot, tf, w, h, ti + 1 < w ? ti + 1 : ti, j, &u1, &v1);
+					int64_t off = (int64_t)v * sbpr + (pl ? 2 * u : u);
+					int64_t step = ((int64_t)v1 * sbpr + (pl ? 2 * u1 : u1)) - off;
+					if (pl == 0) {
+						for (uint32_t i = ti; i < end; i++, off += step) {
+							row[i] = src[off];
+						}
+					} else {
+						uint16_t *crow = (uint16_t *)(void *)row;
+						for (uint32_t i = ti; i < end; i++, off += step) {
+							uint16_t pair;
+							memcpy(&pair, src + off, 2);
+							crow[i] = pair;
 						}
 					}
 				}
@@ -406,10 +417,20 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 		/* both surfaces through cached copies: pool surfaces are write-combined, a byte read there costs ~90 ns */
 		sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);         /* whoever wrote it, the CPU reads memory */
 		uint8_t *sb = m2s_scratch(0, s.s->allocSize), *db = m2s_scratch(1, d.s->allocSize);
-		uint8_t *dva = d.va;
+		uint8_t *dva = d.va, *cva = NULL;
+		if (s.s->gpuPool && s.s->scanoutPhys != 0 && s.s->memory != NULL && s.s->memory->getLength() < (1ull << 31)) {
+			cva = (uint8_t *)topaz_gpu_pool_cached(s.s->scanoutPhys);    /* the GPU pool's cacheable view, invalidated */
+			if (cva != NULL) {
+				sweet_dcache_flush((vm_offset_t)cva, (unsigned)s.s->memory->getLength());
+			}
+		}
 		if (sb != NULL && db != NULL) {
-			memcpy(sb, s.va, s.s->allocSize);
-			s.va = sb;
+			if (cva != NULL) {
+				s.va = cva;                             /* (the camera's frames come from the pool) */
+			} else {
+				memcpy(sb, s.va, s.s->allocSize);
+				s.va = sb;
+			}
 			if (dx != 0 || dy != 0 || dw != d.w || dh != d.h) {
 				sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
 				memcpy(db, d.va, d.s->allocSize);       /* what is outside the rectangle stays */
@@ -420,7 +441,7 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 		/* the same size, same format, whole surfaces (the camera's rotation): bytes moved, no filter */
 		bool plain = s.kind == M2_YUV420 && d.kind == M2_YUV420 && s.full == d.full && x0 == 0 && y0 == 0 &&
 		    w16 == (uint64_t)s.w << 16 && h16 == (uint64_t)s.h << 16 && uw == s.w && uh == s.h &&
-		    dx == 0 && dy == 0 && dw == d.w && dh == d.h && s.va == sb;
+		    dx == 0 && dy == 0 && dw == d.w && dh == d.h && (s.va == sb || s.va == cva);
 		if (plain) {
 			m2s_move420(&s, &d, rot, tf);
 			dh = 0;                                 /* the loop below has nothing to do */
@@ -484,7 +505,7 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 		sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
 		t_in = t1 - t0;
 		t_work = t2 - t1;
-		path = plain ? "moved" : "filtered";
+		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (s.va == cva ? "filtered, pool view" : "filtered");
 		sweet_surface_touch(d.s);
 	}
 out:
