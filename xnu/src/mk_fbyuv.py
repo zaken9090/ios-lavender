@@ -1,0 +1,166 @@
+"""lavender: two-plane 4:2:0 display layers in the copy path (patch 1401).
+
+The iOS camera preview does not go through CoreAnimation's composition: backboardd hands the rotated preview buffer
+('420f', 1128x1504, scaled into 1125x1500) to the display as its own layer under the UI layer, as on a real D22 whose
+display engine scans YUV out and blends the layers. SweetFramebuffer's copy path took 32-bit layers only and copied
+them without blending, so the preview stayed black behind the UI's transparent hole (with an alert on screen CA
+composes everything into one layer and the preview showed, blurred by the alert).
+
+Now (fit path, sweetfb_fit=1): two-plane 420f / 420v layers are drawn first, YCbCr -> BGRA (BT.601, full or video range),
+nearest-neighbour scaled from rect a to rect b; the 32-bit layers then go over them with source-over blending of
+their premultiplied alpha (only when such a layer was drawn; otherwise the plain copy as before).
+
+usage: python mk_fbyuv.py XNU_TREE
+"""
+import sys
+
+tree = sys.argv[1]
+path = f'{tree}/iokit/Kernel/arm/SweetFramebuffer.cpp'
+s = open(path, newline='').read()
+
+
+def sub(old, new, cnt=1):
+    global s
+    assert s.count(old) == cnt, (old[:70], s.count(old))
+    s = s.replace(old, new)
+
+
+# the 32-bit copy: optionally source-over (premultiplied alpha) onto what is there
+sub('''    const uint8_t *src, uint32_t srcRowBytes, uint64_t srcLen, uint32_t srcW, uint32_t srcH,
+    int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h)
+{
+	static uint16_t col[2048];''', '''    const uint8_t *src, uint32_t srcRowBytes, uint64_t srcLen, uint32_t srcW, uint32_t srcH,
+    int32_t sx, int32_t sy, int32_t dx, int32_t dy, int32_t w, int32_t h, bool over = false)
+{
+	static uint16_t col[2048];''')
+
+sub('''		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
+		for (uint32_t px = px0; px < px1; px++) {
+			drow[px] = srow[sx + (int32_t)col[px] - dx];
+		}
+	}
+}
+''', '''		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
+		if (!over) {
+			for (uint32_t px = px0; px < px1; px++) {
+				drow[px] = srow[sx + (int32_t)col[px] - dx];
+			}
+			continue;
+		}
+		for (uint32_t px = px0; px < px1; px++) {      /* (mk_fbyuv.py) over a layer drawn before */
+			uint32_t v = srow[sx + (int32_t)col[px] - dx], a = v >> 24;
+			if (a == 255) {
+				drow[px] = v;
+			} else if (a != 0 || (v & 0xffffffu) != 0) {
+				uint32_t d = drow[px], k = 255 - a;
+				uint32_t rb = ((d & 0xff00ffu) * k + 0x800080u) >> 8 & 0xff00ffu, g = ((d & 0xff00u) * k + 0x8000u) >> 8 & 0xff00u;
+				drow[px] = 0xff000000u | ((v & 0xff00ffu) + rb > 0xff00ffu ? 0xff00ffu : (v & 0xff00ffu) + rb) |
+				    ((v & 0xff00u) + g > 0xff00u ? 0xff00u : (v & 0xff00u) + g);
+			}
+		}
+	}
+}
+
+/*
+ * lavender (mk_fbyuv.py): a two-plane 4:2:0 layer (the camera preview) from source rect (sx, sy, sw, sh) into
+ * logical rect (dx, dy, dw, dh) of the panel buffer, nearest neighbour, YCbCr BT.601 -> BGRA.
+ */
+static void
+sweet_fit_yuv(uint8_t *dst, uint32_t dstRowBytes, uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh,
+    const uint8_t *yb, uint32_t yRow, const uint8_t *cb, uint32_t cRow, uint32_t srcW, uint32_t srcH, bool full,
+    int32_t sx, int32_t sy, int32_t sw, int32_t sh, int32_t dx, int32_t dy, int32_t dw, int32_t dh)
+{
+	static uint32_t col[2048];
+	if (pw > 2048 || lw == 0 || lh == 0 || pw == 0 || ph == 0 || dw <= 0 || dh <= 0) {
+		return;
+	}
+	sx = sx < 0 ? 0 : sx;
+	sy = sy < 0 ? 0 : sy;
+	if (sw <= 0 || sw > (int32_t)srcW - sx) {
+		sw = (int32_t)srcW - sx;
+	}
+	if (sh <= 0 || sh > (int32_t)srcH - sy) {
+		sh = (int32_t)srcH - sy;
+	}
+	if (sw <= 0 || sh <= 0) {
+		return;
+	}
+	int64_t px0 = ((int64_t)dx * pw + lw - 1) / lw, px1 = ((int64_t)(dx + dw) * pw + lw - 1) / lw;
+	int64_t py0 = ((int64_t)dy * ph + lh - 1) / lh, py1 = ((int64_t)(dy + dh) * ph + lh - 1) / lh;
+	px0 = px0 < 0 ? 0 : px0;
+	py0 = py0 < 0 ? 0 : py0;
+	px1 = px1 > (int64_t)pw ? pw : px1;
+	py1 = py1 > (int64_t)ph ? ph : py1;
+	for (int64_t px = px0; px < px1; px++) {
+		int64_t lx = px * lw / pw, u = sx + (lx - dx) * sw / dw;
+		col[px] = (uint32_t)(u < sx ? sx : u >= sx + sw ? sx + sw - 1 : u);
+	}
+	for (int64_t py = py0; py < py1; py++) {
+		int64_t ly = py * lh / ph, v = sy + (ly - dy) * sh / dh;
+		v = v < sy ? sy : v >= sy + sh ? sy + sh - 1 : v;
+		const uint8_t *yr = yb + (uint64_t)v * yRow, *cr = cb + (uint64_t)(v / 2) * cRow;
+		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
+		for (int64_t px = px0; px < px1; px++) {
+			uint32_t x = col[px];
+			int Y = yr[x], U = cr[x & ~1u] - 128, V = cr[x | 1u] - 128, R, G, B;
+			if (full) {
+				R = Y + ((359 * V) >> 8);
+				G = Y - ((88 * U + 183 * V) >> 8);
+				B = Y + ((454 * U) >> 8);
+			} else {
+				Y = ((Y - 16) * 298) >> 8;
+				R = Y + ((409 * V) >> 8);
+				G = Y - ((100 * U + 208 * V) >> 8);
+				B = Y + ((516 * U) >> 8);
+			}
+			R = R < 0 ? 0 : R > 255 ? 255 : R;
+			G = G < 0 ? 0 : G > 255 ? 255 : G;
+			B = B < 0 ? 0 : B > 255 ? 255 : B;
+			drow[px] = 0xff000000u | (uint32_t)R << 16 | (uint32_t)G << 8 | (uint32_t)B;
+		}
+	}
+}
+''')
+
+# the copy path: 4:2:0 layers first, then the 32-bit layers over them
+sub('''	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
+		uint32_t id = get32(rec, 0x54 + 4 * layer);
+		const uint8_t *a = rec + 0x64 + 16 * layer;''', '''	/* lavender (mk_fbyuv.py): two-plane 4:2:0 layers (the camera preview) under the others */
+	bool yuv_under = false;
+	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS && sweet_fb_fit_on(); layer++) {
+		uint32_t id = get32(rec, 0x54 + 4 * layer);
+		if (!(mask & (1u << layer)) || id == 0) {
+			continue;
+		}
+		SweetSurface *s = sweet_surface_copy(id);
+		if (s == NULL) {
+			continue;
+		}
+		bool full = s->pixelFormat == 0x34323066u, video = s->pixelFormat == 0x34323076u;        /* '420f', '420v' */
+		uintptr_t base = (full || video) && s->planeCount == 2 && s->memory != NULL ? s->kernelAddress() : 0;
+		const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
+		uint64_t len = s->memory != NULL ? s->memory->getLength() : 0;
+		if (base != 0 && (uint64_t)yp->offset + (uint64_t)yp->bytesPerRow * yp->height <= len &&
+		    (uint64_t)cp->offset + (uint64_t)cp->bytesPerRow * cp->height <= len && cp->height * 2 >= yp->height) {
+			const uint8_t *a = rec + 0x64 + 16 * layer, *b = rec + 0xc4 + 16 * layer;
+			(void)topaz_surface_drawn(s, 100);
+			sweet_fit_yuv(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH, (const uint8_t *)(base + yp->offset),
+			    yp->bytesPerRow, (const uint8_t *)(base + cp->offset), cp->bytesPerRow, yp->width, yp->height, full,
+			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
+			    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12));
+			yuv_under = true;
+			lv_copy_drawn++;
+		}
+		s->release();
+	}
+
+	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
+		uint32_t id = get32(rec, 0x54 + 4 * layer);
+		const uint8_t *a = rec + 0x64 + 16 * layer;''')
+
+sub('''			    s->width, s->height, sx, sy, dx, dy, w, h);
+			lv_copy_drawn++;''', '''			    s->width, s->height, sx, sy, dx, dy, w, h, yuv_under);
+			lv_copy_drawn++;''')
+
+open(path, 'w', newline='').write(s)
+print('mk_fbyuv: ok')
