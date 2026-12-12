@@ -195,6 +195,91 @@ lv_ca_log_install(void)
  * Boot-arg lv_pbdiag=1 (diagnostic, PosterBoard): why the gallery's snapshotters end before they start (black poster
  * previews; PosterBoard logs "Snapshotter did not start" but not the error): -[PBFPosterSnapshotter _finishWithError:].
  */
+/*
+ * Boot-arg lv_camdiag=1 (diagnostic, mediaserverd): CMCapture's graph build fails without a word (FigSignalErrorAt only
+ * counts in a release build), so the steps' results are printed: the first nil / nonzero names the failing step. Only
+ * methods whose arguments are all integers or pointers (passed on untouched in x2..x7). Tried again at every device
+ * init, as CMCapture's classes may come later than LVMetal.
+ */
+static void
+lv_camdiag_install(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		on = lv_bootarg("lv_camdiag", 0);
+	}
+	if (!on) {
+		return;
+	}
+	static const struct { const char *cls, *sel; char kind; } t[] = {
+		{ "FigCaptureCameraSourcePipeline", "initWithConfiguration:captureDevice:graph:name:renderDelegate:error:", '@' },
+		{ "FigCaptureCameraSourcePipeline", "_buildMultiStreamCameraSourcePipeline:graph:renderDelegate:", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "initWithCaptureDevice:captureStream:", '@' },
+		{ "BWMultiStreamCameraSourceNode", "_updateFormatIndex", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "_updateOutputConfigurations", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "_outputConfigurationsForAllOutputs", '@' },
+		{ "BWMultiStreamCameraSourceNode", "_updateOutputRequirements", 'i' },
+		{ "BWMultiStreamCameraSourceNode", "_updateOutputIDMappingsForStreamingOutputs", 'i' },
+		{ "BWFigVideoCaptureStream", "setActiveFormatIndex:", 'i' },
+		{ "BWFigCaptureStream", "_setProperty:value:requireSupported:", 'p' },
+		{ "BWGraph", "commitConfigurationWithID:error:", 'b' },
+		{ "BWGraph", "start:", 'b' },
+		{ "FigCapturePreviewSinkPipeline", NULL, '@' },
+		{ "FigCaptureStillImageUnifiedBracketingSinkPipeline", NULL, '@' },
+		{ "FigCaptureVideoDataSinkPipeline", NULL, '@' },
+		{ "FigCaptureMovieFileSinkPipeline", NULL, '@' },
+		{ "FigCaptureMetadataSinkPipeline", NULL, '@' },
+	};
+	static unsigned char done[sizeof(t) / sizeof(t[0])];
+	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		Class c = done[i] ? Nil : objc_getClass(t[i].cls);
+		if (c == Nil) {
+			continue;
+		}
+		done[i] = 1;
+		unsigned n = 0;
+		Method *ms = class_copyMethodList(c, &n);
+		for (unsigned k = 0; k < n; k++) {
+			SEL s = method_getName(ms[k]);
+			const char *nm = sel_getName(s);
+			if (t[i].sel != NULL ? strcmp(nm, t[i].sel) != 0 : strncmp(nm, "initWith", 8) != 0) {
+				continue;
+			}
+			const char *ty = method_getTypeEncoding(ms[k]);
+			if (ty != NULL && (strchr(ty, 'f') != NULL || strchr(ty, 'd') != NULL || strchr(ty, '{') != NULL)) {
+				fprintf(stderr, "LVMetal: camdiag: skip -[%s %s] (%s)\n", t[i].cls, nm, ty);
+				continue;
+			}
+			IMP orig = method_getImplementation(ms[k]);
+			const char *cn = t[i].cls;
+			char kind = t[i].kind;
+			method_setImplementation(ms[k], imp_implementationWithBlock(^uintptr_t(id me, uintptr_t a, uintptr_t b, uintptr_t c2,
+			    uintptr_t d, uintptr_t e, uintptr_t f) {
+				uintptr_t r = ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
+				    me, s, a, b, c2, d, e, f);
+				static int said;
+				if (said++ < 400) {
+					if (kind == '@') {
+						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %s\n", cn, nm, r != 0 ? "ok" : "NIL");
+					} else if (kind == 'b') {
+						NSError *err = (strstr(nm, "error:") != NULL && b != 0) ? *(NSError *__autoreleasing *)b : nil;
+						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %d %s\n", cn, nm, (int)(r & 0xff),
+						    err != nil ? [[err description] UTF8String] : "");
+					} else if (kind == 'p') {
+						fprintf(stderr, "LVMetal: camdiag: -[%s %s] %s -> %d\n", cn, nm,
+						    a != 0 ? [[(__bridge id)(void *)a description] UTF8String] : "?", (int)r);
+					} else {
+						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %d\n", cn, nm, (int)r);
+					}
+				}
+				return r;
+			}));
+			fprintf(stderr, "LVMetal: camdiag: hooked -[%s %s]\n", cn, nm);
+		}
+		free(ms);
+	}
+}
+
 static void
 lv_pbdiag_install(void)
 {
@@ -301,6 +386,7 @@ lv_pbdiag_install(void)
 - (instancetype)lv_initCommon:(const char *)how port:(unsigned)port
 {
 	fprintf(stderr, "LVMetal: %s (port %u) in %s\n", how, port, getprogname());
+	lv_camdiag_install();
 	if (!lv_metal_allowed()) {
 		return nil;
 	}
@@ -736,5 +822,6 @@ lv_metal_make_class(void)
 	/* the arguments of visible functions (CoreImage's stitchable kernels): from the metallib, no compiler service */
 	lv_stitch_hooks();
 	lv_pbdiag_install();
+	lv_camdiag_install();
 	lv_exception_handler();
 }
