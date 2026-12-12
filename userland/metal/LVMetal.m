@@ -238,7 +238,25 @@ lv_camdiag_install(void)
 		{ "FigCaptureVideoDataSinkPipeline", NULL, '@' },
 		{ "FigCaptureMovieFileSinkPipeline", NULL, '@' },
 		{ "FigCaptureMetadataSinkPipeline", NULL, '@' },
+		{ "BWVISProcessorController", "prepareToProcess", 'i' },
+		{ "FigCaptureCameraParameters", "videoStabilizationProcessorVersion", 'i' },
+		{ "NSBundle", "loadAndReturnError:", 'b' },
 	};
+	/* (DIAG) +[NSBundle bundleWithPath:] for the processor bundles: the path CMCapture builds and the answer */
+	static int nsb;
+	if (!nsb++) {
+		Method m = class_getClassMethod(objc_getClass("NSBundle"), sel_registerName("bundleWithPath:"));
+		if (m != NULL) {
+			IMP o = method_getImplementation(m);
+			method_setImplementation(m, imp_implementationWithBlock(^id(id me, NSString *path) {
+				id r = ((id (*)(id, SEL, NSString *))o)(me, sel_registerName("bundleWithPath:"), path);
+				if ([path containsString:@"VideoProcessors"]) {
+					fprintf(stderr, "LVMetal: camdiag: +[NSBundle bundleWithPath:%s] -> %p\n", path.UTF8String, (__bridge void *)r);
+				}
+				return r;
+			}));
+		}
+	}
 	static unsigned char done[sizeof(t) / sizeof(t[0])];
 	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		Class c = done[i] ? Nil : objc_getClass(t[i].cls);
