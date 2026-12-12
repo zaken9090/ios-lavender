@@ -56,11 +56,48 @@ sub('''		if (!lv_exists(kept)) {
 			/* (mk_rootcm.py) nothing there to keep (or the file is ours from an earlier boot): a marker, then ours */
 			int wn = lv_exists(none) ? 0 : lv_write(none, (const uint8_t *)"", 0);
 			int w = lv_write(rootf[i].path, d, size);
-			printf("LVINSTALL %s (none before, marker %d) -> %d\\n", rootf[i].path, wn, w);
+			int wo = strncmp(rootf[i].path, "/private/var/mobile/", 20) == 0 ? lv_chown_mobile(rootf[i].path) : 0;
+			printf("LVINSTALL %s (none before, marker %d) -> %d, owner mobile %d\\n", rootf[i].path, wn, w, wo);
 			changed += w == 0;
 			continue;
 		}
 		if (!lv_exists(kept)) {
 			int err = lv_copy(rootf[i].path, kept);''')
+# the preferences file belongs to mobile (cfprefsd reads a user's domain only from files the user owns)
+sub('''/* 0 written, -1 already so, else errno */
+static int
+lv_write(''', '''/* lavender (mk_rootcm.py): a file given to mobile (501) */
+static int
+lv_chown_mobile(const char *path)
+{
+	vfs_context_t ctx = vfs_context_kernel();
+	vnode_t vp = NULLVP;
+	int err = vnode_lookup(path, 0, &vp, ctx);
+	if (err == 0) {
+		struct vnode_attr va;
+		VATTR_INIT(&va);
+		VATTR_SET(&va, va_uid, 501);
+		VATTR_SET(&va, va_gid, 501);
+		VATTR_SET(&va, va_mode, 0600);
+		err = vnode_setattr(vp, &va, ctx);
+		vnode_put(vp);
+	}
+	return err;
+}
+
+/* 0 written, -1 already so, else errno */
+static int
+lv_write(''')
+# (an unchanged file is skipped before: ours from an earlier boot still gets its owner)
+sub('''		const uint8_t *d = lavender_fw(rootf[i].name, &size);
+		if (d == NULL || lv_same(rootf[i].path, d, size)) {
+			continue;
+		}''', '''		const uint8_t *d = lavender_fw(rootf[i].name, &size);
+		if (d != NULL && lv_exists(none) && strncmp(rootf[i].path, "/private/var/mobile/", 20) == 0) {
+			(void)lv_chown_mobile(rootf[i].path);
+		}
+		if (d == NULL || lv_same(rootf[i].path, d, size)) {
+			continue;
+		}''')
 open(path, 'w', newline='\n').write(s)
 print('mk_rootcm: ok')

@@ -1,18 +1,44 @@
-From 8e252b1e83b637da31267529dafdf5c92fbbd1a5 Mon Sep 17 00:00:00 2001
+From f6f4fbaf02b5a37936aef27b647b73841a4509a1 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 01:47:47 +0000
+Date: Sat, 12 Dec 2026 02:02:10 +0000
 Subject: [PATCH] lavender 1396 root coremedia prefs
 
 Optional com.apple.coremedia preferences (CMCapture / H10ISP debug switches) among the root files, owned by mobile; a marker when there was none (xnu/src/mk_rootcm.py).
 ---
- bsd/dev/topaz_fw.c | 19 +++++++++++++++++++
- 1 file changed, 19 insertions(+)
+ bsd/dev/topaz_fw.c | 42 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 42 insertions(+)
 
 diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
-index 68d0f8a..1f91413 100644
+index 68d0f8a..25739a9 100644
 --- a/bsd/dev/topaz_fw.c
 +++ b/bsd/dev/topaz_fw.c
-@@ -449,6 +449,8 @@ lavender_userland_install(void)
+@@ -110,6 +110,25 @@ lv_same(const char *path, const uint8_t *data, size_t size)
+ 	return same;
+ }
+ 
++/* lavender (mk_rootcm.py): a file given to mobile (501) */
++static int
++lv_chown_mobile(const char *path)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	int err = vnode_lookup(path, 0, &vp, ctx);
++	if (err == 0) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_uid, 501);
++		VATTR_SET(&va, va_gid, 501);
++		VATTR_SET(&va, va_mode, 0600);
++		err = vnode_setattr(vp, &va, ctx);
++		vnode_put(vp);
++	}
++	return err;
++}
++
+ /* 0 written, -1 already so, else errno */
+ static int
+ lv_write(const char *path, const uint8_t *data, size_t size)
+@@ -449,6 +468,8 @@ lavender_userland_install(void)
  		{ "launchd.plist", "/System/Library/xpc/launchd.plist" },
  		/* lavender (mk_rootff.py): CoreWiFi DebugLogging, only when the payload has it */
  		{ "CoreWiFi.plist", "/System/Library/FeatureFlags/Domain/CoreWiFi.plist" },
@@ -21,7 +47,7 @@ index 68d0f8a..1f91413 100644
  	};
  	uint32_t restore = 0;
  	PE_parse_boot_argn("lv_rootrestore", &restore, sizeof(restore));
-@@ -548,9 +550,18 @@ lavender_userland_install(void)
+@@ -548,16 +569,37 @@ lavender_userland_install(void)
  	for (unsigned i = 0; i < sizeof(rootf) / sizeof(rootf[0]); i++) {
  		char kept[96];
  		snprintf(kept, sizeof(kept), "%s.lv-orig", rootf[i].path);
@@ -40,7 +66,10 @@ index 68d0f8a..1f91413 100644
  			}
  			continue;
  		}
-@@ -558,6 +569,14 @@ lavender_userland_install(void)
+ 		const uint8_t *d = lavender_fw(rootf[i].name, &size);
++		if (d != NULL && lv_exists(none) && strncmp(rootf[i].path, "/private/var/mobile/", 20) == 0) {
++			(void)lv_chown_mobile(rootf[i].path);
++		}
  		if (d == NULL || lv_same(rootf[i].path, d, size)) {
  			continue;
  		}
@@ -48,7 +77,8 @@ index 68d0f8a..1f91413 100644
 +			/* (mk_rootcm.py) nothing there to keep (or the file is ours from an earlier boot): a marker, then ours */
 +			int wn = lv_exists(none) ? 0 : lv_write(none, (const uint8_t *)"", 0);
 +			int w = lv_write(rootf[i].path, d, size);
-+			printf("LVINSTALL %s (none before, marker %d) -> %d\n", rootf[i].path, wn, w);
++			int wo = strncmp(rootf[i].path, "/private/var/mobile/", 20) == 0 ? lv_chown_mobile(rootf[i].path) : 0;
++			printf("LVINSTALL %s (none before, marker %d) -> %d, owner mobile %d\n", rootf[i].path, wn, w, wo);
 +			changed += w == 0;
 +			continue;
 +		}
