@@ -57,6 +57,10 @@ NSData *lv_function_specs(id<MTLFunction> f);
 void lv_metal_hooks(void);
 /* the constants of functions specialized by the compiler service (see LVMetalGPU.m) */
 void lv_spec_hooks(void);
+/* a metallib handed to the device: the AIR reflection of its visible ([[stitchable]]) functions is kept (any thread) */
+void lv_library_note(const void *bytes, size_t size);
+/* -arguments / -returnType of visible functions from that reflection (Metal asks the compiler service, we have none) */
+void lv_stitch_hooks(void);
 /* uncaught ObjC exceptions: reason and the whole stack to stderr (allowed processes only) */
 void lv_exception_handler(void);
 int lv_bootarg(const char *name, int def);

@@ -866,3 +866,510 @@ lv_function_specs(id<MTLFunction> f)
 	}
 	return out;
 }
+
+/*
+ * Reflection of visible ([[stitchable]]) functions. CoreImage makes a CIKernel from a Metal library
+ * (+[CIKernel kernelWithString:fromMetalLibraryData:], PortraitFilters in mediaserverd's capture graph) and counts
+ * the kernel's parameters with -[MTLFunction arguments] and -returnType (CIKernelReflection::reflect). For a visible
+ * function Metal fills those in -[_MTLFunctionInternal initializeStitchableFunctionMetadata]: it asks
+ * [[device compiler] reflectionWithFunction:...] - the driver's compiler service. _MTLDevice's -compiler is nil and
+ * LVMetalDevice has none, so the arguments stayed nil: "argument count mismatch ... expected 0", apply gave a nil
+ * image and mediaserverd died on it (run ca1212f).
+ *
+ * The answer is in the metallib itself: each function's RFLT tag points into the library's reflection list (header
+ * extension tag RLST), a FlatBuffer ("RBUF", identifier "AIRR") with the function's signature as a list of nodes. Our
+ * reading of that layout (no schema; taken from CoreImage's and PortraitFilters' libraries):
+ *   root:   field 1 the nodes (vector of tables); a node: field 0 its kind (u32), field 1 its value (table)
+ *   kind (low 16 bits) 0x0004 function: name, signature {return node (absent: void), argument nodes}
+ *                      0x0002 argument: type node, name
+ *                      0x10xx types: scalars (0x02 bool .. 0x0e float, see lv_air_scalar), 0x11 vector {.., element,
+ *                      count}, 0x13 matrix {.., element, columns, rows}, 0x16 pointer, 0x1c struct {.., name, member
+ *                      nodes}, 0x1b member {offset, .., type, name}
+ *                      0x2004 texture, 0x2012 sampler
+ * The libraries handed to the device (-newLibraryWithData:error: etc., LVMetal.m) are scanned with lv_library_note;
+ * the FlatBuffers of their visible functions are kept by bitcode hash and by name, and the hook below builds the
+ * argument list from them (LVReflArgument / LVReflType: what CoreImage asks - name, type, dataTypeDescription with
+ * dataType, typeName and members). Boot-arg lv_metal_stitchrefl=0: off (Metal's own path, arguments nil).
+ */
+static NSMutableDictionary *air_by_hash, *air_by_name;
+
+static id
+lv_air_lock(void)
+{
+	static id lock;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		lock = [NSObject new];
+		air_by_hash = [NSMutableDictionary dictionary];
+		air_by_name = [NSMutableDictionary dictionary];
+	});
+	return lock;
+}
+
+static uint16_t
+lv_rd16(const uint8_t *p)
+{
+	uint16_t v;
+	memcpy(&v, p, 2);
+	return v;
+}
+
+static uint32_t
+lv_rd32(const uint8_t *p)
+{
+	uint32_t v;
+	memcpy(&v, p, 4);
+	return v;
+}
+
+/* one reflection list entry (u32 size, "RBUF", u32 n, n bytes): the FlatBuffer from its root offset on */
+static NSData *
+lv_air_payload(const uint8_t *e, size_t avail)
+{
+	if (avail < 12 || memcmp(e + 4, "RBUF", 4) != 0) {
+		return nil;
+	}
+	uint32_t n = lv_rd32(e + 8);
+	if (n > avail - 12) {
+		return nil;
+	}
+	/* (some bytes of padding may come before the root offset; the identifier follows it) */
+	const uint8_t *pay = e + 12;
+	for (size_t k = 4; k + 4 <= n && k < 64; k++) {
+		if (memcmp(pay + k, "AIRR", 4) == 0) {
+			return [NSData dataWithBytes:pay + k - 4 length:n - (k - 4)];
+		}
+	}
+	return nil;
+}
+
+void
+lv_library_note(const void *bytes, size_t size)
+{
+	const uint8_t *d = bytes;
+	if (d == NULL || size < 0x58 || memcmp(d, "MTLB", 4) != 0 || !lv_bootarg("lv_metal_stitchrefl", 1)) {
+		return;
+	}
+	uint64_t fl, fls, rl = 0, rls = 0;
+	memcpy(&fl, d + 0x18, 8);
+	memcpy(&fls, d + 0x20, 8);
+	if (fl + 4 > size || fls > size - fl - 4) {
+		return;
+	}
+	/* the header extension follows the function list (u32 count + fls bytes); its RLST tag places the list */
+	size_t to = size - 22 < fl + fls + 0x400 ? size - 22 : fl + fls + 0x400;
+	for (size_t q = fl + fls; q < to; q++) {
+		if (memcmp(d + q, "RLST", 4) == 0 && lv_rd16(d + q + 4) == 16) {
+			memcpy(&rl, d + q + 6, 8);
+			memcpy(&rls, d + q + 14, 8);
+			break;
+		}
+	}
+	if (rl == 0 || rl > size || rls > size - rl) {
+		return;
+	}
+	uint32_t count = lv_rd32(d + fl);
+	size_t p = fl + 4, end = fl + 4 + fls;
+	unsigned kept = 0;
+	id lock = lv_air_lock();
+	for (uint32_t i = 0; i < count && p + 4 <= end; i++) {
+		uint32_t esz = lv_rd32(d + p);
+		if (esz < 8 || esz > end - p) {
+			break;
+		}
+		size_t q = p + 4, e = p + esz;
+		const uint8_t *name = NULL, *hash = NULL;
+		size_t nlen = 0;
+		int type = -1;
+		uint64_t rf = UINT64_MAX;
+		while (q + 6 <= e && memcmp(d + q, "ENDT", 4) != 0) {
+			uint16_t len = lv_rd16(d + q + 4);
+			const uint8_t *v = d + q + 6;
+			if (len > e - q - 6) {
+				break;
+			}
+			if (memcmp(d + q, "NAME", 4) == 0) {
+				name = v;
+				nlen = strnlen((const char *)v, len);
+			} else if (memcmp(d + q, "TYPE", 4) == 0 && len >= 1) {
+				type = v[0];
+			} else if (memcmp(d + q, "HASH", 4) == 0 && len == 32) {
+				hash = v;
+			} else if (memcmp(d + q, "RFLT", 4) == 0 && len == 8) {
+				memcpy(&rf, v, 8);
+			}
+			q += 6 + (size_t)len;
+		}
+		p = e;
+		/* the library's function type 4: visible (MTLFunctionTypeVisible); the others reflect without a compiler */
+		if (type != 4 || name == NULL || rf >= rls) {
+			continue;
+		}
+		NSData *fb = lv_air_payload(d + rl + rf, (size_t)(rls - rf));
+		NSString *ns = [[NSString alloc] initWithBytes:name length:nlen encoding:NSUTF8StringEncoding];
+		if (fb == nil || ns == nil) {
+			continue;
+		}
+		@synchronized (lock) {
+			if (hash != NULL) {
+				air_by_hash[[NSData dataWithBytes:hash length:32]] = fb;
+			}
+			air_by_name[ns] = fb;
+		}
+		kept++;
+	}
+	static int said;
+	if (kept != 0 && said++ < 8) {
+		fprintf(stderr, "LVMetal: library of %zu bytes: AIR reflection of %u visible functions kept\n", size, kept);
+	}
+}
+
+/* what a reflection object is not asked for (yet): written down, answered with nil / 0 */
+@interface LVReflObject : NSObject
+@end
+
+@implementation LVReflObject
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel
+{
+	NSMethodSignature *s = [super methodSignatureForSelector:sel];
+	if (s != nil) {
+		return s;
+	}
+	static int said;
+	if (said++ < 16) {
+		fprintf(stderr, "LVMetal: %s -%s (not there: nil)\n", object_getClassName(self), sel_getName(sel));
+	}
+	return [NSMethodSignature signatureWithObjCTypes:"@@:"];
+}
+
+- (void)forwardInvocation:(NSInvocation *)inv
+{
+	id none = nil;
+	[inv setReturnValue:&none];
+}
+@end
+
+/* MTLType / MTLStructType as CoreImage reads them */
+@interface LVReflType : LVReflObject
+@property (nonatomic) MTLDataType dataType;
+@property (nonatomic, copy) NSString *typeName;         /* structs */
+@property (nonatomic, copy) NSArray *members;           /* structs: LVReflMember */
+@end
+
+@implementation LVReflType
+@end
+
+/* MTLStructMember */
+@interface LVReflMember : LVReflObject
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic) NSUInteger offset;
+@property (nonatomic, strong) LVReflType *dataTypeDescription;
+@end
+
+@implementation LVReflMember
+- (MTLDataType)dataType
+{
+	return self.dataTypeDescription.dataType;
+}
+
+- (id)structType
+{
+	return self.dataType == MTLDataTypeStruct ? self.dataTypeDescription : nil;
+}
+@end
+
+/* MTLArgument / MTLBinding of a visible function's parameter */
+@interface LVReflArgument : LVReflObject
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic) NSUInteger type;                  /* MTLBindingType: 0 buffer (values), 2 texture, 3 sampler */
+@property (nonatomic) NSUInteger index;
+@property (nonatomic, strong) LVReflType *dataTypeDescription;
+@end
+
+@implementation LVReflArgument
+- (MTLDataType)dataType
+{
+	return self.dataTypeDescription.dataType;
+}
+
+- (MTLDataType)bufferDataType
+{
+	return self.dataType;
+}
+
+- (id)bufferStructType
+{
+	return self.dataType == MTLDataTypeStruct ? self.dataTypeDescription : nil;
+}
+
+- (NSUInteger)access { return 0; }      /* MTLBindingAccessReadOnly */
+- (BOOL)isActive { return YES; }
+- (BOOL)isUsed { return YES; }
+- (BOOL)isArgument { return YES; }
+- (NSUInteger)arrayLength { return 1; }
+@end
+
+/* a FlatBuffer and the offsets of its nodes */
+struct lv_fb {
+	const uint8_t *p;
+	size_t n;
+	size_t *node;
+	uint32_t nnode;
+};
+
+/* the position of field i of the table at t (0: absent or out of the buffer) */
+static size_t
+lv_fb_field(const struct lv_fb *b, size_t t, unsigned i)
+{
+	if (t == 0 || t + 4 > b->n) {
+		return 0;
+	}
+	int64_t vt = (int64_t)t - (int32_t)lv_rd32(b->p + t);
+	if (vt < 0 || (size_t)vt + 4 > b->n) {
+		return 0;
+	}
+	uint16_t vl = lv_rd16(b->p + vt);
+	if (4 + 2 * i + 2 > vl || (size_t)vt + 4 + 2 * i + 2 > b->n) {
+		return 0;
+	}
+	uint16_t fo = lv_rd16(b->p + vt + 4 + 2 * i);
+	return fo != 0 && t + fo + 4 <= b->n ? t + fo : 0;
+}
+
+static uint32_t
+lv_fb_u32(const struct lv_fb *b, size_t t, unsigned i, uint32_t def)
+{
+	size_t f = lv_fb_field(b, t, i);
+	return f != 0 ? lv_rd32(b->p + f) : def;
+}
+
+/* the table, vector or string an offset field points to (0: none) */
+static size_t
+lv_fb_ref(const struct lv_fb *b, size_t t, unsigned i)
+{
+	size_t f = lv_fb_field(b, t, i);
+	if (f == 0) {
+		return 0;
+	}
+	size_t r = f + lv_rd32(b->p + f);
+	return r > f && r + 4 <= b->n ? r : 0;
+}
+
+/* a vector's length, 0 when it does not fit (elements are 4 bytes: offsets or u32) */
+static uint32_t
+lv_fb_vlen(const struct lv_fb *b, size_t v)
+{
+	if (v == 0) {
+		return 0;
+	}
+	uint32_t n = lv_rd32(b->p + v);
+	return n <= (b->n - v - 4) / 4 ? n : 0;
+}
+
+static NSString *
+lv_fb_str(const struct lv_fb *b, size_t s)
+{
+	if (s == 0) {
+		return @"";
+	}
+	uint32_t n = lv_rd32(b->p + s);
+	if (n > b->n - s - 4) {
+		return @"";
+	}
+	return [[NSString alloc] initWithBytes:b->p + s + 4 length:n encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+/*
+ * The scalar kinds (0x10xx, low byte). Seen: 0x02 bool (a function returning bool), 0x06 ushort and 0x08 uint (thread
+ * positions), 0x0d half, 0x0e float; the others follow the same order (char, uchar, short, int, long, ulong) - guessed.
+ */
+static const MTLDataType lv_air_scalar[16] = {
+	[0x02] = MTLDataTypeBool, [0x03] = MTLDataTypeChar, [0x04] = MTLDataTypeUChar, [0x05] = MTLDataTypeShort,
+	[0x06] = MTLDataTypeUShort, [0x07] = MTLDataTypeInt, [0x08] = MTLDataTypeUInt, [0x09] = MTLDataTypeLong,
+	[0x0a] = MTLDataTypeULong, [0x0d] = MTLDataTypeHalf, [0x0e] = MTLDataTypeFloat,
+};
+
+static LVReflType *
+lv_air_type(const struct lv_fb *b, uint32_t i, int depth)
+{
+	LVReflType *t = [LVReflType new];
+	if (i >= b->nnode || depth > 8) {
+		return t;               /* MTLDataTypeNone: CoreImage says the type is not supported */
+	}
+	size_t node = b->node[i], v = lv_fb_ref(b, node, 1);
+	uint32_t kind = lv_fb_u32(b, node, 0, 0), code = kind & 0xff, cat = (kind >> 8) & 0xff;
+	if (cat == 0x10 && code < 16 && lv_air_scalar[code] != MTLDataTypeNone) {
+		t.dataType = lv_air_scalar[code];
+	} else if (cat == 0x10 && code == 0x11) {
+		/* vector: each scalar's 2-, 3- and 4-wide types follow it in MTLDataType */
+		MTLDataType e = lv_air_type(b, lv_fb_u32(b, v, 3, ~0u), depth + 1).dataType;
+		uint32_t n = lv_fb_u32(b, v, 4, 0);
+		if (e != MTLDataTypeNone && n >= 2 && n <= 4) {
+			t.dataType = (MTLDataType)(e + n - 1);
+		}
+	} else if (cat == 0x10 && code == 0x13) {
+		/* matrix: columns x rows, 2..4 each (the order of the two fields taken as columns, rows) */
+		MTLDataType e = lv_air_type(b, lv_fb_u32(b, v, 3, ~0u), depth + 1).dataType;
+		uint32_t c = lv_fb_u32(b, v, 4, 0), r = lv_fb_u32(b, v, 5, 0);
+		MTLDataType m0 = e == MTLDataTypeFloat ? MTLDataTypeFloat2x2 : e == MTLDataTypeHalf ? MTLDataTypeHalf2x2 : MTLDataTypeNone;
+		if (m0 != MTLDataTypeNone && c >= 2 && c <= 4 && r >= 2 && r <= 4) {
+			t.dataType = (MTLDataType)(m0 + (c - 2) * 3 + (r - 2));
+		}
+	} else if (cat == 0x10 && code == 0x16) {
+		t.dataType = MTLDataTypePointer;
+	} else if (cat == 0x10 && code == 0x1c) {
+		t.dataType = MTLDataTypeStruct;
+		t.typeName = lv_fb_str(b, lv_fb_ref(b, v, 3));
+		size_t mv = lv_fb_ref(b, v, 4);
+		uint32_t nm = lv_fb_vlen(b, mv);
+		NSMutableArray *members = [NSMutableArray array];
+		for (uint32_t k = 0; k < nm; k++) {
+			uint32_t mi = lv_rd32(b->p + mv + 4 + 4 * k);
+			size_t mval = mi < b->nnode ? lv_fb_ref(b, b->node[mi], 1) : 0;
+			LVReflMember *m = [LVReflMember new];
+			m.name = lv_fb_str(b, lv_fb_ref(b, mval, 3));
+			m.offset = lv_fb_u32(b, mval, 0, 0);
+			m.dataTypeDescription = lv_air_type(b, lv_fb_u32(b, mval, 2, ~0u), depth + 1);
+			[members addObject:m];
+		}
+		t.members = members;
+	} else if (cat == 0x20 && code == 0x04) {
+		t.dataType = MTLDataTypeTexture;
+	} else if (cat == 0x20 && code == 0x12) {
+		t.dataType = MTLDataTypeSampler;
+	}
+	return t;
+}
+
+/* the arguments and return type of a visible function from its kept FlatBuffer; NO: not readable */
+static BOOL
+lv_air_signature(NSData *data, NSArray **args, LVReflType **ret)
+{
+	struct lv_fb b = { data.bytes, data.length, NULL, 0 };
+	if (b.n < 8) {
+		return NO;
+	}
+	size_t nv = lv_fb_ref(&b, lv_rd32(b.p), 1);
+	uint32_t nn = lv_fb_vlen(&b, nv);
+	if (nn == 0 || nn > 1024) {
+		return NO;
+	}
+	size_t node[nn];
+	size_t fn = 0;
+	for (uint32_t i = 0; i < nn; i++) {
+		size_t e = nv + 4 + 4 * (size_t)i, t = e + lv_rd32(b.p + e);
+		node[i] = t > e && t + 4 <= b.n ? t : 0;
+		if (fn == 0 && node[i] != 0 && (lv_fb_u32(&b, node[i], 0, 0) & 0xffff) == 0x0004) {
+			fn = node[i];
+		}
+	}
+	b.node = node;
+	b.nnode = nn;
+	size_t sig = lv_fb_ref(&b, lv_fb_ref(&b, fn, 1), 1);
+	if (sig == 0) {
+		return NO;
+	}
+	*ret = lv_fb_field(&b, sig, 0) != 0 ? lv_air_type(&b, lv_fb_u32(&b, sig, 0, ~0u), 0) : [LVReflType new];
+	size_t av = lv_fb_ref(&b, sig, 1);
+	uint32_t na = lv_fb_vlen(&b, av);
+	NSMutableArray *out = [NSMutableArray array];
+	for (uint32_t k = 0; k < na; k++) {
+		uint32_t ai = lv_rd32(b.p + av + 4 + 4 * k);
+		size_t aval = ai < nn ? lv_fb_ref(&b, node[ai], 1) : 0;
+		LVReflArgument *a = [LVReflArgument new];
+		a.name = lv_fb_str(&b, lv_fb_ref(&b, aval, 1));
+		a.index = k;
+		a.dataTypeDescription = lv_air_type(&b, lv_fb_u32(&b, aval, 0, ~0u), 0);
+		a.type = a.dataType == MTLDataTypeTexture ? 2 : a.dataType == MTLDataTypeSampler ? 3 : 0;
+		[out addObject:a];
+	}
+	*args = out;
+	return YES;
+}
+
+static char kStitchDone;
+
+static void
+lv_stitch_reflect(id f)
+{
+	NSString *name = [f name];
+	SEL hs = sel_registerName("bitCodeHash");
+	/* -[_MTLFunctionInternal bitCodeHash]: a pointer to the 32-byte hash in the function's data (the HASH tag) */
+	const uint8_t *h = [f respondsToSelector:hs] ? ((const uint8_t *(*)(id, SEL))objc_msgSend)(f, hs) : NULL;
+	NSData *fb = nil;
+	@synchronized (lv_air_lock()) {
+		if (h != NULL) {
+			fb = air_by_hash[[NSData dataWithBytes:h length:32]];
+		}
+		if (fb == nil && name != nil) {
+			fb = air_by_name[name];
+		}
+	}
+	NSArray *args = nil;
+	LVReflType *ret = nil;
+	static int said;
+	if (fb == nil || !lv_air_signature(fb, &args, &ret)) {
+		if (said++ < 16) {
+			fprintf(stderr, "LVMetal: visible function %s: no AIR reflection\n", name.UTF8String);
+		}
+		return;
+	}
+	SEL sa = sel_registerName("setArguments:"), sr = sel_registerName("setReturnType:");
+	if ([f respondsToSelector:sa]) {
+		((void (*)(id, SEL, id))objc_msgSend)(f, sa, args);
+	}
+	if ([f respondsToSelector:sr]) {
+		((void (*)(id, SEL, id))objc_msgSend)(f, sr, ret);
+	}
+	if (said++ < 16) {
+		char line[300];
+		int len = 0;
+		for (LVReflArgument *a in args) {
+			if (len < (int)sizeof(line) - 40) {
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " %.24s:%lu", a.name.UTF8String, (unsigned long)a.dataType);
+			}
+		}
+		fprintf(stderr, "LVMetal: visible function %s -> %lu,%s\n", name.UTF8String, (unsigned long)ret.dataType, len ? line : " no arguments");
+	}
+}
+
+void
+lv_stitch_hooks(void)
+{
+	static int done;
+	if (done++ || !lv_bootarg("lv_metal_stitchrefl", 1)) {
+		return;
+	}
+	Class c = objc_getClass("_MTLFunctionInternal");
+	SEL s = sel_registerName("initializeStitchableFunctionMetadata");
+	Method m = c != Nil ? class_getInstanceMethod(c, s) : NULL;
+	if (m == NULL) {
+		fprintf(stderr, "LVMetal: no -[_MTLFunctionInternal initializeStitchableFunctionMetadata]: visible functions unreflected\n");
+		return;
+	}
+	IMP o = method_getImplementation(m);
+	/* the flag -arguments / -returnType test before they call this (set: never again) */
+	Ivar flag = class_getInstanceVariable(c, "_stitchableFunctionMetadataInitialized");
+	method_setImplementation(m, imp_implementationWithBlock(^void(id me) {
+		id dev = [me respondsToSelector:@selector(device)] ? [me device] : nil;
+		SEL cs = sel_registerName("compiler");
+		/* (asked of the class: LVMetalDevice's -respondsToSelector: writes a line each time) */
+		id compiler = dev != nil && class_getInstanceMethod(object_getClass(dev), cs) != NULL ?
+		    ((id (*)(id, SEL))objc_msgSend)(dev, cs) : nil;
+		if (compiler != nil) {
+			((void (*)(id, SEL))o)(me, s);
+			return;
+		}
+		@synchronized (me) {
+			/* once: a second -setArguments: would free the array (and arguments) a caller still holds */
+			if (objc_getAssociatedObject(me, &kStitchDone) == nil) {
+				objc_setAssociatedObject(me, &kStitchDone, @YES, OBJC_ASSOCIATION_RETAIN);
+				lv_stitch_reflect(me);
+				if (flag != NULL) {
+					*((uint8_t *)(__bridge void *)me + ivar_getOffset(flag)) = 1;
+				}
+			}
+		}
+	}));
+	fprintf(stderr, "LVMetal: visible function reflection hook %s\n", flag != NULL ? "on" : "on (no flag ivar)");
+}

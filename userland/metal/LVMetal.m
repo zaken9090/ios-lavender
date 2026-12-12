@@ -511,6 +511,48 @@ lv_pbdiag_install(void)
 	return [[LVDepthState alloc] initWithDevice:(id<MTLDevice>)self descriptor:d];
 }
 
+/*
+ * Libraries: _MTLDevice builds them (its implementation, called as in lv_initCommon); the metallib is looked at first
+ * for the AIR reflection of its visible functions (lv_library_note, LVMetalGPU.m: CoreImage's stitchable kernels).
+ */
+static id
+lv_mtl_new_library(id self, SEL cmd, id arg, NSError **error)
+{
+	Class base = objc_getClass("_MTLDevice");
+	if (base == Nil || ![self isKindOfClass:base]) {
+		return nil;
+	}
+	struct objc_super sup = { .receiver = self, .super_class = base };
+	/* (a "new" method: +1 from _MTLDevice, handed on as is) */
+	return (__bridge_transfer id)((void *(*)(struct objc_super *, SEL, id, NSError **))objc_msgSendSuper)(&sup, cmd, arg, error);
+}
+
+- (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error
+{
+	const void *p = NULL;
+	size_t n = 0;
+	/* (the map holds p: kept to the end of the scope) */
+	__attribute__((objc_precise_lifetime)) dispatch_data_t map = data != nil ? dispatch_data_create_map(data, &p, &n) : nil;
+	if (map != nil) {
+		lv_library_note(p, n);
+	}
+	return lv_mtl_new_library(self, _cmd, data, error);
+}
+
+- (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error
+{
+	NSData *d = url != nil ? [NSData dataWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:NULL] : nil;
+	lv_library_note(d.bytes, d.length);
+	return lv_mtl_new_library(self, _cmd, url, error);
+}
+
+- (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)error
+{
+	NSData *d = path != nil ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL] : nil;
+	lv_library_note(d.bytes, d.length);
+	return lv_mtl_new_library(self, _cmd, path, error);
+}
+
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error
 {
 	if (error != NULL) {
@@ -651,6 +693,8 @@ lv_metal_make_class(void)
 	/* stage 3: remember the function constants' values (specialization of the shaders, LVMetalGPU.m) */
 	lv_metal_hooks();
 	lv_spec_hooks();
+	/* the arguments of visible functions (CoreImage's stitchable kernels): from the metallib, no compiler service */
+	lv_stitch_hooks();
 	lv_pbdiag_install();
 	lv_exception_handler();
 }
