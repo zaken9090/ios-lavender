@@ -76,6 +76,8 @@ sub('''		const uint32_t *srow = (const uint32_t *)(src + (uint64_t)(sy + (int32_
 	}
 }
 
+static uint32_t lv_swap_masks[4];        /* (mk_fbyuv.py) swaps by layer mask: 2, 4, 6, other */
+
 /*
  * lavender (mk_fbyuv.py): a two-plane 4:2:0 layer (the camera preview) from source rect (sx, sy, sw, sh) into
  * logical rect (dx, dy, dw, dh) of the panel buffer, nearest neighbour, YCbCr BT.601 -> BGRA.
@@ -206,12 +208,14 @@ sub('''	if (lv_copy_drawn == 0) {
 		static uint32_t composed;
 		static uint64_t composed_abs;
 		composed_abs += mach_absolute_time() - lv_c0;
-		if (++composed % 300 == 0) {
+		if (++composed % 60 == 0) {
 			uint64_t ns = 0;
 			absolutetime_to_nanoseconds(composed_abs, &ns);
-			IOLog("SWEET FB: %u frames composed the copy way, %llu us each%s\\n", composed, ns / 1000 / 300,
-			    yuv_under ? " (a 4:2:0 layer under)" : "");
+			IOLog("SWEET FB: %u frames composed the copy way, %llu us each%s; swap masks 2:%u 4:%u 6:%u other:%u\\n", composed,
+			    ns / 1000 / 60, yuv_under ? " (a 4:2:0 layer under)" : "", lv_swap_masks[0], lv_swap_masks[1], lv_swap_masks[2],
+			    lv_swap_masks[3]);
 			composed_abs = 0;
+			lv_swap_masks[0] = lv_swap_masks[1] = lv_swap_masks[2] = lv_swap_masks[3] = 0;
 		}
 	}
 	if (lv_copy_drawn == 0) {
@@ -238,6 +242,7 @@ AppleCLCD::swap(const uint8_t *rec)
 	}
 	if (keepLayers != 0) {
 		uint32_t m = get32(rec, 0x104);
+		lv_swap_masks[m == 2 ? 0 : m == 4 ? 1 : m == 6 ? 2 : 3]++;
 		memcpy(mergedRec, rec, sizeof(mergedRec));
 		for (uint32_t i = 0; i < 4 && i < SWEET_FB_LAYERS; i++) {
 			static const uint32_t field[5][2] = { { 0x54, 4 }, { 0x64, 16 }, { 0xa4, 4 }, { 0xb4, 4 }, { 0xc4, 16 } };
