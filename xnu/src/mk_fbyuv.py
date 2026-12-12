@@ -749,7 +749,7 @@ sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride)
 	}
 	uint8_t *dst = lv_shot_pa != 0 ? (uint8_t *)topaz_gpu_pool_cached(lv_shot_pa) : NULL;
 	if (dst == NULL) {
-		IOLog("SWEET FB: no buffer to compose the screenshot in\n");
+		IOLog("SWEET FB: no buffer to compose the screenshot in\\n");
 		return 0;
 	}
 	bzero(dst, sz);
