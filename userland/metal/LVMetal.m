@@ -812,6 +812,28 @@ lv_mtl_new_library(id self, SEL cmd, id arg, NSError **error)
  * so the class Metal is named (LVMetalDevice) is made at load time with _MTLDevice as its superclass, carrying
  * the methods of LVMetalDeviceImpl above. (Calls to super in them reach NSObject's, not _MTLDevice's.)
  */
+/*
+ * DIAG (lv_dlprobe=1): CMCapture's VIS node reports -12786 ("Setup VIS Processor") when NSBundle cannot load
+ * /System/Library/VideoProcessors/VideoStabilizationV2.bundle; the NSError is not logged. Load each processor bundle
+ * the same way and print the result.
+ */
+static void
+lv_dlprobe(void)
+{
+	if (!lv_bootarg("lv_dlprobe", 0)) {
+		return;
+	}
+	NSArray<NSString *> *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:@"/System/Library/VideoProcessors" error:NULL];
+	for (NSString *n in names) {
+		NSString *path = [@"/System/Library/VideoProcessors" stringByAppendingPathComponent:n];
+		NSBundle *b = [NSBundle bundleWithPath:path];
+		NSError *e = nil;
+		BOOL ok = b != nil && [b loadAndReturnError:&e];
+		fprintf(stderr, "LVMetal: dlprobe %s: bundle %p load %d %s\n", n.UTF8String, (__bridge void *)b, ok,
+		    e != nil ? e.description.UTF8String : "");
+	}
+}
+
 __attribute__((constructor)) static void
 lv_metal_make_class(void)
 {
@@ -855,6 +877,7 @@ lv_metal_make_class(void)
 	}
 	objc_registerClassPair(c);
 	fprintf(stderr, "LVMetal: class LVMetalDevice made under _MTLDevice in %s\n", getprogname());
+	lv_dlprobe();
 	/* stage 3: remember the function constants' values (specialization of the shaders, LVMetalGPU.m) */
 	lv_metal_hooks();
 	lv_spec_hooks();
