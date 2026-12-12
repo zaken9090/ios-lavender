@@ -76,6 +76,8 @@ cam_live_run(void)
 		printf("LV CAM: live: no RDI path\\n");
 		return;
 	}
+	wr(cr_vfe, 0x0c4, 0xffffffffu);         /* every frame of the 32 (lv:camraw wrote one: 1 frame/s) */
+	wr(cr_vfe, 0x4ac, 2);
 	bad += cam_write_table(&cam_start, "start");
 	printf("LV CAM: live: %s camera streaming %ux%u (%d table errors)\\n", cam_front ? "front" : "main", RDI_W, RDI_H, bad);
 	uint64_t t0 = mach_absolute_time();
@@ -243,6 +245,7 @@ isp_fill_camera(SweetSurface *s)
 	if (va == NULL || s->planeCount < 2 || lv_cam_live_frame(&raw, &rw, &rh, &rs, &seq, &front) != 0) {
 		return -1;
 	}
+	uint64_t t0 = mach_absolute_time();
 	if (s_cam_gamma[255] == 0) {
 		for (uint32_t i = 0; i < 256; i++) {      /* about x^(1/2.2): a square-root curve with a linear foot */
 			uint32_t v = i < 4 ? i * 4 : 0;
@@ -309,6 +312,13 @@ isp_fill_camera(SweetSurface *s)
 	}
 	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
 	sweet_surface_touch(s);
+	static uint32_t n;
+	if (n++ % 60 == 0) {
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu ms, luma %llu", n, seq, rw, rh, W, H, full ? "420f" : "420v",
+		    ns / 1000000, ysum / ((uint64_t)W * H));
+	}
 	return (int)(ysum / ((uint64_t)W * H));
 }
 

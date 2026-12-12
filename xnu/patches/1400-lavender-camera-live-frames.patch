@@ -1,16 +1,16 @@
-From 6225cd3c68d5ff185cb8b52ab93046e0678f934c Mon Sep 17 00:00:00 2001
+From 41437268ea5662aa8a8dd5bd62094ccd4b1cf4eb Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 03:52:28 +0000
+Date: Sat, 12 Dec 2026 07:11:03 +0000
 Subject: [PATCH] lavender 1400 camera live frames
 
 The sensor streams while H10ISP runs; frames debayered into the preview buffers, simple AE (xnu/src/mk_camlive.py).
 ---
- bsd/dev/sweet_cam.c              | 178 ++++++++++++++++++++++++++++++-
- iokit/Kernel/arm/LavenderIsp.cpp | 110 ++++++++++++++++++-
- 2 files changed, 283 insertions(+), 5 deletions(-)
+ bsd/dev/sweet_cam.c              | 180 ++++++++++++++++++++++++++++++-
+ iokit/Kernel/arm/LavenderIsp.cpp | 118 +++++++++++++++++++-
+ 2 files changed, 293 insertions(+), 5 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index a6dfe7b..04eebb3 100644
+index a6dfe7b..00f64be 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -263,7 +263,7 @@ cam_scan(unsigned m)
@@ -22,7 +22,7 @@ index a6dfe7b..04eebb3 100644
  static unsigned cam_res = 2, cam_mclk = 24;
  static unsigned cam_front, cam_addr = 0x10;     /* lavender (mk_camraw3.py): 0 main S5KGM1, 1 front OV13855 */
  static uint32_t cr_w = 2000, cr_h = 1500, cr_stride = 2504;
-@@ -1015,6 +1015,96 @@ cam_raw_run(void)
+@@ -1015,6 +1015,98 @@ cam_raw_run(void)
  	}
  }
  
@@ -71,6 +71,8 @@ index a6dfe7b..04eebb3 100644
 +		printf("LV CAM: live: no RDI path\n");
 +		return;
 +	}
++	wr(cr_vfe, 0x0c4, 0xffffffffu);         /* every frame of the 32 (lv:camraw wrote one: 1 frame/s) */
++	wr(cr_vfe, 0x4ac, 2);
 +	bad += cam_write_table(&cam_start, "start");
 +	printf("LV CAM: live: %s camera streaming %ux%u (%d table errors)\n", cam_front ? "front" : "main", RDI_W, RDI_H, bad);
 +	uint64_t t0 = mach_absolute_time();
@@ -119,7 +121,7 @@ index a6dfe7b..04eebb3 100644
  /* mclk3 at 24 MHz: MMPLL10 at 576 MHz, divided by 24 */
  #define MMPLL10         0x190
  static uint32_t cam_pll_was = ~0u;
-@@ -1162,7 +1252,9 @@ cam_thread(void *arg __unused, wait_result_t w __unused)
+@@ -1162,7 +1254,9 @@ cam_thread(void *arg __unused, wait_result_t w __unused)
  		IOSleep(20);
  	}
  	if (ok && cci_reset()) {
@@ -130,7 +132,7 @@ index a6dfe7b..04eebb3 100644
  			cam_raw_run();
  		} else {
  			printf("LV CAM: CCI version 0x%08x; scanning\n", rd(cam_cci, CCI_HW_VERSION));
-@@ -1262,3 +1354,85 @@ lv_cam_raw(const char *arg)
+@@ -1262,3 +1356,85 @@ lv_cam_raw(const char *arg)
  	}
  }
  #endif /* ARM64_BOARD_CONFIG_SWEET */
@@ -217,7 +219,7 @@ index a6dfe7b..04eebb3 100644
 +}
 +#endif
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 748df76..766fe6c 100644
+index 748df76..86ccb94 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -123,12 +123,19 @@ static uint32_t s_isp_nbuf;
@@ -241,7 +243,7 @@ index 748df76..766fe6c 100644
  
  static bool
  isp_is_picture(uint32_t f)
-@@ -173,6 +180,88 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
+@@ -173,6 +180,96 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
  	return AppleH10CamInUserClient::sendFrame(ref, a, n);
  }
  
@@ -258,6 +260,7 @@ index 748df76..766fe6c 100644
 +	if (va == NULL || s->planeCount < 2 || lv_cam_live_frame(&raw, &rw, &rh, &rs, &seq, &front) != 0) {
 +		return -1;
 +	}
++	uint64_t t0 = mach_absolute_time();
 +	if (s_cam_gamma[255] == 0) {
 +		for (uint32_t i = 0; i < 256; i++) {      /* about x^(1/2.2): a square-root curve with a linear foot */
 +			uint32_t v = i < 4 ? i * 4 : 0;
@@ -324,13 +327,20 @@ index 748df76..766fe6c 100644
 +	}
 +	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
 +	sweet_surface_touch(s);
++	static uint32_t n;
++	if (n++ % 60 == 0) {
++		uint64_t ns = 0;
++		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu ms, luma %llu", n, seq, rw, rh, W, H, full ? "420f" : "420v",
++		    ns / 1000000, ysum / ((uint64_t)W * H));
++	}
 +	return (int)(ysum / ((uint64_t)W * H));
 +}
 +
  static void
  isp_frame_tick(thread_call_param_t, thread_call_param_t)
  {
-@@ -204,7 +293,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -204,7 +301,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  		uint64_t now = mach_absolute_time();
  		SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid);
  		if (si != NULL) {
@@ -344,7 +354,7 @@ index 748df76..766fe6c 100644
  		}
  		uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
  		if (m != NULL) {
-@@ -278,6 +372,9 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+@@ -278,6 +380,9 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
  static void
  isp_stop_frames(void)
  {
@@ -354,7 +364,7 @@ index 748df76..766fe6c 100644
  	s_isp_run = 0;
  	if (s_isp_lock != NULL) {
  		IOLockLock(s_isp_lock);
-@@ -536,7 +633,12 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -536,7 +641,12 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  	}
  	if (selector == 58 && s_isp_frames != 0 && s_isp_tc != NULL) {
  		s_isp_run = 1;
@@ -368,7 +378,7 @@ index 748df76..766fe6c 100644
  		isp_arm();
  	}
  	if (selector == 59) {
-@@ -561,6 +663,8 @@ lv_isp_start(void)
+@@ -561,6 +671,8 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_isp_drvlog", &s_isp_drvlog, sizeof(s_isp_drvlog));
  	PE_parse_boot_argn("lv_isp_frames", &s_isp_frames, sizeof(s_isp_frames));
  	PE_parse_boot_argn("lv_isp_fps", &s_isp_fps, sizeof(s_isp_fps));
