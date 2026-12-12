@@ -1,0 +1,133 @@
+From 1e59c4cd0b216e293c15a7434868acb0fde8cdcf Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 12 Dec 2026 20:58:24 +0000
+Subject: [PATCH] lavender 1405 isp still
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 80 ++++++++++++++++++++++++++++----
+ 1 file changed, 70 insertions(+), 10 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index e116a02..8b0ccd1 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -341,32 +341,90 @@ isp_fill_camera(SweetSurface *s)
+ 	return (int)(ysum / ((uint64_t)W * H));
+ }
+ 
+-static void
+-isp_frame_tick(thread_call_param_t, thread_call_param_t)
++/* (mk_ispstill.py) one image of pool pi and one metadata buffer of pool pm out of the queue */
++static bool
++isp_take_pair(uint32_t pi, uint32_t pm, struct isp_buf *bi, struct isp_buf *bm)
+ {
+-	if (!s_isp_run) {
+-		return;
+-	}
+ 	IOLockLock(s_isp_lock);
+ 	int img = -1, md = -1;
+ 	for (uint32_t i = 0; i < s_isp_nbuf; i++) {
+-		if (img < 0 && isp_is_picture(s_isp_buf[i].fmt)) {
++		if (img < 0 && s_isp_buf[i].pool == pi && isp_is_picture(s_isp_buf[i].fmt)) {
+ 			img = (int)i;
+-		} else if (md < 0 && s_isp_buf[i].fmt == 0) {
++		} else if (md < 0 && s_isp_buf[i].pool == pm && s_isp_buf[i].fmt == 0) {
+ 			md = (int)i;
+ 		}
+ 	}
+-	struct isp_buf bi, bm;
+ 	bool go = img >= 0 && md >= 0;
+ 	if (go) {
+-		bi = s_isp_buf[img];
+-		bm = s_isp_buf[md];
++		*bi = s_isp_buf[img];
++		*bm = s_isp_buf[md];
+ 		/* both leave the queue (H10ISP sends them again in a new sel 6) */
+ 		int hi = img > md ? img : md, lo = img > md ? md : img;
+ 		s_isp_buf[hi] = s_isp_buf[--s_isp_nbuf];
+ 		s_isp_buf[lo] = s_isp_buf[--s_isp_nbuf];
+ 	}
+ 	IOLockUnlock(s_isp_lock);
++	return go;
++}
++
++/* (mk_ispstill.py) a still: the camera frame scaled into the still surface, metadata marking a one-frame bracket */
++static void
++isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
++{
++	uint32_t fno = ++s_isp_fno;
++	uint64_t t0 = mach_absolute_time();
++	SweetSurface *si = sweet_surface_copy(bi->sid), *sm = sweet_surface_copy(bm->sid);
++	uint32_t w = 0, h = 0;
++	if (si != NULL) {
++		w = si->width;
++		h = si->height;
++		if ((s_isp_frames == 2 ? isp_fill_camera(si) : -1) < 0) {
++			isp_fill_pattern(si, fno);
++		}
++	}
++	uint64_t now = mach_absolute_time();
++	uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
++	if (m != NULL && sm->allocSize >= 0x200) {
++		bzero(m, 0x200);
++		memcpy(m + 4, &now, 8);
++		memcpy(m + 0xc, &fno, 4);
++		uint32_t sections = 3, sec2 = 0x100;
++		memcpy(m + 0x10, &sections, 4);         /* sections 0, 1 absent (offset 0) */
++		memcpy(m + 0x14 + 4 * 2, &sec2, 4);
++		m[sec2 + 0xc] = 1;                      /* bracketing capture */
++		m[sec2 + 0xd] = 1;                      /* count */
++		m[sec2 + 0xe] = 1;                      /* last */
++		m[sec2 + 0xf] = 0;                      /* pre-bracketing */
++		sweet_dcache_flush((vm_offset_t)m, 0x200);
++		sweet_surface_touch(sm);
++	}
++	OSSafeReleaseNULL(si);
++	OSSafeReleaseNULL(sm);
++	OSAsyncReference64 ref;
++	bzero(ref, sizeof(ref));
++	memcpy(ref, bi->ref, sizeof(uint64_t) * (bi->nref < kOSAsyncRef64Count ? bi->nref : kOSAsyncRef64Count));
++	ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)bi->cb;
++	ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)bi->refcon;
++	io_user_reference_t a[4] = { fno, 0, bm->sid, bi->sid };
++	IOReturn r = isp_send_async(ref, a, 4);
++	uint64_t ns;
++	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++	LOG("t=%u still %u: image %u %ux%u (pool %u) metadata %u (pool %u) -> %#x in %llu ms", isp_ms(), fno, bi->sid, w, h,
++	    bi->pool, bm->sid, bm->pool, r, ns / 1000000);
++}
++
++static void
++isp_frame_tick(thread_call_param_t, thread_call_param_t)
++{
++	if (!s_isp_run) {
++		return;
++	}
++	struct isp_buf bi, bm;
++	/* (mk_ispstill.py) a still asked for (pools 2 + 3) goes first */
++	if (isp_take_pair(2, 3, &bi, &bm)) {
++		isp_still(&bi, &bm);
++	}
++	bool go = isp_take_pair(1, 0, &bi, &bm);
+ 	if (go) {
+ 		uint32_t fno = ++s_isp_fno;
+ 		uint64_t now = mach_absolute_time();
+@@ -563,6 +621,7 @@ isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t ch, uint32_t i)
+ 	isp_put16(b, len, at + 0xc, c->fps);            /* max fps, 8.8 */
+ 	isp_put16(b, len, at + 0xe, 0x0100);            /* 1 fps min */
+ 	isp_put32(b, len, at + 0x10, 1);                /* (mk_isp12.py) primary scaler pool id: not the metadata's 0 */
++	isp_put32(b, len, at + 0x54, 2);                /* (mk_ispstill.py) still image pool id */
+ 	isp_put32(b, len, at + 0x3c, 0xffff);
+ 	isp_put32(b, len, at + 0x44, 1);                /* 10-bit raw */
+ 	b[at + 0x78] = (uint8_t)c->fes;
+@@ -616,6 +675,7 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 			/* (mk_isp12.py) metadata pool: id 0 (+0x64), buffer size -> width (v >> 4) + 1 = 1024 */
+ 			isp_put32(buf, len, 0x64, 0);
+ 			isp_put32(buf, len, 0x68, 0x3ff0);
++			isp_put32(buf, len, 0xb4, 3);   /* (mk_ispstill.py) still metadata pool id */
+ 		}
+ 		what = a0 == 0 ? "channel info: back 0x343, torch" : a0 == 2 ? "channel info: front 0x354" : "channel info: none";
+ 		break;
+-- 
+2.53.0
+
