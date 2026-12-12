@@ -38,13 +38,24 @@ sub('''    const uint8_t *src, uint32_t srcRowBytes, uint64_t srcLen, uint32_t s
 {
 	static uint16_t col[2048];''')
 
-sub('''		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
+sub('''		const uint32_t *srow = (const uint32_t *)(src + (uint64_t)(sy + (int32_t)ly - dy) * srcRowBytes);
+		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
 		for (uint32_t px = px0; px < px1; px++) {
 			drow[px] = srow[sx + (int32_t)col[px] - dx];
 		}
 	}
 }
-''', '''		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
+''', '''		const uint32_t *srow = (const uint32_t *)(src + (uint64_t)(sy + (int32_t)ly - dy) * srcRowBytes);
+		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
+		/*
+		 * (mk_fbyuv.py) the row into cached memory first: GPU pool surfaces are write-combined, a 32-bit read each
+		 * pixel took ~1 s a frame for a full-screen layer; one memcpy per row streams it.
+		 */
+		static uint32_t line[4096];
+		if (w <= 4096) {
+			memcpy(line, srow + sx, (size_t)w * 4);
+			srow = line - sx;
+		}
 		if (!over) {
 			for (uint32_t px = px0; px < px1; px++) {
 				drow[px] = srow[sx + (int32_t)col[px] - dx];
@@ -103,6 +114,13 @@ sweet_fit_yuv(uint8_t *dst, uint32_t dstRowBytes, uint32_t pw, uint32_t ph, uint
 		int64_t ly = py * lh / ph, v = sy + (ly - dy) * sh / dh;
 		v = v < sy ? sy : v >= sy + sh ? sy + sh - 1 : v;
 		const uint8_t *yr = yb + (uint64_t)v * yRow, *cr = cb + (uint64_t)(v / 2) * cRow;
+		static uint8_t yl[4096], cl[4096];      /* (rows into cached memory first, as above) */
+		if ((uint32_t)(sx + sw) <= sizeof(yl) && ((uint32_t)(sx + sw) | 1u) < sizeof(cl)) {
+			memcpy(yl + sx, yr + sx, (size_t)sw);
+			memcpy(cl + (sx & ~1), cr + (sx & ~1), (size_t)(sw + 2) & ~(size_t)1);
+			yr = yl;
+			cr = cl;
+		}
 		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
 		for (int64_t px = px0; px < px1; px++) {
 			uint32_t x = col[px];
@@ -131,6 +149,7 @@ sub('''	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
 		uint32_t id = get32(rec, 0x54 + 4 * layer);
 		const uint8_t *a = rec + 0x64 + 16 * layer;''', '''	/* lavender (mk_fbyuv.py): two-plane 4:2:0 layers (the camera preview) under the others */
 	bool yuv_under = false;
+	uint64_t lv_c0 = mach_absolute_time();
 	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS && sweet_fb_fit_on(); layer++) {
 		uint32_t id = get32(rec, 0x54 + 4 * layer);
 		if (!(mask & (1u << layer)) || id == 0) {
@@ -180,6 +199,23 @@ sub('''	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
 sub('''			    s->width, s->height, sx, sy, dx, dy, w, h);
 			lv_copy_drawn++;''', '''			    s->width, s->height, sx, sy, dx, dy, w, h, yuv_under);
 			lv_copy_drawn++;''')
+
+# time of the composition, now and then
+sub('''	if (lv_copy_drawn == 0) {
+		/* lavender (mk_blankkeep.py)''', '''	{
+		static uint32_t composed;
+		static uint64_t composed_abs;
+		composed_abs += mach_absolute_time() - lv_c0;
+		if (++composed % 300 == 0) {
+			uint64_t ns = 0;
+			absolutetime_to_nanoseconds(composed_abs, &ns);
+			IOLog("SWEET FB: %u frames composed the copy way, %llu us each%s\\n", composed, ns / 1000 / 300,
+			    yuv_under ? " (a 4:2:0 layer under)" : "");
+			composed_abs = 0;
+		}
+	}
+	if (lv_copy_drawn == 0) {
+		/* lavender (mk_blankkeep.py)''')
 
 # a swap names only the layers it changes: the others keep their surface (as Apple's display coprocessor does)
 sub('''void

@@ -1,14 +1,14 @@
-From ff0bc3585fb375a2e9e115b9fede531992259068 Mon Sep 17 00:00:00 2001
+From e9c7c0736635661e2b5a04332b743160b86e206e Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 12:14:47 +0000
+Date: Sat, 12 Dec 2026 12:24:28 +0000
 Subject: [PATCH] lavender 1401 framebuffer 4:2:0 layers
 
 ---
- iokit/Kernel/arm/SweetFramebuffer.cpp | 156 +++++++++++++++++++++++++-
- 1 file changed, 152 insertions(+), 4 deletions(-)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 185 +++++++++++++++++++++++++-
+ 1 file changed, 181 insertions(+), 4 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index b03e7f6..44dce96 100644
+index b03e7f6..07a7ec9 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -123,7 +123,7 @@ sweet_fb_fit_on(void)
@@ -20,12 +20,21 @@ index b03e7f6..44dce96 100644
  {
  	static uint16_t col[2048];
  	static uint32_t colFor;
-@@ -176,8 +176,82 @@ sweet_fit_copy(uint8_t *dst, uint32_t dstRowBytes, uint32_t pw, uint32_t ph, uin
+@@ -176,8 +176,98 @@ sweet_fit_copy(uint8_t *dst, uint32_t dstRowBytes, uint32_t pw, uint32_t ph, uin
  		uint32_t ly = (uint32_t)((uint64_t)py * lh / ph);
  		const uint32_t *srow = (const uint32_t *)(src + (uint64_t)(sy + (int32_t)ly - dy) * srcRowBytes);
  		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
 -		for (uint32_t px = px0; px < px1; px++) {
 -			drow[px] = srow[sx + (int32_t)col[px] - dx];
++		/*
++		 * (mk_fbyuv.py) the row into cached memory first: GPU pool surfaces are write-combined, a 32-bit read each
++		 * pixel took ~1 s a frame for a full-screen layer; one memcpy per row streams it.
++		 */
++		static uint32_t line[4096];
++		if (w <= 4096) {
++			memcpy(line, srow + sx, (size_t)w * 4);
++			srow = line - sx;
++		}
 +		if (!over) {
 +			for (uint32_t px = px0; px < px1; px++) {
 +				drow[px] = srow[sx + (int32_t)col[px] - dx];
@@ -84,6 +93,13 @@ index b03e7f6..44dce96 100644
 +		int64_t ly = py * lh / ph, v = sy + (ly - dy) * sh / dh;
 +		v = v < sy ? sy : v >= sy + sh ? sy + sh - 1 : v;
 +		const uint8_t *yr = yb + (uint64_t)v * yRow, *cr = cb + (uint64_t)(v / 2) * cRow;
++		static uint8_t yl[4096], cl[4096];      /* (rows into cached memory first, as above) */
++		if ((uint32_t)(sx + sw) <= sizeof(yl) && ((uint32_t)(sx + sw) | 1u) < sizeof(cl)) {
++			memcpy(yl + sx, yr + sx, (size_t)sw);
++			memcpy(cl + (sx & ~1), cr + (sx & ~1), (size_t)(sw + 2) & ~(size_t)1);
++			yr = yl;
++			cr = cl;
++		}
 +		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
 +		for (int64_t px = px0; px < px1; px++) {
 +			uint32_t x = col[px];
@@ -105,7 +121,7 @@ index b03e7f6..44dce96 100644
  		}
  	}
  }
-@@ -1831,6 +1905,36 @@ sweet_fps_count(void)
+@@ -1831,6 +1921,36 @@ sweet_fps_count(void)
  void
  AppleCLCD::swap(const uint8_t *rec)
  {
@@ -142,12 +158,13 @@ index b03e7f6..44dce96 100644
  	/*
  	 * lavender (mk_scanout.py): a surface that names another one ("lv-show") is shown as that one -
  	 * the finished frame's copy, which CoreAnimation never draws into.
-@@ -3047,6 +3151,50 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3047,6 +3167,51 @@ AppleCLCD::present(const uint8_t *rec)
  		}
  	}
  
 +	/* lavender (mk_fbyuv.py): two-plane 4:2:0 layers (the camera preview) under the others */
 +	bool yuv_under = false;
++	uint64_t lv_c0 = mach_absolute_time();
 +	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS && sweet_fb_fit_on(); layer++) {
 +		uint32_t id = get32(rec, 0x54 + 4 * layer);
 +		if (!(mask & (1u << layer)) || id == 0) {
@@ -193,7 +210,7 @@ index b03e7f6..44dce96 100644
  	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
  		uint32_t id = get32(rec, 0x54 + 4 * layer);
  		const uint8_t *a = rec + 0x64 + 16 * layer;
-@@ -3087,7 +3235,7 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3087,7 +3252,7 @@ AppleCLCD::present(const uint8_t *rec)
  		    s->memory != NULL && s->offset < s->memory->getLength()) {
  			sweet_fit_copy(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH,
  			    (const uint8_t *)(src + s->offset), s->bytesPerRow, s->memory->getLength() - s->offset,
@@ -202,6 +219,25 @@ index b03e7f6..44dce96 100644
  			lv_copy_drawn++;
  			s->release();
  			continue;
+@@ -3133,6 +3298,18 @@ AppleCLCD::present(const uint8_t *rec)
+ 		}
+ 		s->release();
+ 	}
++	{
++		static uint32_t composed;
++		static uint64_t composed_abs;
++		composed_abs += mach_absolute_time() - lv_c0;
++		if (++composed % 300 == 0) {
++			uint64_t ns = 0;
++			absolutetime_to_nanoseconds(composed_abs, &ns);
++			IOLog("SWEET FB: %u frames composed the copy way, %llu us each%s\n", composed, ns / 1000 / 300,
++			    yuv_under ? " (a 4:2:0 layer under)" : "");
++			composed_abs = 0;
++		}
++	}
+ 	if (lv_copy_drawn == 0) {
+ 		/* lavender (mk_blankkeep.py): with the display on the last picture stays (the backlight fades over it) */
+ 		static int keep = -1;
 -- 
 2.53.0
 
