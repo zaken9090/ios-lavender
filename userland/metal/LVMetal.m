@@ -262,7 +262,7 @@ lv_camdiag_install(void)
 					if (kind == '@') {
 						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %s\n", cn, nm, r != 0 ? "ok" : "NIL");
 					} else if (kind == 'b') {
-						NSError *err = (strstr(nm, "error:") != NULL && b != 0) ? *(NSError *__autoreleasing *)b : nil;
+						NSError *err = (strstr(nm, "error:") != NULL && b != 0) ? (__bridge NSError *)*(void **)(void *)b : nil;
 						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %d %s\n", cn, nm, (int)(r & 0xff),
 						    err != nil ? [[err description] UTF8String] : "");
 					} else if (kind == 'p') {
