@@ -48,5 +48,24 @@ sub('''			R = (int)(((R - 64) * gr) >> 18);         /* 10 bits, black 64, digita
 			G = lg[G];
 			B = lb[B];''')
 
+# (diagnostic) the time in the raw line copies, the rest is the conversion
+sub('''		if (have != ry || seq != s_cam_seq_lines) {
+			uint32_t n = rs < sizeof(lines[0]) ? rs : (uint32_t)sizeof(lines[0]);''', '''		if (have != ry || seq != s_cam_seq_lines) {
+			uint64_t c0 = mach_absolute_time();
+			uint32_t n = rs < sizeof(lines[0]) ? rs : (uint32_t)sizeof(lines[0]);''')
+sub('''			have = ry;
+			s_cam_seq_lines = seq;
+		}''', '''			have = ry;
+			s_cam_seq_lines = seq;
+			copy_abs += mach_absolute_time() - c0;
+		}''')
+sub('''	uint64_t ysum = 0;
+	int64_t gg''', '''	uint64_t ysum = 0, copy_abs = 0;
+	int64_t gg''')
+sub('''		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);''', '''		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		uint64_t cns = 0;
+		absolutetime_to_nanoseconds(copy_abs, &cns);
+		LOG("camera frame %u: %llu ms of it in the raw line copies", n, cns / 1000000);''')
+
 open(path, 'w', newline='').write(s)
 print('mk_ispfast: ok')

@@ -1,19 +1,22 @@
-From f6d4384576ef3607c362fea1cd0957bb2cb85e64 Mon Sep 17 00:00:00 2001
+From ca1a8347e34525509a2950292641f5af304923f4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 14:25:33 +0000
+Date: Sat, 12 Dec 2026 14:34:53 +0000
 Subject: [PATCH] lavender 1402 isp frame tables
 
 ---
- iokit/Kernel/arm/LavenderIsp.cpp | 23 +++++++++++++++++------
- 1 file changed, 17 insertions(+), 6 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 30 +++++++++++++++++++++++-------
+ 1 file changed, 23 insertions(+), 7 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index c1f8983..b5874d4 100644
+index c1f8983..b2e5f1a 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -227,6 +227,20 @@ isp_fill_camera(SweetSurface *s)
+@@ -225,19 +225,35 @@ isp_fill_camera(SweetSurface *s)
+ 		colw = W;
+ 	}
  	/* Bayer: main GRBG (G R / B G), front BGGR (B G / G R) */
- 	uint64_t ysum = 0;
+-	uint64_t ysum = 0;
++	uint64_t ysum = 0, copy_abs = 0;
  	int64_t gg = (int64_t)s_cam_dg << 8, gr = (int64_t)s_cam_dg * s_cam_wb_r, gb = (int64_t)s_cam_dg * s_cam_wb_b;
 +	/* lavender (mk_ispfast.py): black level, gain and gamma of a 10-bit value per colour, one table each */
 +	static uint8_t lut[3][1024];
@@ -32,7 +35,20 @@ index c1f8983..b5874d4 100644
  	for (uint32_t y = 0; y < H; y++) {
  		uint32_t ry = ((uint64_t)y * rh / H) & ~1u;
  		/* the two raw lines into cached memory first: the RDI buffer is uncached, byte reads cost ~90 ns each */
-@@ -254,12 +268,9 @@ isp_fill_camera(SweetSurface *s)
+ 		static uint8_t lines[2][8192];
+ 		static uint32_t have = ~0u;
+ 		if (have != ry || seq != s_cam_seq_lines) {
++			uint64_t c0 = mach_absolute_time();
+ 			uint32_t n = rs < sizeof(lines[0]) ? rs : (uint32_t)sizeof(lines[0]);
+ 			memcpy(lines[0], raw + (uint64_t)ry * rs, n);
+ 			memcpy(lines[1], raw + (uint64_t)(ry + 1) * rs, n);
+ 			have = ry;
+ 			s_cam_seq_lines = seq;
++			copy_abs += mach_absolute_time() - c0;
+ 		}
+ 		const uint8_t *r0 = lines[0], *r1 = lines[1];
+ 		uint8_t *yo = va + yp->offset + (uint64_t)y * yp->bytesPerRow;
+@@ -254,12 +270,9 @@ isp_fill_camera(SweetSurface *s)
  			} else {
  				G = (p00 + p11) >> 1; R = p01; B = p10;
  			}
@@ -48,6 +64,16 @@ index c1f8983..b5874d4 100644
  			int Y = (77 * R + 150 * G + 29 * B) >> 8;
  			ysum += (uint32_t)Y;
  			yo[x] = (uint8_t)(full ? Y : 16 + ((Y * 219) >> 8));
+@@ -280,6 +293,9 @@ isp_fill_camera(SweetSurface *s)
+ 	if (n++ % 60 == 0) {
+ 		uint64_t ns = 0;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++		uint64_t cns = 0;
++		absolutetime_to_nanoseconds(copy_abs, &cns);
++		LOG("camera frame %u: %llu ms of it in the raw line copies", n, cns / 1000000);
+ 		const uint8_t *mid = raw + (uint64_t)(rh / 2) * rs + rs / 2;
+ 		const uint8_t *ym = va + yp->offset + (uint64_t)(H / 2) * yp->bytesPerRow + W / 2;
+ 		const uint8_t *cm = va + cp->offset + (uint64_t)(H / 4) * cp->bytesPerRow + (W / 2 & ~1u);
 -- 
 2.53.0
 
