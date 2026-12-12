@@ -1,0 +1,53 @@
+From f6d4384576ef3607c362fea1cd0957bb2cb85e64 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 12 Dec 2026 14:25:33 +0000
+Subject: [PATCH] lavender 1402 isp frame tables
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 23 +++++++++++++++++------
+ 1 file changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index c1f8983..b5874d4 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -227,6 +227,20 @@ isp_fill_camera(SweetSurface *s)
+ 	/* Bayer: main GRBG (G R / B G), front BGGR (B G / G R) */
+ 	uint64_t ysum = 0;
+ 	int64_t gg = (int64_t)s_cam_dg << 8, gr = (int64_t)s_cam_dg * s_cam_wb_r, gb = (int64_t)s_cam_dg * s_cam_wb_b;
++	/* lavender (mk_ispfast.py): black level, gain and gamma of a 10-bit value per colour, one table each */
++	static uint8_t lut[3][1024];
++	static int64_t lutFor[3] = { -1, -1, -1 };
++	const int64_t gains[3] = { gr, gg, gb };
++	for (uint32_t c = 0; c < 3; c++) {
++		if (lutFor[c] != gains[c]) {
++			for (int v = 0; v < 1024; v++) {
++				int o = (int)(((v - 64) * gains[c]) >> 18);
++				lut[c][v] = s_cam_gamma[o < 0 ? 0 : o > 255 ? 255 : o];
++			}
++			lutFor[c] = gains[c];
++		}
++	}
++	const uint8_t *lr = lut[0], *lg = lut[1], *lb = lut[2];
+ 	for (uint32_t y = 0; y < H; y++) {
+ 		uint32_t ry = ((uint64_t)y * rh / H) & ~1u;
+ 		/* the two raw lines into cached memory first: the RDI buffer is uncached, byte reads cost ~90 ns each */
+@@ -254,12 +268,9 @@ isp_fill_camera(SweetSurface *s)
+ 			} else {
+ 				G = (p00 + p11) >> 1; R = p01; B = p10;
+ 			}
+-			R = (int)(((R - 64) * gr) >> 18);         /* 10 bits, black 64, digital gain x white balance -> 8 bits */
+-			G = (int)(((G - 64) * gg) >> 18);
+-			B = (int)(((B - 64) * gb) >> 18);
+-			R = s_cam_gamma[R < 0 ? 0 : R > 255 ? 255 : R];
+-			G = s_cam_gamma[G < 0 ? 0 : G > 255 ? 255 : G];
+-			B = s_cam_gamma[B < 0 ? 0 : B > 255 ? 255 : B];
++			R = lr[R];                                 /* 10 bits, black 64, digital gain x white balance, gamma */
++			G = lg[G];
++			B = lb[B];
+ 			int Y = (77 * R + 150 * G + 29 * B) >> 8;
+ 			ysum += (uint32_t)Y;
+ 			yo[x] = (uint8_t)(full ? Y : 16 + ((Y * 219) >> 8));
+-- 
+2.53.0
+
