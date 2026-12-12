@@ -282,6 +282,83 @@ sub('''		if (sweet_fb_fit_on() && src != 0 && bpe == 4 && s->elementWidth == 1 &
 		if (sweet_fb_fit_on() && src != 0 && bpe == 4 && s->elementWidth == 1 && s->elementHeight == 1 &&
 		    s->memory != NULL && s->offset < s->memory->getLength()) {''')
 
+# the 32-bit layers over a 4:2:0 one: kept scaled in a cached buffer, read again only when a swap names them
+sub('''static uint32_t lv_swap_masks[4];        /* (mk_fbyuv.py) swaps by layer mask: 2, 4, 6, other */''',
+    '''static uint32_t lv_swap_masks[4];        /* (mk_fbyuv.py) swaps by layer mask: 2, 4, 6, other */
+static volatile uint32_t lv_layers_named;  /* (mk_fbyuv.py) layers named by swaps since the last composition */
+static uint32_t *lv_ui_cache;              /* (mk_fbyuv.py) the panel-sized 32-bit layers, scaled, premultiplied */
+static uint32_t lv_ui_cache_id[4], lv_ui_cache_bytes;   /* (SWEET_FB_LAYERS) */
+
+/* (mk_fbyuv.py) src over dst, premultiplied alpha, the whole panel */
+static void
+sweet_blend_over(uint8_t *dst, uint32_t dstRowBytes, const uint32_t *src, uint32_t pw, uint32_t ph)
+{
+	for (uint32_t py = 0; py < ph; py++) {
+		const uint32_t *srow = src + (uint64_t)py * pw;
+		uint32_t *drow = (uint32_t *)(dst + (uint64_t)py * dstRowBytes);
+		for (uint32_t px = 0; px < pw; px++) {
+			uint32_t v = srow[px], a = v >> 24;
+			if (a == 255) {
+				drow[px] = v;
+			} else if (v != 0) {
+				uint32_t d = drow[px], k = 255 - a;
+				uint32_t rb = ((d & 0xff00ffu) * k + 0x800080u) >> 8 & 0xff00ffu, g = ((d & 0xff00u) * k + 0x8000u) >> 8 & 0xff00u;
+				drow[px] = 0xff000000u | ((v & 0xff00ffu) + rb > 0xff00ffu ? 0xff00ffu : (v & 0xff00ffu) + rb) |
+				    ((v & 0xff00u) + g > 0xff00u ? 0xff00u : (v & 0xff00u) + g);
+			}
+		}
+	}
+}''')
+sub('''	bool yuv_under = false;
+	uint64_t lv_c0 = mach_absolute_time();''', '''	bool yuv_under = false;
+	uint64_t lv_c0 = mach_absolute_time();
+	uint32_t named = OSBitAndAtomic(0, &lv_layers_named);    /* (taken: what later swaps name counts for the next) */''')
+sub('''		/* lavender (mk_fbyuv.py): a GPU pool layer read through the cacheable view, invalidated first (lv_fb_cachedread=0: no) */''',
+    '''		/*
+		 * lavender (mk_fbyuv.py): over a 4:2:0 layer the first 32-bit layer comes from a cached, scaled copy; it is read
+		 * again only when a swap names it or its surface changes (the preview alone changes most frames).
+		 */
+		static int uiCache = -1;
+		if (uiCache < 0) {
+			uiCache = 1;
+			PE_parse_boot_argn("lv_fb_uicache", &uiCache, sizeof(uiCache));
+		}
+		if (uiCache && yuv_under && !ui_cached_done && sweet_fb_fit_on() && src != 0 && bpe == 4 && s->elementWidth == 1 &&
+		    s->elementHeight == 1 && s->memory != NULL && s->offset < s->memory->getLength()) {
+			uint64_t need = (uint64_t)fWidth * fHeight * 4;
+			if (lv_ui_cache == NULL && need <= (64ull << 20)) {
+				lv_ui_cache = (uint32_t *)IOMallocData((vm_size_t)need);
+				lv_ui_cache_bytes = lv_ui_cache != NULL ? (uint32_t)need : 0;
+				bzero(lv_ui_cache_id, sizeof(lv_ui_cache_id));
+			}
+			if (lv_ui_cache != NULL && lv_ui_cache_bytes == need) {
+				if ((named & (1u << layer)) || lv_ui_cache_id[layer] != id) {
+					uintptr_t from = src;
+					uint8_t *c = s->gpuPool && s->scanoutPhys != 0 ? (uint8_t *)topaz_gpu_pool_cached(s->scanoutPhys) : NULL;
+					uint64_t n = (uint64_t)s->bytesPerRow * s->height;
+					if (c != NULL && s->offset + n <= s->memory->getLength() && n < (1ull << 31)) {
+						sweet_dcache_flush((vm_offset_t)(c + s->offset), (unsigned)n);
+						from = (uintptr_t)c;
+					}
+					bzero(lv_ui_cache, (size_t)need);
+					sweet_fit_copy((uint8_t *)lv_ui_cache, fWidth * 4, fWidth, fHeight, fLogicalW, fLogicalH,
+					    (const uint8_t *)(from + s->offset), s->bytesPerRow, s->memory->getLength() - s->offset,
+					    s->width, s->height, sx, sy, dx, dy, w, h);
+					bzero(lv_ui_cache_id, sizeof(lv_ui_cache_id));
+					lv_ui_cache_id[layer] = id;
+				}
+				sweet_blend_over(dst, fRowBytes, lv_ui_cache, fWidth, fHeight);
+				ui_cached_done = true;
+				lv_copy_drawn++;
+				s->release();
+				continue;
+			}
+		}
+		/* lavender (mk_fbyuv.py): a GPU pool layer read through the cacheable view, invalidated first (lv_fb_cachedread=0: no) */''')
+sub('''	uint32_t named = OSBitAndAtomic(0, &lv_layers_named);    /* (taken: what later swaps name counts for the next) */''',
+    '''	uint32_t named = OSBitAndAtomic(0, &lv_layers_named);    /* (taken: what later swaps name counts for the next) */
+	bool ui_cached_done = false;''')
+
 # a swap names only the layers it changes: the others keep their surface (as Apple's display coprocessor does)
 sub('''void
 AppleCLCD::swap(const uint8_t *rec)
@@ -304,6 +381,7 @@ AppleCLCD::swap(const uint8_t *rec)
 	if (keepLayers != 0) {
 		uint32_t m = get32(rec, 0x104);
 		lv_swap_masks[m == 2 ? 0 : m == 4 ? 1 : m == 6 ? 2 : 3]++;
+		(void)OSBitOrAtomic(m, &lv_layers_named);
 		memcpy(mergedRec, rec, sizeof(mergedRec));
 		for (uint32_t i = 0; i < 4 && i < SWEET_FB_LAYERS; i++) {
 			static const uint32_t field[5][2] = { { 0x54, 4 }, { 0x64, 16 }, { 0xa4, 4 }, { 0xb4, 4 }, { 0xc4, 16 } };
