@@ -157,6 +157,26 @@ AppleAVE2UserClient::slot(uint32_t seq, SweetSurface **hold)
 	return va + (seq % AVE_SLOTS) * AVE_SLOT;
 }
 
+static uint32_t ave_u32(const uint8_t *p, uint32_t off);
+
+/* the newest valid mailbox slot carrying command cmd: its sequence number (or ~0) */
+static uint32_t
+ave_find(const uint8_t *mb, uint32_t cmd, bool say)
+{
+	uint32_t best = ~0u;
+	for (uint32_t i = 0; i < AVE_SLOTS; i++) {
+		const uint8_t *s = mb + i * AVE_SLOT;
+		if (say && (s[0] != 0 || ave_u32(s, 0x30) != 0)) {
+			IOLog("LV AVE:   slot %u: valid %u seq %u cmd %#x frame %u\n", i, s[0], ave_u32(s, 4), ave_u32(s, 0x30),
+			    ave_u32(s, 0x34));
+		}
+		if (s[0] != 0 && ave_u32(s, 0x30) == cmd && (best == ~0u || ave_u32(s, 4) > best)) {
+			best = ave_u32(s, 4);
+		}
+	}
+	return best;
+}
+
 static uint32_t
 ave_u32(const uint8_t *p, uint32_t off)
 {
@@ -261,20 +281,23 @@ AppleAVE2UserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 			ave_surface_line("header 0", ave_u32(hdr, 0x198));
 			ave_surface_line("slices 0", ave_u32(hdr, 0x1e8));
 		}
-		if (selector == 4) {
-			SweetSurface *mb;
-			uint8_t *s = slot(seq, &mb);
-			if (s != NULL) {
-				if (say) {
-					LOG("  init slot: valid %u seq %u cmd %#x", s[0], ave_u32(s, 4), ave_u32(s, 0x30));
-				}
+		/* the slot of this command (pre-init 0x4568, init 0x4567) answered through the completion port */
+		SweetSurface *mb;
+		uint8_t *s0 = slot(0, &mb);
+		if (s0 != NULL) {
+			uint32_t q = ave_find(s0, selector == 3 ? 0x4568 : 0x4567, say);
+			if (q == ~0u) {
+				q = selector == 4 ? seq : ave_u32(hdr, 0x14);
+			}
+			uint8_t *s = s0 + (q % AVE_SLOTS) * AVE_SLOT;
+			if (selector == 4) {
 				memcpy(s + 0xcc, hdr + 0x148, 80);      /* coded buffers [20] */
 				memcpy(s + 0x11c, hdr + 0x198, 80);     /* coded headers [20] */
 				memcpy(s + 0x16c, hdr + 0x1e8, 80);     /* slice headers [20] */
 				sweet_dcache_flush((vm_offset_t)s, AVE_SLOT);
-				mb->release();
 			}
-			complete(seq, kIOReturnSuccess);
+			mb->release();
+			complete(q, kIOReturnSuccess);
 		}
 		return kIOReturnSuccess;
 	}
@@ -291,6 +314,20 @@ AppleAVE2UserClient::externalMethod(uint32_t selector, IOExternalMethodArguments
 			mb->release();
 		}
 		return kIOReturnUnsupported;            /* (stage 1: no encoder yet) */
+	}
+	case 5:
+	case 6:
+	case 8: {
+		/* stop 0x456b, complete frames 0x456a, reset between passes 0x456c: answered at once */
+		static const uint32_t cmds[9] = { 0, 0, 0, 0, 0, 0x456b, 0x456a, 0, 0x456c };
+		SweetSurface *mb;
+		uint8_t *s0 = slot(0, &mb);
+		if (s0 != NULL) {
+			uint32_t q = ave_find(s0, cmds[selector], say);
+			mb->release();
+			complete(q != ~0u ? q : ave_u32(hdr, 0x14), kIOReturnSuccess);
+		}
+		return kIOReturnSuccess;
 	}
 	default:
 		return kIOReturnSuccess;
