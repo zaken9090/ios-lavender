@@ -1,0 +1,35 @@
+From a0318fa04b1b116ee9144fa6280e78dbb0013df3 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 12 Dec 2026 03:32:50 +0000
+Subject: [PATCH] lavender 1399 isp pool ids
+
+Primary scaler pool id 1 in the camera config, metadata pool size in the channel info (xnu/src/mk_isp12.py).
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index ed1b723..748df76 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -375,6 +375,7 @@ isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t ch, uint32_t i)
+ 	isp_put16(b, len, at + 0xa, c->bv);
+ 	isp_put16(b, len, at + 0xc, c->fps);            /* max fps, 8.8 */
+ 	isp_put16(b, len, at + 0xe, 0x0100);            /* 1 fps min */
++	isp_put32(b, len, at + 0x10, 1);                /* (mk_isp12.py) primary scaler pool id: not the metadata's 0 */
+ 	isp_put32(b, len, at + 0x3c, 0xffff);
+ 	isp_put32(b, len, at + 0x44, 1);                /* 10-bit raw */
+ 	b[at + 0x78] = (uint8_t)c->fes;
+@@ -420,6 +421,9 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 			/* (mk_isp10.py) crop width / output width alignments: SetVideoOutputConfigurations divides by them */
+ 			isp_put32(buf, len, 0xf0, 2);
+ 			isp_put32(buf, len, 0xf4, 2);
++			/* (mk_isp12.py) metadata pool: id 0 (+0x64), buffer size -> width (v >> 4) + 1 = 1024 */
++			isp_put32(buf, len, 0x64, 0);
++			isp_put32(buf, len, 0x68, 0x3ff0);
+ 		}
+ 		what = a0 == 0 ? "channel info: back 0x343, torch" : a0 == 2 ? "channel info: front 0x354" : "channel info: none";
+ 		break;
+-- 
+2.53.0
+
