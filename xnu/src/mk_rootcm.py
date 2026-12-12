@@ -52,8 +52,8 @@ sub('''		if (restore) {
 			continue;
 		}''')
 sub('''		if (!lv_exists(kept)) {
-			int err = lv_copy(rootf[i].path, kept);''', '''		if (!lv_exists(kept) && !lv_exists(rootf[i].path)) {
-			/* (mk_rootcm.py) nothing there to keep: a marker, then ours */
+			int err = lv_copy(rootf[i].path, kept);''', '''		if (!lv_exists(kept) && (!lv_exists(rootf[i].path) || lv_exists(none))) {
+			/* (mk_rootcm.py) nothing there to keep (or the file is ours from an earlier boot): a marker, then ours */
 			int wn = lv_exists(none) ? 0 : lv_write(none, (const uint8_t *)"", 0);
 			int w = lv_write(rootf[i].path, d, size);
 			printf("LVINSTALL %s (none before, marker %d) -> %d\\n", rootf[i].path, wn, w);

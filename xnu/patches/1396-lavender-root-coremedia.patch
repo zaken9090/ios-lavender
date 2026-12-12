@@ -1,15 +1,15 @@
-From e06f4d390c8f7d94acd7eda77f975662233c67c3 Mon Sep 17 00:00:00 2001
+From 8e252b1e83b637da31267529dafdf5c92fbbd1a5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 01:38:02 +0000
+Date: Sat, 12 Dec 2026 01:47:47 +0000
 Subject: [PATCH] lavender 1396 root coremedia prefs
 
-Optional com.apple.coremedia preferences (CMCapture / H10ISP debug switches) among the root files; a marker when there was none (xnu/src/mk_rootcm.py).
+Optional com.apple.coremedia preferences (CMCapture / H10ISP debug switches) among the root files, owned by mobile; a marker when there was none (xnu/src/mk_rootcm.py).
 ---
  bsd/dev/topaz_fw.c | 19 +++++++++++++++++++
  1 file changed, 19 insertions(+)
 
 diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
-index 68d0f8a..a759873 100644
+index 68d0f8a..1f91413 100644
 --- a/bsd/dev/topaz_fw.c
 +++ b/bsd/dev/topaz_fw.c
 @@ -449,6 +449,8 @@ lavender_userland_install(void)
@@ -44,8 +44,8 @@ index 68d0f8a..a759873 100644
  		if (d == NULL || lv_same(rootf[i].path, d, size)) {
  			continue;
  		}
-+		if (!lv_exists(kept) && !lv_exists(rootf[i].path)) {
-+			/* (mk_rootcm.py) nothing there to keep: a marker, then ours */
++		if (!lv_exists(kept) && (!lv_exists(rootf[i].path) || lv_exists(none))) {
++			/* (mk_rootcm.py) nothing there to keep (or the file is ours from an earlier boot): a marker, then ours */
 +			int wn = lv_exists(none) ? 0 : lv_write(none, (const uint8_t *)"", 0);
 +			int w = lv_write(rootf[i].path, d, size);
 +			printf("LVINSTALL %s (none before, marker %d) -> %d\n", rootf[i].path, wn, w);
