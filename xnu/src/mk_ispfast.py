@@ -5,6 +5,11 @@ isp_fill_camera (mk_camlive.py) turned each Bayer cell into an output pixel with
 a second. The three steps are one function of the 10-bit raw value per colour; three 1024-entry tables, rebuilt
 when the gains change (the AE moves the digital gain), do them with one load each.
 
+Measured, the conversion was bound by memory, not by that arithmetic: ~23 ms of a frame went to copying raw lines out
+of the Normal non-cacheable RDI buffer and most of the rest to byte stores into the write-combined pool surface. The raw
+buffer is now read through a cacheable view of it (invalidated once a frame) and each output row is built in cached
+memory and copied out whole.
+
 usage: python mk_ispfast.py XNU_TREE
 """
 import sys
@@ -48,24 +53,69 @@ sub('''			R = (int)(((R - 64) * gr) >> 18);         /* 10 bits, black 64, digita
 			G = lg[G];
 			B = lb[B];''')
 
-# (diagnostic) the time in the raw line copies, the rest is the conversion
-sub('''		if (have != ry || seq != s_cam_seq_lines) {
-			uint32_t n = rs < sizeof(lines[0]) ? rs : (uint32_t)sizeof(lines[0]);''', '''		if (have != ry || seq != s_cam_seq_lines) {
-			uint64_t c0 = mach_absolute_time();
-			uint32_t n = rs < sizeof(lines[0]) ? rs : (uint32_t)sizeof(lines[0]);''')
-sub('''			have = ry;
-			s_cam_seq_lines = seq;
-		}''', '''			have = ry;
-			s_cam_seq_lines = seq;
-			copy_abs += mach_absolute_time() - c0;
+# the raw frame through a cacheable view (invalidated once a frame), the output rows built in cached memory
+sub('''extern "C" void lv_cam_live_ae(uint32_t mean);''', '''extern "C" void lv_cam_live_ae(uint32_t mean);
+extern "C" uint64_t lv_cam_live_pa(void);       /* (mk_ispfast.py) the raw buffer's physical address */''')
+sub('''	uint64_t t0 = mach_absolute_time();
+	if (s_cam_gamma[255] == 0) {''', '''	uint64_t t0 = mach_absolute_time();
+	/*
+	 * lavender (mk_ispfast.py): the RDI buffer is Normal non-cacheable: the line copies took ~23 ms a frame. A cacheable
+	 * view of it (a descriptor of its own, mapped once), invalidated before each frame, reads at cache speed.
+	 */
+	static const uint8_t *cview;
+	static uint64_t cviewPa;
+	uint64_t rpa = lv_cam_live_pa();
+	if (rpa != 0 && cviewPa != rpa) {
+		IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(rpa, 4u << 20,
+		    kIODirectionInOut | (kIOCopybackCache << kIOMemoryBufferCacheShift), TASK_NULL);
+		IOMemoryMap *map = md != NULL ? md->map(kIOMapCopybackCache) : NULL;
+		if (map != NULL) {
+			cview = (const uint8_t *)map->getVirtualAddress();        /* (kept for good, with md) */
+			cviewPa = rpa;
+			LOG("the raw buffer %#llx: a cacheable view for the conversion", rpa);
+		} else {
+			OSSafeReleaseNULL(md);
+		}
+	}
+	if (cview != NULL && cviewPa == rpa && (uint64_t)rs * rh <= (4u << 20)) {
+		sweet_dcache_flush((vm_offset_t)cview, (unsigned)((uint64_t)rs * rh));
+		raw = cview;
+	}
+	if (s_cam_gamma[255] == 0) {''')
+sub('''		uint8_t *yo = va + yp->offset + (uint64_t)y * yp->bytesPerRow;
+		uint8_t *co = (y & 1) ? NULL : va + cp->offset + (uint64_t)(y / 2) * cp->bytesPerRow;''',
+    '''		/* (mk_ispfast.py) the row in cached memory, then one copy out: byte stores to the pool surface were ~40 ms a frame */
+		static uint8_t yrow[4096], crow[4096];
+		uint8_t *yout = va + yp->offset + (uint64_t)y * yp->bytesPerRow;
+		uint8_t *cout = (y & 1) ? NULL : va + cp->offset + (uint64_t)(y / 2) * cp->bytesPerRow;
+		uint8_t *yo = yrow, *co = cout != NULL ? crow : NULL;''')
+sub('''				co[x] = (uint8_t)(cb < 0 ? 0 : cb > 255 ? 255 : cb);
+				co[x + 1] = (uint8_t)(cr < 0 ? 0 : cr > 255 ? 255 : cr);
+			}
+		}''', '''				co[x] = (uint8_t)(cb < 0 ? 0 : cb > 255 ? 255 : cb);
+				co[x + 1] = (uint8_t)(cr < 0 ? 0 : cr > 255 ? 255 : cr);
+			}
+		}
+		memcpy(yout, yrow, W);
+		if (cout != NULL) {
+			memcpy(cout, crow, W);
 		}''')
-sub('''	uint64_t ysum = 0;
-	int64_t gg''', '''	uint64_t ysum = 0, copy_abs = 0;
-	int64_t gg''')
-sub('''		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);''', '''		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-		uint64_t cns = 0;
-		absolutetime_to_nanoseconds(copy_abs, &cns);
-		LOG("camera frame %u: %llu ms of it in the raw line copies", n, cns / 1000000);''')
+
+path2 = f'{tree}/bsd/dev/sweet_cam.c'
+t = open(path2, newline='').read()
+old = '''int
+lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *seq, uint32_t *front)'''
+assert t.count(old) == 1
+t = t.replace(old, '''/* lavender (mk_ispfast.py): the raw buffer's physical address (LavenderIsp maps it cacheable) */
+uint64_t lv_cam_live_pa(void);
+uint64_t
+lv_cam_live_pa(void)
+{
+	return cam_live_up && cr_buf != 0 ? cr_buf_pa : 0;
+}
+
+''' + old)
+open(path2, 'w', newline='').write(t)
 
 open(path, 'w', newline='').write(s)
 print('mk_ispfast: ok')
