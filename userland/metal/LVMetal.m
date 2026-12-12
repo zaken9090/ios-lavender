@@ -606,6 +606,47 @@ lv_mtl_new_library(id self, SEL cmd, id arg, NSError **error)
 	done([self newComputePipelineStateWithFunction:f error:NULL], nil);
 }
 
+/*
+ * The other pipeline-state entry points: _MTLDevice's own go to [self compiler] (a driver compiler we have none of)
+ * and give nil without an error (AppleCVAPhoto's depth kernels via -newComputePipelineStateWithDescriptor:error:,
+ * the camera graph then fails). The descriptor's pipelineLibrary / binaryArchives are not needed.
+ */
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error
+{
+	return [self newComputePipelineStateWithFunction:d.computeFunction error:error];
+}
+
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d completionHandler:(MTLNewComputePipelineStateCompletionHandler)done
+{
+	done([self newComputePipelineStateWithFunction:d.computeFunction error:NULL], nil);
+}
+
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o
+                            completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)done
+{
+	(void)o;
+	done([self newComputePipelineStateWithFunction:d.computeFunction error:NULL], nil, nil);
+}
+
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)f options:(MTLPipelineOption)o
+                          completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)done
+{
+	(void)o;
+	done([self newComputePipelineStateWithFunction:f error:NULL], nil, nil);
+}
+
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(MTLNewRenderPipelineStateCompletionHandler)done
+{
+	done([self newRenderPipelineStateWithDescriptor:d error:NULL], nil);
+}
+
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+                           completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)done
+{
+	(void)o;
+	done([self newRenderPipelineStateWithDescriptor:d error:NULL], nil, nil);
+}
+
 - (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)f
 {
 	(void)f;
