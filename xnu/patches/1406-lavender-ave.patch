@@ -1,21 +1,21 @@
-From 8eca5c18d4313a94ae7fb613f859df7b1345f59f Mon Sep 17 00:00:00 2001
+From 571a25bf26d0a26af6c49fac472b13107e32639a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 21:33:19 +0000
+Date: Sat, 12 Dec 2026 21:47:06 +0000
 Subject: [PATCH] lavender 1406 ave
 
 ---
- iokit/Kernel/arm/LavenderAve.cpp | 274 +++++++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderAve.cpp | 281 +++++++++++++++++++++++++++++++
  iokit/Kernel/arm/TopazModem.cpp  |   2 +
  iokit/conf/files.arm64           |   1 +
- 3 files changed, 277 insertions(+)
+ 3 files changed, 284 insertions(+)
  create mode 100644 iokit/Kernel/arm/LavenderAve.cpp
 
 diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
 new file mode 100644
-index 0000000..5dfe147
+index 0000000..498713c
 --- /dev/null
 +++ b/iokit/Kernel/arm/LavenderAve.cpp
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,281 @@
 +/*
 + * lavender (xnu/src/mk_ave.py): AppleAVE2Driver - the video encoder service of VideoToolbox (lv_ave, default 1).
 + */
@@ -151,7 +151,14 @@ index 0000000..5dfe147
 +ave_in(IOExternalMethodArguments *args, uint32_t off, void *buf, uint32_t n)
 +{
 +	if (args->structureInputDescriptor != NULL) {
-+		return args->structureInputDescriptor->readBytes(off, buf, n) == n;
++		/* the user's memory, not wired: prepare (wire) before reading, complete after */
++		IOMemoryDescriptor *md = args->structureInputDescriptor;
++		if (off + n > md->getLength() || md->prepare(kIODirectionOut) != kIOReturnSuccess) {
++			return false;
++		}
++		bool ok = md->readBytes(off, buf, n) == n;
++		md->complete(kIODirectionOut);
++		return ok;
 +	}
 +	if (args->structureInput == NULL || off + n > args->structureInputSize) {
 +		return false;

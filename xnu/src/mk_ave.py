@@ -170,7 +170,14 @@ static bool
 ave_in(IOExternalMethodArguments *args, uint32_t off, void *buf, uint32_t n)
 {
 	if (args->structureInputDescriptor != NULL) {
-		return args->structureInputDescriptor->readBytes(off, buf, n) == n;
+		/* the user's memory, not wired: prepare (wire) before reading, complete after */
+		IOMemoryDescriptor *md = args->structureInputDescriptor;
+		if (off + n > md->getLength() || md->prepare(kIODirectionOut) != kIOReturnSuccess) {
+			return false;
+		}
+		bool ok = md->readBytes(off, buf, n) == n;
+		md->complete(kIODirectionOut);
+		return ok;
 	}
 	if (args->structureInput == NULL || off + n > args->structureInputSize) {
 		return false;
