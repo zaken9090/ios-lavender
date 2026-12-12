@@ -9,7 +9,7 @@ The contract (all IOConnectCallStructMethod; every struct starts with magic 0x1c
 client ID, +0x14 an argument):
   sel 0  create, 0x4d0 in: +0x10 codec (0 H.264, 1 HEVC), +0x14 the mailbox IOSurface (16 slots of 0x72d8);
          out 8: { device ID 7 (A11: one core), client ID }
-  sel 2  (async) the completion port: struct +0x18 callback, +0x20 refcon; completions = (result, { slot seq })
+  sel 2  (async) the completion port: struct +0x18 callback, +0x20 refcon; completions = (result, { slot seq, 0 }): two words, one would reach the callback as a value
   sel 3  pre-init, sel 4 init: 0x39c70 in (through a descriptor): 0x348 header (+0x94 the slot seq, +0x9c the
          parameter-set surface, +0x148 / +0x198 / +0x1e8 the coded buffers / coded headers / slice headers [20]) and
          the 0x39928-byte configuration (width +0xaf8, height +0xafc). The init reply slot carries those IDs at
@@ -136,8 +136,10 @@ AppleAVE2UserClient::complete(uint32_t seq, IOReturn r)
 	memcpy(ref, fRef, sizeof(uint64_t) * fNref);
 	ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)fCb;
 	ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)fRefcon;
-	io_user_reference_t a[1] = { seq };
-	IOReturn e = sendAsyncResult64(ref, r, a, 1);
+	/* two words: with one, IODispatchCalloutFromMessage hands the callback the value itself, not a pointer to it
+	 * (FrameDone: "args == NULL" for slot 0) */
+	io_user_reference_t a[2] = { seq, 0 };
+	IOReturn e = sendAsyncResult64(ref, r, a, 2);
 	if ((uint32_t)s_ave_n < s_ave_log) {
 		LOG("  client %u: completion seq %u result %#x -> %#x", fClient, seq, r, e);
 	}

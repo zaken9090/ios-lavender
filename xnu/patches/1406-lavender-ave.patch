@@ -1,21 +1,21 @@
-From c5cdb211a9c19b8deedf34b07815a6b6a4138af8 Mon Sep 17 00:00:00 2001
+From 1de610b0c95bd3c78e699d2bd37fbd128ee0a7e1 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 21:58:14 +0000
+Date: Sat, 12 Dec 2026 22:43:00 +0000
 Subject: [PATCH] lavender 1406 ave
 
 ---
- iokit/Kernel/arm/LavenderAve.cpp | 318 +++++++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderAve.cpp | 320 +++++++++++++++++++++++++++++++
  iokit/Kernel/arm/TopazModem.cpp  |   2 +
  iokit/conf/files.arm64           |   1 +
- 3 files changed, 321 insertions(+)
+ 3 files changed, 323 insertions(+)
  create mode 100644 iokit/Kernel/arm/LavenderAve.cpp
 
 diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
 new file mode 100644
-index 0000000..268c05a
+index 0000000..304172c
 --- /dev/null
 +++ b/iokit/Kernel/arm/LavenderAve.cpp
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,320 @@
 +/*
 + * lavender (xnu/src/mk_ave.py): AppleAVE2Driver - the video encoder service of VideoToolbox (lv_ave, default 1).
 + */
@@ -117,8 +117,10 @@ index 0000000..268c05a
 +	memcpy(ref, fRef, sizeof(uint64_t) * fNref);
 +	ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)fCb;
 +	ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)fRefcon;
-+	io_user_reference_t a[1] = { seq };
-+	IOReturn e = sendAsyncResult64(ref, r, a, 1);
++	/* two words: with one, IODispatchCalloutFromMessage hands the callback the value itself, not a pointer to it
++	 * (FrameDone: "args == NULL" for slot 0) */
++	io_user_reference_t a[2] = { seq, 0 };
++	IOReturn e = sendAsyncResult64(ref, r, a, 2);
 +	if ((uint32_t)s_ave_n < s_ave_log) {
 +		LOG("  client %u: completion seq %u result %#x -> %#x", fClient, seq, r, e);
 +	}
