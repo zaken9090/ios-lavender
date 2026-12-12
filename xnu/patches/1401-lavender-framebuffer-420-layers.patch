@@ -1,12 +1,13 @@
-From 0870a34bb51ac2321c49a025d5f4780086db22ab Mon Sep 17 00:00:00 2001
+From 64162459c5ebc447effd91af48eea393383f263e Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 13:36:09 +0000
+Date: Sat, 12 Dec 2026 13:46:40 +0000
 Subject: [PATCH] lavender 1401 framebuffer 4:2:0 layers
 
 ---
  iokit/Kernel/arm/SweetFramebuffer.cpp | 529 +++++++++++++++++++++++++-
+ iokit/Kernel/arm/SweetSurface.cpp     |  21 +
  iokit/Kernel/arm/TopazAdreno.cpp      |  28 ++
- 2 files changed, 551 insertions(+), 6 deletions(-)
+ 3 files changed, 572 insertions(+), 6 deletions(-)
 
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 index b03e7f6..c01d0eb 100644
@@ -638,6 +639,38 @@ index b03e7f6..c01d0eb 100644
  	if (lv_copy_drawn == 0) {
  		/* lavender (mk_blankkeep.py): with the display on the last picture stays (the backlight fades over it) */
  		static int keep = -1;
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index b71db04..7d3f8ac 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -779,6 +779,27 @@ sweet_gpu_pool_eligible(const SweetSurface *s)
+ 			gpu = 0;
+ 		}
+ 	}
++	/*
++	 * lavender (mk_fbyuv.py): mediaserverd's two-plane 4:2:0 frames of a camera preview size (the rotated preview the
++	 * display shows) come from the pool too: contiguous, the MDP's VIG1 scans them (lv_cam_pool=0: no).
++	 */
++	static int camPool = -1;
++	if (camPool < 0) {
++		camPool = 1;
++		PE_parse_boot_argn("lv_cam_pool", &camPool, sizeof(camPool));
++	}
++	if (gpu && camPool && (s->pixelFormat == 0x34323066u || s->pixelFormat == 0x34323076u) && s->planeCount == 2 &&
++	    s->width >= 1000 && s->height >= 1000 && s->allocSize <= (16u << 20)) {
++		char who[32];
++		proc_selfname(who, sizeof(who));
++		if (strcmp(who, "mediaserverd") == 0) {
++			static uint32_t told;
++			if (told++ < 4) {
++				IOLog("SWEET SURF: mediaserverd's 4:2:0 %ux%u frame from the GPU pool (for the display)\n", s->width, s->height);
++			}
++			return true;
++		}
++	}
+ 	if (!(gpu && s->bytesPerElement == 4 && s->planeCount <= 1 && s->elementWidth == 1 && s->elementHeight == 1 &&
+ 	    s->width >= 1000 && s->height >= 2000 && s->allocSize <= (48u << 20))) {
+ 		return false;
 diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
 index de53010..7c00316 100644
 --- a/iokit/Kernel/arm/TopazAdreno.cpp

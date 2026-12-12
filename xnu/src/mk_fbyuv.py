@@ -689,5 +689,40 @@ sub("""	s->release();
 /*
  * lavender (mk_dispdiag.py)""")
 
+# ---------------------------------------------------------------- SweetSurface.cpp: the camera's 4:2:0 frames from the pool
+path3 = f'{tree}/iokit/Kernel/arm/SweetSurface.cpp'
+u = open(path3, newline='').read()
+old = """	if (!(gpu && s->bytesPerElement == 4 && s->planeCount <= 1 && s->elementWidth == 1 && s->elementHeight == 1 &&
+	    s->width >= 1000 && s->height >= 2000 && s->allocSize <= (48u << 20))) {
+		return false;
+	}"""
+assert u.count(old) == 1
+u = u.replace(old, """	/*
+	 * lavender (mk_fbyuv.py): mediaserverd's two-plane 4:2:0 frames of a camera preview size (the rotated preview the
+	 * display shows) come from the pool too: contiguous, the MDP's VIG1 scans them (lv_cam_pool=0: no).
+	 */
+	static int camPool = -1;
+	if (camPool < 0) {
+		camPool = 1;
+		PE_parse_boot_argn("lv_cam_pool", &camPool, sizeof(camPool));
+	}
+	if (gpu && camPool && (s->pixelFormat == 0x34323066u || s->pixelFormat == 0x34323076u) && s->planeCount == 2 &&
+	    s->width >= 1000 && s->height >= 1000 && s->allocSize <= (16u << 20)) {
+		char who[32];
+		proc_selfname(who, sizeof(who));
+		if (strcmp(who, "mediaserverd") == 0) {
+			static uint32_t told;
+			if (told++ < 4) {
+				IOLog("SWEET SURF: mediaserverd's 4:2:0 %ux%u frame from the GPU pool (for the display)\\n", s->width, s->height);
+			}
+			return true;
+		}
+	}
+	if (!(gpu && s->bytesPerElement == 4 && s->planeCount <= 1 && s->elementWidth == 1 && s->elementHeight == 1 &&
+	    s->width >= 1000 && s->height >= 2000 && s->allocSize <= (48u << 20))) {
+		return false;
+	}""")
+open(path3, 'w', newline='').write(u)
+
 open(path, 'w', newline='').write(s)
 print('mk_fbyuv: ok')
