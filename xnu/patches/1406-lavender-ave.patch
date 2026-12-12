@@ -1,6 +1,6 @@
-From 1de610b0c95bd3c78e699d2bd37fbd128ee0a7e1 Mon Sep 17 00:00:00 2001
+From c4f343f3919668cc06086e3858fd2ea4ff4f5494 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 22:43:00 +0000
+Date: Sat, 12 Dec 2026 22:54:20 +0000
 Subject: [PATCH] lavender 1406 ave
 
 ---
@@ -12,7 +12,7 @@ Subject: [PATCH] lavender 1406 ave
 
 diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
 new file mode 100644
-index 0000000..304172c
+index 0000000..708a5b0
 --- /dev/null
 +++ b/iokit/Kernel/arm/LavenderAve.cpp
 @@ -0,0 +1,320 @@
@@ -117,10 +117,10 @@ index 0000000..304172c
 +	memcpy(ref, fRef, sizeof(uint64_t) * fNref);
 +	ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)fCb;
 +	ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)fRefcon;
-+	/* two words: with one, IODispatchCalloutFromMessage hands the callback the value itself, not a pointer to it
-+	 * (FrameDone: "args == NULL" for slot 0) */
-+	io_user_reference_t a[2] = { seq, 0 };
-+	IOReturn e = sendAsyncResult64(ref, r, a, 2);
++	/* three words: IOKitLib calls a callback with 0, 1 or 2 words as (refcon, result[, a0[, a1]]), the values
++	 * themselves; only from 3 words on as (refcon, result, args, n). FrameDone wants the array (seq 0 was "args == NULL"). */
++	io_user_reference_t a[3] = { seq, 0, 0 };
++	IOReturn e = sendAsyncResult64(ref, r, a, 3);
 +	if ((uint32_t)s_ave_n < s_ave_log) {
 +		LOG("  client %u: completion seq %u result %#x -> %#x", fClient, seq, r, e);
 +	}
