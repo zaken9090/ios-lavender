@@ -1,14 +1,14 @@
-From 665d8661b1dd3876f4c260a7c88fa25f6cd8fd6c Mon Sep 17 00:00:00 2001
+From 5bc68a39d0b05f0da9a2166d843b5e7d40a7c7ae Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 14:01:01 +0000
+Date: Sat, 12 Dec 2026 14:13:46 +0000
 Subject: [PATCH] lavender 1401 framebuffer 4:2:0 layers
 
 ---
  bsd/dev/sweet_usb.c                   |  11 +-
- iokit/Kernel/arm/SweetFramebuffer.cpp | 586 +++++++++++++++++++++++++-
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 589 +++++++++++++++++++++++++-
  iokit/Kernel/arm/SweetSurface.cpp     |  21 +
  iokit/Kernel/arm/TopazAdreno.cpp      |  28 ++
- 4 files changed, 639 insertions(+), 7 deletions(-)
+ 4 files changed, 642 insertions(+), 7 deletions(-)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index d2868b3..35531ae 100644
@@ -40,7 +40,7 @@ index d2868b3..35531ae 100644
  			sw = vsz & 0xffff;
  			sh = vsz >> 16;
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index b03e7f6..6734166 100644
+index b03e7f6..8685bf9 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -38,6 +38,8 @@
@@ -189,7 +189,7 @@ index b03e7f6..6734166 100644
  		}
  	}
  }
-@@ -1828,9 +1947,248 @@ sweet_fps_count(void)
+@@ -1828,9 +1947,251 @@ sweet_fps_count(void)
  	}
  }
  
@@ -348,7 +348,8 @@ index b03e7f6..6734166 100644
 +
 +static uint8_t lv_cam_rec[SWEET_FB_SWAP_REC_SIZE];     /* the swap record of the last camera frame */
 +static uint32_t lv_cam_idx, lv_ui_idx;
-+static IOBufferMemoryDescriptor *lv_shot_buf;
++static uint64_t lv_shot_pa;                     /* a pool buffer for it, kept */
++extern "C" uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);
 +
 +extern "C" uint64_t sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride);
 +uint64_t
@@ -359,14 +360,16 @@ index b03e7f6..6734166 100644
 +		return 0;
 +	}
 +	vm_size_t sz = (vm_size_t)fb->fRowBytes * fb->fHeight;
-+	if (lv_shot_buf == NULL) {
-+		lv_shot_buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, sz, 0x00000000fffff000ull);
++	if (lv_shot_pa == 0) {
++		void *va = NULL;
++		lv_shot_pa = topaz_gpu_pool_alloc(sz, &va);
 +	}
-+	if (lv_shot_buf == NULL) {
++	uint8_t *dst = lv_shot_pa != 0 ? (uint8_t *)topaz_gpu_pool_cached(lv_shot_pa) : NULL;
++	if (dst == NULL) {
++		IOLog("SWEET FB: no buffer to compose the screenshot in
++");
 +		return 0;
 +	}
-+	uint8_t *dst = (uint8_t *)lv_shot_buf->getBytesNoCopy();
 +	bzero(dst, sz);
 +	for (int pass = 0; pass < 2; pass++) {
 +		uint32_t i = pass == 0 ? lv_cam_idx : lv_ui_idx;
@@ -397,7 +400,7 @@ index b03e7f6..6734166 100644
 +	*w = fb->fWidth;
 +	*h = fb->fHeight;
 +	*stride = fb->fRowBytes;
-+	return lv_shot_buf->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
++	return lv_shot_pa;
 +}
 +
  void
@@ -438,7 +441,7 @@ index b03e7f6..6734166 100644
  	/*
  	 * lavender (mk_scanout.py): a surface that names another one ("lv-show") is shown as that one -
  	 * the finished frame's copy, which CoreAnimation never draws into.
-@@ -1934,6 +2292,21 @@ AppleCLCD::directEligible(const uint8_t *rec, SweetSurface **held)
+@@ -1934,6 +2295,21 @@ AppleCLCD::directEligible(const uint8_t *rec, SweetSurface **held)
  			layer = layer < 0 ? (int)i : -2;
  		}
  	}
@@ -460,7 +463,7 @@ index b03e7f6..6734166 100644
  	return fCtl0 != NULL && layer >= 0 && held[layer] != NULL && held[layer]->gpuPool && !fPowerOff && !fConsShown;
  }
  
-@@ -2132,13 +2505,27 @@ AppleCLCD::scanFrom(uint64_t pa, uint32_t stride)
+@@ -2132,13 +2508,27 @@ AppleCLCD::scanFrom(uint64_t pa, uint32_t stride)
  	}
  	scaleSet(fScaleWant);                   /* lavender: only a direct frame of the presented size is scaled */
  	fScaleWant = false;
@@ -489,7 +492,7 @@ index b03e7f6..6734166 100644
  		__asm__ volatile("dsb sy" ::: "memory");
  	}
  	fScanPhys = pa;
-@@ -2702,6 +3089,42 @@ AppleCLCD::directPresent(const uint8_t *rec)
+@@ -2702,6 +3092,42 @@ AppleCLCD::directPresent(const uint8_t *rec)
  			n++;
  		}
  	}
@@ -532,7 +535,7 @@ index b03e7f6..6734166 100644
  	if (n != 1) {
  		return false;
  	}
-@@ -2795,6 +3218,9 @@ AppleCLCD::directPresent(const uint8_t *rec)
+@@ -2795,6 +3221,9 @@ AppleCLCD::directPresent(const uint8_t *rec)
  		}
  	}
  	s->release();
@@ -542,7 +545,7 @@ index b03e7f6..6734166 100644
  	return ok;
  }
  
-@@ -2982,7 +3408,8 @@ lv_flush_release(AppleCLCD *fb)
+@@ -2982,7 +3411,8 @@ lv_flush_release(AppleCLCD *fb)
  	lv_flush_hold = false;
  	if (lv_flush_owed) {
  		lv_flush_owed = false;
@@ -552,7 +555,7 @@ index b03e7f6..6734166 100644
  		__asm__ volatile("dsb sy" ::: "memory");
  	}
  }
-@@ -3047,6 +3474,82 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3047,6 +3477,82 @@ AppleCLCD::present(const uint8_t *rec)
  		}
  	}
  
@@ -635,7 +638,7 @@ index b03e7f6..6734166 100644
  	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
  		uint32_t id = get32(rec, 0x54 + 4 * layer);
  		const uint8_t *a = rec + 0x64 + 16 * layer;
-@@ -3083,11 +3586,65 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3083,11 +3589,65 @@ AppleCLCD::present(const uint8_t *rec)
  		if (dx < 0 || dy < 0) {
  			dx = dy = 0;
  		}
@@ -702,7 +705,7 @@ index b03e7f6..6734166 100644
  			lv_copy_drawn++;
  			s->release();
  			continue;
-@@ -3133,6 +3690,23 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3133,6 +3693,23 @@ AppleCLCD::present(const uint8_t *rec)
  		}
  		s->release();
  	}

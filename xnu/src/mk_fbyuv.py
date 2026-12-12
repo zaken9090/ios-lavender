@@ -731,7 +731,8 @@ AppleCLCD::swap(const uint8_t *rec)
 	/*
 	 * lavender (mk_fbyuv.py): the +0x104""", """static uint8_t lv_cam_rec[SWEET_FB_SWAP_REC_SIZE];     /* the swap record of the last camera frame */
 static uint32_t lv_cam_idx, lv_ui_idx;
-static IOBufferMemoryDescriptor *lv_shot_buf;
+static uint64_t lv_shot_pa;                     /* a pool buffer for it, kept */
+extern "C" uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);
 
 extern "C" uint64_t sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride);
 uint64_t
@@ -742,14 +743,15 @@ sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride)
 		return 0;
 	}
 	vm_size_t sz = (vm_size_t)fb->fRowBytes * fb->fHeight;
-	if (lv_shot_buf == NULL) {
-		lv_shot_buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, sz, 0x00000000fffff000ull);
+	if (lv_shot_pa == 0) {
+		void *va = NULL;
+		lv_shot_pa = topaz_gpu_pool_alloc(sz, &va);
 	}
-	if (lv_shot_buf == NULL) {
+	uint8_t *dst = lv_shot_pa != 0 ? (uint8_t *)topaz_gpu_pool_cached(lv_shot_pa) : NULL;
+	if (dst == NULL) {
+		IOLog("SWEET FB: no buffer to compose the screenshot in\n");
 		return 0;
 	}
-	uint8_t *dst = (uint8_t *)lv_shot_buf->getBytesNoCopy();
 	bzero(dst, sz);
 	for (int pass = 0; pass < 2; pass++) {
 		uint32_t i = pass == 0 ? lv_cam_idx : lv_ui_idx;
@@ -780,7 +782,7 @@ sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride)
 	*w = fb->fWidth;
 	*h = fb->fHeight;
 	*stride = fb->fRowBytes;
-	return lv_shot_buf->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+	return lv_shot_pa;
 }
 
 void
