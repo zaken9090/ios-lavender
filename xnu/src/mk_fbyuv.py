@@ -163,6 +163,14 @@ sub('''	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
 		}
 		bool full = s->pixelFormat == 0x34323066u, video = s->pixelFormat == 0x34323076u;        /* '420f', '420v' */
 		uintptr_t base = (full || video) && s->planeCount == 2 && s->memory != NULL ? s->kernelAddress() : 0;
+		if (base != 0 && s->gpuPool && s->scanoutPhys != 0 && s->memory->getLength() < (1ull << 31)) {
+			uint8_t *c = (uint8_t *)topaz_gpu_pool_cached(s->scanoutPhys);  /* (the cacheable view, invalidated) */
+			if (c != NULL) {
+				sweet_dcache_flush((vm_offset_t)c, (unsigned)s->memory->getLength());
+				base = (uintptr_t)c;
+			}
+		}
+		uint64_t lv_y0 = mach_absolute_time();
 		const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
 		uint64_t len = s->memory != NULL ? s->memory->getLength() : 0;
 		if (base != 0 && (uint64_t)yp->offset + (uint64_t)yp->bytesPerRow * yp->height <= len &&
@@ -174,6 +182,7 @@ sub('''	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
 			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
 			    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12));
 			yuv_under = true;
+			lv_yuv_abs += mach_absolute_time() - lv_y0;
 			lv_copy_drawn++;
 		}
 		static uint32_t said;
@@ -211,8 +220,11 @@ sub('''	if (lv_copy_drawn == 0) {
 		if (++composed % 60 == 0) {
 			uint64_t ns = 0;
 			absolutetime_to_nanoseconds(composed_abs, &ns);
-			IOLog("SWEET FB: %u frames composed the copy way, %llu us each%s; swap masks 2:%u 4:%u 6:%u other:%u\\n", composed,
-			    ns / 1000 / 60, yuv_under ? " (a 4:2:0 layer under)" : "", lv_swap_masks[0], lv_swap_masks[1], lv_swap_masks[2],
+			uint64_t yns = 0;
+			absolutetime_to_nanoseconds(lv_yuv_abs, &yns);
+			lv_yuv_abs = 0;
+			IOLog("SWEET FB: %u frames composed the copy way, %llu us each (4:2:0 %llu us)%s; swap masks 2:%u 4:%u 6:%u other:%u\\n", composed,
+			    ns / 1000 / 60, yns / 1000 / 60, yuv_under ? " (a 4:2:0 layer under)" : "", lv_swap_masks[0], lv_swap_masks[1], lv_swap_masks[2],
 			    lv_swap_masks[3]);
 			composed_abs = 0;
 			lv_swap_masks[0] = lv_swap_masks[1] = lv_swap_masks[2] = lv_swap_masks[3] = 0;
@@ -285,6 +297,7 @@ sub('''		if (sweet_fb_fit_on() && src != 0 && bpe == 4 && s->elementWidth == 1 &
 # the 32-bit layers over a 4:2:0 one: kept scaled in a cached buffer, read again only when a swap names them
 sub('''static uint32_t lv_swap_masks[4];        /* (mk_fbyuv.py) swaps by layer mask: 2, 4, 6, other */''',
     '''static uint32_t lv_swap_masks[4];        /* (mk_fbyuv.py) swaps by layer mask: 2, 4, 6, other */
+static uint64_t lv_yuv_abs;                /* (mk_fbyuv.py) time in the 4:2:0 layers */
 static volatile uint32_t lv_layers_named;  /* (mk_fbyuv.py) layers named by swaps since the last composition */
 static uint32_t *lv_ui_cache;              /* (mk_fbyuv.py) the panel-sized 32-bit layers, scaled, premultiplied */
 static uint32_t lv_ui_cache_id[4], lv_ui_cache_bytes;   /* (SWEET_FB_LAYERS) */
