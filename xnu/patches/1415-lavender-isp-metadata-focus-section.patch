@@ -1,14 +1,14 @@
-From 1a209a5327792fd1b33d307e9d1f818ecea16945 Mon Sep 17 00:00:00 2001
+From 70a3ba9580fced912029fd88b91377f4d8677ba5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 09:58:39 +0000
+Date: Sun, 13 Dec 2026 09:59:16 +0000
 Subject: [PATCH 1/2] lavender 1415 isp metadata focus section
 
 ---
- iokit/Kernel/arm/LavenderIsp.cpp | 44 +++++++++++++++++++++++++-------
- 1 file changed, 35 insertions(+), 9 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 53 ++++++++++++++++++++++++++------
+ 1 file changed, 44 insertions(+), 9 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 5cb683f..45cc89a 100644
+index 5cb683f..472a36b 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -136,6 +136,11 @@ static uint32_t s_isp_sent;
@@ -23,7 +23,7 @@ index 5cb683f..45cc89a 100644
  struct isp_mot {
  	uint64_t ts;
  	int32_t q[4];           /* attitude W X Y Z, Q30 */
-@@ -199,20 +204,39 @@ lv_isp_motion(unsigned kind, int32_t x, int32_t y, int32_t z, uint64_t ts)
+@@ -199,20 +204,48 @@ lv_isp_motion(unsigned kind, int32_t x, int32_t y, int32_t z, uint64_t ts)
  	IOSimpleLockUnlock(s_mot_lock);
  }
  
@@ -50,10 +50,19 @@ index 5cb683f..45cc89a 100644
 +		used = at += ISP_SEC_LEN;
 +	}
 +	if ((s_isp_meta & 2) && size >= at + ISP_SEC_LEN) {
-+		/* CurrentFocusPosition is the u16 at +0xd3e of section 3 */
-+		uint16_t focus = (uint16_t)(s_isp_focus > 255 ? 255 : s_isp_focus);
++		/* section 3, autofocus: a lens that stands still and is in focus. +0x18 stable, +0x1a and +0xd3e the lens
++		 * position (CurrentFocusPosition is the second), +0x9c no face rectangle, +0xaa2 the statistics are new
++		 * (with state 0 at +0xaa8: "focused"), +0xd20 no focus region, +0xd3c the block is valid */
++		uint16_t focus = (uint16_t)(s_isp_focus > 255 ? 255 : s_isp_focus), one = 1;
++		uint32_t noface = 0xffff, noregion = 0xffffffff;
 +		sec3 = at;
 +		bzero(m + sec3, ISP_SEC_LEN);
++		memcpy(m + sec3 + 0x18, &one, 2);
++		memcpy(m + sec3 + 0x1a, &focus, 2);
++		memcpy(m + sec3 + 0x9c, &noface, 4);
++		memcpy(m + sec3 + 0xaa2, &one, 2);
++		memcpy(m + sec3 + 0xd20, &noregion, 4);
++		memcpy(m + sec3 + 0xd3c, &one, 2);
 +		memcpy(m + sec3 + 0xd3e, &focus, 2);
 +		used = at += ISP_SEC_LEN;
 +	}
@@ -72,7 +81,7 @@ index 5cb683f..45cc89a 100644
  	memcpy(m + 0x14 + 4 * 21, &at, 4);
  	uint32_t cap = (size - at - 8) / 100, n = 0;
  	uint8_t *s = m + at + 8;
-@@ -964,6 +988,8 @@ lv_isp_start(void)
+@@ -964,6 +997,8 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
  	PE_parse_boot_argn("lv_isp_stamp", &s_isp_stamp, sizeof(s_isp_stamp));
  	PE_parse_boot_argn("lv_isp_motion", &s_isp_motion, sizeof(s_isp_motion));        /* (mk_ispmotion.py) */

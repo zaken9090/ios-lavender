@@ -6,9 +6,9 @@ processor (Live Photo movie, video stabilisation) needs CurrentFocusPosition of 
 position into a focal length: without the key each frame leaves the processor with -12783 and the stabiliser
 emits nothing. H10ISP reads that key from section 3 (u16 at +0xd3e).
 
-lv_isp_meta is a mask of the sections the kernel adds: bit 1 (default) section 3 - zeros and the focus position,
-the lens position on the 0..255 scale H10ISP reports, lv_isp_focus (128) until the autofocus driver gives the real
-one; bit 0 section 0, the main section (most other keys), all zeros - off until its fields are filled with real
+lv_isp_meta is a mask of the sections the kernel adds: bit 1 (default) section 3, the autofocus section - a lens
+that stands still in focus, no face, no focus region, and the lens position on the 0..255 scale H10ISP reports,
+lv_isp_focus (128) until the autofocus driver gives the real one; bit 0 section 0, the main section (most other keys), all zeros - off until its fields are filled with real
 values (a zero gain or noise figure is worse than a missing key). The motion section moves behind them.
 
 usage: python mk_ispmeta.py XNU_TREE
@@ -64,10 +64,19 @@ isp_motion_fill(uint8_t *m, uint32_t size, uint64_t now)
 		used = at += ISP_SEC_LEN;
 	}
 	if ((s_isp_meta & 2) && size >= at + ISP_SEC_LEN) {
-		/* CurrentFocusPosition is the u16 at +0xd3e of section 3 */
-		uint16_t focus = (uint16_t)(s_isp_focus > 255 ? 255 : s_isp_focus);
+		/* section 3, autofocus: a lens that stands still and is in focus. +0x18 stable, +0x1a and +0xd3e the lens
+		 * position (CurrentFocusPosition is the second), +0x9c no face rectangle, +0xaa2 the statistics are new
+		 * (with state 0 at +0xaa8: "focused"), +0xd20 no focus region, +0xd3c the block is valid */
+		uint16_t focus = (uint16_t)(s_isp_focus > 255 ? 255 : s_isp_focus), one = 1;
+		uint32_t noface = 0xffff, noregion = 0xffffffff;
 		sec3 = at;
 		bzero(m + sec3, ISP_SEC_LEN);
+		memcpy(m + sec3 + 0x18, &one, 2);
+		memcpy(m + sec3 + 0x1a, &focus, 2);
+		memcpy(m + sec3 + 0x9c, &noface, 4);
+		memcpy(m + sec3 + 0xaa2, &one, 2);
+		memcpy(m + sec3 + 0xd20, &noregion, 4);
+		memcpy(m + sec3 + 0xd3c, &one, 2);
 		memcpy(m + sec3 + 0xd3e, &focus, 2);
 		used = at += ISP_SEC_LEN;
 	}
