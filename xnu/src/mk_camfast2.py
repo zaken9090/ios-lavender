@@ -8,8 +8,8 @@ User report: the preview lagged and "floated" when the phone moved. Three causes
   1.6x with a whole-frame exposure and x7 digital gain - long exposures (motion blur) and amplified noise.
 
 Fix:
-- bsd/dev/sweet_cam.c: up to four raw buffers (lv_cam_bufs, default 4: the pool one plus physically contiguous
-  ones below 3 GB, where the Venus bank maps one to one). At each start of frame the write master gets a buffer
+- bsd/dev/sweet_cam.c: up to four raw buffers (lv_cam_bufs, default 4: the modem pool's one plus three from the GPU
+  pool, below 3 GB where the Venus bank maps one to one; kept once taken). At each start of frame the write master gets a buffer
   that is neither the one being written, the newest whole frame nor the one the ISP holds; at each frame done
   that buffer becomes the newest. The ISP takes the newest and holds it (a lock-free handshake: it publishes the
   index and checks it is still the newest). A marker in each buffer's last bytes counts frames that were not
@@ -17,7 +17,7 @@ Fix:
 - iokit/Kernel/arm/LavenderIsp.cpp: the conversion in horizontal bands on lv_cam_bands threads (default 4: this
   one plus three band threads), each with its own line copies; a cacheable view per raw buffer.
 - AE: the sensor's exposure and gain are set from the linear level of the raw green (lv_cam_aetarget, default
-  800 = 50/255 x16 at unity gain); exposure first up to 20 ms (in steps of 10 ms above that, the mains flicker
+  1000 = 62/255 x16 at unity gain); exposure first up to 20 ms (in steps of 10 ms above that, the mains flicker
   period), then gain up to 8x, then exposure up to 30 ms, then gain up to the sensor's maximum. The ISP's digital
   gain only makes up what the sensor cannot reach.
 
@@ -53,9 +53,7 @@ patch('bsd/dev/sweet_cam.c', [
 '''),
 ('''#include <kern/kalloc.h>
 ''', '''#include <kern/kalloc.h>
-#include <vm/pmap.h>                    /* lavender (mk_camfast2.py) */
-#include <vm/vm_kern.h>
-extern ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
+uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);      /* lavender (mk_camfast2.py) */
 '''),
 ('''static vm_offset_t cr_phy, cr_csid, cr_ispif, cr_mux, cr_vfe, cr_vbif, cr_smmu, cr_buf;
 static uint64_t cr_buf_pa;
@@ -63,7 +61,7 @@ static uint64_t cr_buf_pa;
 static uint64_t cr_buf_pa;
 
 /*
- * lavender (mk_camfast2.py): the live stream's raw buffers - the pool one (cr_buf) plus contiguous ones below 3 GB.
+ * lavender (mk_camfast2.py): the live stream's raw buffers - the modem pool's one (cr_buf) plus three from the GPU pool.
  * cr_latest: the newest whole frame's buffer; cr_hold: the one the ISP reads (both ~0: none).
  */
 #define RDI_NB          4
@@ -76,7 +74,7 @@ static volatile uint32_t cr_latest = ~0u, cr_hold = ~0u;
 '''),
 ('''	memset((void *)cr_buf, 0xa5, RDI_BUF);
 	if (!cam_smmu()) {''', '''	memset((void *)cr_buf, 0xa5, RDI_BUF);
-	/* lavender (mk_camfast2.py): the other raw buffers, once (contiguous, below 3 GB: the Venus bank's 1:1 part) */
+	/* lavender (mk_camfast2.py): the other raw buffers, once, from the GPU pool (below 3 GB: the Venus bank's 1:1 part) */
 	{
 		static bool tried;
 		unsigned want = RDI_NB;
@@ -84,20 +82,14 @@ static volatile uint32_t cr_latest = ~0u, cr_hold = ~0u;
 		cr_bufs[0] = cr_buf;
 		cr_bufs_pa[0] = cr_buf_pa;
 		for (unsigned i = cr_nb; !tried && i < want && i < RDI_NB; i++) {
-			vm_offset_t va = 0;
-			if (kmem_alloc_contig(kernel_map, &va, RDI_BUF, PAGE_MASK, (ppnum_t)atop(0xC0000000ull) - 1, 0,
-			    KMA_DATA | KMA_ZERO | KMA_PERMANENT, VM_KERN_MEMORY_IOKIT) != KERN_SUCCESS) {
-				printf("LV CAM: rdi: no contiguous memory for raw buffer %u\\n", i);
+			void *va = NULL;
+			uint64_t pa = topaz_gpu_pool_alloc(RDI_BUF, &va);
+			if (pa == 0 || va == NULL || pa + RDI_BUF > 0xC0000000ull) {
+				printf("LV CAM: rdi: no pool memory below 3 GB for raw buffer %u (0x%llx)\\n", i, pa);
 				break;
 			}
-			ppnum_t pn = pmap_find_phys(kernel_pmap, (addr64_t)va);
-			if (pn == 0 || ptoa_64(pn) + RDI_BUF > 0xC0000000ull) {
-				printf("LV CAM: rdi: raw buffer %u at 0x%llx: not usable\\n", i, pn ? ptoa_64(pn) : 0);
-				break;
-			}
-			sweet_dcache_flush(va, RDI_BUF);        /* (no dirty line over what the VFE writes) */
-			cr_bufs[i] = va;
-			cr_bufs_pa[i] = ptoa_64(pn);
+			cr_bufs[i] = (vm_offset_t)va;
+			cr_bufs_pa[i] = pa;
 			cr_nb = i + 1;
 		}
 		if (!tried) {
@@ -237,7 +229,7 @@ uint32_t lv_cam_live_ae(uint32_t lin16);
 uint32_t
 lv_cam_live_ae(uint32_t lin16)
 {
-	uint32_t vts = cam_live_vts, maxexp = vts - 16, target = 800;
+	uint32_t vts = cam_live_vts, maxexp = vts - 16, target = 1000;
 	(void)PE_parse_boot_argn("lv_cam_maxexp", &maxexp, sizeof(maxexp));
 	(void)PE_parse_boot_argn("lv_cam_aetarget", &target, sizeof(target));
 	uint32_t p10 = vts * 3 / 10;            /* lines in 10 ms at 30 frames/s */

@@ -89,10 +89,10 @@ cam_act_load(void)
 			}
 		}
 	}
-	/* actuator params: name +0x48, I2C address (8-bit) +0x90, DAC bits +0xa4, register table (size +0xa8, the
+	/* actuator params: name +0x4a, I2C address (8-bit) +0x90, DAC bits +0xa4, register table (size +0xa8, the
 	 * first entry's write type +0xac, register +0xb4), power-up writes (count +0x16c, 24 bytes each from +0x170:
 	 * register +0, value +8, delay +20) */
-	if (d == NULL || dsize < 0x300 || strnstr((const char *)d + 0x48, "dw9800", 32) == NULL || le32(d + 0x90) == 0 ||
+	if (d == NULL || dsize < 0x300 || strnstr((const char *)d + 0x4a, "dw9800", 40) == NULL || le32(d + 0x90) == 0 ||
 	    le32(d + 0x90) > 0xfe || le16(d + 0xa4) < 8 || le16(d + 0xa4) > 12 || le32(d + 0xa8) < 1 || le32(d + 0xac) != 1 ||
 	    le32(d + 0x16c) == 0 || le32(d + 0x16c) > 16) {
 		goto bad;
@@ -108,7 +108,7 @@ cam_act_load(void)
 		cam_act.initdelay[i] = le32(e + 20);
 	}
 	cam_act.ok = true;
-	printf("LV CAM: actuator: %.32s: address 0x%02x, %u-bit codes to register 0x%02x, %u power-up writes\\n", d + 0x48,
+	printf("LV CAM: actuator: %.40s: address 0x%02x, %u-bit codes to register 0x%02x, %u power-up writes\\n", d + 0x4a,
 	    cam_act.addr, cam_act.bits, cam_act.reg, cam_act.ninit);
 	goto out;
 bad:
@@ -123,8 +123,8 @@ out:
 static int
 cam_act_move(uint32_t code)
 {
-	uint8_t hi[2] = { (uint8_t)cam_act.reg, (uint8_t)(code >> 8) }, lo[2] = { (uint8_t)(cam_act.reg + 1), (uint8_t)code };
-	int r = cci_write(1, cam_act.addr, hi, 2) | cci_write(1, cam_act.addr, lo, 2);
+	uint8_t b[3] = { (uint8_t)cam_act.reg, (uint8_t)(code >> 8), (uint8_t)code };   /* MSB, then LSB (next register) */
+	int r = cci_write(1, cam_act.addr, b, 3);
 	if (r == 0) {
 		cam_live_af = code;
 	}

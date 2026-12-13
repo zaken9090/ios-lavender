@@ -1,6 +1,6 @@
-From 1e8159fd618e343a67acdb6532c4901a393ac550 Mon Sep 17 00:00:00 2001
+From 6ecf90652841383bbedb0e77b2b869ba12c2a126 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 18:56:12 +0000
+Date: Sun, 13 Dec 2026 19:11:01 +0000
 Subject: [PATCH] lavender DIAG: the camera RDI path after its first session
  (lv_cam_rtry)
 
@@ -9,10 +9,10 @@ Subject: [PATCH] lavender DIAG: the camera RDI path after its first session
  1 file changed, 92 insertions(+), 4 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 87da26f..45037db 100644
+index eb93c59..bf2b725 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -620,6 +620,72 @@ smr_hit(uint32_t smr, uint32_t sid)
+@@ -618,6 +618,72 @@ smr_hit(uint32_t smr, uint32_t sid)
  	return (smr >> 31) != 0 && ((smr ^ sid) & ~((smr >> 16) & 0x7fff) & 0x7fff) == 0;
  }
  
@@ -85,7 +85,7 @@ index 87da26f..45037db 100644
  /* the VFE streams 0xc00-0xc03 onto the Venus streams' context bank */
  static bool
  cam_smmu(void)
-@@ -779,6 +845,21 @@ cam_rdi_on(void)
+@@ -771,6 +837,21 @@ cam_rdi_on(void)
  	if (!cam_smmu()) {
  		return false;
  	}
@@ -107,7 +107,7 @@ index 87da26f..45037db 100644
  	/* clocks: GPLL0 into MMSS, the sources, the power domain, the branches */
  	cr_gcc_vote_was = rd(cam_gcc_vote, 0x00c);
  	wr(cam_gcc_vote, 0x00c, cr_gcc_vote_was | 3);
-@@ -905,6 +986,7 @@ cam_rdi_on(void)
+@@ -897,6 +978,7 @@ cam_rdi_on(void)
  		wr(cr_phy, o, 0);
  	}
  	printf("LV CAM: rdi: path set (buffer 0x%llx, ispif rdi0 status before 0x%x)\n", cr_buf_pa, idle);
@@ -115,7 +115,7 @@ index 87da26f..45037db 100644
  	return true;
  }
  
-@@ -971,10 +1053,14 @@ cam_rdi_off(void)
+@@ -963,10 +1045,14 @@ cam_rdi_off(void)
  	for (int i = 0; i < 100 && (rd(cr_ispif, 0x2d0) & 0xf) != 0xf; i++) {
  		IOSleep(1);
  	}
@@ -133,7 +133,7 @@ index 87da26f..45037db 100644
  	wr(cr_vfe, 0x05c, 0x80000000u);
  	wr(cr_vfe, 0x060, 0);
  	wr(cr_vfe, 0x064, 0xffffffffu);
-@@ -984,7 +1070,9 @@ cam_rdi_off(void)
+@@ -976,7 +1062,9 @@ cam_rdi_off(void)
  	(void)cam_irq_wait(cr_vfe, 0x06c, 1u << 31, 50);
  	wr(cr_csid, 0x400 + 0x010, 0x7fff);
  	IOSleep(2);
