@@ -1386,8 +1386,21 @@ lv_forward_zero(id obj, NSInvocation *inv)
 {
 	NSMethodSignature *sig = inv.methodSignature;
 	NSUInteger len = sig.methodReturnLength;
-	static int said;
-	if (said++ < 64) {
+	/* once per class and selector (a fixed count of lines was used up by one selector asked 60 times) */
+	static NSMutableSet *said;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		said = [NSMutableSet set];
+	});
+	NSString *key = [NSString stringWithFormat:@"%s %s", object_getClassName(obj), sel_getName(inv.selector)];
+	BOOL first;
+	@synchronized (said) {
+		first = ![said containsObject:key] && said.count < 256;
+		if (first) {
+			[said addObject:key];
+		}
+	}
+	if (first) {
 		fprintf(stderr, "LVMetal: %s -%s forwarded: %s return of %lu bytes zeroed\n", object_getClassName(obj),
 		    sel_getName(inv.selector), sig.methodReturnType, (unsigned long)len);
 	}

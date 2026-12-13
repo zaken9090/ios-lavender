@@ -1006,6 +1006,53 @@ lv_default_depth(void)
 - (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { if (i < 31) { _tex[0][i] = t; } }
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { if (i < 16) { _samp[1][i] = s; } }
 - (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { if (i < 16) { _samp[0][i] = s; } }
+/* the range setters (NRF binds its fragment textures with these: they went to forwardInvocation and were lost) */
+- (void)setVertexBuffers:(id<MTLBuffer> const *)b offsets:(const NSUInteger *)o withRange:(NSRange)r
+{
+	for (NSUInteger k = 0; k < r.length; k++) {
+		[self setVertexBuffer:b[k] offset:o != NULL ? o[k] : 0 atIndex:r.location + k];
+	}
+}
+- (void)setFragmentBuffers:(id<MTLBuffer> const *)b offsets:(const NSUInteger *)o withRange:(NSRange)r
+{
+	for (NSUInteger k = 0; k < r.length; k++) {
+		[self setFragmentBuffer:b[k] offset:o != NULL ? o[k] : 0 atIndex:r.location + k];
+	}
+}
+- (void)setVertexTextures:(id<MTLTexture> const *)t withRange:(NSRange)r
+{
+	for (NSUInteger k = 0; k < r.length; k++) {
+		[self setVertexTexture:t[k] atIndex:r.location + k];
+	}
+}
+- (void)setFragmentTextures:(id<MTLTexture> const *)t withRange:(NSRange)r
+{
+	for (NSUInteger k = 0; k < r.length; k++) {
+		[self setFragmentTexture:t[k] atIndex:r.location + k];
+	}
+}
+- (void)setVertexSamplerStates:(id<MTLSamplerState> const *)st withRange:(NSRange)r
+{
+	for (NSUInteger k = 0; k < r.length; k++) {
+		[self setVertexSamplerState:st[k] atIndex:r.location + k];
+	}
+}
+- (void)setFragmentSamplerStates:(id<MTLSamplerState> const *)st withRange:(NSRange)r
+{
+	for (NSUInteger k = 0; k < r.length; k++) {
+		[self setFragmentSamplerState:st[k] atIndex:r.location + k];
+	}
+}
+- (void)setVertexSamplerState:(id<MTLSamplerState>)st lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i
+{
+	(void)a; (void)b;
+	[self setVertexSamplerState:st atIndex:i];
+}
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)st lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i
+{
+	(void)a; (void)b;
+	[self setFragmentSamplerState:st atIndex:i];
+}
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)s
 {
 	_depth = [(id)s isKindOfClass:[LVDepthState class]] ? (LVDepthState *)s : nil;
@@ -1456,6 +1503,17 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	}
 }
 - (void)setSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { if (i < 16) { _samp[i] = s; } }
+- (void)setSamplerStates:(id<MTLSamplerState> const *)st withRange:(NSRange)r
+{
+	for (NSUInteger k = 0; k < r.length; k++) {
+		[self setSamplerState:st[k] atIndex:r.location + k];
+	}
+}
+- (void)setSamplerState:(id<MTLSamplerState>)st lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i
+{
+	(void)a; (void)b;
+	[self setSamplerState:st atIndex:i];
+}
 - (void)setThreadgroupMemoryLength:(NSUInteger)l atIndex:(NSUInteger)i { (void)l; (void)i; }
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
 - (void)popDebugGroup { }
