@@ -489,6 +489,7 @@ typedef struct {
 				} else {
 					g->texture_upload(_gpu, 0, 0, 0, 0, 0, (unsigned)_width, (unsigned)_height, 1, [self lv_stagedBase],
 					    [self lv_stagedRowBytes], [self lv_stagedRowBytes] * _height);
+					lv_stage_note("in", self, [self lv_stagedBase], [self lv_stagedRowBytes]);
 				}
 				IOSurfaceUnlock(_iosurface, kIOSurfaceLockReadOnly, NULL);
 			}
@@ -511,6 +512,31 @@ typedef struct {
 }
 
 static NSMutableArray *lv_staged_written;
+
+/* lv_mst=N: N lines of staged-texture traffic (surface, plane, view, bytes in the middle) */
+static void
+lv_stage_note(const char *what, LVTexture *t, const uint8_t *base, unsigned bpr)
+{
+	static int left = -1;
+	if (left < 0) {
+		left = (int)lv_bootarg("lv_mst", 0);
+	}
+	if (left <= 0 || base == NULL) {
+		return;
+	}
+	left--;
+	size_t mid = (size_t)(t->_height / 2) * bpr + bpr / 2;
+	const uint8_t *m = base + (mid & ~(size_t)7);
+	unsigned long sum = 0;
+	for (unsigned r = 0; r < t->_height; r += (unsigned)MAX(t->_height / 16, 1u)) {
+		for (unsigned x = 0; x < bpr; x += MAX(bpr / 16, 1u)) {
+			sum += base[(size_t)r * bpr + x];
+		}
+	}
+	fprintf(stderr, "LVMetal: staged %s: IOSurface %u plane %lu view %lux%lu fmt %lu, mid %02x %02x %02x %02x, sum of 256 %lu\n",
+	    what, IOSurfaceGetID(t->_iosurface), (unsigned long)t->_iosurfacePlane, (unsigned long)t->_width,
+	    (unsigned long)t->_height, (unsigned long)t->_pixelFormat, m[0], m[1], m[2], m[3], sum);
+}
 
 - (void)lv_gpuWillWrite
 {
@@ -542,6 +568,7 @@ static NSMutableArray *lv_staged_written;
 		if (!t->_stagedYUV) {
 			g->texture_download(t->_gpu, 0, 0, 0, 0, (unsigned)t->_width, (unsigned)t->_height, [t lv_stagedBase],
 			    [t lv_stagedRowBytes]);
+			lv_stage_note("back", t, [t lv_stagedBase], [t lv_stagedRowBytes]);
 		}
 		IOSurfaceUnlock(t->_iosurface, 0, NULL);
 		t->_stagedSeed = IOSurfaceGetSeed(t->_iosurface);      /* (what it holds is the GPU copy) */
