@@ -1,19 +1,38 @@
-From 56b58d6f3bc36c283fb9d4adcfd41a89fbfb007c Mon Sep 17 00:00:00 2001
+From 943ea9959abdf42889bfd9483dc3d3c84877ba20 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 21:03:09 +0000
-Subject: [PATCH] lavender: the scaler logs every new kind of transfer and
- every failure
+Date: Sun, 13 Dec 2026 21:40:29 +0000
+Subject: [PATCH] lavender: the scaler logs every new kind of transfer, every
+ failure and each selector once
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 24 +++++++++++++++++++++++-
- 1 file changed, 23 insertions(+), 1 deletion(-)
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 37 ++++++++++++++++++++++-----
+ 1 file changed, 31 insertions(+), 6 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 4dff864..c97cffa 100644
+index 4dff864..ac8c583 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-@@ -158,6 +158,11 @@ void
+@@ -107,6 +107,7 @@ class AppleM2ScalerCSCDriverUserClient : public IOUserClient {
+ 	char fWho[24];
+ 	mach_port_t fPort;
+ 	task_t fTask;
++	uint64_t fSelSeen;              /* lavender (mk_m2slog.py): selectors logged once */
+ public:
+ 	bool initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties) APPLE_KEXT_OVERRIDE;
+ 	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
+@@ -126,9 +127,7 @@ AppleM2ScalerCSCDriverUserClient::initWithTask(task_t owningTask, void *security
+ 	}
+ 	fTask = owningTask;
+ 	proc_selfname(fWho, sizeof(fWho));
+-	if ((uint32_t)s_m2s_n < s_m2s_log) {
+-		LOG("open type %u by %s", (unsigned)type, fWho);
+-	}
++	LOG("open type %u by %s", (unsigned)type, fWho);      /* lavender (mk_m2slog.py): always */
+ 	return true;
+ }
+ 
+@@ -158,6 +157,11 @@ void
  AppleM2ScalerCSCDriverUserClient::done(uint64_t cb, uint64_t refcon, uint64_t word, IOReturn r)
  {
  	if (cb == 0 || fPort == MACH_PORT_NULL) {
@@ -25,7 +44,7 @@ index 4dff864..c97cffa 100644
  		return;
  	}
  	OSAsyncReference64 ref;
-@@ -469,7 +474,24 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+@@ -469,7 +473,24 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  		sweet_surface_touch(d.s);
  	}
  out:
@@ -51,6 +70,21 @@ index 4dff864..c97cffa 100644
  		uint64_t ns;
  		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
  		uint32_t sf = s.s ? s.s->pixelFormat : 0, df = d.s ? d.s->pixelFormat : 0;
+@@ -519,8 +540,12 @@ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMe
+ 	case 9:
+ 		return kIOReturnUnsupported;
+ 	default:
+-		if ((uint32_t)s_m2s_n < s_m2s_log) {
+-			LOG("sel %u by %s: accepted", selector, fWho);
++		/* lavender (mk_m2slog.py): the first call of each selector by each client, with its sizes */
++		if (selector < 64 && !(fSelSeen & (1ull << selector))) {
++			fSelSeen |= 1ull << selector;
++			LOG("sel %u by %s: accepted (scalars in %u out %u, struct in %u out %u, async refs %u)", selector, fWho,
++			    args->scalarInputCount, args->scalarOutputCount, args->structureInputSize, args->structureOutputSize,
++			    args->asyncReferenceCount);
+ 		}
+ 		return kIOReturnSuccess;
+ 	}
 -- 
 2.53.0
 

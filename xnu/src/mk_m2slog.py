@@ -3,7 +3,9 @@ r"""lavender: the scaler logs every new kind of transfer and every failure (patc
 The log budget (lv_m2s_log, 20) went to the first transfers of the boot (CollectionsPoster's posters), so the video
 recorder's conversions (VideoToolbox: the ISP's 2304x1296 frames into the encoder's 1920x1080 buffers) were never
 seen. Now, past the budget, a transfer is still logged when it fails or when its sizes / formats are new (a table
-of 32), and a completion asked for without a notification port (the client would wait for ever) is logged.
+of 32), and a completion asked for without a notification port (the client would wait for ever) is logged. Each
+client's open and the first call of each other selector (with its sizes) are logged too: VideoToolbox may use one
+we do not know.
 
 usage: python mk_m2slog.py XNU_TREE
 """
@@ -54,4 +56,24 @@ patch('iokit/Kernel/arm/LavenderM2Scaler.cpp', [
 		}
 	}
 	if (n < s_m2s_log || r != kIOReturnSuccess || newkind) {'''),
+('''	if ((uint32_t)s_m2s_n < s_m2s_log) {
+		LOG("open type %u by %s", (unsigned)type, fWho);
+	}''', '''	LOG("open type %u by %s", (unsigned)type, fWho);      /* lavender (mk_m2slog.py): always */'''),
+('''	default:
+		if ((uint32_t)s_m2s_n < s_m2s_log) {
+			LOG("sel %u by %s: accepted", selector, fWho);
+		}
+		return kIOReturnSuccess;''', '''	default:
+		/* lavender (mk_m2slog.py): the first call of each selector by each client, with its sizes */
+		if (selector < 64 && !(fSelSeen & (1ull << selector))) {
+			fSelSeen |= 1ull << selector;
+			LOG("sel %u by %s: accepted (scalars in %u out %u, struct in %u out %u, async refs %u)", selector, fWho,
+			    args->scalarInputCount, args->scalarOutputCount, args->structureInputSize, args->structureOutputSize,
+			    args->asyncReferenceCount);
+		}
+		return kIOReturnSuccess;'''),
+('''	mach_port_t fPort;
+	task_t fTask;''', '''	mach_port_t fPort;
+	task_t fTask;
+	uint64_t fSelSeen;              /* lavender (mk_m2slog.py): selectors logged once */'''),
 ])
