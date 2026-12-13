@@ -387,6 +387,7 @@ lv_camdiag_install(void)
 		{ "FigCaptureCameraSourcePipeline", "motionAttachmentsSource", 'i' },
 		{ "BWMultiStreamCameraSourceNodeConfiguration", "motionAttachmentsSource", 'i' },
 		{ "BWFigVideoCaptureStream", "setMotionDataDeliveryEnabled:", 'i' },
+		{ "BWFigCaptureStream", "supportedProperties", 'k' },
 		{ "BWVISNode", "renderSampleBuffer:forInput:", 'i' },
 		{ "VISProcessorV2", "enqueueBufferForProcessing:", 'i' },
 		{ "VISProcessorV2", "didCompleteProcessingOfBuffer:withStatus:", 'i' },
@@ -469,7 +470,20 @@ lv_camdiag_install(void)
 				unsigned nth = (*said)++;
 				int motion = (kind == 'p' || kind == 'g') && a != 0 && [[(__bridge id)(void *)a description] containsString:@"Motion"];
 				if (nth < 40 || nth % 100 == 0 || motion) {
-					if (kind == '@') {
+					if (kind == 'k') {
+						NSDictionary *d = (__bridge NSDictionary *)(void *)r;
+						NSMutableArray *mk = [NSMutableArray array];
+						if ([d isKindOfClass:[NSDictionary class]]) {
+							for (id k in d) {
+								if ([[k description] containsString:@"Motion"] || [[k description] containsString:@"Hall"]) {
+									[mk addObject:[NSString stringWithFormat:@"%@=%@", k, d[k]]];
+								}
+							}
+						}
+						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %lu keys, motion: %s\n", cn, nm,
+						    (unsigned long)([d isKindOfClass:[NSDictionary class]] ? d.count : 0),
+						    [[[mk componentsJoinedByString:@", "] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String]);
+					} else if (kind == '@') {
 						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %s\n", cn, nm, r != 0 ? "ok" : "NIL");
 					} else if (kind == 'b') {
 						NSError *err = (strstr(nm, "error:") != NULL && b != 0) ? (__bridge NSError *)*(void **)(void *)b : nil;
