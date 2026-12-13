@@ -830,6 +830,13 @@ lv_function_specs(id<MTLFunction> f)
 			memset(sp, 0, sizeof(sp));
 			sp[0].id = (uint32_t)(3 + c.index);
 			unsigned sz = lv_type_size(c.type);
+			static int shown;
+			if (shown++ < 48) {
+				const uint8_t *b = p;
+				fprintf(stderr, "LVMetal: %s: constant %s index %lu type %lu required %d: %02x %02x %02x %02x\n",
+				    [[(id)f name] UTF8String], c.name.UTF8String, (unsigned long)c.index, (unsigned long)c.type,
+				    (int)c.required, b[0], b[1], b[2], b[3]);
+			}
 			memcpy(&sp[0].bits, p, sz != 0 && sz <= 8 ? sz : 4);
 			sp[1].id = (uint32_t)(3 + 65536 + c.index);
 			sp[1].bits = 1;
