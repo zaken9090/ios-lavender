@@ -970,9 +970,10 @@ lv_pbdiag_install(void)
 	LVTexture *t = [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:surface plane:plane];
 	lv_ca_log_install();
 	lv_callers("texture on an IOSurface");
-	fprintf(stderr, "LVMetal: texture %p on IOSurface %u (%lux%lu fmt %lu usage %lu)\n", (__bridge void *)t,
-	    IOSurfaceGetID(surface), (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat,
-	    (unsigned long)d.usage);
+	fprintf(stderr, "LVMetal: texture %p on IOSurface %u plane %lu of %zu (%lux%lu fmt %lu usage %lu; surface %08x, %zu bytes a row)\n",
+	    (__bridge void *)t, IOSurfaceGetID(surface), (unsigned long)plane, IOSurfaceGetPlaneCount(surface),
+	    (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.pixelFormat, (unsigned long)d.usage,
+	    (unsigned)IOSurfaceGetPixelFormat(surface), IOSurfaceGetBytesPerRowOfPlane(surface, plane));
 	return t;
 }
 
