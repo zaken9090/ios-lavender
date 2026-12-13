@@ -401,13 +401,14 @@ lv_camdiag_install(void)
 			IMP orig = method_getImplementation(ms[k]);
 			const char *cn = t[i].cls;
 			char kind = t[i].kind;
+			unsigned *said = calloc(1, sizeof(unsigned));      /* per method: the first 40 calls, then every 100th */
 			method_setImplementation(ms[k], imp_implementationWithBlock(^uintptr_t(id me, uintptr_t a, uintptr_t b, uintptr_t c2,
 			    uintptr_t d, uintptr_t e, uintptr_t f) {
 				uintptr_t r = ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
 				    me, s, a, b, c2, d, e, f);
 				lv_camdiag_install();   /* (classes that came later) */
-				static int said;
-				if (said++ < 400) {
+				unsigned nth = (*said)++;
+				if (nth < 40 || nth % 100 == 0) {
 					if (kind == '@') {
 						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %s\n", cn, nm, r != 0 ? "ok" : "NIL");
 					} else if (kind == 'b') {
