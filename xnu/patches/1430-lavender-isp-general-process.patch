@@ -1,0 +1,118 @@
+From 17a98f3797978c7b900e9c79066c18c2564061cb Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 23:09:28 +0000
+Subject: [PATCH] lavender: the ISP's general processing (selector 41) - video
+ stabilization frames come back
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 86 ++++++++++++++++++++++++++++++++
+ 1 file changed, 86 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index d019411..7f77783 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1587,6 +1587,89 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 	return err == 0 ? kIOReturnSuccess : kIOReturnBadArgument;
+ }
+ 
++/*
++ * lavender (mk_ispstrip.py): selector 41, the ISP's general processing (video stabilization's per-frame warp):
++ * each output gets the centred crop of the input, then the completion (args 0, 0, the request's sequence).
++ */
++extern "C" void *topaz_gpu_pool_cached(uint64_t pa);    /* TopazAdreno.cpp (mk_fbyuv.py) */
++static uint32_t s_strip_n;
++
++static IOReturn
++isp_strip(const char *who, IOExternalMethodArguments *args)
++{
++	const uint8_t *A = (const uint8_t *)args->structureInput;
++	uint32_t in_sid, n, seq;
++	uint64_t cb, refcon;
++	memcpy(&in_sid, A + 0x8, 4);
++	memcpy(&n, A + 0x34, 4);
++	memcpy(&cb, A + 0x3a0, 8);
++	memcpy(&refcon, A + 0x3a8, 8);
++	memcpy(&seq, A + 0x3b0, 4);
++	n = n > 20 ? 20 : n;
++	uint64_t t0 = mach_absolute_time();
++	SweetSurface *si = sweet_surface_copy(in_sid);
++	const uint8_t *iva = NULL;
++	if (si != NULL && si->planeCount >= 2) {
++		iva = (const uint8_t *)si->kernelAddress();
++		if (si->gpuPool && si->scanoutPhys != 0 && si->memory != NULL && si->memory->getLength() < (1ull << 31)) {
++			const uint8_t *c = (const uint8_t *)topaz_gpu_pool_cached(si->scanoutPhys);
++			if (c != NULL) {
++				sweet_dcache_flush((vm_offset_t)c, (unsigned)si->memory->getLength());    /* invalidated: memory */
++				iva = c;
++			}
++		}
++	}
++	uint32_t ow0 = 0, oh0 = 0, of0 = 0;
++	for (uint32_t i = 0; i < n; i++) {
++		uint32_t osid;
++		memcpy(&osid, A + 0x38 + 4 * i, 4);
++		SweetSurface *so = sweet_surface_copy(osid);
++		uint8_t *ova = so != NULL ? (uint8_t *)so->kernelAddress() : NULL;
++		if (i == 0 && so != NULL) {
++			ow0 = so->width;
++			oh0 = so->height;
++			of0 = so->pixelFormat;
++		}
++		if (iva != NULL && ova != NULL && so->planeCount >= 2) {
++			uint32_t w = so->width < si->width ? so->width : si->width, h = so->height < si->height ? so->height : si->height;
++			uint32_t x0 = ((si->width - w) / 2) & ~1u, y0 = ((si->height - h) / 2) & ~1u;
++			for (uint32_t p = 0; p < 2; p++) {
++				const struct sweet_surface_plane *ip = &si->planes[p], *op = &so->planes[p];
++				uint32_t rows = p == 0 ? h : h / 2, bytes = w & ~1u;    /* 4:2:0 two planes: CbCr rows are w bytes */
++				for (uint32_t y = 0; y < rows; y++) {
++					memcpy(ova + op->offset + (uint64_t)y * op->bytesPerRow,
++					    iva + ip->offset + (uint64_t)(y + (p == 0 ? y0 : y0 / 2)) * ip->bytesPerRow + x0, bytes);
++				}
++			}
++			sweet_dcache_flush((vm_offset_t)ova, (unsigned)so->allocSize);
++			sweet_surface_touch(so);
++		}
++		OSSafeReleaseNULL(so);
++	}
++	uint32_t iw = si != NULL ? si->width : 0, ih = si != NULL ? si->height : 0;
++	OSSafeReleaseNULL(si);
++	IOReturn r = kIOReturnNotReady;
++	if (args->asyncWakePort != MACH_PORT_NULL && cb != 0) {
++		OSAsyncReference64 ref;
++		bzero(ref, sizeof(ref));
++		memcpy(ref, args->asyncReference, sizeof(uint64_t) * (args->asyncReferenceCount < kOSAsyncRef64Count ?
++		    args->asyncReferenceCount : kOSAsyncRef64Count));
++		ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)cb;
++		ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)refcon;
++		io_user_reference_t a[3] = { 0, 0, seq };
++		r = isp_send_async(ref, a, 3);
++	}
++	uint32_t k = ++s_strip_n;
++	if (k <= 10 || k % 300 == 0 || r != kIOReturnSuccess) {
++		uint64_t ns;
++		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++		LOG("t=%u strip %u by %s: seq %u input %u %ux%u -> %u outputs (first %ux%u '%c%c%c%c'), %s -> %#x in %llu us", isp_ms(),
++		    k, who, seq, in_sid, iw, ih, n, ow0, oh0, (of0 >> 24) & 0xff, (of0 >> 16) & 0xff, (of0 >> 8) & 0xff, of0 & 0xff,
++		    args->asyncWakePort != MACH_PORT_NULL ? "async" : "no port", r, ns / 1000);
++	}
++	return kIOReturnSuccess;
++}
++
+ IOReturn
+ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+     __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
+@@ -1637,6 +1720,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 	if (selector == 6 && args->asyncWakePort != MACH_PORT_NULL) {
+ 		isp_take_buffers(fWho, args);
+ 	}
++	if (selector == 41 && args->structureInput != NULL && args->structureInputSize >= 0x3b8) {
++		return isp_strip(fWho, args);           /* (mk_ispstrip.py) */
++	}
+ 	if (selector == 58 && s_isp_frames != 0 && s_isp_tc != NULL) {
+ 		if (s_isp_motion) {
+ 			if (s_mot_lock == NULL) {
+-- 
+2.53.0
+
