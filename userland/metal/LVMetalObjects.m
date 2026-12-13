@@ -533,9 +533,19 @@ lv_stage_note(const char *what, LVTexture *t, const uint8_t *base, unsigned bpr)
 			sum += base[(size_t)r * bpr + x];
 		}
 	}
-	fprintf(stderr, "LVMetal: staged %s: IOSurface %u plane %lu view %lux%lu fmt %lu, mid %02x %02x %02x %02x, sum of 256 %lu\n",
+	/* a 3 x 3 grid (at 1/4, 1/2, 3/4 of each side) of first bytes: is it a picture, flat, or flat per triangle? */
+	char grid[64];
+	int gl = 0;
+	NSUInteger bpp = MAX(lv_bpp(t->_pixelFormat), 1u);
+	for (unsigned gy = 1; gy <= 3; gy++) {
+		for (unsigned gx = 1; gx <= 3; gx++) {
+			size_t o = (size_t)(t->_height * gy / 4) * bpr + (size_t)(t->_width * gx / 4) * bpp;
+			gl += snprintf(grid + gl, sizeof(grid) - (size_t)gl, "%s%02x", gx == 1 && gy > 1 ? "/" : (gx > 1 ? " " : ""), base[o]);
+		}
+	}
+	fprintf(stderr, "LVMetal: staged %s: IOSurface %u plane %lu view %lux%lu fmt %lu, mid %02x %02x %02x %02x, sum of 256 %lu, grid %s\n",
 	    what, IOSurfaceGetID(t->_iosurface), (unsigned long)t->_iosurfacePlane, (unsigned long)t->_width,
-	    (unsigned long)t->_height, (unsigned long)t->_pixelFormat, m[0], m[1], m[2], m[3], sum);
+	    (unsigned long)t->_height, (unsigned long)t->_pixelFormat, m[0], m[1], m[2], m[3], sum, grid);
 }
 
 static NSMutableArray *lv_written_seen;      /* (lv_mst: imported IOSurface targets, their content after the commit) */
