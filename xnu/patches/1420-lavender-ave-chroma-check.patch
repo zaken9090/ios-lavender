@@ -1,0 +1,68 @@
+From 480b204cd14966276373cfd31505e92aa97a12e9 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 17:04:24 +0000
+Subject: [PATCH] lavender DIAG: lv_ave_chk counts impossible-chroma blocks in
+ the AVE input
+
+---
+ iokit/Kernel/arm/LavenderAve.cpp | 30 ++++++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
+index 950e9da..69b38db 100644
+--- a/iokit/Kernel/arm/LavenderAve.cpp
++++ b/iokit/Kernel/arm/LavenderAve.cpp
+@@ -42,6 +42,7 @@ extern "C" uint32_t lv_venc_copy_us(void *enc);
+ #define AVE_SLOTS       16u
+ 
+ static uint32_t s_ave_log = 100;
++static uint32_t s_ave_chk;              /* lavender DIAG (mk_avechk.py): lv_ave_chk=1 */
+ static volatile SInt32 s_ave_n;
+ static volatile SInt32 s_ave_client;
+ 
+@@ -906,6 +907,34 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
+ 	fl->busy = true;
+ 	before = fInflight++;
+ 	IOLockUnlock(fLock);
++	if (s_ave_chk != 0) {
++		/* lavender DIAG (mk_avechk.py): 16x16 blocks of impossible chroma in the picture Venus gets */
++		uint32_t mag = 0, grn = 0, fx = 0, fy = 0;
++		for (uint32_t by = 0; by + 16 <= fH; by += 16) {
++			for (uint32_t bx = 0; bx + 16 <= fW; bx += 16) {
++				uint32_t cb = 0, cr = 0;
++				for (uint32_t r2 = 0; r2 < 8; r2 += 2) {
++					const uint8_t *c = uv + (size_t)(by / 2 + r2) * uvbpr + bx;
++					for (uint32_t k = 0; k < 16; k += 4) {
++						cb += c[k];
++						cr += c[k + 1];
++					}
++				}
++				cb /= 16;
++				cr /= 16;
++				if ((cb > 200 && cr > 200) || (cb < 50 && cr < 50)) {
++					if (mag + grn == 0) {
++						fx = bx;
++						fy = by;
++					}
++					mag += cb > 200;
++					grn += cb < 50;
++				}
++			}
++		}
++		IOLog("LV AVE CHK: client %u frame %u (%ux%u at %u,%u, %s): %u magenta and %u green 16x16 blocks in the input, first at %u,%u\n",
++		    fClient, fno, fW, fH, tx, ty, path, mag, grn, fx, fy);
++	}
+ 	/* the copy into Venus's layout happens in here (after the wait for its input buffer): the surface is free after */
+ 	t1 = mach_absolute_time();
+ 	r = lv_venc_frame(fEnc, y, ybpr, uv, uvbpr, pts, key, ave_done, fl);
+@@ -1235,6 +1264,7 @@ lv_ave_start(void)
+ 		return;
+ 	}
+ 	PE_parse_boot_argn("lv_ave_log", &s_ave_log, sizeof(s_ave_log));
++	PE_parse_boot_argn("lv_ave_chk", &s_ave_chk, sizeof(s_ave_chk));
+ 	/* lavender (mk_avesess.py) */
+ 	PE_parse_boot_argn("lv_venc", &s_venc, sizeof(s_venc));
+ 	PE_parse_boot_argn("lv_venc_qp", &s_venc_qp, sizeof(s_venc_qp));
+-- 
+2.53.0
+
