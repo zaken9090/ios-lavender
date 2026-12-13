@@ -30,7 +30,8 @@ lv_bpp(MTLPixelFormat f)
 	case MTLPixelFormatR8Sint: case MTLPixelFormatStencil8:
 		return 1;
 	case MTLPixelFormatRG8Unorm: case MTLPixelFormatR16Float: case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Uint:
-	case MTLPixelFormatB5G6R5Unorm: case MTLPixelFormatDepth16Unorm:
+	case MTLPixelFormatB5G6R5Unorm: case MTLPixelFormatDepth16Unorm: case MTLPixelFormatR16Snorm:
+	case MTLPixelFormatR16Sint: case MTLPixelFormatRG8Snorm: case MTLPixelFormatRG8Uint: case MTLPixelFormatRG8Sint:
 		return 2;
 	case MTLPixelFormatRGBA16Float: case MTLPixelFormatRG32Float: case MTLPixelFormatBGRA10_XR:
 	case MTLPixelFormatBGRA10_XR_sRGB: case MTLPixelFormatDepth32Float_Stencil8: case MTLPixelFormatRGBA16Unorm:
@@ -1412,7 +1413,12 @@ lv_default_depth(void)
 			if (said++ < 8) {
 				fprintf(stderr, "LVMetal: %s: %s %u not bound, dispatch skipped\n", _pipe->_name.UTF8String,
 				    i < d.cs.ntex ? "texture" : "image", i < d.cs.ntex ? i : i - d.cs.ntex);
-				/* what the encoder has at the kernel's texture indices, and where the slot map puts them */
+				/* the function constants it was made with (SpecId = value), then what the encoder has at the kernel's
+				 * texture indices and where the slot map puts them */
+				const struct lvmtl_spec *sp = _pipe->_specs.bytes;
+				for (NSUInteger k = 0; k < _pipe->_specs.length / sizeof(*sp); k++) {
+					fprintf(stderr, "LVMetal:   constant SpecId %u = %#llx\n", sp[k].id, (unsigned long long)sp[k].bits);
+				}
 				for (unsigned k = 0; k < rec->ntex && k < 64; k++) {
 					int mk = lv_tex_index(rec, k, _pipe->_specs);
 					unsigned sl = rec->tex[k].slot;

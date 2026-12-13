@@ -78,10 +78,24 @@ mtl_format(unsigned f)
    case 10: return PIPE_FORMAT_R8_UNORM;
    case 12: return PIPE_FORMAT_R8_SNORM;
    case 13: return PIPE_FORMAT_R8_UINT;
+   case 14: return PIPE_FORMAT_R8_SINT;
    case 20: return PIPE_FORMAT_R16_UNORM;
+   case 22: return PIPE_FORMAT_R16_SNORM;
+   case 23: return PIPE_FORMAT_R16_UINT;      /* (NRF's still path views a camera plane as R16Uint) */
+   case 24: return PIPE_FORMAT_R16_SINT;
    case 25: return PIPE_FORMAT_R16_FLOAT;
    case 30: return PIPE_FORMAT_R8G8_UNORM;
+   case 32: return PIPE_FORMAT_R8G8_SNORM;
+   case 33: return PIPE_FORMAT_R8G8_UINT;
+   case 34: return PIPE_FORMAT_R8G8_SINT;
    case 53: return PIPE_FORMAT_R32_UINT;
+   case 54: return PIPE_FORMAT_R32_SINT;
+   case 62: return PIPE_FORMAT_R16G16_SNORM;
+   case 63: return PIPE_FORMAT_R16G16_UINT;
+   case 64: return PIPE_FORMAT_R16G16_SINT;
+   case 72: return PIPE_FORMAT_R8G8B8A8_SNORM;
+   case 73: return PIPE_FORMAT_R8G8B8A8_UINT;
+   case 74: return PIPE_FORMAT_R8G8B8A8_SINT;
    case 55: return PIPE_FORMAT_R32_FLOAT;
    case 60: return PIPE_FORMAT_R16G16_UNORM;
    case 65: return PIPE_FORMAT_R16G16_FLOAT;
