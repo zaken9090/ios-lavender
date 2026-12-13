@@ -538,9 +538,21 @@ lv_stage_note(const char *what, LVTexture *t, const uint8_t *base, unsigned bpr)
 	    (unsigned long)t->_height, (unsigned long)t->_pixelFormat, m[0], m[1], m[2], m[3], sum);
 }
 
+static NSMutableArray *lv_written_seen;      /* (lv_mst: imported IOSurface targets, their content after the commit) */
+
 - (void)lv_gpuWillWrite
 {
 	_gpuWritten = YES;
+	if (!_staged && _iosurface != NULL && lv_bootarg("lv_mst", 0) > 0) {
+		@synchronized ([LVTexture class]) {
+			if (lv_written_seen == nil) {
+				lv_written_seen = [NSMutableArray array];
+			}
+			if (![lv_written_seen containsObject:self]) {
+				[lv_written_seen addObject:self];
+			}
+		}
+	}
 	if (_staged) {
 		@synchronized ([LVTexture class]) {
 			if (lv_staged_written == nil) {
@@ -555,10 +567,18 @@ lv_stage_note(const char *what, LVTexture *t, const uint8_t *base, unsigned bpr)
 
 + (void)lv_stagedBack
 {
-	NSArray *list = nil;
+	NSArray *list = nil, *seen = nil;
 	@synchronized ([LVTexture class]) {
 		list = lv_staged_written;
 		lv_staged_written = nil;
+		seen = lv_written_seen;
+		lv_written_seen = nil;
+	}
+	for (LVTexture *t in seen) {
+		if (IOSurfaceLock(t->_iosurface, kIOSurfaceLockReadOnly, NULL) == 0) {
+			lv_stage_note("written", t, [t lv_base], (unsigned)t->_rowBytes);
+			IOSurfaceUnlock(t->_iosurface, kIOSurfaceLockReadOnly, NULL);
+		}
 	}
 	const struct lvmtl_api *g = lv_gpu();
 	for (LVTexture *t in list) {
@@ -1168,6 +1188,25 @@ lv_default_depth(void)
 	static int drawlog = -1, logged;
 	if (drawlog < 0) {
 		drawlog = lv_bootarg("lv_metal_drawlog", 0);
+	}
+	/* lv_mst: draws into big targets (the still), with what the fragment function gets */
+	static int mst = -1;
+	if (mst < 0) {
+		mst = lv_bootarg("lv_mst", 0);
+	}
+	if (mst > 0 && rt.width >= 1000) {
+		char line[900];
+		int len = snprintf(line, sizeof(line), "LVMetal: still draw %s -> %lux%lu fmt %lu IOSurface %u | fs:",
+		    _pipe->_names.UTF8String, (unsigned long)rt.width, (unsigned long)rt.height, (unsigned long)rt.pixelFormat,
+		    rt.iosurface != NULL ? IOSurfaceGetID(rt.iosurface) : 0);
+		for (unsigned k = 0; k < 31 && len < (int)sizeof(line) - 60; k++) {
+			id<MTLTexture> tk = _tex[1][k];
+			if (tk != nil) {
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " %u:%lux%lu/%lu/%u", k, (unsigned long)tk.width,
+				    (unsigned long)tk.height, (unsigned long)tk.pixelFormat, tk.iosurface != NULL ? IOSurfaceGetID(tk.iosurface) : 0);
+			}
+		}
+		fprintf(stderr, "%s\n", line);
 	}
 	if (logged < drawlog) {
 		logged++;
