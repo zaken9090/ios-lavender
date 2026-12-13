@@ -384,6 +384,9 @@ lv_camdiag_install(void)
 		{ "BWVISProcessorController", "prepareToProcess", 'i' },
 		{ "FigCaptureCameraParameters", "videoStabilizationProcessorVersion", 'i' },
 		{ "NSBundle", "loadAndReturnError:", 'b' },
+		{ "FigCaptureCameraSourcePipeline", "motionAttachmentsSource", 'i' },
+		{ "BWMultiStreamCameraSourceNodeConfiguration", "motionAttachmentsSource", 'i' },
+		{ "BWFigVideoCaptureStream", "setMotionDataDeliveryEnabled:", 'i' },
 		{ "BWVISNode", "renderSampleBuffer:forInput:", 'i' },
 		{ "VISProcessorV2", "enqueueBufferForProcessing:", 'i' },
 		{ "VISProcessorV2", "didCompleteProcessingOfBuffer:withStatus:", 'i' },
@@ -464,7 +467,8 @@ lv_camdiag_install(void)
 					lv_flow_on = 1;
 				}
 				unsigned nth = (*said)++;
-				if (nth < 40 || nth % 100 == 0) {
+				int motion = (kind == 'p' || kind == 'g') && a != 0 && [[(__bridge id)(void *)a description] containsString:@"Motion"];
+				if (nth < 40 || nth % 100 == 0 || motion) {
 					if (kind == '@') {
 						fprintf(stderr, "LVMetal: camdiag: -[%s %s] -> %s\n", cn, nm, r != 0 ? "ok" : "NIL");
 					} else if (kind == 'b') {
