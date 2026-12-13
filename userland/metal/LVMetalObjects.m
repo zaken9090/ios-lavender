@@ -543,9 +543,38 @@ lv_stage_note(const char *what, LVTexture *t, const uint8_t *base, unsigned bpr)
 			gl += snprintf(grid + gl, sizeof(grid) - (size_t)gl, "%s%02x", gx == 1 && gy > 1 ? "/" : (gx > 1 ? " " : ""), base[o]);
 		}
 	}
-	fprintf(stderr, "LVMetal: staged %s: IOSurface %u plane %lu view %lux%lu fmt %lu, mid %02x %02x %02x %02x, sum of 256 %lu, grid %s\n",
+	/* chroma planes (2 bytes a texel, Cb Cr) of 1000+ wide: 8 x 8 texel blocks no camera picture has (both above
+	 * 200: magenta, both below 50: green), as xnu's lv_ave_chk counts them in what the encoder gets */
+	char chk[96] = "";
+	if (bpp == 2 && t->_iosurfacePlane == 1 && t->_width >= 1000) {
+		unsigned mag = 0, grn = 0, fx = 0, fy = 0;
+		for (unsigned by = 0; by + 8 <= t->_height; by += 8) {
+			for (unsigned bx = 0; bx + 8 <= t->_width; bx += 8) {
+				unsigned cb = 0, cr = 0;
+				for (unsigned r = 0; r < 8; r += 2) {
+					const uint8_t *c = base + (size_t)(by + r) * bpr + (size_t)bx * 2;
+					for (unsigned k = 0; k < 8; k += 2) {
+						cb += c[k * 2];
+						cr += c[k * 2 + 1];
+					}
+				}
+				cb /= 16;
+				cr /= 16;
+				if ((cb > 200 && cr > 200) || (cb < 50 && cr < 50)) {
+					if (mag + grn == 0) {
+						fx = bx;
+						fy = by;
+					}
+					mag += cb > 200;
+					grn += cb < 50;
+				}
+			}
+		}
+		snprintf(chk, sizeof(chk), ", blocks %u magenta %u green (first at texel %u,%u)", mag, grn, fx, fy);
+	}
+	fprintf(stderr, "LVMetal: staged %s: IOSurface %u plane %lu view %lux%lu fmt %lu, mid %02x %02x %02x %02x, sum of 256 %lu, grid %s%s\n",
 	    what, IOSurfaceGetID(t->_iosurface), (unsigned long)t->_iosurfacePlane, (unsigned long)t->_width,
-	    (unsigned long)t->_height, (unsigned long)t->_pixelFormat, m[0], m[1], m[2], m[3], sum, grid);
+	    (unsigned long)t->_height, (unsigned long)t->_pixelFormat, m[0], m[1], m[2], m[3], sum, grid, chk);
 }
 
 static NSMutableArray *lv_written_seen;      /* (lv_mst: imported IOSurface targets, their content after the commit) */
