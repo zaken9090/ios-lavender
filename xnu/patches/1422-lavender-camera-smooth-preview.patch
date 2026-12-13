@@ -1,6 +1,6 @@
-From dd0a0c4f239f245eec18efc327c85425332a04cf Mon Sep 17 00:00:00 2001
+From fa2831b20b7c07dc994bb299dc6dd1f5dfd7db28 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 19:26:28 +0000
+Date: Sun, 13 Dec 2026 19:36:54 +0000
 Subject: [PATCH] lavender: a smooth camera preview - four raw buffers, the
  conversion on four cores, AE on the sensor first
 

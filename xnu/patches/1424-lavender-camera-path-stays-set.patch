@@ -1,0 +1,72 @@
+From 7f2ff3486c79f8b4a80863aadba4f354dc225af4 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 19:36:54 +0000
+Subject: [PATCH] lavender: the camera's RDI path stays set between live
+ sessions
+
+---
+ bsd/dev/sweet_cam.c | 27 ++++++++++++++++++++++++++-
+ 1 file changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index eb93c59..6d603fc 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -592,6 +592,9 @@ void sweet_dcache_flush(vm_offset_t addr, unsigned length);
+ static vm_offset_t cr_bufs[RDI_NB];
+ static uint64_t cr_bufs_pa[RDI_NB];
+ static unsigned cr_nb = 1;
++/* lavender (mk_camwarm.py): the path is still set from an earlier live session (of camera cr_path_front) */
++static unsigned cr_path_up, cr_path_front;
++static bool cam_rdi_off(void);
+ static volatile uint32_t cr_latest = ~0u, cr_hold = ~0u;
+ static unsigned cam_rdi = 1;
+ static uint32_t cr_gcc_vote_was;
+@@ -745,6 +748,20 @@ cam_rdi_on(void)
+ 		return false;
+ 	}
+ 	memset((void *)cr_buf, 0xa5, RDI_BUF);
++	/* lavender (mk_camwarm.py): the same camera again: the write master's buffer and a clean status only */
++	if (cr_path_up && cr_path_front != cam_front) {
++		(void)cam_rdi_off();
++	}
++	if (cr_path_up) {
++		wr(cr_vfe, 0x064, 0xffffffffu);
++		wr(cr_vfe, 0x068, 0xffffffffu);
++		wr(cr_vfe, 0x058, 1);
++		wr(cr_vfe, 0x0a4, (uint32_t)cr_buf_pa);
++		wr(cr_vfe, 0x0ac, (uint32_t)cr_buf_pa);
++		wr(cr_vfe, 0x4ac, 2);
++		printf("LV CAM: rdi: the path is still set from the last session\n");
++		return true;
++	}
+ 	/* lavender (mk_camfast2.py): the other raw buffers, once, from the GPU pool (below 3 GB: the Venus bank's 1:1 part) */
+ 	{
+ 		static bool tried;
+@@ -957,6 +974,7 @@ static bool
+ cam_rdi_off(void)
+ {
+ 	/* CSIPHY lanes off, ISPIF frame boundary off, VFE bus halt and reset, CSID reset */
++	cr_path_up = 0;                         /* (mk_camwarm.py) */
+ 	wr(cr_phy, 0x814, 0);
+ 	wr(cr_phy, 0x818, 0);
+ 	wr(cr_ispif, 0x248, 0xfffffcffu);
+@@ -1348,7 +1366,14 @@ cam_live_run(void)
+ 	cam_act_off();                          /* lavender (mk_af.py) */
+ 	(void)cam_write_table(&cam_stop, "stop");
+ 	IOSleep(50);
+-	(void)cam_rdi_off();
++	uint32_t warm = 1;                      /* (mk_camwarm.py) the path stays set for the next session */
++	(void)PE_parse_boot_argn("lv_cam_warm", &warm, sizeof(warm));
++	if (warm) {
++		cr_path_up = 1;
++		cr_path_front = cam_front;
++	} else {
++		(void)cam_rdi_off();
++	}
+ 	printf("LV CAM: live: stopped: start of frame %u, frames written %u, overflow %u\n", sof, done, ovf);
+ }
+ 
+-- 
+2.53.0
+

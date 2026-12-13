@@ -1,6 +1,6 @@
-From d5cdd94b298037768eb1167f7d8230cb6467d407 Mon Sep 17 00:00:00 2001
+From 7609d631f1dde686c77437b9637d183dcbd02e56 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 19:26:28 +0000
+Date: Sun, 13 Dec 2026 19:36:54 +0000
 Subject: [PATCH] lavender: autofocus of the main camera - DW9800 actuator and
  a contrast AF in the ISP
 
