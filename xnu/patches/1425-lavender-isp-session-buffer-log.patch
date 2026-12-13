@@ -1,0 +1,68 @@
+From 1c8b56672c4f36dd59d025eb5381ff3f0ae50e8d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 19:49:11 +0000
+Subject: [PATCH] lavender: the ISP logs every session's first buffers and a
+ queue it cannot pair
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 953c0c5..51f0252 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -129,6 +129,7 @@ static uint32_t s_isp_stamp = 1;        /* lavender (mk_ispfast.py): lv_isp_stam
+ static uint32_t s_isp_back;             /* buffers mediaserverd gave back */
+ static uint32_t s_isp_fno;
+ static uint32_t s_isp_sent;
++static uint32_t s_isp_sess_sends, s_isp_nopair;    /* lavender (mk_ispsesslog.py): per session */
+ 
+ /*
+  * lavender (mk_ispmotion.py): motion data like the ISP firmware's (frame metadata section 21).
+@@ -905,6 +906,16 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		isp_still(&bi, &bm);
+ 	}
+ 	bool go = isp_take_pair(1, 0, &bi, &bm);
++	/* lavender (mk_ispsesslog.py): no pair for 30 ticks: the queue, once a session */
++	if (!go && s_isp_frames == 2 && ++s_isp_nopair == 30) {
++		IOLockLock(s_isp_lock);
++		LOG("t=%u no image + metadata pair in 30 ticks; %u queued:", isp_ms(), s_isp_nbuf);
++		for (uint32_t i = 0; i < s_isp_nbuf && i < 12; i++) {
++			LOG("  [%u] surface %u fmt %#x pool %u fields %u %u %u", i, s_isp_buf[i].sid, s_isp_buf[i].fmt, s_isp_buf[i].pool,
++			    s_isp_buf[i].f14, s_isp_buf[i].f18, s_isp_buf[i].f1c);
++		}
++		IOLockUnlock(s_isp_lock);
++	}
+ 	if (go) {
+ 		uint32_t fno = ++s_isp_fno;
+ 		uint64_t now = mach_absolute_time();
+@@ -985,7 +996,7 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+ 			h = sf->height;
+ 			size = sf->allocSize;
+ 			planes = sf->planeCount;
+-			if (s_isp_sent < 3 && i < 2) {
++			if (s_isp_sess_sends < 3 && i < 2) {
+ 				LOG("buffers by %s: [%u] surface %u %ux%u fmt %#x planes %u size %u fields %u %u %u pool %u", who, i,
+ 				    b.sid, w, h, sf->pixelFormat, planes, size, b.f14, b.f18, b.f1c, b.pool);
+ 			}
+@@ -998,6 +1009,7 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+ 		}
+ 		IOLockUnlock(s_isp_lock);
+ 	}
++	s_isp_sess_sends++;
+ }
+ 
+ static void
+@@ -1533,6 +1545,8 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		s_isp_waited = 0;
+ 		(void)PE_parse_boot_argn("lv_isp_wait", &s_isp_wait, sizeof(s_isp_wait));
+ 		s_isp_run = 1;
++		s_isp_sess_sends = 0;                   /* (mk_ispsesslog.py) */
++		s_isp_nopair = 0;
+ 		s_isp_live_ch = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 2 : 0;       /* (mk_ispmeta.py) */
+ 		if (s_isp_frames == 2) {
+ 			uint32_t front = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 1 : 0;
+-- 
+2.53.0
+
