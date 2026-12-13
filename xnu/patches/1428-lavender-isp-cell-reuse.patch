@@ -1,0 +1,105 @@
+From 4e2d8d9d3589601df246db91e9d4c7f71f4b05c2 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 21:58:07 +0000
+Subject: [PATCH] lavender: the camera conversion computes each Bayer cell once
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 62 ++++++++++++++++++++++----------
+ 1 file changed, 44 insertions(+), 18 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index a43d9d2..30f792b 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -508,20 +508,38 @@ isp_band(unsigned k)
+ 	const uint32_t n = rs < sizeof(lines[0][0]) ? rs : (uint32_t)sizeof(lines[0][0]);
+ 	uint64_t ysum = 0, asum = 0, asumY = 0, an = 0, gsum = 0;
+ 	uint32_t have = ~0u;
++	uint64_t rowY = 0, rowG = 0;            /* lavender (mk_ispreuse.py): the sums of the last computed row */
+ 	for (uint32_t y = y0; y < y1; y++) {
+ 		uint32_t ry = (s_job.ry0 + (uint32_t)((uint64_t)y * s_job.rhu / H)) & ~1u;     /* (mk_ispvideo.py) */
+-		/* the two raw lines into this band's memory first */
+-		if (have != ry) {
+-			memcpy(lines[k][0], s_job.raw + (uint64_t)ry * rs, n);
+-			memcpy(lines[k][1], s_job.raw + (uint64_t)(ry + 1) * rs, n);
+-			have = ry;
+-		}
+-		const uint8_t *r0 = lines[k][0], *r1 = lines[k][1];
+ 		uint8_t *yout = s_job.va + s_job.yp->offset + (uint64_t)y * s_job.yp->bytesPerRow;
+ 		uint8_t *cout = (y & 1) ? NULL : s_job.va + s_job.cp->offset + (uint64_t)(y / 2) * s_job.cp->bytesPerRow;
+-		uint8_t *yo = yrow[k], *co = cout != NULL ? crow[k] : NULL;
++		uint8_t *yo = yrow[k], *co = crow[k];
++		/* lavender (mk_ispreuse.py): the same raw line pair as the row before: its rows and sums again */
++		if (have == ry) {
++			ysum += rowY;
++			gsum += rowG;
++		} else {
++		/* the two raw lines into this band's memory first */
++		memcpy(lines[k][0], s_job.raw + (uint64_t)ry * rs, n);
++		memcpy(lines[k][1], s_job.raw + (uint64_t)(ry + 1) * rs, n);
++		have = ry;
++		const uint8_t *r0 = lines[k][0], *r1 = lines[k][1];
++		uint32_t lastb = ~0u;
++		int Y = 0, cb = 0, cr = 0;
++		uint64_t ys0 = ysum, gs0 = gsum;
+ 		for (uint32_t x = 0; x < W; x++) {
+ 			uint32_t b = s_colb[x];
++			if (b == lastb) {               /* (mk_ispreuse.py) the same cell as the pixel before */
++				ysum += (uint32_t)Y;
++				gsum += rowG;
++				yo[x] = (uint8_t)(full ? Y : 16 + ((Y * 219) >> 8));
++				if (!(x & 1)) {
++					co[x] = (uint8_t)cb;
++					co[x + 1] = (uint8_t)cr;
++				}
++				continue;
++			}
++			lastb = b;
+ 			uint32_t kk = b >> 24, l = (b & 0xffffff) - kk + 4;    /* kk: the pixel in its group of 4; l: the low bits' byte */
+ 			b &= 0xffffff;
+ 			int p00 = r0[b] << 2 | ((r0[l] >> (2 * kk)) & 3), p01 = r0[b + 1] << 2 | ((r0[l] >> (2 * kk + 2)) & 3);
+@@ -532,22 +550,30 @@ isp_band(unsigned k)
+ 			} else {
+ 				G = (p00 + p11) >> 1; R = p01; B = p10;
+ 			}
+-			gsum += (uint32_t)(G > 64 ? G - 64 : 0);
++			rowG = (uint32_t)(G > 64 ? G - 64 : 0);         /* (mk_ispreuse.py) this cell's (kept for its repeats) */
++			gsum += rowG;
+ 			R = lr[R];                                 /* 10 bits, black 64, digital gain x white balance, gamma */
+ 			G = lg[G];
+ 			B = lb[B];
+-			int Y = (77 * R + 150 * G + 29 * B) >> 8;
++			Y = (77 * R + 150 * G + 29 * B) >> 8;
+ 			ysum += (uint32_t)Y;
+ 			yo[x] = (uint8_t)(full ? Y : 16 + ((Y * 219) >> 8));
+-			if (co != NULL && !(x & 1)) {
+-				int cb = 128 + ((-43 * R - 85 * G + 128 * B) >> 8), cr = 128 + ((128 * R - 107 * G - 21 * B) >> 8);
+-				if (!full) {
+-					cb = 128 + (((cb - 128) * 224) >> 8);
+-					cr = 128 + (((cr - 128) * 224) >> 8);
+-				}
+-				co[x] = (uint8_t)(cb < 0 ? 0 : cb > 255 ? 255 : cb);
+-				co[x + 1] = (uint8_t)(cr < 0 ? 0 : cr > 255 ? 255 : cr);
++			/* (mk_ispreuse.py) chroma for every computed row (a copied even row needs it), once per cell */
++			cb = 128 + ((-43 * R - 85 * G + 128 * B) >> 8);
++			cr = 128 + ((128 * R - 107 * G - 21 * B) >> 8);
++			if (!full) {
++				cb = 128 + (((cb - 128) * 224) >> 8);
++				cr = 128 + (((cr - 128) * 224) >> 8);
+ 			}
++			cb = cb < 0 ? 0 : cb > 255 ? 255 : cb;
++			cr = cr < 0 ? 0 : cr > 255 ? 255 : cr;
++			if (!(x & 1)) {
++				co[x] = (uint8_t)cb;
++				co[x + 1] = (uint8_t)cr;
++			}
++		}
++		rowY = ysum - ys0;
++		rowG = gsum - gs0;
+ 		}
+ 		memcpy(yout, yo, W);
+ 		if (cout != NULL) {
+-- 
+2.53.0
+
