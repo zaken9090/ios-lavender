@@ -1,0 +1,49 @@
+From 19a1f47a154231cd06b369ab4b99f05b44e1a924 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 15:08:35 +0000
+Subject: [PATCH] lavender: the GPU pool never hands out memory past its
+ chunks, a range freed twice is refused
+
+---
+ iokit/Kernel/arm/TopazAdreno.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 7c00316..458e3ed 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -237,6 +237,15 @@ range_free(void *table, unsigned *count, unsigned max, uint64_t address, uint64_
+ 
+ 	for (at = 0; at < *count && f[at].start < address; at++) {
+ 	}
++	/* lavender (mk_poolguard.py): a range that overlaps a free one is freed twice: refused, not merged */
++	if ((at > 0 && f[at - 1].start + f[at - 1].size > address) || (at < *count && address + size > f[at].start)) {
++		static uint32_t told;
++		if (told++ < 16) {
++			IOLog("LVGPU pool: free of %#llx+%#llx overlaps a free range (freed twice?), refused; from %p %p\n",
++			    address, size, __builtin_return_address(0), __builtin_return_address(1));
++		}
++		return;
++	}
+ 	if (at > 0 && f[at - 1].start + f[at - 1].size == address) {
+ 		f[at - 1].size += size;
+ 		if (at < *count && address + size == f[at].start) {
+@@ -368,6 +377,15 @@ topaz_gpu_pool_alloc(uint64_t size, void **va)
+ 		return 0;
+ 	}
+ 	unsigned c = (unsigned)((pa - GPU_POOL_BASE) / GPU_POOL_CHUNK);
++	/* lavender (mk_poolguard.py): inside one chunk of the pool, or not at all (past it is iOS's RAM) */
++	if (pa < GPU_POOL_BASE || c >= GPU_POOL_SIZE / GPU_POOL_CHUNK ||
++	    pa + size > GPU_POOL_BASE + (uint64_t)c * GPU_POOL_CHUNK + GPU_POOL_CHUNK - GPU_POOL_UNIT) {
++		static uint32_t told;
++		if (told++ < 16) {
++			IOLog("LVGPU pool: %#llx+%#llx from the free list is not inside a pool chunk: left out\n", pa, size);
++		}
++		return 0;
++	}
+ 	if (gpu_chunk_va[c] == NULL) {
+ 		/* in the kernel map, not the small IO submap ml_io_map uses (64 MB there failed) */
+ 		IOMemoryDescriptor *md = gpu_phys_md(GPU_POOL_BASE + c * GPU_POOL_CHUNK, GPU_POOL_CHUNK);
+-- 
+2.53.0
+
