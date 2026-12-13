@@ -1,6 +1,6 @@
-From 5aa36dd60a2684367e149027b965ddce2369387d Mon Sep 17 00:00:00 2001
+From 45f5d7c61fdcabfca056c6db32b018f609ca867a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 18:40:18 +0000
+Date: Sun, 13 Dec 2026 18:56:13 +0000
 Subject: [PATCH] lavender: the ISP's autofocus speaks H10ISP's focus commands
  and AF metadata
 

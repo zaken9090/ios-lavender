@@ -1,6 +1,6 @@
-From 3dc43f96f10f02f6f609b47e0c2aee9a5031a106 Mon Sep 17 00:00:00 2001
+From 1e8159fd618e343a67acdb6532c4901a393ac550 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 18:38:14 +0000
+Date: Sun, 13 Dec 2026 18:56:12 +0000
 Subject: [PATCH] lavender DIAG: the camera RDI path after its first session
  (lv_cam_rtry)
 
@@ -9,7 +9,7 @@ Subject: [PATCH] lavender DIAG: the camera RDI path after its first session
  1 file changed, 92 insertions(+), 4 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 0b03710..e791875 100644
+index 87da26f..45037db 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -620,6 +620,72 @@ smr_hit(uint32_t smr, uint32_t sid)

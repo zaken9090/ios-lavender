@@ -227,7 +227,7 @@ cam_live_run(void)
 
 replace_between('bsd/dev/sweet_cam.c',
     '/* a simple AE: exposure first (up to lv_cam_maxexp lines), then gain; luma target 110 of 255 */',
-    '/* lavender (mk_ispmeta.py): the exposure (lines), analog gain (0x20 = 1x) and frame length (lines) in force, for',
+    '/* lavender (mk_af.py): the lens code the AF wants (the camera thread moves the lens); the code in force and the',
 '''/*
  * lavender (mk_camfast2.py): AE on the sensor first. lin16: the raw green's mean above black, 8-bit scale x16, at the
  * ISP's unity gain. Exposure up to 20 ms (whole 10 ms steps above 10 ms: the mains flicker), gain up to 8x, exposure

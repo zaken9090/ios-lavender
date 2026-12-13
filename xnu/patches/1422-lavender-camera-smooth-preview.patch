@@ -1,16 +1,16 @@
-From a94f1d7cb0609ca916d8491a13c92a0c8894e1eb Mon Sep 17 00:00:00 2001
+From 352eebfda2177ef4e5ac538570177dbb80a752c7 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 18:38:13 +0000
+Date: Sun, 13 Dec 2026 18:56:12 +0000
 Subject: [PATCH] lavender: a smooth camera preview - four raw buffers, the
  conversion on four cores, AE on the sensor first
 
 ---
- bsd/dev/sweet_cam.c              | 209 ++++++++++++++++-----
+ bsd/dev/sweet_cam.c              | 191 ++++++++++++++++---
  iokit/Kernel/arm/LavenderIsp.cpp | 310 +++++++++++++++++++++----------
- 2 files changed, 381 insertions(+), 138 deletions(-)
+ 2 files changed, 381 insertions(+), 120 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index edc75da..0b03710 100644
+index edc75da..87da26f 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -13,6 +13,9 @@
@@ -226,7 +226,7 @@ index edc75da..0b03710 100644
  	*w = RDI_W;
  	*h = RDI_H;
  	*stride = RDI_STRIDE;
-@@ -1577,46 +1690,52 @@ lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *strid
+@@ -1577,28 +1690,52 @@ lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *strid
  	return 0;
  }
  
@@ -291,29 +291,11 @@ index edc75da..0b03710 100644
 +	uint64_t gain = want / lines;
  	cam_live_want_exp = lines;
 -	cam_live_want_gain = gain;
--}
--
--/* lavender (mk_af.py): the lens code the AF wants (the camera thread moves the lens); the code in force and the
-- * DAC's bits, 0 when there is no actuator (front camera, no library) */
--void lv_cam_live_af(uint32_t code);
--void
--lv_cam_live_af(uint32_t code)
--{
--	uint32_t max = cam_act.ok ? (1u << cam_act.bits) - 1 : 1023;
--	cam_live_want_af = code > max ? max : code;
--}
--
--unsigned lv_cam_live_af_info(uint32_t *code);
--unsigned
--lv_cam_live_af_info(uint32_t *code)
--{
--	*code = cam_live_af;
--	return cam_act.ok && !cam_front && cam_live_up ? cam_act.bits : 0;
 +	cam_live_want_gain = (uint32_t)(gain < 0x20 ? 0x20 : gain > gmax ? gmax : gain);
 +	return dg;
  }
  
- /* lavender (mk_ispmeta.py): the exposure (lines), analog gain (0x20 = 1x) and frame length (lines) in force, for
+ /* lavender (mk_af.py): the lens code the AF wants (the camera thread moves the lens); the code in force and the
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
 index 6db60ac..d15a3ab 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
