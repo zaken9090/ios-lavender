@@ -91,6 +91,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	void *_velems;
 	uint8_t _vbidx[LVMTL_MAX_VB];
 	unsigned _nvb;
+	BOOL _toldNoShaders;             /* (one line when something draws with it and its functions are not cached) */
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLRenderPipelineDescriptor *)d;
 - (BOOL)lv_drawable;                     /* both shaders there */
@@ -130,6 +131,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	void *_emb[32];
 	NSString *_name;
 	NSData *_specs;
+	BOOL _toldNoKernel;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device function:(id<MTLFunction>)f;
 - (void *)lv_shaderForBlock:(MTLSize)b;

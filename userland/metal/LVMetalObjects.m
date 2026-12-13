@@ -978,6 +978,12 @@ lv_default_depth(void)
             index:(id<MTLBuffer>)ib indexType:(MTLIndexType)it indexOffset:(NSUInteger)io
 {
 	self.draws++;
+	if (_pipe != nil && ![_pipe lv_drawable] && !_pipe->_toldNoShaders) {
+		/* what a process really draws with among the pipelines it makes: the functions to add to the cache */
+		_pipe->_toldNoShaders = YES;
+		fprintf(stderr, "LVMetal: draw with pipeline %s: not drawn, its functions are not in the cache\n",
+		    _pipe->_names.UTF8String);
+	}
 	if (_pipe == nil || ![_pipe lv_drawable] || count == 0 || n == 0) {
 		return;
 	}
@@ -1305,6 +1311,10 @@ lv_default_depth(void)
 - (void)lv_record:(MTLSize)groups block:(MTLSize)block
 {
 	self.dispatches++;
+	if (_pipe != nil && _pipe->_rec == NULL && !_pipe->_toldNoKernel) {
+		_pipe->_toldNoKernel = YES;
+		fprintf(stderr, "LVMetal: dispatch of kernel %s: not run, it is not in the cache\n", _pipe->_name.UTF8String);
+	}
 	if (_pipe == nil || _pipe->_rec == NULL || lv_gpu() == NULL) {
 		return;
 	}

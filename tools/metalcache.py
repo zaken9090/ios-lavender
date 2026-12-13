@@ -7,7 +7,9 @@ Iridium (darlinghq/indium, needs libLLVM) cannot run on the phone, so each metal
 and packed into one cache file. The metallibs are Apple's (from the restored root): the cache is local only, it
 goes into the payload as LVMetal.cache (mkpayload.py --userland folder), never into the repo.
 
-usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH lib1.metallib [lib2.metallib[:fn1,fn2,...] ...]
+usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH [--base OLD.cache] lib1.metallib [lib2.metallib[:fn1,fn2,...] ...]
+  --base OLD.cache keeps an existing cache's functions and libraries and adds the new libraries' behind them (a
+  name the old cache has stays the old one's)
   lib:fn1,fn2 translates only those functions of a library (big ones such as MPSImage have functions Iridium cannot
   take, and a whole-library translation stops at the first; IRIDIUM_ONLY, a local Iridium patch)
 
@@ -88,9 +90,23 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--mtl2spv", required=True)
     ap.add_argument("--spv2ir3", required=True)
+    ap.add_argument("--base")
     ap.add_argument("libs", nargs="+")
     a = ap.parse_args()
     funcs, fails, spvs = [], [], []
+    old = []        # (record bytes, NIR blob) of the base cache, as they are
+    if a.base:
+        d = open(a.base, "rb").read()
+        magic, count, nlibs = HEAD.unpack_from(d, 0)
+        if magic != b"LVMC0003":
+            raise SystemExit(f"{a.base}: not an LVMC0003 cache")
+        for i in range(nlibs):
+            o, n = struct.unpack_from("<II", d, HEAD.size + 8 * i)
+            spvs.append(d[o:o + n])
+        for i in range(count):
+            r = d[HEAD.size + 8 * LIBS + RECORD * i:][:RECORD]
+            _, _, o, n = struct.unpack_from("<64sIII", r, 0)
+            old.append((r, d[o:o + n]))
     with tempfile.TemporaryDirectory() as tmp:
         for li, lib in enumerate(a.libs):
             spv = os.path.join(tmp, f"l{li}.spv")
@@ -121,8 +137,16 @@ def main():
     dups = {n for n in names if names.count(n) > 1}
     if dups:
         print("duplicate names (first kept):", sorted(dups))
-    off = HEAD.size + 8 * LIBS + RECORD * len(funcs)
+    oldnames = {(r[:64].split(b"\0")[0].decode(), struct.unpack_from("<I", r, 64)[0]) for r, _ in old}
+    dropped = [f[0] for f in funcs if (f[0], f[1]) in oldnames]
+    if dropped:
+        print("already in the base cache (the base's kept):", sorted(dropped))
+    funcs = [f for f in funcs if (f[0], f[1]) not in oldnames]
+    off = HEAD.size + 8 * LIBS + RECORD * (len(old) + len(funcs))
     recs, blobs = b"", b""
+    for r, nir in old:
+        recs += r[:68] + struct.pack("<I", off + len(blobs)) + r[72:]
+        blobs += nir + b"\0" * (-len(nir) % 4)
     for name, stage, nir, info, lib in funcs:
         recs += record(name, stage, off + len(blobs), len(nir), info, lib)
         blobs += nir + b"\0" * (-len(nir) % 4)
@@ -131,8 +155,9 @@ def main():
         table += struct.pack("<II", off + len(blobs), len(spvdata))
         blobs += spvdata + b"\0" * (-len(spvdata) % 4)
     table = table.ljust(8 * LIBS, b"\0")
-    open(a.out, "wb").write(HEAD.pack(b"LVMC0003", len(funcs), len(spvs)) + table + recs + blobs)
-    print(f"{a.out}: {len(funcs)} functions, {os.path.getsize(a.out)} bytes; {len(fails)} not translated")
+    open(a.out, "wb").write(HEAD.pack(b"LVMC0003", len(old) + len(funcs), len(spvs)) + table + recs + blobs)
+    print(f"{a.out}: {len(old) + len(funcs)} functions ({len(old)} of the base), {os.path.getsize(a.out)} bytes; "
+          f"{len(fails)} not translated")
     for f in fails:
         print("  ", f)
     return 0
