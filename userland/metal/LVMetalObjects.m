@@ -579,6 +579,72 @@ lv_stage_note(const char *what, LVTexture *t, const uint8_t *base, unsigned bpr)
 
 static NSMutableArray *lv_written_seen;      /* (lv_mst: imported IOSurface targets, their content after the commit) */
 
+/*
+ * lv_mst DIAG: chroma (RG8 / R16Uint) textures NRF's passes write, noted per encoder; commit reads each back through
+ * the GPU after that encoder ran (an imported surface read by the CPU shows its cache, not what the GPU wrote) and
+ * counts the texels no camera picture has (Cb and Cr both below 50: green, both above 200: magenta).
+ */
+static char lv_diag_key;
+
+static void
+lv_diag_note(id enc, id<MTLTexture> t, NSString *label)
+{
+	if (t == nil || (t.pixelFormat != MTLPixelFormatRG8Unorm && t.pixelFormat != MTLPixelFormatR16Uint) ||
+	    lv_bootarg("lv_mst", 0) <= 0) {
+		return;
+	}
+	NSMutableArray *a = objc_getAssociatedObject(enc, &lv_diag_key);
+	if (a == nil) {
+		a = [NSMutableArray array];
+		objc_setAssociatedObject(enc, &lv_diag_key, a, OBJC_ASSOCIATION_RETAIN);
+	}
+	[a addObject:@[ t, label ]];
+}
+
+static void
+lv_diag_check(id enc, const struct lvmtl_api *g)
+{
+	NSArray *a = objc_getAssociatedObject(enc, &lv_diag_key);
+	if (a.count == 0 || g->texture_download == NULL) {
+		return;
+	}
+	static int left = 120;
+	g->flush(1);
+	for (NSArray *e in a) {
+		id<MTLTexture> t = e[0];
+		lvmtl_res *r = [(id)t respondsToSelector:@selector(lv_gpuRes)] ? [(id)t lv_gpuRes] : NULL;
+		size_t w = t.width, h = t.height;
+		uint8_t *px = r != NULL ? malloc(w * h * 2) : NULL;
+		if (px == NULL || left <= 0) {
+			free(px);
+			continue;
+		}
+		left--;
+		g->texture_download(r, 0, 0, 0, 0, (unsigned)w, (unsigned)h, px, w * 2);
+		unsigned grn = 0, mag = 0, fx = 0, fy = 0;
+		unsigned long sb = 0, sr = 0;
+		for (size_t y = 0; y < h; y++) {
+			for (size_t x = 0; x < w; x++) {
+				unsigned cb = px[(y * w + x) * 2], cr = px[(y * w + x) * 2 + 1];
+				sb += cb;
+				sr += cr;
+				if ((cb < 50 && cr < 50) || (cb > 200 && cr > 200)) {
+					if (grn + mag == 0) {
+						fx = (unsigned)x;
+						fy = (unsigned)y;
+					}
+					grn += cb < 50;
+					mag += cb > 200;
+				}
+			}
+		}
+		fprintf(stderr, "LVMetal: diag %s %zux%zu: %u green %u magenta texels (first at %u,%u), mean %lu %lu\n",
+		    [e[1] UTF8String], w, h, grn, mag, fx, fy, sb / (w * h), sr / (w * h));
+		free(px);
+	}
+	objc_setAssociatedObject(enc, &lv_diag_key, nil, OBJC_ASSOCIATION_RETAIN);
+}
+
 - (void)lv_gpuWillWrite
 {
 	_gpuWritten = YES;
@@ -1282,6 +1348,12 @@ lv_default_depth(void)
 	if (mst < 0) {
 		mst = lv_bootarg("lv_mst", 0);
 	}
+	if (mst > 0 && ([_pipe->_names containsString:@"Denoise"] || [_pipe->_names containsString:@"Remix"])) {
+		for (NSUInteger i = 0; i < LVMTL_MAX_COLOR; i++) {
+			lv_diag_note(self, self.pass.colorAttachments[i].texture, [NSString stringWithFormat:@"%@ RT%lu",
+			    _pipe->_names, (unsigned long)i]);
+		}
+	}
 	if (mst > 0 && rt.width >= 1000) {
 		char line[900];
 		int len = snprintf(line, sizeof(line), "LVMetal: still draw %s -> %lux%lu fmt %lu IOSurface %u | fs:",
@@ -1766,6 +1838,9 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 			}
 		}
 	}
+	if (_pipe != nil && [_pipe->_name hasPrefix:@"pyramid"]) {
+		lv_diag_note(self, _tex[4], @"pyramid_downsample tex 4");
+	}
 	[self lv_record:g block:t];
 }
 - (void)dispatchThreads:(MTLSize)n threadsPerThreadgroup:(MTLSize)t
@@ -1777,6 +1852,9 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	}
 	MTLSize g = MTLSizeMake((n.width + t.width - 1) / MAX(t.width, 1u), (n.height + t.height - 1) / MAX(t.height, 1u),
 	    (n.depth + t.depth - 1) / MAX(t.depth, 1u));
+	if (_pipe != nil && [_pipe->_name hasPrefix:@"pyramid"]) {
+		lv_diag_note(self, _tex[4], @"pyramid_downsample tex 4");
+	}
 	[self lv_record:g block:t];
 }
 @end
@@ -2083,6 +2161,7 @@ lv_thumb(id enc, unsigned commit)
 						g->dispatch(r.bytes);
 					}
 				}
+				lv_diag_check(ce, g);
 			}
 			continue;
 		}
@@ -2099,6 +2178,7 @@ lv_thumb(id enc, unsigned commit)
 		gpuDraws += e.gpuDraws;
 		if (g != NULL) {
 			whole &= [self lv_runPass:e gpu:g];
+			lv_diag_check(e, g);
 			continue;
 		}
 		for (NSUInteger i = 0; i < 8; i++) {
