@@ -1254,6 +1254,16 @@ lv_default_depth(void)
 			}
 		}
 		fprintf(stderr, "%s\n", line);
+		/* the geometry: primitive, counts, index size, the first vertex buffer's first 6 float4s */
+		len = snprintf(line, sizeof(line), "LVMetal: still draw   prim %u start %u count %u inst %u idx %u vb %u:", d.prim, d.start,
+		    d.count, d.instances, d.index_size, _pipe->_nvb);
+		id vb0 = _pipe->_nvb > 0 ? _buf[0][_pipe->_vbidx[0]] : nil;
+		const float *vf = [vb0 respondsToSelector:@selector(contents)] ? (const float *)((const uint8_t *)[vb0 contents] +
+		    _off[0][_pipe->_vbidx[0]]) : NULL;
+		for (unsigned k = 0; vf != NULL && k < 24 && len < (int)sizeof(line) - 20; k++) {
+			len += snprintf(line + len, sizeof(line) - (size_t)len, "%s%.2f", k % 4 == 0 ? " | " : " ", vf[k]);
+		}
+		fprintf(stderr, "%s\n", line);
 	}
 	if (logged < drawlog) {
 		logged++;
