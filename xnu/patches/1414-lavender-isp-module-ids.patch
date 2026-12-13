@@ -1,0 +1,29 @@
+From c333e350568b9243c881b24d168cb1f852a3b612 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 09:30:05 +0000
+Subject: [PATCH] lavender 1414 isp module ids
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 58ba2c8..5cb683f 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -810,6 +810,12 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 			isp_put32(buf, len, 0x64, 0);
+ 			isp_put32(buf, len, 0x68, 0x3ff0);
+ 			isp_put32(buf, len, 0xb4, 3);   /* (mk_ispstill.py) still metadata pool id */
++			/* lavender (mk_ispmodule.py): the module's IDs (H10ISP's ModuleInfo): integrator, lens, and for the
++			 * back camera focus + actuator (an autofocus module); the tuning's focal length characterisation
++			 * is looked up by them - without one there is no motion attachments processor */
++			isp_put16(buf, len, 0x14, 1);
++			isp_put16(buf, len, 0x18, 1);
++			isp_put16(buf, len, 0x1a, a0 == 0 ? 0x0101 : 0);
+ 		}
+ 		what = a0 == 0 ? "channel info: back 0x343, torch" : a0 == 2 ? "channel info: front 0x354" : "channel info: none";
+ 		break;
+-- 
+2.53.0
+
