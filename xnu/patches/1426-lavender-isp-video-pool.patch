@@ -1,0 +1,153 @@
+From 38d93c044f0226d61b4004a2bfc1d8473affbfd3 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 20:14:34 +0000
+Subject: [PATCH] lavender: the video mode's frames - SecondaryScaler pool of
+ its own, aspect crop
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 61 ++++++++++++++++++++++++++++----
+ 1 file changed, 54 insertions(+), 7 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 51f0252..a43d9d2 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -484,6 +484,7 @@ static struct {
+ 	uint8_t *va;
+ 	const struct sweet_surface_plane *yp, *cp;
+ 	uint32_t rw, rh, rs, W, H, front, full, bands;
++	uint32_t ry0, rhu;                      /* lavender (mk_ispvideo.py): the raw rows used (the output's aspect) */
+ 	uint32_t ax0, ax1, ay0, ay1;            /* (mk_afios.py) the AF window in output pixels */
+ } s_job;
+ static struct {
+@@ -500,7 +501,7 @@ static void
+ isp_band(unsigned k)
+ {
+ 	static uint8_t lines[ISP_NBAND][2][8192], yrow[ISP_NBAND][4096], crow[ISP_NBAND][4096];
+-	const uint32_t W = s_job.W, H = s_job.H, rs = s_job.rs, rh = s_job.rh;
++	const uint32_t W = s_job.W, H = s_job.H, rs = s_job.rs;
+ 	const bool front = s_job.front != 0, full = s_job.full != 0;
+ 	uint32_t y0 = (H * k / s_job.bands) & ~1u, y1 = k + 1 == s_job.bands ? H : (H * (k + 1) / s_job.bands) & ~1u;
+ 	const uint8_t *lr = s_lut[0], *lg = s_lut[1], *lb = s_lut[2];
+@@ -508,7 +509,7 @@ isp_band(unsigned k)
+ 	uint64_t ysum = 0, asum = 0, asumY = 0, an = 0, gsum = 0;
+ 	uint32_t have = ~0u;
+ 	for (uint32_t y = y0; y < y1; y++) {
+-		uint32_t ry = ((uint64_t)y * rh / H) & ~1u;
++		uint32_t ry = (s_job.ry0 + (uint32_t)((uint64_t)y * s_job.rhu / H)) & ~1u;     /* (mk_ispvideo.py) */
+ 		/* the two raw lines into this band's memory first */
+ 		if (have != ry) {
+ 			memcpy(lines[k][0], s_job.raw + (uint64_t)ry * rs, n);
+@@ -668,13 +669,22 @@ isp_fill_camera(SweetSurface *s)
+ 	const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
+ 	uint32_t W = yp->width & ~1u, H = yp->height & ~1u;
+ 	bool full = s->pixelFormat == 0x34323066;       /* 420f */
+-	static uint32_t colw;
++	static uint32_t colw, colk;
+ 	if (W > 4096) {
+ 		W = 4096;
+ 	}
+-	if (colw != W || s_colb[W - 1] == 0) {
++	/* lavender (mk_ispvideo.py): a centred crop of the raw frame with the output's aspect (16:9 video from 4:3) */
++	uint32_t rwu = rw, rhu = rh;
++	if ((uint64_t)W * rh > (uint64_t)H * rw) {
++		rhu = (uint32_t)((uint64_t)rw * H / W);
++	} else if ((uint64_t)W * rh < (uint64_t)H * rw) {
++		rwu = (uint32_t)((uint64_t)rh * W / H);
++	}
++	const uint32_t rx0 = ((rw - rwu) / 2) & ~1u, ry0 = ((rh - rhu) / 2) & ~1u;
++	if (colw != W || colk != (rx0 << 16 | rwu) || s_colb[W - 1] == 0) {
++		colk = rx0 << 16 | rwu;
+ 		for (uint32_t x = 0; x < W; x++) {
+-			uint32_t rx = ((uint64_t)x * rw / W) & ~1u;
++			uint32_t rx = (rx0 + (uint32_t)((uint64_t)x * rwu / W)) & ~1u;
+ 			s_colb[x] = ((rx >> 2) * 5 + (rx & 3)) | (rx & 3) << 24;  /* rx even: rx + 1 is the next byte (same group) */
+ 		}
+ 		colw = W;
+@@ -704,6 +714,8 @@ isp_fill_camera(SweetSurface *s)
+ 	s_job.rs = rs;
+ 	s_job.W = W;
+ 	s_job.H = H;
++	s_job.ry0 = ry0;                        /* (mk_ispvideo.py) */
++	s_job.rhu = rhu;
+ 	s_job.front = front;
+ 	s_job.full = full;
+ 	s_job.bands = s_band_threads + 1 < s_cam_bands ? s_band_threads + 1 : s_cam_bands;
+@@ -819,6 +831,26 @@ isp_take_pair(uint32_t pi, uint32_t pm, struct isp_buf *bi, struct isp_buf *bm)
+ 	return go;
+ }
+ 
++/* lavender (mk_ispvideo.py): one image of pool pi out of the queue (a second output of the same frame) */
++static bool
++isp_take_img(uint32_t pi, struct isp_buf *bi)
++{
++	IOLockLock(s_isp_lock);
++	bool go = false;
++	for (uint32_t i = 0; i < s_isp_nbuf && !go; i++) {
++		if (s_isp_buf[i].pool == pi && isp_is_picture(s_isp_buf[i].fmt)) {
++			*bi = s_isp_buf[i];
++			for (uint32_t j = i; j + 1 < s_isp_nbuf; j++) {
++				s_isp_buf[j] = s_isp_buf[j + 1];
++			}
++			s_isp_nbuf--;
++			go = true;
++		}
++	}
++	IOLockUnlock(s_isp_lock);
++	return go;
++}
++
+ /* (mk_ispstill.py) a still: the camera frame scaled into the still surface, metadata marking a one-frame bracket */
+ static void
+ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+@@ -906,6 +938,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		isp_still(&bi, &bm);
+ 	}
+ 	bool go = isp_take_pair(1, 0, &bi, &bm);
++	/* lavender (mk_ispvideo.py): the SecondaryScaler's image (pool 4, video) with the primary's, or alone */
++	struct isp_buf b2;
++	bool two = go && isp_take_img(4, &b2);
++	if (!go) {
++		go = isp_take_pair(4, 0, &bi, &bm);
++	}
+ 	/* lavender (mk_ispsesslog.py): no pair for 30 ticks: the queue, once a session */
+ 	if (!go && s_isp_frames == 2 && ++s_isp_nopair == 30) {
+ 		IOLockLock(s_isp_lock);
+@@ -931,6 +969,13 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 			if (mean >= 0) {
+ 				isp_af_frame((uint32_t)mean);   /* (mk_af.py) */
+ 			}
++			if (two) {
++				SweetSurface *s2 = sweet_surface_copy(b2.sid);    /* (mk_ispvideo.py) the second output */
++				if (s2 != NULL && (mean < 0 || isp_fill_camera(s2) < 0)) {
++					isp_fill_pattern(s2, fno);
++				}
++				OSSafeReleaseNULL(s2);
++			}
+ 			if (mean < 0) {
+ 				isp_fill_pattern(si, fno);      /* (no camera frame yet: the pattern) */
+ 			} else if (fno % 4 == 0) {
+@@ -957,8 +1002,8 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		memcpy(ref, bi.ref, sizeof(uint64_t) * (bi.nref < kOSAsyncRef64Count ? bi.nref : kOSAsyncRef64Count));
+ 		ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)bi.cb;
+ 		ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)bi.refcon;
+-		io_user_reference_t a[4] = { fno, 0, bm.sid, bi.sid };
+-		IOReturn r = isp_send_async(ref, a, 4);
++		io_user_reference_t a[5] = { fno, 0, bm.sid, bi.sid, two ? b2.sid : 0 };
++		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvideo.py) */
+ 		if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
+ 			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
+ 			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);
+@@ -1283,6 +1328,8 @@ isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t ch, uint32_t i)
+ 	isp_put16(b, len, at + 0xe, 0x0100);            /* 1 fps min */
+ 	isp_put32(b, len, at + 0x10, 1);                /* (mk_isp12.py) primary scaler pool id: not the metadata's 0 */
+ 	isp_put32(b, len, at + 0x54, 2);                /* (mk_ispstill.py) still image pool id */
++	isp_put32(b, len, at + 0x5c, 4);                /* lavender (mk_ispvideo.py): SecondaryScaler pool id (video) */
++	isp_put32(b, len, at + 0x50, 5);                /* (mk_ispvideo.py) IntermediateTap pool id */
+ 	isp_put32(b, len, at + 0x3c, 0xffff);
+ 	isp_put32(b, len, at + 0x44, 1);                /* 10-bit raw */
+ 	b[at + 0x78] = (uint8_t)c->fes;
+-- 
+2.53.0
+
