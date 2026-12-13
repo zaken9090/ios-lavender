@@ -1,0 +1,235 @@
+From 5aa36dd60a2684367e149027b965ddce2369387d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 18:40:18 +0000
+Subject: [PATCH] lavender: the ISP's autofocus speaks H10ISP's focus commands
+ and AF metadata
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 144 +++++++++++++++++++++++++++++--
+ 1 file changed, 138 insertions(+), 6 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index d15a3ab..ed367e1 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -286,8 +286,27 @@ static struct {
+ 	int phase;                      /* 0 idle (locked), 1 coarse scan, 2 fine scan */
+ 	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno;
+ 	uint64_t t0;
++	/* (mk_afios.py) iOS's side: a one-shot scan asked for, hold after it, manual position, continuous AF, the
++	 * echoed tags, focus mode, window 0 (full-sensor x, y, w, h; w 0: the middle third) */
++	uint32_t oneshot, hold, manual, cont, focustag, mantag, mode, lastpos, lastscore;
++	uint16_t win[4];
+ } s_afs;
+ 
++/* (mk_afios.py) lens code <-> iOS's position (0 infinity .. 255 macro) */
++static uint32_t
++isp_af_pos(uint32_t code)
++{
++	uint32_t lo = s_af_lo, hi = s_af_hi > s_af_lo ? s_af_hi : s_af_lo + 1;
++	return code <= lo ? 0 : code >= hi ? 255 : (code - lo) * 255 / (hi - lo);
++}
++
++static uint32_t
++isp_af_code(uint32_t pos)
++{
++	uint32_t lo = s_af_lo, hi = s_af_hi > s_af_lo ? s_af_hi : s_af_lo + 1;
++	return lo + (pos > 255 ? 255 : pos) * (hi - lo) / 255;
++}
++
+ static void
+ isp_af_scan(const char *why, uint32_t mean)
+ {
+@@ -316,6 +335,13 @@ isp_af_frame(uint32_t mean)
+ 		return;
+ 	}
+ 	uint32_t v = s_af_sharp;
++	if (s_afs.phase == 0 && s_afs.oneshot) {
++		isp_af_scan("asked by iOS", mean);      /* (mk_afios.py) */
++		return;
++	}
++	if (s_afs.phase == 0 && (s_afs.manual || s_afs.hold || !s_afs.cont)) {
++		return;
++	}
+ 	if (s_afs.phase == 0) {
+ 		if (s_afs.lockv == 0) {
+ 			isp_af_scan("start", mean);
+@@ -365,6 +391,9 @@ isp_af_frame(uint32_t mean)
+ 			s_afs.lockv = s_afs.bestv;
+ 			s_afs.lockmean = mean;
+ 			s_afs.drift = 0;
++			s_afs.oneshot = 0;              /* (mk_afios.py) */
++			s_afs.lastpos = isp_af_pos(s_afs.best);
++			s_afs.lastscore = s_afs.bestv;
+ 			lv_cam_live_af(s_afs.best);
+ 			uint64_t ns = 0;
+ 			absolutetime_to_nanoseconds(mach_absolute_time() - s_afs.t0, &ns);
+@@ -447,6 +476,7 @@ static struct {
+ 	uint8_t *va;
+ 	const struct sweet_surface_plane *yp, *cp;
+ 	uint32_t rw, rh, rs, W, H, front, full, bands;
++	uint32_t ax0, ax1, ay0, ay1;            /* (mk_afios.py) the AF window in output pixels */
+ } s_job;
+ static struct {
+ 	uint64_t ysum, asum, asumY, an, gsum, gn;
+@@ -514,13 +544,13 @@ isp_band(unsigned k)
+ 		if (cout != NULL) {
+ 			memcpy(cout, co, W);
+ 		}
+-		if (y >= H / 3 && y < 2 * H / 3 && (y & 1) == 0) {      /* (mk_af.py) sharpness of the middle third */
+-			for (uint32_t x = W / 3; x < 2 * W / 3; x++) {
++		if (y >= s_job.ay0 && y < s_job.ay1 && (y & 1) == 0) {  /* (mk_af.py, mk_afios.py) sharpness of the AF window */
++			for (uint32_t x = s_job.ax0; x < s_job.ax1; x++) {
+ 				int d = (int)yo[x] - (int)yo[x - 2];
+ 				asum += (uint32_t)(d < 0 ? -d : d);
+ 				asumY += yo[x];
+ 			}
+-			an += W / 3;
++			an += s_job.ax1 - s_job.ax0;
+ 		}
+ 	}
+ 	s_band_out[k].ysum = ysum;
+@@ -668,6 +698,22 @@ isp_fill_camera(SweetSurface *s)
+ 	s_job.front = front;
+ 	s_job.full = full;
+ 	s_job.bands = s_band_threads + 1 < s_cam_bands ? s_band_threads + 1 : s_cam_bands;
++	/* (mk_afios.py) window 0 when iOS gave one inside the 4000x3000 sensor, else the middle third */
++	{
++		const uint16_t *w = s_afs.win;
++		if (w[2] >= 64 && w[3] >= 64 && w[0] + w[2] <= 4000u && w[1] + w[3] <= 3000u) {
++			s_job.ax0 = (uint32_t)w[0] * W / 4000;
++			s_job.ax1 = (uint32_t)(w[0] + w[2]) * W / 4000;
++			s_job.ay0 = (uint32_t)w[1] * H / 3000;
++			s_job.ay1 = (uint32_t)(w[1] + w[3]) * H / 3000;
++		} else {
++			s_job.ax0 = W / 3;
++			s_job.ax1 = 2 * W / 3;
++			s_job.ay0 = H / 3;
++			s_job.ay1 = 2 * H / 3;
++		}
++		s_job.ax0 = s_job.ax0 < 2 ? 2 : s_job.ax0;
++	}
+ 	uint32_t workers = s_band_threads;
+ 	if (workers != 0) {
+ 		s_job_done = 0;
+@@ -1109,14 +1155,31 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
+ 			 * +0x9c no face rectangle, +0xaa2 the statistics are new (state 0 at +0xaa8: focused), +0xd20 no focus
+ 			 * region, +0xd3c the block is valid */
+ 			uint16_t focus = (uint16_t)(s_isp_focus > 255 ? 255 : s_isp_focus);
+-			/* (mk_af.py) the lens code in force on a 0..255 scale; stable while no scan runs */
++			/* (mk_af.py, mk_afios.py) the lens in force as iOS's position; stable while no scan runs */
+ 			uint32_t code = 0;
+ 			unsigned bits = lv_cam_live_af_info(&code);
++			const bool scanning = bits != 0 && s_afs.phase != 0;
+ 			if (bits != 0 && code != 0xffffffffu) {
+-				focus = (uint16_t)(code >> (bits - 8));
++				focus = (uint16_t)isp_af_pos(code);
+ 			}
+-			isp_put16(b, len, 0x018, bits != 0 && s_afs.phase != 0 ? 0 : 1);
++			uint64_t score = s_af_sharp;
++			memcpy(b + 0x000, &score, len >= 8 ? 8 : 0);
++			memcpy(b + 0x01c, &score, len >= 0x24 ? 8 : 0);
++			isp_put16(b, len, 0x008, focus);
++			isp_put16(b, len, 0x016, scanning && s_afs.oneshot ? 1 : 0);
++			isp_put16(b, len, 0x018, scanning ? 0 : 1);
+ 			isp_put16(b, len, 0x01a, focus);
++			isp_put16(b, len, 0x1a8, scanning ? 1 : 0);
++			isp_put16(b, len, 0x1ac, (uint16_t)s_afs.mode);
++			isp_put32(b, len, 0xaa4, s_afs.mantag);
++			isp_put32(b, len, 0xaa8, scanning ? 1 : 0);
++			if (len > 0xaac) {
++				b[0xaac] = (uint8_t)(s_afs.cont && !s_afs.manual);
++			}
++			isp_put16(b, len, 0xaca, (uint16_t)s_afs.lastpos);
++			uint64_t ls = s_afs.lastscore;
++			memcpy(b + 0xacc, &ls, len >= 0xad4 ? 8 : 0);
++			isp_put32(b, len, 0xad8, s_afs.focustag);
+ 			isp_put32(b, len, 0x09c, 0xffff);
+ 			isp_put16(b, len, 0xaa2, 1);
+ 			isp_put32(b, len, 0xd20, 0xffffffff);
+@@ -1301,6 +1364,74 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 		isp_torch(0);
+ 		what = "torch off";
+ 		break;
++	/* lavender (mk_afios.py): focus */
++	case 0x407:
++	case 0x8408:
++	case 0x8415:
++		s_afs.oneshot = 1;
++		s_afs.manual = 0;
++		if (op == 0x8415 && len >= 0x2c) {
++			s_afs.hold = buf[0xd] != 0;
++			memcpy(&s_afs.focustag, buf + 0x28, 4);
++		} else {
++			s_afs.hold = 0;
++		}
++		what = op == 0x407 ? "auto-focus now" : op == 0x8408 ? "peak-tracking focus" : "focus now";
++		break;
++	case 0x702:
++		if (len >= 0x14) {
++			s_afs.manual = 1;
++			s_afs.oneshot = 0;
++			s_afs.phase = 0;
++			memcpy(&s_afs.mantag, buf + 0x10, 4);
++			lv_cam_live_af(isp_af_code(buf[0xc]));
++		}
++		what = "manual focus";
++		break;
++	case 0x840f:
++		if (len >= 0x10) {
++			s_afs.cont = buf[0xc] != 0;
++			if (s_afs.cont) {
++				s_afs.manual = 0;
++				s_afs.hold = 0;
++			}
++		}
++		what = "continuous focus";
++		break;
++	case 0x8409:
++		if (len >= 0x10) {
++			s_afs.mode = buf[0xc] | (uint32_t)buf[0xd] << 8;
++		}
++		what = "focus mode";
++		break;
++	case 0x840a:
++		isp_put16(buf, len, 0xc, (uint16_t)s_afs.mode);
++		what = "focus mode get";
++		break;
++	case 0x8401:
++		if (len >= 0x18 && a1 == 0) {
++			memcpy(s_afs.win, buf + 0x10, 8);
++		}
++		if (len >= 0x18) {
++			uint16_t w[4];
++			memcpy(w, buf + 0x10, 8);
++			LOG("AF window %u: %u,%u %ux%u", a1, w[0], w[1], w[2], w[3]);
++		}
++		what = "focus window";
++		break;
++	case 0x703:
++	case 0x709: {
++		uint32_t code = 0;
++		(void)lv_cam_live_af_info(&code);
++		code = code == 0xffffffffu ? 0 : code;
++		if (op == 0x703 && len > 0xc) {
++			buf[0xc] = (uint8_t)isp_af_pos(code);
++		} else {
++			isp_put16(buf, len, 0xc, (uint16_t)code);
++		}
++		what = op == 0x703 ? "focus position get" : "focus DAC get";
++		break;
++	}
+ 	default:
+ 		break;
+ 	}
+@@ -1404,6 +1535,7 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_isp_meta", &s_isp_meta, sizeof(s_isp_meta));              /* (mk_ispmeta.py) */
+ 	PE_parse_boot_argn("lv_isp_focus", &s_isp_focus, sizeof(s_isp_focus));
+ 	PE_parse_boot_argn("lv_af", &s_af, sizeof(s_af));                /* (mk_af.py) */
++	s_afs.cont = 1;                         /* (mk_afios.py) continuous AF until iOS switches it off */
+ 	PE_parse_boot_argn("lv_af_lo", &s_af_lo, sizeof(s_af_lo));
+ 	PE_parse_boot_argn("lv_af_hi", &s_af_hi, sizeof(s_af_hi));
+ 	PE_parse_boot_argn("lv_af_step", &s_af_step, sizeof(s_af_step));
+-- 
+2.53.0
+
