@@ -1412,6 +1412,16 @@ lv_default_depth(void)
 			if (said++ < 8) {
 				fprintf(stderr, "LVMetal: %s: %s %u not bound, dispatch skipped\n", _pipe->_name.UTF8String,
 				    i < d.cs.ntex ? "texture" : "image", i < d.cs.ntex ? i : i - d.cs.ntex);
+				/* what the encoder has at the kernel's texture indices, and where the slot map puts them */
+				for (unsigned k = 0; k < rec->ntex && k < 64; k++) {
+					int mk = lv_tex_index(rec, k, _pipe->_specs);
+					unsigned sl = rec->tex[k].slot;
+					unsigned to = map[(sl & 0x80 ? 256 : 0) + (sl & 0x7f)];
+					id tk = mk >= 0 && mk < 31 ? _tex[mk] : nil;
+					fprintf(stderr, "LVMetal:   texture index %d: slot %#x -> %#x, bound %s %p, GPU %p\n", mk, sl, to,
+					    tk != nil ? object_getClassName(tk) : "nil", (__bridge void *)tk,
+					    [tk respondsToSelector:@selector(lv_gpuRes)] ? (void *)[tk lv_gpuRes] : NULL);
+				}
 			}
 			return;
 		}
