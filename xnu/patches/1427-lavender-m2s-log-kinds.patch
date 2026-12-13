@@ -1,0 +1,56 @@
+From 56b58d6f3bc36c283fb9d4adcfd41a89fbfb007c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 21:03:09 +0000
+Subject: [PATCH] lavender: the scaler logs every new kind of transfer and
+ every failure
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index 4dff864..c97cffa 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -158,6 +158,11 @@ void
+ AppleM2ScalerCSCDriverUserClient::done(uint64_t cb, uint64_t refcon, uint64_t word, IOReturn r)
+ {
+ 	if (cb == 0 || fPort == MACH_PORT_NULL) {
++		/* lavender (mk_m2slog.py): a completion asked for with no port to send it to: the client waits for ever */
++		static uint32_t told;
++		if (cb != 0 && told++ < 10) {
++			LOG("completion for %s (result %#x) dropped: no notification port", fWho, r);
++		}
+ 		return;
+ 	}
+ 	OSAsyncReference64 ref;
+@@ -469,7 +474,24 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 		sweet_surface_touch(d.s);
+ 	}
+ out:
+-	if (n < s_m2s_log) {
++	/* lavender (mk_m2slog.py): past the budget, failures and the first transfer of each kind (sizes, formats) */
++	bool newkind = false;
++	{
++		static uint64_t kinds[32];
++		static uint32_t nkinds;
++		uint64_t k = (uint64_t)(s.s ? s.s->width : 0) << 52 ^ (uint64_t)(s.s ? s.s->height : 0) << 40 ^
++		    (uint64_t)(d.s ? d.s->width : 0) << 28 ^ (uint64_t)(d.s ? d.s->height : 0) << 16 ^
++		    (uint64_t)((s.s ? s.s->pixelFormat : 0) ^ (d.s ? d.s->pixelFormat : 0) << 1) & 0xffff;
++		uint32_t i = 0;
++		while (i < nkinds && kinds[i] != k) {
++			i++;
++		}
++		if (i == nkinds && nkinds < 32) {
++			kinds[nkinds++] = k;
++			newkind = true;
++		}
++	}
++	if (n < s_m2s_log || r != kIOReturnSuccess || newkind) {
+ 		uint64_t ns;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+ 		uint32_t sf = s.s ? s.s->pixelFormat : 0, df = d.s ? d.s->pixelFormat : 0;
+-- 
+2.53.0
+
