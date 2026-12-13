@@ -1,0 +1,259 @@
+From 4282f5f7fecb7371135978a5e1c42040d1e52298 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 00:55:39 +0000
+Subject: [PATCH] lavender 1410 isp motion
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp  | 139 +++++++++++++++++++++++++++++-
+ iokit/Kernel/arm/TopazAudio.cpp   |  28 +++++-
+ iokit/Kernel/arm/hid/SweetHID.cpp |   4 +
+ 3 files changed, 164 insertions(+), 7 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 8b0ccd1..b7b14e6 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -130,6 +130,125 @@ static uint32_t s_isp_back;             /* buffers mediaserverd gave back */
+ static uint32_t s_isp_fno;
+ static uint32_t s_isp_sent;
+ 
++/*
++ * lavender (mk_ispmotion.py): motion data like the ISP firmware's (frame metadata section 21).
++ * Samples come from the sensor hub on the TopazAudio thread (SweetHID.cpp lv_sns_sample, device frame, Q16).
++ */
++extern "C" void lv_sns_isp_want(unsigned kind, uint32_t hz);   /* TopazAudio.cpp */
++static uint32_t s_isp_motion = 1, s_isp_gyro_hz = 100;
++struct isp_mot {
++	uint64_t ts;
++	int32_t q[4];           /* attitude W X Y Z, Q30 */
++	int32_t g[3];           /* rad/s, Q16 */
++	int32_t a[3];           /* g, Q16 */
++};
++#define ISP_NMOT 256
++static struct isp_mot s_mot[ISP_NMOT];
++static volatile uint32_t s_mot_head;    /* samples written (index = head % ISP_NMOT) */
++static int64_t s_mot_q[4] = { 1ll << 30, 0, 0, 0 };
++static int32_t s_mot_a[3];
++static uint64_t s_mot_last_ts, s_mot_sent_ts;
++static uint32_t s_mot_frames, s_mot_samples;
++static IOSimpleLock *s_mot_lock;
++
++extern "C" void
++lv_isp_motion(unsigned kind, int32_t x, int32_t y, int32_t z, uint64_t ts)
++{
++	if (!s_isp_motion || !s_isp_run || s_mot_lock == NULL) {
++		return;
++	}
++	if (kind == 0) {        /* accelerometer: m/s2 (+g face up) -> g as iOS's (-1 face up) */
++		s_mot_a[0] = (int32_t)(-(int64_t)x * 10000 / 98067);
++		s_mot_a[1] = (int32_t)(-(int64_t)y * 10000 / 98067);
++		s_mot_a[2] = (int32_t)(-(int64_t)z * 10000 / 98067);
++		return;
++	}
++	/* gyro: q += q (x) (0, w dt / 2), then one Newton step back to unit length */
++	uint64_t dns = 0;
++	if (s_mot_last_ts != 0 && ts > s_mot_last_ts) {
++		absolutetime_to_nanoseconds(ts - s_mot_last_ts, &dns);
++		if (dns > 100000000ull) {
++			dns = 0;        /* a gap (camera restarted): no rotation from it */
++		}
++	}
++	s_mot_last_ts = ts;
++	int64_t h[3] = { (int64_t)x * (int64_t)dns / 2000000000ll << 14, (int64_t)y * (int64_t)dns / 2000000000ll << 14,
++		         (int64_t)z * (int64_t)dns / 2000000000ll << 14 };       /* half angles, Q30 */
++	int64_t *q = s_mot_q;
++	int64_t w = q[0] - ((q[1] * h[0] + q[2] * h[1] + q[3] * h[2]) >> 30);
++	int64_t qx = q[1] + ((q[0] * h[0] + q[2] * h[2] - q[3] * h[1]) >> 30);
++	int64_t qy = q[2] + ((q[0] * h[1] - q[1] * h[2] + q[3] * h[0]) >> 30);
++	int64_t qz = q[3] + ((q[0] * h[2] + q[1] * h[1] - q[2] * h[0]) >> 30);
++	int64_t n2 = (w * w + qx * qx + qy * qy + qz * qz) >> 30;
++	int64_t f = ((3ll << 30) - n2) / 2;
++	q[0] = (w * f) >> 30;
++	q[1] = (qx * f) >> 30;
++	q[2] = (qy * f) >> 30;
++	q[3] = (qz * f) >> 30;
++	IOSimpleLockLock(s_mot_lock);
++	struct isp_mot *m = &s_mot[s_mot_head % ISP_NMOT];
++	m->ts = ts;
++	for (int i = 0; i < 4; i++) {
++		m->q[i] = (int32_t)q[i];
++	}
++	m->g[0] = x;
++	m->g[1] = y;
++	m->g[2] = z;
++	memcpy(m->a, s_mot_a, sizeof(m->a));
++	s_mot_head++;
++	IOSimpleLockUnlock(s_mot_lock);
++}
++
++/* the frame metadata: no section 0..20 (offset 0), section 21 = the samples since the last frame; returns the bytes */
++static uint32_t
++isp_motion_fill(uint8_t *m, uint32_t size, uint64_t now)
++{
++	uint32_t zero = 0;
++	if (!s_isp_motion || size < 0x208) {
++		uint32_t one = 1;
++		memcpy(m + 0x10, &one, 4);
++		memcpy(m + 0x14, &zero, 4);
++		return 64;
++	}
++	const uint32_t at = 0x200, nsec = 22;
++	memcpy(m + 0x10, &nsec, 4);
++	bzero(m + 0x14, 4 * nsec);
++	memcpy(m + 0x14 + 4 * 21, &at, 4);
++	uint32_t cap = (size - at - 8) / 100, n = 0;
++	uint8_t *s = m + at + 8;
++	IOSimpleLockLock(s_mot_lock);
++	uint32_t head = s_mot_head, first = head > ISP_NMOT ? head - ISP_NMOT : 0;
++	for (uint32_t i = first; i < head && n < cap; i++) {
++		const struct isp_mot *p = &s_mot[i % ISP_NMOT];
++		if (p->ts <= s_mot_sent_ts || p->ts > now) {
++			continue;
++		}
++		uint8_t *e = s + 100 * n;
++		bzero(e, 100);
++		memcpy(e + 0x00, &p->ts, 8);    /* ISP time: the host clock (sel 13) */
++		memcpy(e + 0x08, &p->ts, 8);
++		uint16_t type = 1, conv = 1;
++		memcpy(e + 0x10, &type, 2);
++		memcpy(e + 0x16, &conv, 2);
++		memcpy(e + 0x18, p->q, 16);
++		memcpy(e + 0x28, p->g, 12);
++		memcpy(e + 0x34, p->q, 16);     /* predicted attitude: the same (no look-ahead) */
++		memcpy(e + 0x44, p->a, 12);
++		s_mot_sent_ts = p->ts;
++		n++;
++	}
++	IOSimpleLockUnlock(s_mot_lock);
++	uint16_t hdr[2] = { 1, (uint16_t)n };
++	memcpy(m + at, hdr, 4);
++	memcpy(m + at + 4, &zero, 4);
++	s_mot_samples += n;
++	if (++s_mot_frames <= 3 || s_mot_frames % 300 == 0) {
++		LOG("t=%u motion: frame %u, %u samples (%u in all, cap %u, metadata %u bytes)", isp_ms(), s_mot_frames, n,
++		    s_mot_samples, cap, size);
++	}
++	return at + 8 + 100 * n;
++}
++
+ extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);
+ /* (mk_camlive.py) bsd/dev/sweet_cam.c */
+ extern "C" void lv_cam_live_start(unsigned front);
+@@ -450,10 +569,8 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		if (m != NULL) {
+ 			memcpy(m + 4, &now, 8);
+ 			memcpy(m + 0xc, &fno, 4);
+-			uint32_t one = 1, zero = 0;
+-			memcpy(m + 0x10, &one, 4);
+-			memcpy(m + 0x14, &zero, 4);
+-			sweet_dcache_flush((vm_offset_t)m, 64);
++			uint32_t mlen = isp_motion_fill(m, sm->allocSize, now);     /* (mk_ispmotion.py) */
++			sweet_dcache_flush((vm_offset_t)m, mlen);
+ 			sweet_surface_touch(sm);
+ 		}
+ 		OSSafeReleaseNULL(si);
+@@ -523,6 +640,10 @@ isp_stop_frames(void)
+ 	if (s_isp_run && s_isp_frames == 2) {
+ 		lv_cam_live_stop();
+ 	}
++	if (s_isp_run && s_isp_motion) {
++		lv_sns_isp_want(1, 0);                  /* (mk_ispmotion.py) */
++		lv_sns_isp_want(0, 0);
++	}
+ 	s_isp_run = 0;
+ 	if (s_isp_lock != NULL) {
+ 		IOLockLock(s_isp_lock);
+@@ -787,6 +908,14 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		isp_take_buffers(fWho, args);
+ 	}
+ 	if (selector == 58 && s_isp_frames != 0 && s_isp_tc != NULL) {
++		if (s_isp_motion) {
++			if (s_mot_lock == NULL) {
++				s_mot_lock = IOSimpleLockAlloc();
++			}
++			s_mot_sent_ts = mach_absolute_time();   /* (mk_ispmotion.py) only samples of this run */
++			lv_sns_isp_want(1, s_isp_gyro_hz);
++			lv_sns_isp_want(0, s_isp_gyro_hz);
++		}
+ 		s_isp_run = 1;
+ 		if (s_isp_frames == 2) {
+ 			uint32_t front = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 1 : 0;
+@@ -815,6 +944,8 @@ lv_isp_start(void)
+ 	}
+ 	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
+ 	PE_parse_boot_argn("lv_isp_stamp", &s_isp_stamp, sizeof(s_isp_stamp));
++	PE_parse_boot_argn("lv_isp_motion", &s_isp_motion, sizeof(s_isp_motion));        /* (mk_ispmotion.py) */
++	PE_parse_boot_argn("lv_isp_gyro_hz", &s_isp_gyro_hz, sizeof(s_isp_gyro_hz));
+ 	PE_parse_boot_argn("lv_isp_ch", &s_isp_ch, sizeof(s_isp_ch));
+ 	PE_parse_boot_argn("lv_isp_sensor", &s_isp_sensor, sizeof(s_isp_sensor));
+ 	PE_parse_boot_argn("lv_isp_torch_ma", &s_isp_torch_ma, sizeof(s_isp_torch_ma));
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index ff7bc7a..706fdc2 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1222,15 +1222,37 @@ sns_nak(uint8_t id)
+ 	LOG("t=%u.%03u smgr: buffering %u refused (%u), retry in %u s", T, id, sns_naks[id], MIN(sns_naks[id], 10u));
+ }
+ 
+-extern "C" void
+-lv_sns_want(unsigned kind, uint32_t hz)
++/* lavender (mk_ispmotion.py): the HID services' and the ISP's wishes, the higher one is asked for */
++static volatile uint32_t sns_hid_hz[SNS_KINDS], sns_isp_hz[SNS_KINDS];
++
++static void
++sns_merge(unsigned kind)
+ {
+-	if (kind < SNS_KINDS && sns_want_hz[kind] != hz) {
++	uint32_t hz = sns_hid_hz[kind] > sns_isp_hz[kind] ? sns_hid_hz[kind] : sns_isp_hz[kind];
++	if (sns_want_hz[kind] != hz) {
+ 		sns_want_hz[kind] = hz;
+ 		sns_dirty = true;                       /* picked up by qrtr_poll (the only glink sender thread) */
+ 	}
+ }
+ 
++extern "C" void
++lv_sns_want(unsigned kind, uint32_t hz)
++{
++	if (kind < SNS_KINDS) {
++		sns_hid_hz[kind] = hz;
++		sns_merge(kind);
++	}
++}
++
++extern "C" void
++lv_sns_isp_want(unsigned kind, uint32_t hz)
++{
++	if (kind < SNS_KINDS) {
++		sns_isp_hz[kind] = hz;
++		sns_merge(kind);
++	}
++}
++
+ static void
+ smgr_req(uint16_t msg, const uint8_t *tlvs, uint32_t tlen)
+ {
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index 5311f33..8b4e498 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -975,6 +975,7 @@ lv_sns_update(void)
+ 	}
+ }
+ 
++extern "C" void lv_isp_motion(unsigned kind, int32_t x, int32_t y, int32_t z, uint64_t ts);  /* LavenderIsp.cpp (mk_ispmotion.py) */
+ extern "C" volatile int lv_sns_fake[4];         /* bsd/dev/sweet_usb.c (mk_snsfake.py): [0] unused, light, orientation, proximity */
+ 
+ /* Q16 sample from SMGR (Android frame) -> HID events; called on the TopazAudio thread */
+@@ -991,6 +992,9 @@ lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z)
+ 		y = t;
+ 		z = -z;
+ 	}
++	if (kind == LVS_ACCEL || kind == LVS_GYRO) {
++		lv_isp_motion(kind, x, y, z, ts);       /* lavender (mk_ispmotion.py): the ISP's frame motion data */
++	}
+ 	/* lavender (mk_snsfake.py): DIAG lv:snsfake, a value + 1 (0 = the real reading) */
+ 	if (kind == LVS_LIGHT && lv_sns_fake[1] != 0) {
+ 		x = (lv_sns_fake[1] - 1) << 16;
+-- 
+2.53.0
+
