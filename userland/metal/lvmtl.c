@@ -777,6 +777,36 @@ lvmtl_texture_download(lvmtl_res *tex, unsigned level, unsigned slice, unsigned 
    UNLOCK;
 }
 
+/* a region of src into dst (blit encoder copyFromTexture:...): w x h at (sx, sy) to (dx, dy), clipped to both */
+LVMTL_EXPORT void
+lvmtl_texture_copy_box(lvmtl_res *dst, unsigned dst_level, unsigned dst_slice, unsigned dx, unsigned dy, lvmtl_res *src,
+                       unsigned src_level, unsigned src_slice, unsigned sx, unsigned sy, unsigned w, unsigned h)
+{
+   if (!dst || !src)
+      return;
+   unsigned dw = u_minify(dst->pr->width0, dst_level), dh = u_minify(dst->pr->height0, dst_level);
+   unsigned sw = u_minify(src->pr->width0, src_level), sh = u_minify(src->pr->height0, src_level);
+   if (dx >= dw || dy >= dh || sx >= sw || sy >= sh)
+      return;
+   w = MIN2(w, MIN2(dw - dx, sw - sx));
+   h = MIN2(h, MIN2(dh - dy, sh - sy));
+   struct pipe_blit_info b;
+   memset(&b, 0, sizeof(b));
+   b.dst.resource = dst->pr;
+   b.dst.level = dst_level;
+   b.dst.format = dst->pr->format;
+   u_box_3d(dx, dy, dst_slice, w, h, 1, &b.dst.box);
+   b.src.resource = src->pr;
+   b.src.level = src_level;
+   b.src.format = src->pr->format;
+   u_box_3d(sx, sy, src_slice, w, h, 1, &b.src.box);
+   b.mask = PIPE_MASK_RGBA;
+   b.filter = PIPE_TEX_FILTER_NEAREST;
+   LOCK;
+   pctx->blit(pctx, &b);
+   UNLOCK;
+}
+
 LVMTL_EXPORT void
 lvmtl_texture_copy(lvmtl_res *dst, unsigned dst_level, unsigned dst_slice, lvmtl_res *src, unsigned src_level,
                    unsigned src_slice)

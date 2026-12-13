@@ -155,6 +155,9 @@ void lvmtl_res_destroy(lvmtl_res *res);
 /* copy (or resolve) level/slice of src into dst, the whole size of dst (render pass resolveTexture, blits) */
 void lvmtl_texture_copy(lvmtl_res *dst, unsigned dst_level, unsigned dst_slice, lvmtl_res *src, unsigned src_level,
                         unsigned src_slice);
+/* a region of src into dst (blit encoder texture copies) */
+void lvmtl_texture_copy_box(lvmtl_res *dst, unsigned dst_level, unsigned dst_slice, unsigned dx, unsigned dy, lvmtl_res *src,
+                            unsigned src_level, unsigned src_slice, unsigned sx, unsigned sy, unsigned w, unsigned h);
 
 void lvmtl_pass_begin(const struct lvmtl_pass *p);
 void lvmtl_draw(const struct lvmtl_draw *d);

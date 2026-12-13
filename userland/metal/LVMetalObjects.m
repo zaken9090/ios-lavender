@@ -909,6 +909,8 @@ static NSMutableArray *lv_written_seen;      /* (lv_mst: imported IOSurface targ
 				at[i].offset = (uint32_t)a.offset;
 				at[i].stride = l.stepFunction == MTLVertexStepFunctionConstant ? 0 : (uint32_t)l.stride;
 				at[i].step = l.stepFunction == MTLVertexStepFunctionPerInstance ? (uint32_t)MAX(l.stepRate, 1u) : 0;
+				fprintf(stderr, "LVMetal: pipeline %s: attribute %u format %u offset %u buffer %lu stride %u step %u\n",
+				    _names.UTF8String, i, at[i].format, at[i].offset, (unsigned long)bi, at[i].stride, at[i].step);
 			}
 			_velems = g->velems_create(_shader[0], at, LVMTL_MAX_ATTR);
 		}
@@ -1301,6 +1303,56 @@ lv_default_depth(void)
 
 @implementation LVBlitEncoder
 - (void)endEncoding { }
+/*
+ * Texture copies (NRF's still pipeline uses copyFromTexture:sourceSlice:...; it went to forwardInvocation and nothing
+ * was copied). They run on the GPU when the command buffer is committed, in order with its passes and kernels.
+ */
+- (void)copyFromTexture:(id<MTLTexture>)src sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so
+             sourceSize:(MTLSize)size toTexture:(id<MTLTexture>)dst destinationSlice:(NSUInteger)ds
+       destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dor
+{
+	if (src == nil || dst == nil) {
+		return;
+	}
+	_ops = _ops ?: [NSMutableArray array];
+	[_ops addObject:^(const struct lvmtl_api *g) {
+		lvmtl_res *sr = [(id)src respondsToSelector:@selector(lv_gpuRes)] ? [(id)src lv_gpuRes] : NULL;
+		lvmtl_res *dr = [(id)dst respondsToSelector:@selector(lv_gpuRes)] ? [(id)dst lv_gpuRes] : NULL;
+		static int said;
+		if (sr == NULL || dr == NULL || g->texture_copy_box == NULL) {
+			if (said++ < 8) {
+				fprintf(stderr, "LVMetal: blit texture copy %lux%lu: no GPU texture (src %p dst %p)\n", (unsigned long)size.width,
+				    (unsigned long)size.height, (void *)sr, (void *)dr);
+			}
+			return;
+		}
+		if ([(id)dst isKindOfClass:[LVTexture class]]) {
+			[(LVTexture *)dst lv_gpuWillWrite];
+		}
+		for (NSUInteger z = 0; z < MAX(size.depth, 1u); z++) {
+			g->texture_copy_box(dr, (unsigned)dl, (unsigned)(ds + dor.z + z), (unsigned)dor.x, (unsigned)dor.y, sr, (unsigned)sl,
+			    (unsigned)(ss + so.z + z), (unsigned)so.x, (unsigned)so.y, (unsigned)size.width, (unsigned)size.height);
+		}
+	}];
+}
+- (void)copyFromTexture:(id<MTLTexture>)src sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl toTexture:(id<MTLTexture>)dst
+       destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl sliceCount:(NSUInteger)sc levelCount:(NSUInteger)lc
+{
+	for (NSUInteger l = 0; l < lc; l++) {
+		for (NSUInteger s = 0; s < sc; s++) {
+			MTLSize size = MTLSizeMake(MAX(src.width >> (sl + l), 1u), MAX(src.height >> (sl + l), 1u), 1);
+			[self copyFromTexture:src sourceSlice:ss + s sourceLevel:sl + l sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:size
+			    toTexture:dst destinationSlice:ds + s destinationLevel:dl + l destinationOrigin:MTLOriginMake(0, 0, 0)];
+		}
+	}
+}
+- (void)copyFromTexture:(id<MTLTexture>)src toTexture:(id<MTLTexture>)dst
+{
+	NSUInteger slices = src.textureType == MTLTextureType3D ? 1 : MAX(src.arrayLength, 1u) *
+	    (src.textureType == MTLTextureTypeCube || src.textureType == MTLTextureTypeCubeArray ? 6 : 1);
+	[self copyFromTexture:src sourceSlice:0 sourceLevel:0 toTexture:dst destinationSlice:0 destinationLevel:0 sliceCount:slices
+	    levelCount:MIN(src.mipmapLevelCount, dst.mipmapLevelCount)];
+}
 - (void)copyFromBuffer:(id<MTLBuffer>)src sourceOffset:(NSUInteger)so toBuffer:(id<MTLBuffer>)dst
      destinationOffset:(NSUInteger)d size:(NSUInteger)n
 {
@@ -1722,7 +1774,9 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder
 {
-	return [[LVBlitEncoder alloc] initWithDevice:self.device];
+	LVBlitEncoder *e = [[LVBlitEncoder alloc] initWithDevice:self.device];
+	[_passes addObject:e];           /* (its texture copies run in order with the passes) */
+	return e;
 }
 
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder
@@ -1989,6 +2043,14 @@ lv_thumb(id enc, unsigned commit)
 					if (compute < 0 || ran++ < compute) {
 						g->dispatch(r.bytes);
 					}
+				}
+			}
+			continue;
+		}
+		if ([enc isKindOfClass:[LVBlitEncoder class]]) {
+			if (g != NULL) {
+				for (void (^op)(const struct lvmtl_api *) in ((LVBlitEncoder *)enc)->_ops) {
+					op(g);
 				}
 			}
 			continue;

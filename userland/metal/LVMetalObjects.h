@@ -120,7 +120,10 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @property (nonatomic) BOOL ended;
 @end
 
-@interface LVBlitEncoder : LVObject <MTLBlitCommandEncoder>
+@interface LVBlitEncoder : LVObject <MTLBlitCommandEncoder> {
+@public
+	NSMutableArray *_ops;           /* texture copies, run by commit in order with the other encoders' work */
+}
 @end
 
 /* stage 3: a kernel; its gallium shader per threadgroup size (Iridium: SpecIds 0-2) */

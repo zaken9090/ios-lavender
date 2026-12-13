@@ -39,6 +39,8 @@ struct lvmtl_api {
 	void (*dispatch)(const struct lvmtl_dispatch *);
 	void (*texture_download)(lvmtl_res *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, size_t);
 	void (*texture_copy)(lvmtl_res *, unsigned, unsigned, lvmtl_res *, unsigned, unsigned);
+	void (*texture_copy_box)(lvmtl_res *, unsigned, unsigned, unsigned, unsigned, lvmtl_res *, unsigned, unsigned, unsigned,
+	    unsigned, unsigned, unsigned);
 	void *(*velems_create)(void *, const struct lvmtl_attr *, unsigned);
 };
 
