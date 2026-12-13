@@ -1277,6 +1277,69 @@ lv_default_depth(void)
 @end
 
 /* ---- the compute encoder: state; dispatches recorded for commit (stage 3) ---- */
+/*
+ * lv_mtt=NAME: from the first time a kernel whose name starts with NAME gets a texture, the next 150
+ * pipeline changes, texture bindings (with the caller of a nil) and dispatches of any kernel (what a caller binds)
+ */
+static int lv_tt_left = -1;
+static bool
+lv_tt_on(LVComputePipeline *p)
+{
+	static char want[32];
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		size_t n = 0;
+		char *args = NULL;
+		if (sysctlbyname("kern.bootargs", NULL, &n, NULL, 0) == 0 && n != 0 && (args = calloc(1, n + 1)) != NULL &&
+		    sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0) {
+			const char *k = strstr(args, "lv_mtt=");
+			if (k != NULL) {
+				sscanf(k + 7, "%31[^ ]", want);
+			}
+		}
+		free(args);
+	});
+	if (want[0] == 0) {
+		return false;
+	}
+	if (lv_tt_left < 0 && p != nil && strncmp(p->_name.UTF8String, want, strlen(want)) == 0) {
+		lv_tt_left = 150;
+	}
+	if (lv_tt_left > 0) {
+		lv_tt_left--;
+		return true;
+	}
+	return false;
+}
+static void
+lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
+{
+	char line[700];
+	int len = snprintf(line, sizeof(line), "LVMetal: trace %s: texture %lu = ", p != nil ? p->_name.UTF8String : "-",
+	    (unsigned long)i);
+	if (t == nil) {
+		void *bt[10];
+		int nb = backtrace(bt, 10);
+		len += snprintf(line + len, sizeof(line) - (size_t)len, "nil");
+		for (int k = 2; k < nb && len < (int)sizeof(line) - 80; k++) {
+			Dl_info di;
+			if (dladdr(bt[k], &di) != 0 && di.dli_sname != NULL) {
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " < %.50s+%#lx", di.dli_sname,
+				    (unsigned long)((uintptr_t)bt[k] - (uintptr_t)di.dli_saddr));
+			} else {
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " < %p", bt[k]);
+			}
+		}
+	} else {
+		IOSurfaceRef sf = [(id)t respondsToSelector:@selector(iosurface)] ? t.iosurface : NULL;
+		snprintf(line + len, sizeof(line) - (size_t)len, "%s %p %lux%lu fmt %lu usage %lu, IOSurface %u plane %lu",
+		    object_getClassName(t), (__bridge void *)t, (unsigned long)t.width, (unsigned long)t.height,
+		    (unsigned long)t.pixelFormat, (unsigned long)t.usage, sf != NULL ? IOSurfaceGetID(sf) : 0,
+		    sf != NULL ? (unsigned long)t.iosurfacePlane : 0ul);
+	}
+	fprintf(stderr, "%s\n", line);
+}
+
 @implementation LVComputeEncoder
 - (instancetype)initWithDevice:(id<MTLDevice>)device
 {
@@ -1290,6 +1353,10 @@ lv_default_depth(void)
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)s
 {
 	_pipe = [(id)s isKindOfClass:[LVComputePipeline class]] ? (LVComputePipeline *)s : nil;
+	if (lv_tt_on(_pipe)) {
+		fprintf(stderr, "LVMetal: trace encoder %p: pipeline %s\n", (__bridge void *)self,
+		    _pipe != nil ? _pipe->_name.UTF8String : object_getClassName(s));
+	}
 }
 - (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { if (i < 31) { _buf[i] = b; _off[i] = o; } }
 - (void)setBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { if (i < 31) { _off[i] = o; } }
@@ -1312,48 +1379,9 @@ lv_default_depth(void)
 	if (i < 31) {
 		_tex[i] = t;
 	}
-	/* (lv_metal_textrace=NAME: what a kernel's caller binds, with the caller of a nil) */
-	static char want[32];
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		size_t n = 0;
-		char *args = NULL;
-		if (sysctlbyname("kern.bootargs", NULL, &n, NULL, 0) == 0 && n != 0 && (args = calloc(1, n + 1)) != NULL &&
-		    sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0) {
-			const char *k = strstr(args, "lv_metal_textrace=");
-			if (k != NULL) {
-				sscanf(k + 18, "%31[^ ]", want);
-			}
-		}
-		free(args);
-	});
-	static int said;
-	if (want[0] == 0 || _pipe == nil || strncmp(_pipe->_name.UTF8String, want, strlen(want)) != 0 || said++ >= 40) {
-		return;
+	if (lv_tt_on(_pipe)) {
+		lv_tt_texture(_pipe, t, i);
 	}
-	char line[700];
-	int len = snprintf(line, sizeof(line), "LVMetal: %s: texture %lu = ", _pipe->_name.UTF8String, (unsigned long)i);
-	if (t == nil) {
-		void *bt[10];
-		int nb = backtrace(bt, 10);
-		len += snprintf(line + len, sizeof(line) - (size_t)len, "nil");
-		for (int k = 1; k < nb && len < (int)sizeof(line) - 80; k++) {
-			Dl_info di;
-			if (dladdr(bt[k], &di) != 0 && di.dli_sname != NULL) {
-				len += snprintf(line + len, sizeof(line) - (size_t)len, " < %.50s+%#lx", di.dli_sname,
-				    (unsigned long)((uintptr_t)bt[k] - (uintptr_t)di.dli_saddr));
-			} else {
-				len += snprintf(line + len, sizeof(line) - (size_t)len, " < %p", bt[k]);
-			}
-		}
-	} else {
-		IOSurfaceRef sf = [(id)t respondsToSelector:@selector(iosurface)] ? t.iosurface : NULL;
-		snprintf(line + len, sizeof(line) - (size_t)len, "%s %lux%lu fmt %lu usage %lu, IOSurface %u plane %lu",
-		    object_getClassName(t), (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.pixelFormat,
-		    (unsigned long)t.usage, sf != NULL ? IOSurfaceGetID(sf) : 0,
-		    sf != NULL ? (unsigned long)t.iosurfacePlane : 0ul);
-	}
-	fprintf(stderr, "%s\n", line);
 }
 - (void)setTextures:(id<MTLTexture> const[])t withRange:(NSRange)r
 {
@@ -1499,11 +1527,19 @@ lv_default_depth(void)
 }
 - (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t
 {
+	if (lv_tt_left > 0 && lv_tt_on(_pipe)) {
+		fprintf(stderr, "LVMetal: trace %s: dispatch %lux%lu groups of %lux%lu\n", _pipe != nil ? _pipe->_name.UTF8String : "-",
+		    (unsigned long)g.width, (unsigned long)g.height, (unsigned long)t.width, (unsigned long)t.height);
+	}
 	[self lv_record:g block:t];
 }
 - (void)dispatchThreads:(MTLSize)n threadsPerThreadgroup:(MTLSize)t
 {
 	/* (non-uniform: whole threadgroups, the kernel's own bounds checks keep the extra threads out) */
+	if (lv_tt_left > 0 && lv_tt_on(_pipe)) {
+		fprintf(stderr, "LVMetal: trace %s: dispatch threads %lux%lu in %lux%lu\n", _pipe != nil ? _pipe->_name.UTF8String : "-",
+		    (unsigned long)n.width, (unsigned long)n.height, (unsigned long)t.width, (unsigned long)t.height);
+	}
 	MTLSize g = MTLSizeMake((n.width + t.width - 1) / MAX(t.width, 1u), (n.height + t.height - 1) / MAX(t.height, 1u),
 	    (n.depth + t.depth - 1) / MAX(t.depth, 1u));
 	[self lv_record:g block:t];
