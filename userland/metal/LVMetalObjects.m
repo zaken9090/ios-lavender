@@ -238,6 +238,18 @@ typedef struct {
 	return self;
 }
 
+- (instancetype)initWithDevice:(id<MTLDevice>)device iosurface:(IOSurfaceRef)surface
+{
+	if (surface == NULL) {
+		return nil;
+	}
+	if ((self = [self initWithDevice:device length:IOSurfaceGetAllocSize(surface) options:0 bytes:NULL])) {
+		_surface = (IOSurfaceRef)CFRetain(surface);
+		_surfaceSeed = IOSurfaceGetSeed(surface) + 1;   /* (filled at the first use) */
+	}
+	return self;
+}
+
 - (void)dealloc
 {
 	if (_freeWhenDone) {
@@ -246,11 +258,46 @@ typedef struct {
 	if (_gpu != NULL) {
 		lv_gpu()->res_destroy(_gpu);
 	}
+	if (_surface != NULL) {
+		CFRelease(_surface);
+	}
 }
 
 - (lvmtl_res *)lv_gpuRes { return _gpu; }
 
-- (void *)contents { return _mem; }
+/* the surface's bytes into the GPU's copy, when the surface changed since the copy was made or written back */
+- (void)lv_surfaceIn
+{
+	if (_surface == NULL || IOSurfaceGetSeed(_surface) == _surfaceSeed) {
+		return;
+	}
+	if (IOSurfaceLock(_surface, kIOSurfaceLockReadOnly, NULL) == 0) {
+		const void *base = IOSurfaceGetBaseAddress(_surface);
+		if (base != NULL) {
+			memcpy(_mem, base, MIN(_length, IOSurfaceGetAllocSize(_surface)));
+		}
+		IOSurfaceUnlock(_surface, kIOSurfaceLockReadOnly, NULL);
+	}
+	_surfaceSeed = IOSurfaceGetSeed(_surface);
+}
+
+/* the GPU's copy back into the surface (after the kernels that may have written it) */
+- (void)lv_surfaceOut
+{
+	if (_surface == NULL) {
+		return;
+	}
+	if (IOSurfaceLock(_surface, 0, NULL) == 0) {
+		void *base = IOSurfaceGetBaseAddress(_surface);
+		if (base != NULL) {
+			memcpy(base, _mem, MIN(_length, IOSurfaceGetAllocSize(_surface)));
+		}
+		IOSurfaceUnlock(_surface, 0, NULL);
+	}
+	_surfaceSeed = IOSurfaceGetSeed(_surface);      /* (what the surface holds is the GPU's copy) */
+}
+
+- (void *)contents { return _surface != NULL ? IOSurfaceGetBaseAddress(_surface) : _mem; }
 - (NSUInteger)allocatedSize { return _length; }
 - (MTLStorageMode)storageMode { return MTLStorageModeShared; }
 - (MTLCPUCacheMode)cpuCacheMode { return MTLCPUCacheModeDefaultCache; }
@@ -1627,10 +1674,38 @@ lv_thumb(id enc, unsigned commit)
 	CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
 	BOOL whole = YES;
 	NSUInteger kernels = 0;
+	NSMutableArray<LVBuffer *> *surfaceBuffers = nil;
 	for (id enc in _passes) {
 		if ([enc isKindOfClass:[LVComputeEncoder class]]) {
 			LVComputeEncoder *ce = enc;
 			kernels += ce.dispatches;
+			/*
+			 * Buffers on IOSurfaces (newBufferWithIOSurface:; the stabiliser's kernel that repeats a picture's last
+			 * rows into its padding): the GPU has a copy. It is filled from the surface before the encoder's
+			 * kernels - after what this command buffer drew so far has reached the surfaces - and goes back after
+			 * the command buffer's work.
+			 */
+			NSMutableArray<LVBuffer *> *mine = nil;
+			for (id o in ce->_keep) {
+				if ([o isKindOfClass:[LVBuffer class]] && ((LVBuffer *)o)->_surface != NULL && ![mine containsObject:o]) {
+					mine = mine ?: [NSMutableArray array];
+					[mine addObject:o];
+				}
+			}
+			if (mine != nil && g != NULL) {
+				g->flush(1);
+				[LVTexture lv_stagedBack];
+				for (LVBuffer *b in surfaceBuffers) {
+					[b lv_surfaceOut];
+				}
+				surfaceBuffers = surfaceBuffers ?: [NSMutableArray array];
+				for (LVBuffer *b in mine) {
+					[b lv_surfaceIn];
+					if (![surfaceBuffers containsObject:b]) {
+						[surfaceBuffers addObject:b];
+					}
+				}
+			}
 			/*
 			 * Kernels run on the GPU (default since 2026-12-10: without them VideoToolbox's scaling of the app
 			 * snapshots writes nothing and the switcher's cards are black). Boot-arg lv_metal_compute=0: none, as
@@ -1668,6 +1743,9 @@ lv_thumb(id enc, unsigned commit)
 	if (g != NULL) {
 		g->flush(1);
 		[LVTexture lv_stagedBack];
+		for (LVBuffer *b in surfaceBuffers) {
+			[b lv_surfaceOut];
+		}
 	}
 	extern volatile unsigned lv_commits;
 	lv_commits++;

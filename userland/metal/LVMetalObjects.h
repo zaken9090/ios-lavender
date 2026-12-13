@@ -22,11 +22,18 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	void *_mem;
 	BOOL _freeWhenDone;
 	lvmtl_res *_gpu;                /* stage 3: the memory is a gallium buffer's (persistent map) */
+	/* newBufferWithIOSurface: the contents are the surface's memory; the GPU works on a copy (_mem), kept in step
+	 * by the command buffer that uses it (lv_surfaceIn before its kernels, lv_surfaceOut after them) */
+	IOSurfaceRef _surface;
+	uint32_t _surfaceSeed;
 }
 @property (nonatomic, readonly) NSUInteger length;
 @property (nonatomic, readonly) MTLResourceOptions resourceOptions;
 - (instancetype)initWithDevice:(id<MTLDevice>)device length:(NSUInteger)length options:(MTLResourceOptions)options
                          bytes:(const void *)bytes;
+- (instancetype)initWithDevice:(id<MTLDevice>)device iosurface:(IOSurfaceRef)surface;
+- (void)lv_surfaceIn;
+- (void)lv_surfaceOut;
 @end
 
 @interface LVTexture : LVObject <MTLTexture, LVGPUResource> {

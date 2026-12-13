@@ -282,6 +282,16 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
     layouts' indices (lvmtl_draw.velems / vb / vb_offset).
   - A draw whose vertex function has inputs but no elements, or a missing buffer, is skipped with one line
     ("lvmtl: draw skipped") - never passed to the driver.
+  - Checked on the phone (run ph1213zl): the stabiliser's nine pipelines get their vertex elements, mediaserverd
+    no longer falls in the draw.
+- 2026-12-13, buffers on IOSurfaces: the stabiliser then repeats the picture's last rows into the padding rows of
+  its output with a kernel that works on the pixel buffer's IOSurface as a MTLBuffer (-newBufferWithIOSurface:, a
+  MTLDeviceSPI method; without it CMImaging's device wrapper threw "unrecognized selector" and mediaserverd aborted).
+  LVBuffer can sit on a surface now: contents = the surface's memory, the GPU works on a copy. The command buffer
+  fills the copy before the encoder's kernels (after flushing and writing back what it drew to staged textures so
+  far) and copies it back after its work, like the staged textures. Two whole-surface copies per use: fine for the
+  Live Photo movie's frames; a direct import of the surface's memory as a gallium buffer would save them (needs the
+  CPU cache kept in step in both directions).
 
 ## Stage 3 next: running the shaders (plan)
 

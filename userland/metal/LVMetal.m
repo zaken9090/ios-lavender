@@ -941,6 +941,19 @@ lv_pbdiag_install(void)
 	return [[LVBuffer alloc] initWithDevice:(id<MTLDevice>)self length:length options:options bytes:p];
 }
 
+/* (MTLDeviceSPI) a buffer whose contents are an IOSurface's memory */
+- (id<MTLBuffer>)newBufferWithIOSurface:(IOSurfaceRef)surface
+{
+	LVBuffer *b = [[LVBuffer alloc] initWithDevice:(id<MTLDevice>)self iosurface:surface];
+	static int told;
+	if (told < 4) {
+		told++;
+		fprintf(stderr, "LVMetal: buffer %p on IOSurface %u (%zu bytes)\n", (__bridge void *)b,
+		    surface != NULL ? IOSurfaceGetID(surface) : 0, surface != NULL ? IOSurfaceGetAllocSize(surface) : 0);
+	}
+	return b;
+}
+
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d
 {
 	LVTexture *t = [[LVTexture alloc] initWithDevice:(id<MTLDevice>)self descriptor:d iosurface:NULL plane:0];
