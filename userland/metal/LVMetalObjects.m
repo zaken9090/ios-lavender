@@ -1522,7 +1522,8 @@ lv_default_depth(void)
 		}
 		p.color[i] = r;
 		if ([t isKindOfClass:[LVTexture class]]) {
-			((LVTexture *)t)->_gpuWritten = YES;
+			/* (a staged target - a plane of a camera surface - goes back to its surface after the commit) */
+			[(LVTexture *)t lv_gpuWillWrite];
 		}
 		p.level[i] = (unsigned)a.level;
 		p.slice[i] = (unsigned)(a.slice + a.depthPlane);
@@ -1573,7 +1574,7 @@ lv_default_depth(void)
 			g->texture_copy(rr, (unsigned)a.resolveLevel, (unsigned)(a.resolveSlice + a.resolveDepthPlane), p.color[i],
 			    p.level[i], p.slice[i]);
 			if ([rt isKindOfClass:[LVTexture class]]) {
-				((LVTexture *)rt)->_gpuWritten = YES;
+				[(LVTexture *)rt lv_gpuWillWrite];
 			}
 		}
 	}
