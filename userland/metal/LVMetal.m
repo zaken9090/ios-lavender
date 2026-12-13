@@ -27,6 +27,7 @@
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 
 static char lv_procs[256];
 
@@ -344,9 +345,66 @@ lv_flow_install(void)
 	fprintf(stderr, "LVMetal: camdiag: flow hooks on %u nodes\n", hooked);
 }
 
+/*
+ * The sideband time sync of the motion coprocessor. On an iPhone the AOP feeds its gyro samples straight to the ISP
+ * and CoreMotion only tells the camera how the AOP clock runs against the host clock
+ * (-[CMMotionManager setSidebandTimeSyncHandler:], asked by H10ISP's motion manager when the camera powers on);
+ * CoreMotion gets that from locationd, which never answers here, so the camera's power-on thread stayed in that
+ * call for ever. Here the kernel's ISP puts the sensor hub's samples into the frame metadata itself, stamped with
+ * host time: the two clocks are one. So the handler gets (host ticks, the same instant in microseconds) at once and
+ * then every lv_sideband_ms (default 1000); nil stops it. Boot-arg lv_sideband=0: CoreMotion's own method.
+ */
+static void
+lv_sideband_install(void)
+{
+	static int done;
+	Class c = objc_getClass("CMMotionManager");
+	if (done || c == Nil) {
+		return;
+	}
+	done = 1;
+	SEL s = sel_registerName("setSidebandTimeSyncHandler:");
+	Method m = class_getInstanceMethod(c, s);
+	if (m == NULL || !lv_bootarg("lv_sideband", 1)) {
+		return;
+	}
+	static dispatch_queue_t q;
+	static dispatch_source_t timer;
+	static void (^handler)(uint64_t, uint64_t);
+	static mach_timebase_info_data_t tb;
+	uint64_t ms = (uint64_t)lv_bootarg("lv_sideband_ms", 1000);
+	q = dispatch_queue_create("lv.sideband", DISPATCH_QUEUE_SERIAL);
+	mach_timebase_info(&tb);
+	method_setImplementation(m, imp_implementationWithBlock(^(id me, void (^h)(uint64_t, uint64_t)) {
+		void (^copy)(uint64_t, uint64_t) = [h copy];
+		fprintf(stderr, "LVMetal: sideband time sync handler %s in %s\n", h != nil ? "set" : "cleared", getprogname());
+		dispatch_async(q, ^{
+			handler = copy;
+			if (timer != NULL) {
+				dispatch_source_cancel(timer);
+				timer = NULL;
+			}
+			if (copy == nil) {
+				return;
+			}
+			timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+			dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, (ms != 0 ? ms : 1000) * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+			dispatch_source_set_event_handler(timer, ^{
+				uint64_t t = mach_absolute_time();
+				if (handler != nil) {
+					handler(t, (uint64_t)((__uint128_t)t * tb.numer / tb.denom / 1000));
+				}
+			});
+			dispatch_resume(timer);
+		});
+	}));
+	fprintf(stderr, "LVMetal: sideband time sync from the host clock in %s\n", getprogname());
+}
+
 static void
 lv_camdiag_install(void)
 {
+	lv_sideband_install();
 	static int on = -1;
 	if (on < 0) {
 		on = lv_bootarg("lv_camdiag", 0);
