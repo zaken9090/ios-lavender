@@ -292,6 +292,58 @@ lv_fse_image(const struct mach_header *mh, intptr_t slide)
 	fprintf(stderr, "LVMetal: camdiag: FigSignalErrorAt in %s: %d slots\n", di.dli_fname, hooked);
 }
 
+/*
+ * (DIAG, lv_camdiag) every BW* node's -renderSampleBuffer:forInput: after the shutter (StillImageCaptureNow): node,
+ * input, PTS and whether the buffer carries an image, the first 300 per node: where the Live Photo frames go.
+ */
+static volatile int lv_flow_on;
+typedef struct { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch; } lv_cmtime;
+
+static void
+lv_flow_install(void)
+{
+	static int done;
+	if (done || objc_getClass("BWFileCoordinatorNode") == Nil) {
+		return;
+	}
+	done = 1;
+	lv_cmtime (*pts)(void *) = (lv_cmtime (*)(void *))dlsym(RTLD_DEFAULT, "CMSampleBufferGetPresentationTimeStamp");
+	void *(*img)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CMSampleBufferGetImageBuffer");
+	SEL rs = sel_registerName("renderSampleBuffer:forInput:");
+	unsigned nc = 0, hooked = 0;
+	Class *cl = objc_copyClassList(&nc);
+	for (unsigned i = 0; i < nc; i++) {
+		const char *cn = class_getName(cl[i]);
+		if (strncmp(cn, "BW", 2) != 0) {
+			continue;
+		}
+		unsigned nm = 0;
+		Method *ms = class_copyMethodList(cl[i], &nm);
+		for (unsigned k = 0; k < nm; k++) {
+			if (method_getName(ms[k]) != rs) {
+				continue;
+			}
+			IMP orig = method_getImplementation(ms[k]);
+			unsigned *cnt = calloc(1, sizeof(unsigned));
+			method_setImplementation(ms[k], imp_implementationWithBlock(^(id me, void *sb, id input) {
+				if (lv_flow_on && *cnt < 300) {
+					(*cnt)++;
+					lv_cmtime t = sb != NULL && pts != NULL ? pts(sb) : (lv_cmtime){ 0, 1, 0, 0 };
+					unsigned long idx = input != nil && [input respondsToSelector:sel_registerName("index")]
+					    ? ((unsigned long (*)(id, SEL))objc_msgSend)(input, sel_registerName("index")) : 99;
+					fprintf(stderr, "LVMetal: flow %s in %lu pts %.4f img %d\n", cn, idx,
+					    t.timescale != 0 ? (double)t.value / t.timescale : -1.0, sb != NULL && img != NULL && img(sb) != NULL);
+				}
+				((void (*)(id, SEL, void *, id))orig)(me, rs, sb, input);
+			}));
+			hooked++;
+		}
+		free(ms);
+	}
+	free(cl);
+	fprintf(stderr, "LVMetal: camdiag: flow hooks on %u nodes\n", hooked);
+}
+
 static void
 lv_camdiag_install(void)
 {
@@ -355,6 +407,7 @@ lv_camdiag_install(void)
 			}));
 		}
 	}
+	lv_flow_install();
 	static unsigned char done[sizeof(t) / sizeof(t[0])];
 	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		Class c = done[i] ? Nil : objc_getClass(t[i].cls);
@@ -407,6 +460,9 @@ lv_camdiag_install(void)
 				uintptr_t r = ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(
 				    me, s, a, b, c2, d, e, f);
 				lv_camdiag_install();   /* (classes that came later) */
+				if (kind == 'p' && a != 0 && [[(__bridge id)(void *)a description] isEqualToString:@"StillImageCaptureNow"]) {
+					lv_flow_on = 1;
+				}
 				unsigned nth = (*said)++;
 				if (nth < 40 || nth % 100 == 0) {
 					if (kind == '@') {
