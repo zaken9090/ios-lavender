@@ -1,0 +1,58 @@
+From b5831a8c402761e81b70398314f3f77fb1d07f57 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 10:34:57 +0000
+Subject: [PATCH] lavender 1418 isp waits for the sensor's first frame
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index d51d3a1..3f91871 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -566,12 +566,31 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+ 	    bi->pool, bm->sid, bm->pool, r, ns / 1000000);
+ }
+ 
++/* lavender (mk_ispwait.py): lv_isp_wait = how long (ms) the first frame waits for the sensor's first one */
++static uint32_t s_isp_wait = 3000, s_isp_seen, s_isp_waited;
++
+ static void
+ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ {
+ 	if (!s_isp_run) {
+ 		return;
+ 	}
++	if (s_isp_frames == 2 && !s_isp_seen) {
++		const uint8_t *raw;
++		uint32_t rw, rh, rs, seq, front;
++		const uint32_t fps = s_isp_fps ? s_isp_fps : 30;
++		if (lv_cam_live_frame(&raw, &rw, &rh, &rs, &seq, &front) == 0) {
++			s_isp_seen = 1;
++			LOG("t=%u the sensor's first frame after %u ms", isp_ms(), s_isp_waited * 1000 / fps);
++		} else if (s_isp_waited * 1000 / fps < s_isp_wait) {
++			s_isp_waited++;
++			isp_arm();
++			return;
++		} else {
++			s_isp_seen = 1;
++			LOG("t=%u no sensor frame in %u ms: the test pattern", isp_ms(), s_isp_waited * 1000 / fps);
++		}
++	}
+ 	struct isp_buf bi, bm;
+ 	/* (mk_ispstill.py) a still asked for (pools 2 + 3) goes first */
+ 	if (isp_take_pair(2, 3, &bi, &bm)) {
+@@ -1099,6 +1118,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 			lv_sns_isp_want(1, s_isp_gyro_hz);
+ 			lv_sns_isp_want(0, s_isp_gyro_hz);
+ 		}
++		s_isp_seen = 0;                         /* (mk_ispwait.py) */
++		s_isp_waited = 0;
++		(void)PE_parse_boot_argn("lv_isp_wait", &s_isp_wait, sizeof(s_isp_wait));
+ 		s_isp_run = 1;
+ 		s_isp_live_ch = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 2 : 0;       /* (mk_ispmeta.py) */
+ 		if (s_isp_frames == 2) {
+-- 
+2.53.0
+
