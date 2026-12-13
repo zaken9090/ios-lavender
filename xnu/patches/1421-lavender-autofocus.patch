@@ -1,13 +1,13 @@
-From 9a3ab9db2bd509b8262ff5a16590e7cc5e626072 Mon Sep 17 00:00:00 2001
+From d5cdd94b298037768eb1167f7d8230cb6467d407 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 19:11:01 +0000
+Date: Sun, 13 Dec 2026 19:26:28 +0000
 Subject: [PATCH] lavender: autofocus of the main camera - DW9800 actuator and
  a contrast AF in the ISP
 
 ---
  bsd/dev/sweet_cam.c              | 154 +++++++++++++++++++++++++++++++
- iokit/Kernel/arm/LavenderIsp.cpp | 141 +++++++++++++++++++++++++++-
- 2 files changed, 293 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 151 +++++++++++++++++++++++++++++-
+ 2 files changed, 303 insertions(+), 2 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index bb43b4d..010c515 100644
@@ -205,7 +205,7 @@ index bb43b4d..010c515 100644
   * the AE section of the frame metadata */
  void lv_cam_live_exp(uint32_t *lines, uint32_t *gain, uint32_t *vts);
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 3f91871..6db60ac 100644
+index 3f91871..f68b8d5 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -140,6 +140,7 @@ static uint32_t s_isp_motion = 1, s_isp_gyro_hz = 100;
@@ -216,7 +216,7 @@ index 3f91871..6db60ac 100644
  static uint32_t isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t hout, uint32_t *offs);
  static void isp_put16(uint8_t *b, uint32_t len, uint32_t off, uint16_t v);
  extern "C" void lv_cam_live_exp(uint32_t *lines, uint32_t *gain, uint32_t *vts);        /* bsd/dev/sweet_cam.c */
-@@ -272,6 +273,110 @@ extern "C" void lv_cam_live_start(unsigned front);
+@@ -272,6 +273,117 @@ extern "C" void lv_cam_live_start(unsigned front);
  extern "C" void lv_cam_live_stop(void);
  extern "C" int lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *seq, uint32_t *front);
  extern "C" void lv_cam_live_ae(uint32_t mean);
@@ -231,7 +231,7 @@ index 3f91871..6db60ac 100644
 +static uint32_t s_af_sharp, s_af_front;
 +static struct {
 +	int phase;                      /* 0 idle (locked), 1 coarse scan, 2 fine scan */
-+	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno;
++	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno, still, lastmean;
 +	uint64_t t0;
 +} s_afs;
 +
@@ -263,6 +263,13 @@ index 3f91871..6db60ac 100644
 +		return;
 +	}
 +	uint32_t v = s_af_sharp;
++	/* scans start only on a settled exposure: the mean within 4 of the last frame's for 6 frames */
++	int dl = (int)mean - (int)s_afs.lastmean;
++	s_afs.still = dl > -4 && dl < 4 ? s_afs.still + 1 : 0;
++	s_afs.lastmean = mean;
++	if (s_afs.phase == 0 && s_afs.still < 6) {
++		return;
++	}
 +	if (s_afs.phase == 0) {
 +		if (s_afs.lockv == 0) {
 +			isp_af_scan("start", mean);
@@ -327,7 +334,7 @@ index 3f91871..6db60ac 100644
  extern "C" uint64_t lv_cam_live_pa(void);       /* (mk_ispfast.py) the raw buffer's physical address */
  static uint32_t s_cam_wb_r = 346, s_cam_wb_b = 561;     /* 1/256: the grey-world gains of run cr1212c */
  static uint8_t s_cam_gamma[256];
-@@ -394,6 +499,8 @@ isp_fill_camera(SweetSurface *s)
+@@ -394,6 +506,8 @@ isp_fill_camera(SweetSurface *s)
  	}
  	/* Bayer: main GRBG (G R / B G), front BGGR (B G / G R) */
  	uint64_t ysum = 0;
@@ -336,25 +343,28 @@ index 3f91871..6db60ac 100644
  	int64_t gg = (int64_t)s_cam_dg << 8, gr = (int64_t)s_cam_dg * s_cam_wb_r, gb = (int64_t)s_cam_dg * s_cam_wb_b;
  	/* lavender (mk_ispfast.py): black level, gain and gamma of a 10-bit value per colour, one table each */
  	static uint8_t lut[3][1024];
-@@ -459,6 +566,17 @@ isp_fill_camera(SweetSurface *s)
+@@ -459,6 +573,20 @@ isp_fill_camera(SweetSurface *s)
  		if (cout != NULL) {
  			memcpy(cout, crow, W);
  		}
 +		if (y >= H / 3 && y < 2 * H / 3 && (y & 1) == 0) {
 +			for (uint32_t x = W / 3; x < 2 * W / 3; x++) {
-+				int d = (int)yrow[x] - (int)yrow[x - 2];
-+				asum += (uint32_t)(d < 0 ? -d : d);
++				/* pairs against the pair before (less noise), squared (edges over grain), a noise floor */
++				int d = (int)yrow[x] + (int)yrow[x + 1] - (int)yrow[x - 2] - (int)yrow[x - 3];
++				d = d < 0 ? -d : d;
++				asum += d > 6 ? (uint32_t)(d * d) : 0;
 +				asumY += yrow[x];
 +			}
 +			an += W / 3;
 +		}
 +	}
 +	if (an != 0 && asumY != 0) {
-+		s_af_sharp = (uint32_t)(asum * 128 * 1024 / asumY);    /* per sample, at mean luma 128, x1024 */
++		uint64_t my = asumY / an + 1;           /* per sample, at mean luma 128 */
++		s_af_sharp = (uint32_t)MIN(asum * 16384 / (my * my) / an * 64, 0xffffffffull);
  	}
  	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
  	sweet_surface_touch(s);
-@@ -609,6 +727,9 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -609,6 +737,9 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  			if (s_isp_stamp) {
  				now = mach_absolute_time();    /* lavender (mk_ispfast.py): the time the frame is ready */
  			}
@@ -364,7 +374,7 @@ index 3f91871..6db60ac 100644
  			if (mean < 0) {
  				isp_fill_pattern(si, fno);      /* (no camera frame yet: the pattern) */
  			} else if (fno % 4 == 0) {
-@@ -864,8 +985,14 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
+@@ -864,8 +995,14 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
  		case 3: {       /* AF: +0x18 stable, +0x1a and +0xd3e the lens position (CurrentFocusPosition is the second),
  			 * +0x9c no face rectangle, +0xaa2 the statistics are new (state 0 at +0xaa8: focused), +0xd20 no focus
  			 * region, +0xd3c the block is valid */
@@ -381,7 +391,7 @@ index 3f91871..6db60ac 100644
  			isp_put16(b, len, 0x01a, focus);
  			isp_put32(b, len, 0x09c, 0xffff);
  			isp_put16(b, len, 0xaa2, 1);
-@@ -1153,6 +1280,16 @@ lv_isp_start(void)
+@@ -1153,6 +1290,16 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_isp_motion", &s_isp_motion, sizeof(s_isp_motion));        /* (mk_ispmotion.py) */
  	PE_parse_boot_argn("lv_isp_meta", &s_isp_meta, sizeof(s_isp_meta));              /* (mk_ispmeta.py) */
  	PE_parse_boot_argn("lv_isp_focus", &s_isp_focus, sizeof(s_isp_focus));

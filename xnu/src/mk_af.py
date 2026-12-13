@@ -11,8 +11,9 @@ tables, moves the lens when the ISP asks for another code (lv_cam_live_af) and p
 the actuator down at stop (no click).
 
 Contrast AF (iokit/Kernel/arm/LavenderIsp.cpp): the conversion of each preview frame adds up the horizontal
-luma differences in the middle third of the picture (sharpness, per sample and scaled by the mean luma so the AE
-does not move it). A scan steps the lens over lv_af_lo..lv_af_hi by lv_af_step, lv_af_settle frames per position,
+luma differences in the middle third of the picture (sharpness: pixel pairs against the pairs before, squared,
+above a noise floor, per sample and scaled by the mean luma so the AE does not move it). Scans start only once the
+exposure has settled. A scan steps the lens over lv_af_lo..lv_af_hi by lv_af_step, lv_af_settle frames per position,
 stops early once the sharpness has fallen well below its peak, then scans +-lv_af_step around the best code in
 steps of a quarter of it and stays at the sharpest. Continuous AF (lv_af=1, default) scans at the start and
 again when the scene changes: sharpness below 60 % of the locked value or the mean luma 25 away from it for 8
@@ -231,7 +232,7 @@ static uint32_t s_af = 1, s_af_lo = 64, s_af_hi = 960, s_af_step = 64, s_af_sett
 static uint32_t s_af_sharp, s_af_front;
 static struct {
 	int phase;                      /* 0 idle (locked), 1 coarse scan, 2 fine scan */
-	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno;
+	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno, still, lastmean;
 	uint64_t t0;
 } s_afs;
 
@@ -263,6 +264,13 @@ isp_af_frame(uint32_t mean)
 		return;
 	}
 	uint32_t v = s_af_sharp;
+	/* scans start only on a settled exposure: the mean within 4 of the last frame's for 6 frames */
+	int dl = (int)mean - (int)s_afs.lastmean;
+	s_afs.still = dl > -4 && dl < 4 ? s_afs.still + 1 : 0;
+	s_afs.lastmean = mean;
+	if (s_afs.phase == 0 && s_afs.still < 6) {
+		return;
+	}
 	if (s_afs.phase == 0) {
 		if (s_afs.lockv == 0) {
 			isp_af_scan("start", mean);
@@ -344,15 +352,18 @@ static uint32_t s_af_log = 60, s_af_log_n;                       /* (mk_af.py) l
 		}
 		if (y >= H / 3 && y < 2 * H / 3 && (y & 1) == 0) {
 			for (uint32_t x = W / 3; x < 2 * W / 3; x++) {
-				int d = (int)yrow[x] - (int)yrow[x - 2];
-				asum += (uint32_t)(d < 0 ? -d : d);
+				/* pairs against the pair before (less noise), squared (edges over grain), a noise floor */
+				int d = (int)yrow[x] + (int)yrow[x + 1] - (int)yrow[x - 2] - (int)yrow[x - 3];
+				d = d < 0 ? -d : d;
+				asum += d > 6 ? (uint32_t)(d * d) : 0;
 				asumY += yrow[x];
 			}
 			an += W / 3;
 		}
 	}
 	if (an != 0 && asumY != 0) {
-		s_af_sharp = (uint32_t)(asum * 128 * 1024 / asumY);    /* per sample, at mean luma 128, x1024 */
+		uint64_t my = asumY / an + 1;           /* per sample, at mean luma 128 */
+		s_af_sharp = (uint32_t)MIN(asum * 16384 / (my * my) / an * 64, 0xffffffffull);
 	}'''),
 ('''			if (mean < 0) {
 				isp_fill_pattern(si, fno);      /* (no camera frame yet: the pattern) */

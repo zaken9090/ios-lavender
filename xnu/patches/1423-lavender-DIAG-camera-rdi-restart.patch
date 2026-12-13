@@ -1,18 +1,18 @@
-From 6ecf90652841383bbedb0e77b2b869ba12c2a126 Mon Sep 17 00:00:00 2001
+From 29fb537d56351deca23730c9a56846b9b9a0995e Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 19:11:01 +0000
+Date: Sun, 13 Dec 2026 19:26:28 +0000
 Subject: [PATCH] lavender DIAG: the camera RDI path after its first session
  (lv_cam_rtry)
 
 ---
- bsd/dev/sweet_cam.c | 96 +++++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 92 insertions(+), 4 deletions(-)
+ bsd/dev/sweet_cam.c | 134 ++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 130 insertions(+), 4 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index eb93c59..bf2b725 100644
+index eb93c59..1cc5b56 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -618,6 +618,72 @@ smr_hit(uint32_t smr, uint32_t sid)
+@@ -618,6 +618,105 @@ smr_hit(uint32_t smr, uint32_t sid)
  	return (smr >> 31) != 0 && ((smr ^ sid) & ~((smr >> 16) & 0x7fff) & 0x7fff) == 0;
  }
  
@@ -82,10 +82,43 @@ index eb93c59..bf2b725 100644
 +	    rd(cr_vfe, 0x0b4), rd(cr_vfe, 0x0b8), rd(cr_vfe, 0x46c), rd(cr_vfe, 0xcec), rd(cr_vfe, 0x06c), rd(cr_vfe, 0x070));
 +}
 +
++/* every non-zero register of a block, 12 a line */
++static void
++cam_rdi_dump1(const char *name, vm_offset_t b, uint32_t from, uint32_t to)
++{
++	char line[300];
++	unsigned len = 0, n = 0;
++	for (uint32_t o = from; o < to; o += 4) {
++		uint32_t v = rd(b, o);
++		if (v == 0) {
++			continue;
++		}
++		len += (unsigned)snprintf(line + len, sizeof(line) - len, " %x=%x", o, v);
++		if (++n % 12 == 0) {
++			printf("LV CAM: dump s%u %s:%s\n", cr_sess, name, line);
++			len = 0;
++		}
++	}
++	if (len) {
++		printf("LV CAM: dump s%u %s:%s\n", cr_sess, name, line);
++	}
++}
++
++static void
++cam_rdi_dump(void)
++{
++	cam_rdi_dump1("vfe", cr_vfe, 0, 0xd00);
++	cam_rdi_dump1("csid", cr_csid, 0x400, 0x600);
++	cam_rdi_dump1("ispif", cr_ispif, 0, 0x400);
++	cam_rdi_dump1("vbif", cr_vbif, 0, 0x300);
++	cam_rdi_dump1("mmcc", cam_mmcc, 0x3600, 0x3700);
++	cam_rdi_dump1("mmcc2", cam_mmcc, 0x3c00, 0x3c80);
++}
++
  /* the VFE streams 0xc00-0xc03 onto the Venus streams' context bank */
  static bool
  cam_smmu(void)
-@@ -771,6 +837,21 @@ cam_rdi_on(void)
+@@ -771,6 +870,21 @@ cam_rdi_on(void)
  	if (!cam_smmu()) {
  		return false;
  	}
@@ -107,7 +140,7 @@ index eb93c59..bf2b725 100644
  	/* clocks: GPLL0 into MMSS, the sources, the power domain, the branches */
  	cr_gcc_vote_was = rd(cam_gcc_vote, 0x00c);
  	wr(cam_gcc_vote, 0x00c, cr_gcc_vote_was | 3);
-@@ -897,6 +978,7 @@ cam_rdi_on(void)
+@@ -897,6 +1011,7 @@ cam_rdi_on(void)
  		wr(cr_phy, o, 0);
  	}
  	printf("LV CAM: rdi: path set (buffer 0x%llx, ispif rdi0 status before 0x%x)\n", cr_buf_pa, idle);
@@ -115,7 +148,7 @@ index eb93c59..bf2b725 100644
  	return true;
  }
  
-@@ -963,10 +1045,14 @@ cam_rdi_off(void)
+@@ -963,10 +1078,14 @@ cam_rdi_off(void)
  	for (int i = 0; i < 100 && (rd(cr_ispif, 0x2d0) & 0xf) != 0xf; i++) {
  		IOSleep(1);
  	}
@@ -133,7 +166,7 @@ index eb93c59..bf2b725 100644
  	wr(cr_vfe, 0x05c, 0x80000000u);
  	wr(cr_vfe, 0x060, 0);
  	wr(cr_vfe, 0x064, 0xffffffffu);
-@@ -976,7 +1062,9 @@ cam_rdi_off(void)
+@@ -976,7 +1095,9 @@ cam_rdi_off(void)
  	(void)cam_irq_wait(cr_vfe, 0x06c, 1u << 31, 50);
  	wr(cr_csid, 0x400 + 0x010, 0x7fff);
  	IOSleep(2);
@@ -144,6 +177,25 @@ index eb93c59..bf2b725 100644
  	/* the frame */
  	const uint8_t *b = (const uint8_t *)cr_buf;
  	uint32_t changed = 0, first = ~0u, last = 0;
+@@ -1289,6 +1410,7 @@ cam_live_run(void)
+ 	uint64_t t0 = mach_absolute_time();
+ 	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0;
+ 	int werr = 0;
++	bool dumped = false;                    /* DIAG (mk_camrdi_diag.py) */
+ 	cam_live_up = 1;
+ 	while (cam_live_on) {
+ 		uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
+@@ -1333,6 +1455,10 @@ cam_live_run(void)
+ 		}
+ 		uint64_t ns = 0;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++		if (cr_sess <= 2 && !dumped && ns > 1500000000ull) {    /* DIAG (mk_camrdi_diag.py) */
++			dumped = true;
++			cam_rdi_dump();
++		}
+ 		if (ns / 1000000000ull >= said + 5) {
+ 			said = (uint32_t)(ns / 1000000000ull);
+ 			uint32_t re = 0, rg = 0;
 -- 
 2.53.0
 

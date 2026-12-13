@@ -8,6 +8,7 @@ commands and reads the AF section of each frame's metadata. Taken now:
 - 0x840f continuous AF (+0xc on/off); 0x8409 focus mode (kept, read back by 0x840a);
 - 0x8401 AF window (+0xc index 0..15, +0x10 u16 x, y, width, height on a 0..1000 scale; iOS's default is a 5x3 grid
   around the middle): the sharpness is measured in the box around the windows (else the middle third);
+- 0x8403 window weights (the end of a window set): new windows (a tap on the preview) start a scan;
 - getters 0x703 (position), 0x709 (DAC code).
 AF section (3): focus score +0x0 and window 0's +0x1c, scan position +0x8, one-shot busy +0x16, stable +0x18,
 position +0x1a / +0xd3e, lens moving +0x1a8, focus mode +0x1ac, focusing state +0xaa8 (1 scanning), continuous AF
@@ -33,16 +34,16 @@ def patch(rel, pairs):
 patch('iokit/Kernel/arm/LavenderIsp.cpp', [
 ('''static struct {
 	int phase;                      /* 0 idle (locked), 1 coarse scan, 2 fine scan */
-	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno;
+	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno, still, lastmean;
 	uint64_t t0;
 } s_afs;
 ''', '''static struct {
 	int phase;                      /* 0 idle (locked), 1 coarse scan, 2 fine scan */
-	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno;
+	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno, still, lastmean;
 	uint64_t t0;
 	/* (mk_afios.py) iOS's side: a one-shot scan asked for, hold after it, manual position, continuous AF, the
 	 * echoed tags, focus mode, window 0 (full-sensor x, y, w, h; w 0: the middle third) */
-	uint32_t oneshot, hold, manual, cont, focustag, mantag, mode, lastpos, lastscore;
+	uint32_t oneshot, hold, manual, cont, focustag, mantag, mode, lastpos, lastscore, winnew;
 	uint16_t win[16][4];
 } s_afs;
 
@@ -75,13 +76,11 @@ isp_af_code(uint32_t pos)
 			s_afs.lastscore = s_afs.bestv;
 			lv_cam_live_af(s_afs.best);'''),
 # no automatic scans in manual or held mode, unless one-shot asked
-('''	uint32_t v = s_af_sharp;
-	if (s_afs.phase == 0) {
+('''	if (s_afs.phase == 0) {
 		if (s_afs.lockv == 0) {
 			isp_af_scan("start", mean);
 			return;
-		}''', '''	uint32_t v = s_af_sharp;
-	if (s_afs.phase == 0 && s_afs.oneshot) {
+		}''', '''	if (s_afs.phase == 0 && s_afs.oneshot) {
 		isp_af_scan("asked by iOS", mean);      /* (mk_afios.py) */
 		return;
 	}
@@ -96,15 +95,17 @@ isp_af_code(uint32_t pos)
 # sharpness window from window 0
 ('''		if (y >= H / 3 && y < 2 * H / 3 && (y & 1) == 0) {      /* (mk_af.py) sharpness of the middle third */
 			for (uint32_t x = W / 3; x < 2 * W / 3; x++) {
-				int d = (int)yo[x] - (int)yo[x - 2];
-				asum += (uint32_t)(d < 0 ? -d : d);
+				int d = (int)yo[x] + (int)yo[x + 1] - (int)yo[x - 2] - (int)yo[x - 3];
+				d = d < 0 ? -d : d;
+				asum += d > 6 ? (uint32_t)(d * d) : 0;
 				asumY += yo[x];
 			}
 			an += W / 3;
 		}''', '''		if (y >= s_job.ay0 && y < s_job.ay1 && (y & 1) == 0) {  /* (mk_af.py, mk_afios.py) sharpness of the AF window */
 			for (uint32_t x = s_job.ax0; x < s_job.ax1; x++) {
-				int d = (int)yo[x] - (int)yo[x - 2];
-				asum += (uint32_t)(d < 0 ? -d : d);
+				int d = (int)yo[x] + (int)yo[x + 1] - (int)yo[x - 2] - (int)yo[x - 3];
+				d = d < 0 ? -d : d;
+				asum += d > 6 ? (uint32_t)(d * d) : 0;
 				asumY += yo[x];
 			}
 			an += s_job.ax1 - s_job.ax0;
@@ -138,7 +139,8 @@ isp_af_code(uint32_t pos)
 			s_job.ay0 = H / 3;
 			s_job.ay1 = 2 * H / 3;
 		}
-		s_job.ax0 = s_job.ax0 < 2 ? 2 : s_job.ax0;
+		s_job.ax0 = s_job.ax0 < 3 ? 3 : s_job.ax0;
+		s_job.ax1 = s_job.ax1 > W - 1 ? W - 1 : s_job.ax1;
 	}'''),
 # metadata
 ('''			uint16_t focus = (uint16_t)(s_isp_focus > 255 ? 255 : s_isp_focus);
@@ -233,6 +235,9 @@ isp_af_code(uint32_t pos)
 		break;
 	case 0x8401:
 		if (len >= 0x18 && a1 < 16) {
+			if (memcmp(s_afs.win[a1], buf + 0x10, 8) != 0) {
+				s_afs.winnew = 1;
+			}
 			memcpy(s_afs.win[a1], buf + 0x10, 8);
 		}
 		if (len >= 0x18) {
@@ -241,6 +246,14 @@ isp_af_code(uint32_t pos)
 			LOG("AF window %u: %u,%u %ux%u", a1, w[0], w[1], w[2], w[3]);
 		}
 		what = "focus window";
+		break;
+	case 0x8403:            /* the windows' weights: the end of a window set; a new region focuses again (tap to focus) */
+		if (s_afs.winnew && !s_afs.manual && s_afs.lockv != 0) {
+			s_afs.oneshot = 1;
+			s_afs.hold = 0;
+		}
+		s_afs.winnew = 0;
+		what = "focus window weights";
 		break;
 	case 0x703:
 	case 0x709: {

@@ -3,7 +3,8 @@ r"""lavender DIAG: why the camera's RDI path writes nothing after its first sess
 Every second live session of a boot (photo -> video, camera reopened) got start-of-frame interrupts but its
 write master only overflowed: 0 bytes written, "bus NOT halted" at stop. This logs the multimedia SMMU (global
 fault status, the camera's context bank), the camera VBIF and the VFE bus at each RDI start and stop, and with
-lv_cam_rtry=1 tries one change per session (session 2 + n: variant n % 4):
+all non-zero VFE, CSID, ISPIF, VBIF and camera clock registers 1.5 s into sessions 1 and 2 ("LV CAM: dump"); with
+lv_cam_rtry=1 it tries one change per session (session 2 + n: variant n % 4):
   0 nothing; 1 at start: the bank's fault status cleared and a stalled transaction terminated;
   2 at stop: the VFE left powered and clocked; 3 at stop: no bus halt request.
 
@@ -100,6 +101,39 @@ cam_rdi_diag(const char *when)
 	    rd(cr_vfe, 0x07c), rd(cr_vfe, 0x338), rd(cr_vfe, 0x400), rd(cr_vfe, 0x4ac), rd(cr_vfe, 0x0a4), rd(cr_vfe, 0x0ac),
 	    rd(cr_vfe, 0x0b4), rd(cr_vfe, 0x0b8), rd(cr_vfe, 0x46c), rd(cr_vfe, 0xcec), rd(cr_vfe, 0x06c), rd(cr_vfe, 0x070));
 }
+
+/* every non-zero register of a block, 12 a line */
+static void
+cam_rdi_dump1(const char *name, vm_offset_t b, uint32_t from, uint32_t to)
+{
+	char line[300];
+	unsigned len = 0, n = 0;
+	for (uint32_t o = from; o < to; o += 4) {
+		uint32_t v = rd(b, o);
+		if (v == 0) {
+			continue;
+		}
+		len += (unsigned)snprintf(line + len, sizeof(line) - len, " %x=%x", o, v);
+		if (++n % 12 == 0) {
+			printf("LV CAM: dump s%u %s:%s\\n", cr_sess, name, line);
+			len = 0;
+		}
+	}
+	if (len) {
+		printf("LV CAM: dump s%u %s:%s\\n", cr_sess, name, line);
+	}
+}
+
+static void
+cam_rdi_dump(void)
+{
+	cam_rdi_dump1("vfe", cr_vfe, 0, 0xd00);
+	cam_rdi_dump1("csid", cr_csid, 0x400, 0x600);
+	cam_rdi_dump1("ispif", cr_ispif, 0, 0x400);
+	cam_rdi_dump1("vbif", cr_vbif, 0, 0x300);
+	cam_rdi_dump1("mmcc", cam_mmcc, 0x3600, 0x3700);
+	cam_rdi_dump1("mmcc2", cam_mmcc, 0x3c00, 0x3c80);
+}
 '''),
 ('''	if (!cam_smmu()) {
 		return false;
@@ -126,6 +160,19 @@ cam_rdi_diag(const char *when)
 ('''	printf("LV CAM: rdi: path set (buffer 0x%llx, ispif rdi0 status before 0x%x)\\n", cr_buf_pa, idle);''',
  '''	printf("LV CAM: rdi: path set (buffer 0x%llx, ispif rdi0 status before 0x%x)\\n", cr_buf_pa, idle);
 	cam_rdi_diag("start");                  /* DIAG (mk_camrdi_diag.py) */'''),
+('''		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		if (ns / 1000000000ull >= said + 5) {''', '''		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		if (cr_sess <= 2 && !dumped && ns > 1500000000ull) {    /* DIAG (mk_camrdi_diag.py) */
+			dumped = true;
+			cam_rdi_dump();
+		}
+		if (ns / 1000000000ull >= said + 5) {'''),
+('''	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0;
+	int werr = 0;''', '''	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0;
+	int werr = 0;
+	bool dumped = false;                    /* DIAG (mk_camrdi_diag.py) */'''),
 ('''	wr(cr_vfe, 0xcec, 1);                                   /* write master 0 off */
 	wr(cr_vfe, 0x400, 1);
 	bool halted = cam_irq_wait(cr_vfe, 0x070, 1u << 8, 100);

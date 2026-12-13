@@ -1,24 +1,24 @@
-From 94ad2219655625d59dea08e2846e0fccb71e686a Mon Sep 17 00:00:00 2001
+From bc6a82f499ee9c904e5fd4683c54b8f2e7aa3db8 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 19:12:04 +0000
+Date: Sun, 13 Dec 2026 19:26:28 +0000
 Subject: [PATCH] lavender: the ISP's autofocus speaks H10ISP's focus commands
  and AF metadata
 
 ---
- iokit/Kernel/arm/LavenderIsp.cpp | 153 +++++++++++++++++++++++++++++--
- 1 file changed, 147 insertions(+), 6 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 165 +++++++++++++++++++++++++++++--
+ 1 file changed, 159 insertions(+), 6 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index d15a3ab..0c1ddcf 100644
+index ba0593a..953c0c5 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -286,8 +286,27 @@ static struct {
  	int phase;                      /* 0 idle (locked), 1 coarse scan, 2 fine scan */
- 	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno;
+ 	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno, still, lastmean;
  	uint64_t t0;
 +	/* (mk_afios.py) iOS's side: a one-shot scan asked for, hold after it, manual position, continuous AF, the
 +	 * echoed tags, focus mode, window 0 (full-sensor x, y, w, h; w 0: the middle third) */
-+	uint32_t oneshot, hold, manual, cont, focustag, mantag, mode, lastpos, lastscore;
++	uint32_t oneshot, hold, manual, cont, focustag, mantag, mode, lastpos, lastscore, winnew;
 +	uint16_t win[16][4];
  } s_afs;
  
@@ -40,10 +40,10 @@ index d15a3ab..0c1ddcf 100644
  static void
  isp_af_scan(const char *why, uint32_t mean)
  {
-@@ -316,6 +335,13 @@ isp_af_frame(uint32_t mean)
+@@ -323,6 +342,13 @@ isp_af_frame(uint32_t mean)
+ 	if (s_afs.phase == 0 && s_afs.still < 6) {
  		return;
  	}
- 	uint32_t v = s_af_sharp;
 +	if (s_afs.phase == 0 && s_afs.oneshot) {
 +		isp_af_scan("asked by iOS", mean);      /* (mk_afios.py) */
 +		return;
@@ -54,7 +54,7 @@ index d15a3ab..0c1ddcf 100644
  	if (s_afs.phase == 0) {
  		if (s_afs.lockv == 0) {
  			isp_af_scan("start", mean);
-@@ -365,6 +391,9 @@ isp_af_frame(uint32_t mean)
+@@ -372,6 +398,9 @@ isp_af_frame(uint32_t mean)
  			s_afs.lockv = s_afs.bestv;
  			s_afs.lockmean = mean;
  			s_afs.drift = 0;
@@ -64,7 +64,7 @@ index d15a3ab..0c1ddcf 100644
  			lv_cam_live_af(s_afs.best);
  			uint64_t ns = 0;
  			absolutetime_to_nanoseconds(mach_absolute_time() - s_afs.t0, &ns);
-@@ -447,6 +476,7 @@ static struct {
+@@ -454,6 +483,7 @@ static struct {
  	uint8_t *va;
  	const struct sweet_surface_plane *yp, *cp;
  	uint32_t rw, rh, rs, W, H, front, full, bands;
@@ -72,7 +72,7 @@ index d15a3ab..0c1ddcf 100644
  } s_job;
  static struct {
  	uint64_t ysum, asum, asumY, an, gsum, gn;
-@@ -514,13 +544,13 @@ isp_band(unsigned k)
+@@ -521,14 +551,14 @@ isp_band(unsigned k)
  		if (cout != NULL) {
  			memcpy(cout, co, W);
  		}
@@ -80,8 +80,9 @@ index d15a3ab..0c1ddcf 100644
 -			for (uint32_t x = W / 3; x < 2 * W / 3; x++) {
 +		if (y >= s_job.ay0 && y < s_job.ay1 && (y & 1) == 0) {  /* (mk_af.py, mk_afios.py) sharpness of the AF window */
 +			for (uint32_t x = s_job.ax0; x < s_job.ax1; x++) {
- 				int d = (int)yo[x] - (int)yo[x - 2];
- 				asum += (uint32_t)(d < 0 ? -d : d);
+ 				int d = (int)yo[x] + (int)yo[x + 1] - (int)yo[x - 2] - (int)yo[x - 3];
+ 				d = d < 0 ? -d : d;
+ 				asum += d > 6 ? (uint32_t)(d * d) : 0;
  				asumY += yo[x];
  			}
 -			an += W / 3;
@@ -89,7 +90,7 @@ index d15a3ab..0c1ddcf 100644
  		}
  	}
  	s_band_out[k].ysum = ysum;
-@@ -668,6 +698,31 @@ isp_fill_camera(SweetSurface *s)
+@@ -676,6 +706,32 @@ isp_fill_camera(SweetSurface *s)
  	s_job.front = front;
  	s_job.full = full;
  	s_job.bands = s_band_threads + 1 < s_cam_bands ? s_band_threads + 1 : s_cam_bands;
@@ -116,12 +117,13 @@ index d15a3ab..0c1ddcf 100644
 +			s_job.ay0 = H / 3;
 +			s_job.ay1 = 2 * H / 3;
 +		}
-+		s_job.ax0 = s_job.ax0 < 2 ? 2 : s_job.ax0;
++		s_job.ax0 = s_job.ax0 < 3 ? 3 : s_job.ax0;
++		s_job.ax1 = s_job.ax1 > W - 1 ? W - 1 : s_job.ax1;
 +	}
  	uint32_t workers = s_band_threads;
  	if (workers != 0) {
  		s_job_done = 0;
-@@ -1109,14 +1164,31 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
+@@ -1118,14 +1174,31 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
  			 * +0x9c no face rectangle, +0xaa2 the statistics are new (state 0 at +0xaa8: focused), +0xd20 no focus
  			 * region, +0xd3c the block is valid */
  			uint16_t focus = (uint16_t)(s_isp_focus > 255 ? 255 : s_isp_focus);
@@ -156,7 +158,7 @@ index d15a3ab..0c1ddcf 100644
  			isp_put32(b, len, 0x09c, 0xffff);
  			isp_put16(b, len, 0xaa2, 1);
  			isp_put32(b, len, 0xd20, 0xffffffff);
-@@ -1301,6 +1373,74 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -1310,6 +1383,85 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  		isp_torch(0);
  		what = "torch off";
  		break;
@@ -206,6 +208,9 @@ index d15a3ab..0c1ddcf 100644
 +		break;
 +	case 0x8401:
 +		if (len >= 0x18 && a1 < 16) {
++			if (memcmp(s_afs.win[a1], buf + 0x10, 8) != 0) {
++				s_afs.winnew = 1;
++			}
 +			memcpy(s_afs.win[a1], buf + 0x10, 8);
 +		}
 +		if (len >= 0x18) {
@@ -214,6 +219,14 @@ index d15a3ab..0c1ddcf 100644
 +			LOG("AF window %u: %u,%u %ux%u", a1, w[0], w[1], w[2], w[3]);
 +		}
 +		what = "focus window";
++		break;
++	case 0x8403:            /* the windows' weights: the end of a window set; a new region focuses again (tap to focus) */
++		if (s_afs.winnew && !s_afs.manual && s_afs.lockv != 0) {
++			s_afs.oneshot = 1;
++			s_afs.hold = 0;
++		}
++		s_afs.winnew = 0;
++		what = "focus window weights";
 +		break;
 +	case 0x703:
 +	case 0x709: {
@@ -231,7 +244,7 @@ index d15a3ab..0c1ddcf 100644
  	default:
  		break;
  	}
-@@ -1404,6 +1544,7 @@ lv_isp_start(void)
+@@ -1413,6 +1565,7 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_isp_meta", &s_isp_meta, sizeof(s_isp_meta));              /* (mk_ispmeta.py) */
  	PE_parse_boot_argn("lv_isp_focus", &s_isp_focus, sizeof(s_isp_focus));
  	PE_parse_boot_argn("lv_af", &s_af, sizeof(s_af));                /* (mk_af.py) */

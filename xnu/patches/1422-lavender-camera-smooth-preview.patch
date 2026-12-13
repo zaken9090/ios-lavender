@@ -1,13 +1,13 @@
-From d93698c843340d883b097d5490d51042dd620a82 Mon Sep 17 00:00:00 2001
+From dd0a0c4f239f245eec18efc327c85425332a04cf Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 19:11:01 +0000
+Date: Sun, 13 Dec 2026 19:26:28 +0000
 Subject: [PATCH] lavender: a smooth camera preview - four raw buffers, the
  conversion on four cores, AE on the sensor first
 
 ---
  bsd/dev/sweet_cam.c              | 183 +++++++++++++++---
- iokit/Kernel/arm/LavenderIsp.cpp | 310 +++++++++++++++++++++----------
- 2 files changed, 373 insertions(+), 120 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 313 +++++++++++++++++++++----------
+ 2 files changed, 374 insertions(+), 122 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index 010c515..eb93c59 100644
@@ -289,7 +289,7 @@ index 010c515..eb93c59 100644
  
  /* lavender (mk_af.py): the lens code the AF wants (the camera thread moves the lens); the code in force and the
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 6db60ac..d15a3ab 100644
+index f68b8d5..ba0593a 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -272,7 +272,7 @@ extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);
@@ -301,7 +301,7 @@ index 6db60ac..d15a3ab 100644
  extern "C" void lv_cam_live_af(uint32_t code);                  /* (mk_af.py) */
  extern "C" unsigned lv_cam_live_af_info(uint32_t *code);
  
-@@ -380,8 +380,9 @@ isp_af_frame(uint32_t mean)
+@@ -387,8 +387,9 @@ isp_af_frame(uint32_t mean)
  extern "C" uint64_t lv_cam_live_pa(void);       /* (mk_ispfast.py) the raw buffer's physical address */
  static uint32_t s_cam_wb_r = 346, s_cam_wb_b = 561;     /* 1/256: the grey-world gains of run cr1212c */
  static uint8_t s_cam_gamma[256];
@@ -313,7 +313,7 @@ index 6db60ac..d15a3ab 100644
  
  static bool
  isp_is_picture(uint32_t f)
-@@ -436,6 +437,139 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
+@@ -443,6 +444,140 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
   * (mk_camlive.py) the latest raw frame into a 4:2:0 two-plane buffer: one 2x2 Bayer cell per output pixel (nearest),
   * the 8 high bits of RAW10 (4 pixels in 5 bytes), black 16, white balance, gamma, BT.601. Returns the luma mean or -1.
   */
@@ -396,8 +396,9 @@ index 6db60ac..d15a3ab 100644
 +		}
 +		if (y >= H / 3 && y < 2 * H / 3 && (y & 1) == 0) {      /* (mk_af.py) sharpness of the middle third */
 +			for (uint32_t x = W / 3; x < 2 * W / 3; x++) {
-+				int d = (int)yo[x] - (int)yo[x - 2];
-+				asum += (uint32_t)(d < 0 ? -d : d);
++				int d = (int)yo[x] + (int)yo[x + 1] - (int)yo[x - 2] - (int)yo[x - 3];
++				d = d < 0 ? -d : d;
++				asum += d > 6 ? (uint32_t)(d * d) : 0;
 +				asumY += yo[x];
 +			}
 +			an += W / 3;
@@ -453,7 +454,7 @@ index 6db60ac..d15a3ab 100644
  static int
  isp_fill_camera(SweetSurface *s)
  {
-@@ -449,23 +583,33 @@ isp_fill_camera(SweetSurface *s)
+@@ -456,23 +591,33 @@ isp_fill_camera(SweetSurface *s)
  	/*
  	 * lavender (mk_ispfast.py): the RDI buffer is Normal non-cacheable: the line copies took ~23 ms a frame. A cacheable
  	 * view of it (a descriptor of its own, mapped once), invalidated before each frame, reads at cache speed.
@@ -500,7 +501,7 @@ index 6db60ac..d15a3ab 100644
  		sweet_dcache_flush((vm_offset_t)cview, (unsigned)((uint64_t)rs * rh));
  		raw = cview;
  	}
-@@ -485,98 +629,78 @@ isp_fill_camera(SweetSurface *s)
+@@ -492,102 +637,80 @@ isp_fill_camera(SweetSurface *s)
  	const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
  	uint32_t W = yp->width & ~1u, H = yp->height & ~1u;
  	bool full = s->pixelFormat == 0x34323066;       /* 420f */
@@ -590,8 +591,10 @@ index 6db60ac..d15a3ab 100644
 -		}
 -		if (y >= H / 3 && y < 2 * H / 3 && (y & 1) == 0) {
 -			for (uint32_t x = W / 3; x < 2 * W / 3; x++) {
--				int d = (int)yrow[x] - (int)yrow[x - 2];
--				asum += (uint32_t)(d < 0 ? -d : d);
+-				/* pairs against the pair before (less noise), squared (edges over grain), a noise floor */
+-				int d = (int)yrow[x] + (int)yrow[x + 1] - (int)yrow[x - 2] - (int)yrow[x - 3];
+-				d = d < 0 ? -d : d;
+-				asum += d > 6 ? (uint32_t)(d * d) : 0;
 -				asumY += yrow[x];
 -			}
 -			an += W / 3;
@@ -637,15 +640,17 @@ index 6db60ac..d15a3ab 100644
 +		gn += s_band_out[k].gn;
  	}
  	if (an != 0 && asumY != 0) {
--		s_af_sharp = (uint32_t)(asum * 128 * 1024 / asumY);    /* per sample, at mean luma 128, x1024 */
-+		s_af_sharp = (uint32_t)(asum * 128 * 1024 / asumY);    /* (mk_af.py) per sample, at mean luma 128, x1024 */
-+	}
+-		uint64_t my = asumY / an + 1;           /* per sample, at mean luma 128 */
++		uint64_t my = asumY / an + 1;           /* (mk_af.py) per sample, at mean luma 128 */
+ 		s_af_sharp = (uint32_t)MIN(asum * 16384 / (my * my) / an * 64, 0xffffffffull);
+ 	}
 +	if (gn != 0) {
 +		s_cam_lin16 = (uint32_t)(gsum * 4 / gn);        /* 10-bit above black / 4 = 8-bit, x16 */
- 	}
++	}
  	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
  	sweet_surface_touch(s);
-@@ -587,10 +711,11 @@ isp_fill_camera(SweetSurface *s)
+ 	static uint32_t n;
+@@ -597,10 +720,11 @@ isp_fill_camera(SweetSurface *s)
  		const uint8_t *mid = raw + (uint64_t)(rh / 2) * rs + rs / 2;
  		const uint8_t *ym = va + yp->offset + (uint64_t)(H / 2) * yp->bytesPerRow + W / 2;
  		const uint8_t *cm = va + cp->offset + (uint64_t)(H / 4) * cp->bytesPerRow + (W / 2 & ~1u);
@@ -661,7 +666,7 @@ index 6db60ac..d15a3ab 100644
  	}
  	return (int)(ysum / ((uint64_t)W * H));
  }
-@@ -733,13 +858,11 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -743,13 +867,11 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  			if (mean < 0) {
  				isp_fill_pattern(si, fno);      /* (no camera frame yet: the pattern) */
  			} else if (fno % 4 == 0) {
@@ -680,7 +685,7 @@ index 6db60ac..d15a3ab 100644
  			}
  		}
  		uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
-@@ -1301,6 +1424,7 @@ lv_isp_start(void)
+@@ -1311,6 +1433,7 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_cam_wb_b", &s_cam_wb_b, sizeof(s_cam_wb_b));
  	s_isp_lock = IOLockAlloc();
  	s_isp_tc = thread_call_allocate_with_options(isp_frame_tick, NULL, THREAD_CALL_PRIORITY_HIGH, 0);

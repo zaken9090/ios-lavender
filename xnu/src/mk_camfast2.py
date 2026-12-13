@@ -378,8 +378,9 @@ isp_band(unsigned k)
 		}
 		if (y >= H / 3 && y < 2 * H / 3 && (y & 1) == 0) {      /* (mk_af.py) sharpness of the middle third */
 			for (uint32_t x = W / 3; x < 2 * W / 3; x++) {
-				int d = (int)yo[x] - (int)yo[x - 2];
-				asum += (uint32_t)(d < 0 ? -d : d);
+				int d = (int)yo[x] + (int)yo[x + 1] - (int)yo[x - 2] - (int)yo[x - 3];
+				d = d < 0 ? -d : d;
+				asum += d > 6 ? (uint32_t)(d * d) : 0;
 				asumY += yo[x];
 			}
 			an += W / 3;
@@ -559,7 +560,8 @@ isp_fill_camera(SweetSurface *s)
 		gn += s_band_out[k].gn;
 	}
 	if (an != 0 && asumY != 0) {
-		s_af_sharp = (uint32_t)(asum * 128 * 1024 / asumY);    /* (mk_af.py) per sample, at mean luma 128, x1024 */
+		uint64_t my = asumY / an + 1;           /* (mk_af.py) per sample, at mean luma 128 */
+		s_af_sharp = (uint32_t)MIN(asum * 16384 / (my * my) / an * 64, 0xffffffffull);
 	}
 	if (gn != 0) {
 		s_cam_lin16 = (uint32_t)(gsum * 4 / gn);        /* 10-bit above black / 4 = 8-bit, x16 */
