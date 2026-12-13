@@ -18,6 +18,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <sys/sysctl.h>
 
 #import "LVMetalObjects.h"
 
@@ -1304,7 +1307,60 @@ lv_default_depth(void)
 		_off[i] = 0;
 	}
 }
-- (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { if (i < 31) { _tex[i] = t; } }
+- (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i
+{
+	if (i < 31) {
+		_tex[i] = t;
+	}
+	/* (lv_metal_textrace=NAME: what a kernel's caller binds, with the caller of a nil) */
+	static char want[32];
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		size_t n = 0;
+		char *args = NULL;
+		if (sysctlbyname("kern.bootargs", NULL, &n, NULL, 0) == 0 && n != 0 && (args = calloc(1, n + 1)) != NULL &&
+		    sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0) {
+			const char *k = strstr(args, "lv_metal_textrace=");
+			if (k != NULL) {
+				sscanf(k + 18, "%31[^ ]", want);
+			}
+		}
+		free(args);
+	});
+	static int said;
+	if (want[0] == 0 || _pipe == nil || strncmp(_pipe->_name.UTF8String, want, strlen(want)) != 0 || said++ >= 40) {
+		return;
+	}
+	char line[700];
+	int len = snprintf(line, sizeof(line), "LVMetal: %s: texture %lu = ", _pipe->_name.UTF8String, (unsigned long)i);
+	if (t == nil) {
+		void *bt[10];
+		int nb = backtrace(bt, 10);
+		len += snprintf(line + len, sizeof(line) - (size_t)len, "nil");
+		for (int k = 1; k < nb && len < (int)sizeof(line) - 80; k++) {
+			Dl_info di;
+			if (dladdr(bt[k], &di) != 0 && di.dli_sname != NULL) {
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " < %.50s+%#lx", di.dli_sname,
+				    (unsigned long)((uintptr_t)bt[k] - (uintptr_t)di.dli_saddr));
+			} else {
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " < %p", bt[k]);
+			}
+		}
+	} else {
+		IOSurfaceRef sf = [(id)t respondsToSelector:@selector(iosurface)] ? t.iosurface : NULL;
+		snprintf(line + len, sizeof(line) - (size_t)len, "%s %lux%lu fmt %lu usage %lu, IOSurface %u plane %lu",
+		    object_getClassName(t), (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.pixelFormat,
+		    (unsigned long)t.usage, sf != NULL ? IOSurfaceGetID(sf) : 0,
+		    sf != NULL ? (unsigned long)t.iosurfacePlane : 0ul);
+	}
+	fprintf(stderr, "%s\n", line);
+}
+- (void)setTextures:(id<MTLTexture> const[])t withRange:(NSRange)r
+{
+	for (NSUInteger k = 0; k < r.length; k++) {
+		[self setTexture:t[k] atIndex:r.location + k];
+	}
+}
 - (void)setSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { if (i < 16) { _samp[i] = s; } }
 - (void)setThreadgroupMemoryLength:(NSUInteger)l atIndex:(NSUInteger)i { (void)l; (void)i; }
 - (void)pushDebugGroup:(NSString *)s { (void)s; }
