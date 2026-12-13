@@ -298,6 +298,17 @@ lv_fse_image(const struct mach_header *mh, intptr_t slide)
  * input, PTS and whether the buffer carries an image, the first 300 per node: where the Live Photo frames go.
  */
 static volatile int lv_flow_on;
+/* (DIAG) the motion attachments processor's output callback: the status each frame leaves it with */
+static void (*lv_ma_orig)(void *, int, void *);
+static void
+lv_ma_cb(void *refcon, int status, void *sb)
+{
+	static unsigned n;
+	if (n++ < 60) {
+		fprintf(stderr, "LVMetal: flow   motion processor -> status %d, buffer %d\n", status, sb != NULL);
+	}
+	lv_ma_orig(refcon, status, sb);
+}
 typedef struct { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch; } lv_cmtime;
 
 static void
@@ -311,6 +322,7 @@ lv_flow_install(void)
 	lv_cmtime (*pts)(void *) = (lv_cmtime (*)(void *))dlsym(RTLD_DEFAULT, "CMSampleBufferGetPresentationTimeStamp");
 	void *(*img)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CMSampleBufferGetImageBuffer");
 	const void *(*att)(void *, CFStringRef, void *) = (const void *(*)(void *, CFStringRef, void *))dlsym(RTLD_DEFAULT, "CMGetAttachment");
+	void *(*storage)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CMBaseObjectGetDerivedStorage");
 	/* (DIAG) what each node sends on: -[BWNodeOutput emitSampleBuffer:], by the owning node's class */
 	Class oc = objc_getClass("BWNodeOutput");
 	SEL es = sel_registerName("emitSampleBuffer:");
@@ -356,6 +368,26 @@ lv_flow_install(void)
 					    ? ((unsigned long (*)(id, SEL))objc_msgSend)(input, sel_registerName("index")) : 99;
 					fprintf(stderr, "LVMetal: flow %s in %lu pts %.4f img %d\n", cn, idx,
 					    t.timescale != 0 ? (double)t.value / t.timescale : -1.0, sb != NULL && img != NULL && img(sb) != NULL);
+					if (strcmp(cn, "BWMotionAttachmentsNode") == 0 && lv_ma_orig == NULL && storage != NULL) {
+						unsigned ni = 0;
+						Ivar *iv = class_copyIvarList(object_getClass(me), &ni);
+						for (unsigned q = 0; q < ni; q++) {
+							const char *in = ivar_getName(iv[q]);
+							if (in == NULL || strstr(in, "rocessor") == NULL) {
+								continue;
+							}
+							void *proc = *(void **)((uint8_t *)(__bridge void *)me + ivar_getOffset(iv[q]));
+							void **st = proc != NULL ? (void **)storage(proc) : NULL;
+							fprintf(stderr, "LVMetal: flow   motion processor ivar %s %p storage %p callback %p\n", in, proc,
+							    (void *)st, st != NULL ? st[1] : NULL);
+							if (st != NULL && st[1] != NULL) {
+								lv_ma_orig = (void (*)(void *, int, void *))st[1];
+								st[1] = (void *)lv_ma_cb;
+								break;
+							}
+						}
+						free(iv);
+					}
 					if (strcmp(cn, "BWMotionAttachmentsNode") == 0 && sb != NULL && att != NULL && *cnt <= 12) {
 						/* (DIAG) the ISP motion samples the frame carries: count and their host times */
 						NSDictionary *md = (__bridge NSDictionary *)att(sb, CFSTR("MetadataDictionary"), NULL);

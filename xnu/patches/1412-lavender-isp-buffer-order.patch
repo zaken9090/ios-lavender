@@ -1,0 +1,37 @@
+From 4ff59d86adcf681028b50f21da1c49581d21cafe Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 02:19:01 +0000
+Subject: [PATCH] lavender 1412 isp buffer order
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 11f50c3..58ba2c8 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -483,10 +483,17 @@ isp_take_pair(uint32_t pi, uint32_t pm, struct isp_buf *bi, struct isp_buf *bm)
+ 	if (go) {
+ 		*bi = s_isp_buf[img];
+ 		*bm = s_isp_buf[md];
+-		/* both leave the queue (H10ISP sends them again in a new sel 6) */
++		/* both leave the queue (H10ISP sends them again in a new sel 6); lavender (mk_ispfifo.py): the others keep
++		 * their order, so the oldest buffer is written next and one that just came back is left alone the longest */
+ 		int hi = img > md ? img : md, lo = img > md ? md : img;
+-		s_isp_buf[hi] = s_isp_buf[--s_isp_nbuf];
+-		s_isp_buf[lo] = s_isp_buf[--s_isp_nbuf];
++		for (uint32_t i = (uint32_t)hi; i + 1 < s_isp_nbuf; i++) {
++			s_isp_buf[i] = s_isp_buf[i + 1];
++		}
++		s_isp_nbuf--;
++		for (uint32_t i = (uint32_t)lo; i + 1 < s_isp_nbuf; i++) {
++			s_isp_buf[i] = s_isp_buf[i + 1];
++		}
++		s_isp_nbuf--;
+ 	}
+ 	IOLockUnlock(s_isp_lock);
+ 	return go;
+-- 
+2.53.0
+
