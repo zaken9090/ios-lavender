@@ -1,0 +1,88 @@
+From 18b321dff9db393198e4106361943e876e50218e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 22:41:46 +0000
+Subject: [PATCH] lavender DIAG: how many buffers of each pool iOS holds
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 36 +++++++++++++++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 30f792b..d019411 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -129,7 +129,23 @@ static uint32_t s_isp_stamp = 1;        /* lavender (mk_ispfast.py): lv_isp_stam
+ static uint32_t s_isp_back;             /* buffers mediaserverd gave back */
+ static uint32_t s_isp_fno;
+ static uint32_t s_isp_sent;
+-static uint32_t s_isp_sess_sends, s_isp_nopair;    /* lavender (mk_ispsesslog.py): per session */
++static uint32_t s_isp_sess_sends, s_isp_nopair;
++static int32_t s_isp_out[8];                    /* lavender DIAG (mk_ispholddiag.py): per pool, with iOS */
++static uint32_t s_isp_sess_frames;
++
++static void
++isp_hold_log(const char *why)
++{
++	uint32_t q[8] = { 0 };
++	IOLockLock(s_isp_lock);
++	for (uint32_t i = 0; i < s_isp_nbuf; i++) {
++		q[s_isp_buf[i].pool & 7]++;
++	}
++	IOLockUnlock(s_isp_lock);
++	LOG("t=%u DIAG hold (%s) frame %u: with iOS p0 %d p1 %d p2 %d p3 %d p4 %d | queued p0 %u p1 %u p2 %u p3 %u p4 %u",
++	    isp_ms(), why, s_isp_sess_frames, s_isp_out[0], s_isp_out[1], s_isp_out[2], s_isp_out[3], s_isp_out[4],
++	    q[0], q[1], q[2], q[3], q[4]);
++}    /* lavender (mk_ispsesslog.py): per session */
+ 
+ /*
+  * lavender (mk_ispmotion.py): motion data like the ISP firmware's (frame metadata section 21).
+@@ -974,6 +990,9 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 	if (!go && s_isp_frames == 2 && ++s_isp_nopair == 30) {
+ 		IOLockLock(s_isp_lock);
+ 		LOG("t=%u no image + metadata pair in 30 ticks; %u queued:", isp_ms(), s_isp_nbuf);
++		IOLockUnlock(s_isp_lock);
++		isp_hold_log("no pair");        /* DIAG (mk_ispholddiag.py) */
++		IOLockLock(s_isp_lock);
+ 		for (uint32_t i = 0; i < s_isp_nbuf && i < 12; i++) {
+ 			LOG("  [%u] surface %u fmt %#x pool %u fields %u %u %u", i, s_isp_buf[i].sid, s_isp_buf[i].fmt, s_isp_buf[i].pool,
+ 			    s_isp_buf[i].f14, s_isp_buf[i].f18, s_isp_buf[i].f1c);
+@@ -1030,6 +1049,16 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)bi.refcon;
+ 		io_user_reference_t a[5] = { fno, 0, bm.sid, bi.sid, two ? b2.sid : 0 };
+ 		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvideo.py) */
++		if (r == kIOReturnSuccess) {            /* DIAG (mk_ispholddiag.py) */
++			OSIncrementAtomic(&s_isp_out[bi.pool & 7]);
++			OSIncrementAtomic(&s_isp_out[bm.pool & 7]);
++			if (two) {
++				OSIncrementAtomic(&s_isp_out[b2.pool & 7]);
++			}
++		}
++		if (++s_isp_sess_frames <= 1200 && s_isp_sess_frames % 10 == 0) {
++			isp_hold_log("frame");
++		}
+ 		if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
+ 			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
+ 			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);
+@@ -1073,6 +1102,9 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+ 			}
+ 			sf->release();
+ 		}
++		if (s_isp_out[b.pool & 7] > 0) {        /* DIAG (mk_ispholddiag.py) */
++			OSDecrementAtomic(&s_isp_out[b.pool & 7]);
++		}
+ 		IOLockLock(s_isp_lock);
+ 		s_isp_back++;
+ 		if (s_isp_nbuf < ISP_NBUF) {
+@@ -1619,6 +1651,8 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		(void)PE_parse_boot_argn("lv_isp_wait", &s_isp_wait, sizeof(s_isp_wait));
+ 		s_isp_run = 1;
+ 		s_isp_sess_sends = 0;                   /* (mk_ispsesslog.py) */
++		s_isp_sess_frames = 0;                  /* DIAG (mk_ispholddiag.py) */
++		bzero(s_isp_out, sizeof(s_isp_out));
+ 		s_isp_nopair = 0;
+ 		s_isp_live_ch = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 2 : 0;       /* (mk_ispmeta.py) */
+ 		if (s_isp_frames == 2) {
+-- 
+2.53.0
+
