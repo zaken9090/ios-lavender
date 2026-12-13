@@ -332,6 +332,12 @@ lv_camdiag_install(void)
 		{ "BWVISProcessorController", "prepareToProcess", 'i' },
 		{ "FigCaptureCameraParameters", "videoStabilizationProcessorVersion", 'i' },
 		{ "NSBundle", "loadAndReturnError:", 'b' },
+		{ "BWVISNode", "renderSampleBuffer:forInput:", 'i' },
+		{ "VISProcessorV2", "enqueueBufferForProcessing:", 'i' },
+		{ "VISProcessorV2", "didCompleteProcessingOfBuffer:withStatus:", 'i' },
+		{ "VISProcessorV2", "finishProcessing", 'i' },
+		{ "BWVideoCompressorNode", "renderSampleBuffer:forInput:", 'i' },
+		{ "BWIrisStagingNode", "renderSampleBuffer:forInput:", 'i' },
 	};
 	/* (DIAG) +[NSBundle bundleWithPath:] for the processor bundles: the path CMCapture builds and the answer */
 	static int nsb;
