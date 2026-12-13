@@ -418,6 +418,40 @@ lv_camdiag_install(void)
 		}
 	}
 	lv_flow_install();
+	/* (DIAG) CoreMotion's fused device motion for the capture graph: asked for? delivered? */
+	static int cmm;
+	if (!cmm && objc_getClass("CMMotionManager") != Nil && objc_getClass("FigCoreMotionDelegate") != Nil) {
+		cmm = 1;
+		SEL s1 = sel_registerName("setDeviceMotionCallback:info:interval:fsync:");
+		Method m1 = class_getInstanceMethod(objc_getClass("CMMotionManager"), s1);
+		if (m1 != NULL) {
+			IMP o1 = method_getImplementation(m1);
+			method_setImplementation(m1, imp_implementationWithBlock(^(id me, void *cb, void *info, double interval, BOOL fsync) {
+				fprintf(stderr, "LVMetal: camdiag: -[CMMotionManager setDeviceMotionCallback:%p info:%p interval:%.4f fsync:%d]\n",
+				    cb, info, interval, (int)fsync);
+				((void (*)(id, SEL, void *, void *, double, BOOL))o1)(me, s1, cb, info, interval, fsync);
+			}));
+		}
+		SEL s2 = sel_registerName("didUpdateFusedMotionWithDeviceMotion:time:ifsync:");
+		Method m2 = class_getInstanceMethod(objc_getClass("FigCoreMotionDelegate"), s2);
+		if (m2 != NULL) {
+			IMP o2 = method_getImplementation(m2);
+			method_setImplementation(m2, imp_implementationWithBlock(^(id me, void *dm, double t, BOOL fsync) {
+				static unsigned n;
+				if (n++ < 5 || n % 200 == 0) {
+					fprintf(stderr, "LVMetal: camdiag: fused motion %u at %.4f fsync %d\n", n, t, (int)fsync);
+				}
+				((void (*)(id, SEL, void *, double, BOOL))o2)(me, s2, dm, t, fsync);
+			}));
+		}
+		SEL s3 = sel_registerName("initWithAccelerometer:gravityZ:fusedMotion:accelUpdateInterval:fusedMotionUpdateInterval:motionCallbackThreadPriority:");
+		Method m3 = class_getInstanceMethod(objc_getClass("FigCoreMotionDelegate"), s3);
+		if (m3 != NULL) {
+			const char *ty = method_getTypeEncoding(m3);
+			fprintf(stderr, "LVMetal: camdiag: FigCoreMotionDelegate init types %s; device motion hooks %d %d\n", ty != NULL ? ty : "?",
+			    m1 != NULL, m2 != NULL);
+		}
+	}
 	static unsigned char done[sizeof(t) / sizeof(t[0])];
 	for (unsigned i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
 		Class c = done[i] ? Nil : objc_getClass(t[i].cls);
