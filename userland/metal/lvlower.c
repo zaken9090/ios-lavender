@@ -331,7 +331,10 @@ lv_spirv_lower_map(const uint32_t *words, size_t nwords, gl_shader_stage stage, 
    NIR_PASS_V(s, nir_lower_var_copies);
    NIR_PASS_V(s, nir_lower_global_vars_to_local);
    NIR_PASS_V(s, nir_lower_indirect_derefs, 0, UINT32_MAX);
-   NIR_PASS_V(s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, tsize, 0);
+   /* as ir3's own call: without use_interpolated_input every fragment input is a load_input, which ir3 reads flat
+    * (ldlv, the provoking vertex's value): NRF's denoise quads came out as two flat triangles */
+   NIR_PASS_V(s, nir_lower_io, nir_var_shader_in | nir_var_shader_out, tsize,
+              nir_lower_io_lower_64bit_to_32 | nir_lower_io_use_interpolated_input_intrinsics);
 
 mem:
 
