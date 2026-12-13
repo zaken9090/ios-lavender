@@ -14,6 +14,8 @@
  * slot 17 was past what the hardware takes, run prdg) */
 #define LVMTL_SSBO_SLOTS 8
 #define LVMTL_MAX_TEX 16
+#define LVMTL_MAX_ATTR 16
+#define LVMTL_MAX_VB 4
 
 typedef struct lvmtl_res lvmtl_res;
 
@@ -77,6 +79,20 @@ struct lvmtl_draw {
 	/* fbtex[n] = 1 + the fragment stage's texture slot that reads colour attachment n ([[color(n)]] as an input:
 	 * no framebuffer fetch on a5xx, the slot gets a copy of the attachment made right before the draw); 0: none */
 	uint8_t fbtex[LVMTL_MAX_COLOR];
+	/* [[stage_in]]: the pipeline's vertex elements (lvmtl_velems_create; NULL: the vertex function fetches nothing)
+	 * and the buffers they read, by lvmtl_attr.vb */
+	void *velems;
+	lvmtl_res *vb[LVMTL_MAX_VB];
+	uint32_t vb_offset[LVMTL_MAX_VB];
+};
+
+/* one attribute of a MTLVertexDescriptor, by Metal attribute index */
+struct lvmtl_attr {
+	uint8_t format;                         /* MTLVertexFormat; 0: not described */
+	uint8_t vb;                             /* which of lvmtl_draw.vb */
+	uint16_t pad;
+	uint32_t offset, stride;                /* stride 0: the same value for every vertex */
+	uint32_t step;                          /* 0: per vertex; N: per N instances */
 };
 
 /* specialization constant (SPIR-V SpecId; value as its bit pattern) */
@@ -119,7 +135,10 @@ void lvmtl_shader_destroy(void *shader, int stage);
 void *lvmtl_sampler_create(const struct lvmtl_sampler_desc *d);
 void *lvmtl_blend_create(const struct lvmtl_blend_desc *d);
 void *lvmtl_depth_create(const struct lvmtl_depth_desc *d);
-void lvmtl_state_destroy(void *state, int kind);   /* 0 sampler, 1 blend, 2 depth */
+void lvmtl_state_destroy(void *state, int kind);   /* 0 sampler, 1 blend, 2 depth, 3 vertex elements */
+/* the vertex elements of a pipeline: each input of the vertex function `vs` from attr[its Metal attribute index].
+ * NULL: the function has no inputs, or one of them is not described / has a format the GPU does not fetch */
+void *lvmtl_velems_create(void *vs, const struct lvmtl_attr *attr, unsigned nattr);
 
 /* buffers: CPU address in *map stays valid until destroy (persistent, coherent) */
 lvmtl_res *lvmtl_buffer_create(size_t size, void **map);

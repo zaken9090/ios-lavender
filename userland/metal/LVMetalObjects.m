@@ -783,7 +783,39 @@ static NSMutableArray *lv_staged_written;
 			bd.rt[i].dst_a = (uint8_t)c.destinationAlphaBlendFactor;
 		}
 		_blend = g->blend_create(&bd);
-		fprintf(stderr, "LVMetal: pipeline %s: vs %p fs %p\n", _names.UTF8String, _shader[0], _shader[1]);
+		/* [[stage_in]]: the vertex function's inputs come from the descriptor's attributes; each layout's buffer is one
+		 * of the draw's vertex buffers (setVertexBuffer:offset:atIndex: of that index) */
+		MTLVertexDescriptor *vd = d.vertexDescriptor;
+		if (vd != nil && _shader[0] != NULL && g->velems_create != NULL) {
+			struct lvmtl_attr at[LVMTL_MAX_ATTR];
+			memset(at, 0, sizeof(at));
+			for (unsigned i = 0; i < LVMTL_MAX_ATTR; i++) {
+				MTLVertexAttributeDescriptor *a = vd.attributes[i];
+				NSUInteger bi = a.bufferIndex;
+				if (a == nil || a.format == MTLVertexFormatInvalid || bi >= 31) {
+					continue;
+				}
+				unsigned k = 0;
+				while (k < _nvb && _vbidx[k] != bi) {
+					k++;
+				}
+				if (k == _nvb) {
+					if (_nvb == LVMTL_MAX_VB) {
+						continue;
+					}
+					_vbidx[_nvb++] = (uint8_t)bi;
+				}
+				MTLVertexBufferLayoutDescriptor *l = vd.layouts[bi];
+				at[i].format = (uint8_t)a.format;
+				at[i].vb = (uint8_t)k;
+				at[i].offset = (uint32_t)a.offset;
+				at[i].stride = l.stepFunction == MTLVertexStepFunctionConstant ? 0 : (uint32_t)l.stride;
+				at[i].step = l.stepFunction == MTLVertexStepFunctionPerInstance ? (uint32_t)MAX(l.stepRate, 1u) : 0;
+			}
+			_velems = g->velems_create(_shader[0], at, LVMTL_MAX_ATTR);
+		}
+		fprintf(stderr, "LVMetal: pipeline %s: vs %p fs %p, vertex elements %p (%u buffers)\n", _names.UTF8String,
+		    _shader[0], _shader[1], _velems, _nvb);
 	}
 	return self;
 }
@@ -803,6 +835,9 @@ static NSMutableArray *lv_staged_written;
 	}
 	if (_blend != NULL) {
 		g->state_destroy(_blend, 1);
+	}
+	if (_velems != NULL) {
+		g->state_destroy(_velems, 3);
 	}
 }
 @end
@@ -991,6 +1026,19 @@ lv_default_depth(void)
 		for (unsigned i = 0; i < sg->nsamp; i++) {
 			if (sg->samp[i] == NULL) {
 				sg->samp[i] = lv_default_sampler();
+			}
+		}
+	}
+	if (_pipe->_velems != NULL) {
+		d.velems = _pipe->_velems;
+		for (unsigned k = 0; k < _pipe->_nvb; k++) {
+			unsigned m = _pipe->_vbidx[k];
+			id b = _buf[0][m];
+			lvmtl_res *r = [b respondsToSelector:@selector(lv_gpuRes)] ? [b lv_gpuRes] : NULL;
+			if (r != NULL) {
+				d.vb[k] = r;
+				d.vb_offset[k] = (uint32_t)_off[0][m];
+				[_keep addObject:b];
 			}
 		}
 	}

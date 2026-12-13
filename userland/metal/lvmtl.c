@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "pipe/p_context.h"
 #include "pipe/p_defines.h"
@@ -50,6 +51,21 @@ static struct pipe_screen *screen;
 static struct pipe_context *pctx;
 static int query_fd = -1, inited;
 static void *velems, *rast_cache[32];
+
+/* [[stage_in]] vertex functions: input slot (the driver's vertex element index) -> Metal attribute index, 0xff none;
+ * integer: the function reads the attribute as an integer (else integer data is converted, as Metal does) */
+struct vs_inputs {
+   void *cso;
+   uint8_t n, attr[LVMTL_MAX_ATTR], integer[LVMTL_MAX_ATTR];
+};
+static struct vs_inputs *vs_in;
+static unsigned vs_in_n, vs_in_cap;
+
+/* vertex elements with the buffers they need (lvmtl_draw.vb) */
+struct lv_velems {
+   void *cso;
+   uint32_t vbmask;
+};
 static struct pipe_framebuffer_state fb;
 
 #define LOCK pthread_mutex_lock(&lock)
@@ -164,6 +180,44 @@ lvmtl_init(void)
 static const gl_shader_stage gl_stages[3] = { MESA_SHADER_VERTEX, MESA_SHADER_FRAGMENT, MESA_SHADER_COMPUTE };
 static const enum pipe_shader_type pipe_stages[3] = { PIPE_SHADER_VERTEX, PIPE_SHADER_FRAGMENT, PIPE_SHADER_COMPUTE };
 
+/* what a vertex function fetches: its load_input slots and their attributes (SPIR-V Location = Metal attribute) */
+static void
+vs_scan(nir_shader *nir, struct vs_inputs *v)
+{
+   memset(v, 0, sizeof(*v));
+   memset(v->attr, 0xff, sizeof(v->attr));
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *li = nir_instr_as_intrinsic(instr);
+            if (li->intrinsic != nir_intrinsic_load_input)
+               continue;
+            nir_io_semantics sem = nir_intrinsic_io_semantics(li);
+            unsigned slot = nir_intrinsic_base(li);
+            if (nir_src_is_const(li->src[0]))
+               slot += nir_src_as_uint(li->src[0]);
+            if (slot >= LVMTL_MAX_ATTR || sem.location < VERT_ATTRIB_GENERIC0)
+               continue;
+            v->attr[slot] = (uint8_t)MIN2(sem.location - VERT_ATTRIB_GENERIC0, 0xfe);
+            v->integer[slot] = nir_alu_type_get_base_type(nir_intrinsic_dest_type(li)) != nir_type_float;
+            v->n = MAX2(v->n, slot + 1);
+         }
+      }
+   }
+}
+
+static const struct vs_inputs *
+vs_find(void *cso)
+{
+   for (unsigned i = 0; i < vs_in_n; i++) {
+      if (vs_in[i].cso == cso)
+         return &vs_in[i];
+   }
+   return NULL;
+}
+
 /* finalized NIR -> the driver's CSO for the stage */
 static void *
 make_cso(int stage, nir_shader *nir)
@@ -179,7 +233,20 @@ make_cso(int stage, nir_shader *nir)
       return pctx->create_compute_state(pctx, &cs);
    }
    struct pipe_shader_state s = { .type = PIPE_SHADER_IR_NIR, .ir.nir = nir };
-   return stage == 1 ? pctx->create_fs_state(pctx, &s) : pctx->create_vs_state(pctx, &s);
+   if (stage == 1)
+      return pctx->create_fs_state(pctx, &s);
+   struct vs_inputs in;
+   vs_scan(nir, &in);      /* (before the driver takes the NIR) */
+   void *cso = pctx->create_vs_state(pctx, &s);
+   if (cso && in.n) {
+      if (vs_in_n == vs_in_cap) {
+         vs_in_cap = vs_in_cap ? vs_in_cap * 2 : 16;
+         vs_in = realloc(vs_in, vs_in_cap * sizeof(*vs_in));
+      }
+      in.cso = cso;
+      vs_in[vs_in_n++] = in;
+   }
+   return cso;
 }
 
 extern int ir3_shader_debug;   /* (enum ir3_shader_debug in ir3_compiler.h) */
@@ -314,9 +381,121 @@ lvmtl_shader_destroy(void *shader, int stage)
       pctx->delete_compute_state(pctx, shader);
    else if (stage == 1)
       pctx->delete_fs_state(pctx, shader);
-   else
+   else {
+      for (unsigned i = 0; i < vs_in_n; i++) {
+         if (vs_in[i].cso == shader) {
+            vs_in[i] = vs_in[--vs_in_n];
+            break;
+         }
+      }
       pctx->delete_vs_state(pctx, shader);
+   }
    UNLOCK;
+}
+
+/* MTLVertexFormat -> the gallium format; integer data read by a float input is converted (the scaled formats) */
+static enum pipe_format
+vertex_format(unsigned f, int integer)
+{
+#define I(u, s) return integer ? PIPE_FORMAT_##u : PIPE_FORMAT_##s
+   switch (f) {
+   case 1: I(R8G8_UINT, R8G8_USCALED);
+   case 2: I(R8G8B8_UINT, R8G8B8_USCALED);
+   case 3: I(R8G8B8A8_UINT, R8G8B8A8_USCALED);
+   case 4: I(R8G8_SINT, R8G8_SSCALED);
+   case 5: I(R8G8B8_SINT, R8G8B8_SSCALED);
+   case 6: I(R8G8B8A8_SINT, R8G8B8A8_SSCALED);
+   case 7: return PIPE_FORMAT_R8G8_UNORM;
+   case 8: return PIPE_FORMAT_R8G8B8_UNORM;
+   case 9: return PIPE_FORMAT_R8G8B8A8_UNORM;
+   case 10: return PIPE_FORMAT_R8G8_SNORM;
+   case 11: return PIPE_FORMAT_R8G8B8_SNORM;
+   case 12: return PIPE_FORMAT_R8G8B8A8_SNORM;
+   case 13: I(R16G16_UINT, R16G16_USCALED);
+   case 14: I(R16G16B16_UINT, R16G16B16_USCALED);
+   case 15: I(R16G16B16A16_UINT, R16G16B16A16_USCALED);
+   case 16: I(R16G16_SINT, R16G16_SSCALED);
+   case 17: I(R16G16B16_SINT, R16G16B16_SSCALED);
+   case 18: I(R16G16B16A16_SINT, R16G16B16A16_SSCALED);
+   case 19: return PIPE_FORMAT_R16G16_UNORM;
+   case 20: return PIPE_FORMAT_R16G16B16_UNORM;
+   case 21: return PIPE_FORMAT_R16G16B16A16_UNORM;
+   case 22: return PIPE_FORMAT_R16G16_SNORM;
+   case 23: return PIPE_FORMAT_R16G16B16_SNORM;
+   case 24: return PIPE_FORMAT_R16G16B16A16_SNORM;
+   case 25: return PIPE_FORMAT_R16G16_FLOAT;
+   case 26: return PIPE_FORMAT_R16G16B16_FLOAT;
+   case 27: return PIPE_FORMAT_R16G16B16A16_FLOAT;
+   case 28: return PIPE_FORMAT_R32_FLOAT;
+   case 29: return PIPE_FORMAT_R32G32_FLOAT;
+   case 30: return PIPE_FORMAT_R32G32B32_FLOAT;
+   case 31: return PIPE_FORMAT_R32G32B32A32_FLOAT;
+   case 32: I(R32_SINT, R32_SSCALED);
+   case 33: I(R32G32_SINT, R32G32_SSCALED);
+   case 34: I(R32G32B32_SINT, R32G32B32_SSCALED);
+   case 35: I(R32G32B32A32_SINT, R32G32B32A32_SSCALED);
+   case 36: I(R32_UINT, R32_USCALED);
+   case 37: I(R32G32_UINT, R32G32_USCALED);
+   case 38: I(R32G32B32_UINT, R32G32B32_USCALED);
+   case 39: I(R32G32B32A32_UINT, R32G32B32A32_USCALED);
+   case 40: return PIPE_FORMAT_R10G10B10A2_SNORM;
+   case 41: return PIPE_FORMAT_R10G10B10A2_UNORM;
+   case 42: return PIPE_FORMAT_B8G8R8A8_UNORM;
+   case 45: I(R8_UINT, R8_USCALED);
+   case 46: I(R8_SINT, R8_SSCALED);
+   case 47: return PIPE_FORMAT_R8_UNORM;
+   case 48: return PIPE_FORMAT_R8_SNORM;
+   case 49: I(R16_UINT, R16_USCALED);
+   case 50: I(R16_SINT, R16_SSCALED);
+   case 51: return PIPE_FORMAT_R16_UNORM;
+   case 52: return PIPE_FORMAT_R16_SNORM;
+   case 53: return PIPE_FORMAT_R16_FLOAT;
+   default: return PIPE_FORMAT_NONE;
+   }
+#undef I
+}
+
+LVMTL_EXPORT void *
+lvmtl_velems_create(void *vs, const struct lvmtl_attr *attr, unsigned nattr)
+{
+   struct pipe_vertex_element e[LVMTL_MAX_ATTR];
+   struct lv_velems *ve = NULL;
+   uint32_t vbmask = 0;
+   memset(e, 0, sizeof(e));
+   LOCK;
+   const struct vs_inputs *v = vs_find(vs);
+   unsigned n = v ? v->n : 0;
+   for (unsigned i = 0; i < n; i++) {
+      unsigned a = v->attr[i];
+      if (a == 0xff)
+         continue;            /* (a slot the function does not load: the driver skips it) */
+      enum pipe_format f = a < nattr && attr[a].vb < LVMTL_MAX_VB ? vertex_format(attr[a].format, v->integer[i])
+                                                                  : PIPE_FORMAT_NONE;
+      if (f == PIPE_FORMAT_NONE || attr[a].offset > 0xffff ||
+          !screen->is_format_supported(screen, f, PIPE_BUFFER, 0, 0, PIPE_BIND_VERTEX_BUFFER)) {
+         fprintf(stderr, "lvmtl: vertex input %u (attribute %u, format %u): no fetch\n", i, a,
+                 a < nattr ? attr[a].format : 0);
+         n = 0;
+         break;
+      }
+      e[i].src_offset = (uint16_t)attr[a].offset;
+      e[i].vertex_buffer_index = attr[a].vb;
+      e[i].src_format = f;
+      e[i].src_stride = attr[a].stride;
+      e[i].instance_divisor = attr[a].step;
+      vbmask |= 1u << attr[a].vb;
+   }
+   if (n && vbmask) {
+      ve = calloc(1, sizeof(*ve));
+      ve->cso = pctx->create_vertex_elements_state(pctx, n, e);
+      ve->vbmask = vbmask;
+      if (!ve->cso) {
+         free(ve);
+         ve = NULL;
+      }
+   }
+   UNLOCK;
+   return ve;
 }
 
 static const unsigned wrap[] = { PIPE_TEX_WRAP_CLAMP_TO_EDGE, PIPE_TEX_WRAP_MIRROR_CLAMP_TO_EDGE, PIPE_TEX_WRAP_REPEAT,
@@ -447,6 +626,12 @@ lvmtl_state_destroy(void *state, int kind)
    }
    else if (kind == 1)
       pctx->delete_blend_state(pctx, state);
+   else if (kind == 3) {
+      struct lv_velems *ve = state;
+      pctx->bind_vertex_elements_state(pctx, velems);
+      pctx->delete_vertex_elements_state(pctx, ve->cso);
+      free(ve);
+   }
    else
       pctx->delete_depth_stencil_alpha_state(pctx, state);
    UNLOCK;
@@ -798,6 +983,25 @@ lvmtl_draw(const struct lvmtl_draw *d)
    if (!d->vs.shader || !d->fs.shader || d->prim > 4)
       return;
    LOCK;
+   /* a [[stage_in]] function draws only with its vertex elements and every buffer they read: the driver takes the
+    * buffer of each input it fetches without a check (mediaserverd fell there, run ph1213zk) */
+   const struct lv_velems *ve = d->velems;
+   unsigned nvb = ve ? util_last_bit(ve->vbmask) : 0;
+   int fetch_ok = ve != NULL || vs_find(d->vs.shader) == NULL;
+   for (unsigned i = 0; i < nvb; i++) {
+      if ((ve->vbmask & (1u << i)) && !d->vb[i])
+         fetch_ok = 0;
+   }
+   if (!fetch_ok) {
+      static int told;
+      if (told < 4) {
+         told++;
+         fprintf(stderr, "lvmtl: draw skipped: the vertex function's inputs have no %s\n",
+                 ve ? "buffer" : "vertex descriptor");
+      }
+      UNLOCK;
+      return;
+   }
    struct lvmtl_stage fs = d->fs;
    for (unsigned n = 0; n < LVMTL_MAX_COLOR; n++) {
       unsigned slot = d->fbtex[n];
@@ -811,7 +1015,20 @@ lvmtl_draw(const struct lvmtl_draw *d)
    pctx->bind_blend_state(pctx, d->blend);
    pctx->bind_depth_stencil_alpha_state(pctx, d->depth);
    pctx->bind_rasterizer_state(pctx, rasterizer(d));
-   pctx->bind_vertex_elements_state(pctx, velems);
+   if (ve) {
+      struct pipe_vertex_buffer vb[LVMTL_MAX_VB];
+      memset(vb, 0, sizeof(vb));
+      for (unsigned i = 0; i < nvb; i++) {
+         /* (a slot no element reads still gets a buffer: the driver walks all of them) */
+         lvmtl_res *r = d->vb[i] ? d->vb[i] : d->vb[ffs(ve->vbmask) - 1];
+         pipe_resource_reference(&vb[i].buffer.resource, r->pr);   /* (set_vertex_buffers takes the reference) */
+         vb[i].buffer_offset = d->vb[i] ? d->vb_offset[i] : 0;
+      }
+      pctx->set_vertex_buffers(pctx, nvb, vb);
+      pctx->bind_vertex_elements_state(pctx, ve->cso);
+   } else {
+      pctx->bind_vertex_elements_state(pctx, velems);
+   }
 
    struct pipe_viewport_state vp = { 0 };
    vp.scale[0] = d->viewport[2] * 0.5f;
@@ -861,6 +1078,10 @@ lvmtl_draw(const struct lvmtl_draw *d)
       dc.index_bias = d->base_vertex;
    }
    pctx->draw_vbo(pctx, &info, 0, NULL, &dc, 1);
+   if (ve) {               /* (the batch holds the buffers it reads; the context lets them go) */
+      pctx->set_vertex_buffers(pctx, 0, NULL);
+      pctx->bind_vertex_elements_state(pctx, velems);
+   }
    UNLOCK;
 }
 

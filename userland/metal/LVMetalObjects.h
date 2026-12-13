@@ -80,6 +80,10 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	void *_shader[2], *_blend, *_emb[2][32];
 	NSData *_map[2], *_fspecs[2];    /* the shaders' slot maps (lv_shader_map) and function constants */
 	NSString *_names;
+	/* [[stage_in]]: the vertex descriptor as gallium vertex elements, and the Metal buffer indices they read */
+	void *_velems;
+	uint8_t _vbidx[LVMTL_MAX_VB];
+	unsigned _nvb;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLRenderPipelineDescriptor *)d;
 - (BOOL)lv_drawable;                     /* both shaders there */

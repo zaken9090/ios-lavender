@@ -269,6 +269,20 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   loaded there (sandbox / entitlement path not checked yet). Fix belongs here: a Metal device in app processes with
   compute pipelines that run (CI kernels), or the GL stand-in in apps.
 
+- 2026-12-13, vertex attributes ([[stage_in]]): the Live Photo stabiliser (VideoStabilizationV2 in mediaserverd) draws
+  with vertex functions whose input is a stage_in attribute, described by the pipeline's MTLVertexDescriptor. LVMetal
+  had only buffer-pointer arguments; freedreno fetched input 0 from vertex buffer 0, which was not there, and
+  mediaserverd fell in fd5's vertex buffer emit at the first stabilised frame (run ph1213zk).
+  - Iridium gives each attribute a SPIR-V input with Location = the Metal attribute index. lvmtl reads the lowered
+    NIR's load_input instructions when it makes the vertex shader: input slot (= the driver's vertex element index)
+    -> attribute index, and whether the function takes it as an integer.
+  - lvmtl_velems_create(vs, attributes): gallium vertex elements for a pipeline (format, offset, stride, instance step
+    from the descriptor's attribute and its buffer layout; integer data into a float input uses the scaled formats, as
+    Metal converts it). The draw carries the elements and the buffers of setVertexBuffer:offset:atIndex: for the
+    layouts' indices (lvmtl_draw.velems / vb / vb_offset).
+  - A draw whose vertex function has inputs but no elements, or a missing buffer, is skipped with one line
+    ("lvmtl: draw skipped") - never passed to the driver.
+
 ## Stage 3 next: running the shaders (plan)
 
 - Iridium needs libLLVM at run time (bitcode reader), too big for the phone. So the translation runs on the host:
