@@ -118,6 +118,11 @@ AppleM2ScalerCSCDriver::start(IOService *provider)
 		/* what AppleJPEG's resize plugin asks for (every key must be there) */
 		m2s_num(c, "IOSurfaceAcceleratorFilterVerticalTapsCount", 9);
 		m2s_num(c, "IOSurfaceAcceleratorFilterHorizontalTapsCount", 9);
+		/* and FigM2MController -queryCapabilities (VideoStabilization's affine transform): its init fails without */
+		m2s_num(c, "IOSurfaceAcceleratorFilterHorizontalPhasesCount", 16);
+		m2s_num(c, "IOSurfaceAcceleratorFilterVerticalPhasesCount", 16);
+		m2s_num(c, "IOSurfaceAcceleratorFilterCoefficientsPrePointBits", 2);
+		m2s_num(c, "IOSurfaceAcceleratorFilterCoefficientsPostPointBits", 14);
 		m2s_num(c, "IOSurfaceAcceleratorFormatIn2Planes420", 1);
 		m2s_num(c, "IOSurfaceAcceleratorFormatOut2Planes420", 1);
 		m2s_num(c, "IOSurfaceAcceleratorFormatIn2Planes422", 1);

@@ -1,21 +1,21 @@
-From b39edb80b9b128a377d94be37f665e1b4bfab688 Mon Sep 17 00:00:00 2001
+From afbf561c4aec9db7577a493d4857c1ef26228301 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 12 Dec 2026 20:26:44 +0000
+Date: Sun, 13 Dec 2026 00:13:01 +0000
 Subject: [PATCH] lavender 1403 m2 scaler
 
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 544 ++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 549 ++++++++++++++++++++++++++
  iokit/Kernel/arm/TopazModem.cpp       |   2 +
  iokit/conf/files.arm64                |   1 +
- 3 files changed, 547 insertions(+)
+ 3 files changed, 552 insertions(+)
  create mode 100644 iokit/Kernel/arm/LavenderM2Scaler.cpp
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 new file mode 100644
-index 0000000..b994a0a
+index 0000000..4dff864
 --- /dev/null
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-@@ -0,0 +1,544 @@
+@@ -0,0 +1,549 @@
 +/*
 + * lavender (xnu/src/mk_m2scaler.py): AppleM2ScalerCSCDriver - IOSurface scale / crop / colour conversion on the CPU
 + * for IOSurfaceAccelerator.framework (lv_m2s, default 1).
@@ -91,6 +91,11 @@ index 0000000..b994a0a
 +		/* what AppleJPEG's resize plugin asks for (every key must be there) */
 +		m2s_num(c, "IOSurfaceAcceleratorFilterVerticalTapsCount", 9);
 +		m2s_num(c, "IOSurfaceAcceleratorFilterHorizontalTapsCount", 9);
++		/* and FigM2MController -queryCapabilities (VideoStabilization's affine transform): its init fails without */
++		m2s_num(c, "IOSurfaceAcceleratorFilterHorizontalPhasesCount", 16);
++		m2s_num(c, "IOSurfaceAcceleratorFilterVerticalPhasesCount", 16);
++		m2s_num(c, "IOSurfaceAcceleratorFilterCoefficientsPrePointBits", 2);
++		m2s_num(c, "IOSurfaceAcceleratorFilterCoefficientsPostPointBits", 14);
 +		m2s_num(c, "IOSurfaceAcceleratorFormatIn2Planes420", 1);
 +		m2s_num(c, "IOSurfaceAcceleratorFormatOut2Planes420", 1);
 +		m2s_num(c, "IOSurfaceAcceleratorFormatIn2Planes422", 1);
