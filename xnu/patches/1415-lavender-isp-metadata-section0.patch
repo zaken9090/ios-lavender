@@ -1,0 +1,74 @@
+From d0aae0d0389d36ca6ee5f4ac8cd0373dca80c63c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 09:45:20 +0000
+Subject: [PATCH] lavender 1415 isp metadata section 0
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 29 +++++++++++++++++++++++------
+ 1 file changed, 23 insertions(+), 6 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 5cb683f..805802c 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -136,6 +136,11 @@ static uint32_t s_isp_sent;
+  */
+ extern "C" void lv_sns_isp_want(unsigned kind, uint32_t hz);   /* TopazAudio.cpp */
+ static uint32_t s_isp_motion = 1, s_isp_gyro_hz = 100;
++/* lavender (mk_ispmeta.py): section 0 of the frame metadata (H10ISP's main section: most keys of the frame's
++ * metadata dictionary are read out of it) and the focus position in it */
++#define ISP_SEC0_AT     0x200u
++#define ISP_SEC0_LEN    0x2000u
++static uint32_t s_isp_meta = 1, s_isp_focus = 128;
+ struct isp_mot {
+ 	uint64_t ts;
+ 	int32_t q[4];           /* attitude W X Y Z, Q30 */
+@@ -199,20 +204,30 @@ lv_isp_motion(unsigned kind, int32_t x, int32_t y, int32_t z, uint64_t ts)
+ 	IOSimpleLockUnlock(s_mot_lock);
+ }
+ 
+-/* the frame metadata: no section 0..20 (offset 0), section 21 = the samples since the last frame; returns the bytes */
++/* the frame metadata: section 0 (mk_ispmeta.py), no section 1..20 (offset 0), section 21 = the samples since the
++ * last frame; returns the bytes */
+ static uint32_t
+ isp_motion_fill(uint8_t *m, uint32_t size, uint64_t now)
+ {
+-	uint32_t zero = 0;
+-	if (!s_isp_motion || size < 0x208) {
++	uint32_t zero = 0, sec0 = 0, used = 64;
++	if (s_isp_meta && size >= ISP_SEC0_AT + ISP_SEC0_LEN) {
++		/* lavender (mk_ispmeta.py): the main section; CurrentFocusPosition is its u16 at +0xd3e */
++		uint16_t focus = (uint16_t)(s_isp_focus > 255 ? 255 : s_isp_focus);
++		sec0 = ISP_SEC0_AT;
++		bzero(m + sec0, ISP_SEC0_LEN);
++		memcpy(m + sec0 + 0xd3e, &focus, 2);
++		used = sec0 + ISP_SEC0_LEN;
++	}
++	const uint32_t at = sec0 ? sec0 + ISP_SEC0_LEN : 0x200, nsec = 22;
++	if (!s_isp_motion || size < at + 8) {
+ 		uint32_t one = 1;
+ 		memcpy(m + 0x10, &one, 4);
+-		memcpy(m + 0x14, &zero, 4);
+-		return 64;
++		memcpy(m + 0x14, &sec0, 4);
++		return used;
+ 	}
+-	const uint32_t at = 0x200, nsec = 22;
+ 	memcpy(m + 0x10, &nsec, 4);
+ 	bzero(m + 0x14, 4 * nsec);
++	memcpy(m + 0x14, &sec0, 4);
+ 	memcpy(m + 0x14 + 4 * 21, &at, 4);
+ 	uint32_t cap = (size - at - 8) / 100, n = 0;
+ 	uint8_t *s = m + at + 8;
+@@ -964,6 +979,8 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
+ 	PE_parse_boot_argn("lv_isp_stamp", &s_isp_stamp, sizeof(s_isp_stamp));
+ 	PE_parse_boot_argn("lv_isp_motion", &s_isp_motion, sizeof(s_isp_motion));        /* (mk_ispmotion.py) */
++	PE_parse_boot_argn("lv_isp_meta", &s_isp_meta, sizeof(s_isp_meta));              /* (mk_ispmeta.py) */
++	PE_parse_boot_argn("lv_isp_focus", &s_isp_focus, sizeof(s_isp_focus));
+ 	PE_parse_boot_argn("lv_isp_gyro_hz", &s_isp_gyro_hz, sizeof(s_isp_gyro_hz));
+ 	PE_parse_boot_argn("lv_isp_ch", &s_isp_ch, sizeof(s_isp_ch));
+ 	PE_parse_boot_argn("lv_isp_sensor", &s_isp_sensor, sizeof(s_isp_sensor));
+-- 
+2.53.0
+
