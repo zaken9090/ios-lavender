@@ -186,8 +186,14 @@ isp_motion_fill(uint8_t *m, uint32_t size, uint64_t now)
 		}
 		uint8_t *e = s + 100 * n;
 		bzero(e, 100);
-		memcpy(e + 0x00, &p->ts, 8);    /* ISP time: the host clock (sel 13) */
-		memcpy(e + 0x08, &p->ts, 8);
+		/* +0 ISP time: the host clock (sel 13). +8 the motion coprocessor's time, microseconds: H10ISP turns it
+		 * into host time with CoreMotion's sideband time sync, which says here that the coprocessor's clock is
+		 * the host clock in microseconds (userland LVMetal.m lv_sideband_install) */
+		uint64_t ns = 0, us;
+		absolutetime_to_nanoseconds(p->ts, &ns);
+		us = ns / 1000;
+		memcpy(e + 0x00, &p->ts, 8);
+		memcpy(e + 0x08, &us, 8);
 		uint16_t type = 1, conv = 1;
 		memcpy(e + 0x10, &type, 2);
 		memcpy(e + 0x16, &conv, 2);

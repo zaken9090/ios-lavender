@@ -1,19 +1,19 @@
-From 4282f5f7fecb7371135978a5e1c42040d1e52298 Mon Sep 17 00:00:00 2001
+From 07fff416a5aa4d08ed594328a945cd704f4da2ad Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 00:55:39 +0000
+Date: Sun, 13 Dec 2026 02:06:16 +0000
 Subject: [PATCH] lavender 1410 isp motion
 
 ---
- iokit/Kernel/arm/LavenderIsp.cpp  | 139 +++++++++++++++++++++++++++++-
+ iokit/Kernel/arm/LavenderIsp.cpp  | 145 +++++++++++++++++++++++++++++-
  iokit/Kernel/arm/TopazAudio.cpp   |  28 +++++-
  iokit/Kernel/arm/hid/SweetHID.cpp |   4 +
- 3 files changed, 164 insertions(+), 7 deletions(-)
+ 3 files changed, 170 insertions(+), 7 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 8b0ccd1..b7b14e6 100644
+index 8b0ccd1..11f50c3 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -130,6 +130,125 @@ static uint32_t s_isp_back;             /* buffers mediaserverd gave back */
+@@ -130,6 +130,131 @@ static uint32_t s_isp_back;             /* buffers mediaserverd gave back */
  static uint32_t s_isp_fno;
  static uint32_t s_isp_sent;
  
@@ -112,8 +112,14 @@ index 8b0ccd1..b7b14e6 100644
 +		}
 +		uint8_t *e = s + 100 * n;
 +		bzero(e, 100);
-+		memcpy(e + 0x00, &p->ts, 8);    /* ISP time: the host clock (sel 13) */
-+		memcpy(e + 0x08, &p->ts, 8);
++		/* +0 ISP time: the host clock (sel 13). +8 the motion coprocessor's time, microseconds: H10ISP turns it
++		 * into host time with CoreMotion's sideband time sync, which says here that the coprocessor's clock is
++		 * the host clock in microseconds (userland LVMetal.m lv_sideband_install) */
++		uint64_t ns = 0, us;
++		absolutetime_to_nanoseconds(p->ts, &ns);
++		us = ns / 1000;
++		memcpy(e + 0x00, &p->ts, 8);
++		memcpy(e + 0x08, &us, 8);
 +		uint16_t type = 1, conv = 1;
 +		memcpy(e + 0x10, &type, 2);
 +		memcpy(e + 0x16, &conv, 2);
@@ -139,7 +145,7 @@ index 8b0ccd1..b7b14e6 100644
  extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);
  /* (mk_camlive.py) bsd/dev/sweet_cam.c */
  extern "C" void lv_cam_live_start(unsigned front);
-@@ -450,10 +569,8 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -450,10 +575,8 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  		if (m != NULL) {
  			memcpy(m + 4, &now, 8);
  			memcpy(m + 0xc, &fno, 4);
@@ -152,7 +158,7 @@ index 8b0ccd1..b7b14e6 100644
  			sweet_surface_touch(sm);
  		}
  		OSSafeReleaseNULL(si);
-@@ -523,6 +640,10 @@ isp_stop_frames(void)
+@@ -523,6 +646,10 @@ isp_stop_frames(void)
  	if (s_isp_run && s_isp_frames == 2) {
  		lv_cam_live_stop();
  	}
@@ -163,7 +169,7 @@ index 8b0ccd1..b7b14e6 100644
  	s_isp_run = 0;
  	if (s_isp_lock != NULL) {
  		IOLockLock(s_isp_lock);
-@@ -787,6 +908,14 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -787,6 +914,14 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  		isp_take_buffers(fWho, args);
  	}
  	if (selector == 58 && s_isp_frames != 0 && s_isp_tc != NULL) {
@@ -178,7 +184,7 @@ index 8b0ccd1..b7b14e6 100644
  		s_isp_run = 1;
  		if (s_isp_frames == 2) {
  			uint32_t front = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 1 : 0;
-@@ -815,6 +944,8 @@ lv_isp_start(void)
+@@ -815,6 +950,8 @@ lv_isp_start(void)
  	}
  	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
  	PE_parse_boot_argn("lv_isp_stamp", &s_isp_stamp, sizeof(s_isp_stamp));
