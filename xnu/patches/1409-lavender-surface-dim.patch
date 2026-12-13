@@ -1,4 +1,4 @@
-From 24b9cbea9b2724135cb64add05e8493554978f00 Mon Sep 17 00:00:00 2001
+From 78986b20ddaf371c4e5856eee2c149b483c496b4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
 Date: Sun, 13 Dec 2026 00:13:30 +0000
 Subject: [PATCH] lavender 1409 surface dim
@@ -8,7 +8,7 @@ Subject: [PATCH] lavender 1409 surface dim
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index 4919614..3dbf83b 100644
+index 4919614..db9fa80 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
 @@ -83,7 +83,7 @@ enum {
@@ -16,7 +16,7 @@ index 4919614..3dbf83b 100644
  #define SWEET_SURFACE_RESULT_SIZE       0xa68
  #define SWEET_SURFACE_MAX_ID            4096
 -#define SWEET_SURFACE_MAX_DIM           16384
-+#define SWEET_SURFACE_MAX_DIM           32768   /* lavender (mk_surfdim.py) */
++#define SWEET_SURFACE_MAX_DIM           (1u << 20)   /* lavender (mk_surfdim.py) */
  
  /*
   * The page size user tasks see. A 4 KiB-page kernel (TOPAZ_4K) still gives
