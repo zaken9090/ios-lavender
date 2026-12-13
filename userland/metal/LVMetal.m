@@ -310,6 +310,28 @@ lv_flow_install(void)
 	done = 1;
 	lv_cmtime (*pts)(void *) = (lv_cmtime (*)(void *))dlsym(RTLD_DEFAULT, "CMSampleBufferGetPresentationTimeStamp");
 	void *(*img)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CMSampleBufferGetImageBuffer");
+	const void *(*att)(void *, CFStringRef, void *) = (const void *(*)(void *, CFStringRef, void *))dlsym(RTLD_DEFAULT, "CMGetAttachment");
+	/* (DIAG) what each node sends on: -[BWNodeOutput emitSampleBuffer:], by the owning node's class */
+	Class oc = objc_getClass("BWNodeOutput");
+	SEL es = sel_registerName("emitSampleBuffer:");
+	Method em = oc != Nil ? class_getInstanceMethod(oc, es) : NULL;
+	if (em != NULL) {
+		IMP eo = method_getImplementation(em);
+		method_setImplementation(em, imp_implementationWithBlock(^(id me, void *sb) {
+			static unsigned said;
+			if (lv_flow_on && said < 1500) {
+				id node = [me respondsToSelector:sel_registerName("node")]
+				    ? ((id (*)(id, SEL))objc_msgSend)(me, sel_registerName("node")) : nil;
+				const char *nn = node != nil ? object_getClassName(node) : "?";
+				if (strstr(nn, "Motion") != NULL || strstr(nn, "VIS") != NULL || strstr(nn, "Iris") != NULL ||
+				    strstr(nn, "Compressor") != NULL || strstr(nn, "Decompressor") != NULL || strstr(nn, "FileCoordinator") != NULL) {
+					said++;
+					fprintf(stderr, "LVMetal: flow %s out img %d\n", nn, sb != NULL && img != NULL && img(sb) != NULL);
+				}
+			}
+			((void (*)(id, SEL, void *))eo)(me, es, sb);
+		}));
+	}
 	SEL rs = sel_registerName("renderSampleBuffer:forInput:");
 	unsigned nc = 0, hooked = 0;
 	Class *cl = objc_copyClassList(&nc);
@@ -334,6 +356,25 @@ lv_flow_install(void)
 					    ? ((unsigned long (*)(id, SEL))objc_msgSend)(input, sel_registerName("index")) : 99;
 					fprintf(stderr, "LVMetal: flow %s in %lu pts %.4f img %d\n", cn, idx,
 					    t.timescale != 0 ? (double)t.value / t.timescale : -1.0, sb != NULL && img != NULL && img(sb) != NULL);
+					if (strcmp(cn, "BWMotionAttachmentsNode") == 0 && sb != NULL && att != NULL && *cnt <= 12) {
+						/* (DIAG) the ISP motion samples the frame carries: count and their host times */
+						NSDictionary *md = (__bridge NSDictionary *)att(sb, CFSTR("MetadataDictionary"), NULL);
+						NSData *mo = [md isKindOfClass:[NSDictionary class]] ? md[@"ISPMotionData"] : nil;
+						const uint8_t *b = [mo isKindOfClass:[NSData class]] ? mo.bytes : NULL;
+						uint32_t n = b != NULL && mo.length >= 8 ? *(const uint32_t *)(b + 4) : 0;
+						mach_timebase_info_data_t tb;
+						mach_timebase_info(&tb);
+						double t0 = n != 0 && mo.length >= 8 + 0x28 * (NSUInteger)n
+						    ? (double)*(const uint64_t *)(b + 8) * tb.numer / tb.denom / 1e9 : -1.0;
+						double t1 = t0 >= 0 ? (double)*(const uint64_t *)(b + 8 + 0x28 * (n - 1)) * tb.numer / tb.denom / 1e9 : -1.0;
+						fprintf(stderr, "LVMetal: flow   metadata %lu keys, ISPMotionData %lu bytes, %u samples %.4f..%.4f, now %.4f\n",
+						    (unsigned long)([md isKindOfClass:[NSDictionary class]] ? md.count : 0), (unsigned long)mo.length, n, t0, t1,
+						    (double)mach_absolute_time() * tb.numer / tb.denom / 1e9);
+						if (*cnt == 2 && [md isKindOfClass:[NSDictionary class]]) {
+							fprintf(stderr, "LVMetal: flow   keys %s\n",
+							    [[[md allKeys] componentsJoinedByString:@" "] UTF8String]);
+						}
+					}
 				}
 				((void (*)(id, SEL, void *, id))orig)(me, rs, sb, input);
 			}));
