@@ -1,0 +1,110 @@
+From b1950ffd57bd7e9443814816099afc768a3f4525 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 13 Dec 2026 01:29:08 +0000
+Subject: [PATCH] lavender 1411 sensor sample times
+
+---
+ iokit/Kernel/arm/TopazAudio.cpp   | 29 ++++++++++++++++++++++-------
+ iokit/Kernel/arm/hid/SweetHID.cpp |  3 +--
+ 2 files changed, 23 insertions(+), 9 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index 706fdc2..5160826 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -1180,7 +1180,9 @@ static void smgr_report(uint8_t action, uint8_t id) __attribute__((unused));
+ 
+ /* lavender (mk_snshid.py): which sensors the HID services want; kinds: 0 accel, 1 gyro, 2 mag, 3 light, 4 prox */
+ #define SNS_KINDS 5
+-extern "C" void lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z);    /* SweetHID.cpp */
++extern "C" void lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z, uint64_t ts);       /* SweetHID.cpp */
++static uint32_t sns_max_hz = 100;       /* lavender (mk_snsts.py): lv_sns_maxhz */
++static uint64_t sns_last_ts[5];         /* (mk_snsts.py) per kind: no sample before the previous one */
+ static const uint8_t sns_kind_id[SNS_KINDS] = { 0, 10, 20, 40, 40 }, sns_kind_dt[SNS_KINDS] = { 0, 0, 0, 1, 0 };
+ static volatile uint32_t sns_want_hz[SNS_KINDS];
+ static volatile bool sns_dirty;
+@@ -1201,7 +1203,7 @@ sns_in(unsigned k, uint8_t id)
+ static uint32_t
+ sns_hz(unsigned k)
+ {
+-	return k >= 3 ? sns_lp_hz : MIN(sns_want_hz[k], 100u);
++	return k >= 3 ? sns_lp_hz : MIN(sns_want_hz[k], sns_max_hz);
+ }
+ 
+ /* a refused (NAK) BUFFERING report is asked again after 1, 2, ... 10 s */
+@@ -1334,7 +1336,7 @@ smgr_report(uint8_t action, uint8_t id)
+ 
+ /* lavender (mk_snshid.py): one SMGR sample (Q16 Data[3]) to the HID services */
+ static void
+-sns_item(uint8_t sid, uint8_t dt, const uint8_t *data)
++sns_item(uint8_t sid, uint8_t dt, const uint8_t *data, uint64_t ts)
+ {
+ 	int32_t x, y, z;
+ 
+@@ -1349,7 +1351,11 @@ sns_item(uint8_t sid, uint8_t dt, const uint8_t *data)
+ 			LOG("t=%u.%03u smgr: sample %u of kind %u: %d %d %d (x1000)", T, sns_seen[k], k,
+ 			    (int)(((int64_t)x * 1000) >> 16), (int)(((int64_t)y * 1000) >> 16), (int)(((int64_t)z * 1000) >> 16));
+ 		}
+-		lv_sns_sample(k, x, y, z);
++		if (ts <= sns_last_ts[k]) {
++			ts = sns_last_ts[k] + 1;            /* (mk_snsts.py) */
++		}
++		sns_last_ts[k] = ts;
++		lv_sns_sample(k, x, y, z, ts);
+ 	}
+ }
+ 
+@@ -1363,6 +1369,7 @@ smgr_buffer(uint8_t action, uint8_t id)
+ 	unsigned k = id - 1u;
+ 	bool found = false;
+ 	(void)PE_parse_boot_argn("lv_sns_alscal", &alscal, sizeof(alscal));
++	(void)PE_parse_boot_argn("lv_sns_maxhz", &sns_max_hz, sizeof(sns_max_hz));        /* (mk_snsts.py) */
+ 	uint32_t cal = k == 3 ? alscal : 0;
+ 	for (uint32_t i = 0; i < sp_n; i++) {
+ 		found = found || sp_ids[i] == sns_kind_id[k];
+@@ -1394,7 +1401,7 @@ smgr_ind(const uint8_t *d, uint32_t len)
+ 	if (msg == 0x03 && v != NULL && l >= 1 && v[0] != 0) {
+ 		uint32_t isz = (uint32_t)(l - 1) / v[0];
+ 		for (uint32_t i = 0; i < v[0] && isz >= 14; i++) {
+-			sns_item(v[1 + i * isz], v[2 + i * isz], v + 3 + i * isz);
++			sns_item(v[1 + i * isz], v[2 + i * isz], v + 3 + i * isz, mach_absolute_time());
+ 		}
+ 	}
+ 	/* BUFFERING_IND (0x22): 0x01 ReportId, 0x02 Indices { u8 n, 12-byte { SensorId, DataType, FirstSampleIdx,
+@@ -1407,8 +1414,16 @@ smgr_ind(const uint8_t *d, uint32_t len)
+ 	}
+ 	for (uint32_t i = 0; msg == 0x22 && ix != NULL && sm != NULL && ls >= 1 && i < ix[0] && 1 + (i + 1) * 12 <= li; i++) {
+ 		const uint8_t *e = ix + 1 + i * 12;
+-		for (uint32_t j = e[2]; j < (uint32_t)e[2] + e[3] && j < sm[0] && 1 + (j + 1) * 16 <= ls; j++) {
+-			sns_item(e[0], e[1], sm + 1 + j * 16);
++		/* lavender (mk_snsts.py): DSPS time of each sample (first + running offsets); the last one is now */
++		uint32_t end = (uint32_t)e[2] + e[3], t = 0, last = 0;
++		for (uint32_t j = e[2]; j < end && j < sm[0] && 1 + (j + 1) * 16 <= ls; j++) {
++			last += j == e[2] ? 0 : *(const uint16_t *)(sm + 1 + j * 16 + 12);
++		}
++		uint64_t now = mach_absolute_time();
++		for (uint32_t j = e[2]; j < end && j < sm[0] && 1 + (j + 1) * 16 <= ls; j++) {
++			t += j == e[2] ? 0 : *(const uint16_t *)(sm + 1 + j * 16 + 12);
++			uint64_t back = (uint64_t)(last - t) * 19200000ull / 32768ull;
++			sns_item(e[0], e[1], sm + 1 + j * 16, now > back ? now - back : now);
+ 		}
+ 	}
+ }
+diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.cpp
+index 8b4e498..588009e 100644
+--- a/iokit/Kernel/arm/hid/SweetHID.cpp
++++ b/iokit/Kernel/arm/hid/SweetHID.cpp
+@@ -980,9 +980,8 @@ extern "C" volatile int lv_sns_fake[4];         /* bsd/dev/sweet_usb.c (mk_snsfa
+ 
+ /* Q16 sample from SMGR (Android frame) -> HID events; called on the TopazAudio thread */
+ extern "C" void
+-lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z)
++lv_sns_sample(unsigned kind, int32_t x, int32_t y, int32_t z, uint64_t ts)     /* (mk_snsts.py) ts: the sample's own time */
+ {
+-	uint64_t ts = mach_absolute_time();
+ 	SweetHIDSensor *s = kind < LVS_N ? lv_sns_svc[kind] : NULL;
+ 
+ 	/* lavender (mk_orientts.py): SMGR's frame (x up the screen, y to its right, z into it) -> Android's */
+-- 
+2.53.0
+
