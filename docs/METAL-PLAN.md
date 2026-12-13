@@ -359,3 +359,24 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   Idle with the display off (pw.ps1, 300 s settle + 180 s, one run each: pm1210a with, pm1210b lv_metal_plugin=0): quiet
   seconds 550 mW with / 521 without, inside the usual run-to-run spread (the first run 2 C warmer); no LVMetal process
   has CPU time in the quiet seconds.
+- 2026-12-13, the camera's still through NRF (the real library: a metallib inside the dyld shared cache, not
+  NRFV3.bundle's). From an all-green HEIC to the scene in its colours, in this order:
+  - Embedded coord::pixel samplers (pyramid_downsample gathers with one): Vulkan has no gather or ConstOffset on
+    unnormalized coordinates. Local Iridium declares them normalized and divides the coordinates by the level-0 size.
+  - Fragment textures bound with setFragmentTextures:withRange: (and the other range setters) went to
+    forwardInvocation and were lost: all range setters of the render and compute encoders added; a forwarded
+    message is logged once per class and selector (a fixed line count was used up by one selector).
+  - Blit encoder texture copies (copyFromTexture:sourceSlice:...) run on the GPU at commit, in order with the passes
+    (lvmtl_texture_copy_box).
+  - Every Metal fragment input was read flat (the provoking vertex's value): lvlower called nir_lower_io without
+    nir_lower_io_use_interpolated_input_intrinsics, so ir3 got load_input (ldlv). NRF's quads were two flat triangles.
+  - Magenta / green 16 px blocks (a NaN texel of the 252x189 level, spread by nearest upsampling): DenoiseChroma's
+    5x5 neighbourhood comes from 12 gathers at run-time offsets -2..2, which Iridium moved into the coordinates
+    (offset / size); at a texel centre the gather footprint flips with a rounding error, so some pixels got shifted
+    neighbours, every bilateral weight 0 and 0/0. Now the Offset image operand (ImageGatherExtended), texel space as
+    Metal. The rest (dark parts): the a5xx flushes half denormals, the noise thresholds there are denormal on Metal ->
+    lvlower's lv_half32 (default 1) runs float ALU on halves in 32 bits.
+  - Diagnostics: lv_mst=N (staged surface traffic with a 3x3 grid and impossible-chroma block counts, the still
+    draws' textures and geometry, NRF's chroma targets read back through the GPU per encoder), lv_mtt=PREFIX
+    (kernel dispatch trace), xnu lv_ave_chk=1 (impossible-chroma blocks in what AVE hands Venus). Photos decodes HEIC
+    in software (the D5500 tile session does not open).
