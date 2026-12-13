@@ -23,6 +23,10 @@
 #include <sys/sysctl.h>
 #include <execinfo.h>
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
+#include <mach/mach.h>
 
 static char lv_procs[256];
 
@@ -201,6 +205,93 @@ lv_ca_log_install(void)
  * methods whose arguments are all integers or pointers (passed on untouched in x2..x7). Tried again at every device
  * init, as CMCapture's classes may come later than LVMetal.
  */
+/*
+ * (DIAG, lv_camdiag) FigSignalErrorAt in the VideoProcessors bundles: every error they signal is printed with the
+ * caller's offset in its image, which names the failing check (the bundle's __got entry is pointed at a logger).
+ */
+static int32_t (*lv_fse_orig)(int32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+
+static int32_t
+lv_fse_log(int32_t err, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f, uintptr_t g)
+{
+	uintptr_t lr = (uintptr_t)__builtin_return_address(0);
+	Dl_info di;
+	static int said;
+	if (said++ < 200) {
+		if (dladdr((void *)lr, &di) && di.dli_fname != NULL) {
+			const char *n = strrchr(di.dli_fname, '/');
+			fprintf(stderr, "LVMetal: camdiag: FigSignalErrorAt %d from %s+0x%lx\n", (int)err, n != NULL ? n + 1 : di.dli_fname,
+			    (unsigned long)(lr - (uintptr_t)di.dli_fbase));
+		} else {
+			fprintf(stderr, "LVMetal: camdiag: FigSignalErrorAt %d from %p\n", (int)err, (void *)lr);
+		}
+	}
+	return lv_fse_orig != NULL ? lv_fse_orig(err, a, b, c, d, e, f, g) : err;
+}
+
+static void
+lv_fse_image(const struct mach_header *mh, intptr_t slide)
+{
+	Dl_info di;
+	if (!dladdr(mh, &di) || di.dli_fname == NULL || strstr(di.dli_fname, "/VideoProcessors/") == NULL) {
+		return;
+	}
+	const struct mach_header_64 *h = (const struct mach_header_64 *)mh;
+	const struct load_command *lc = (const struct load_command *)(h + 1);
+	const struct symtab_command *st = NULL;
+	const struct dysymtab_command *dy = NULL;
+	const struct segment_command_64 *linkedit = NULL;
+	for (uint32_t i = 0; i < h->ncmds; i++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize)) {
+		if (lc->cmd == LC_SYMTAB) {
+			st = (const struct symtab_command *)lc;
+		} else if (lc->cmd == LC_DYSYMTAB) {
+			dy = (const struct dysymtab_command *)lc;
+		} else if (lc->cmd == LC_SEGMENT_64 && strcmp(((const struct segment_command_64 *)lc)->segname, "__LINKEDIT") == 0) {
+			linkedit = (const struct segment_command_64 *)lc;
+		}
+	}
+	if (st == NULL || dy == NULL || linkedit == NULL) {
+		return;
+	}
+	uintptr_t base = (uintptr_t)slide + linkedit->vmaddr - linkedit->fileoff;
+	const struct nlist_64 *syms = (const struct nlist_64 *)(base + st->symoff);
+	const char *strs = (const char *)(base + st->stroff);
+	const uint32_t *ind = (const uint32_t *)(base + dy->indirectsymoff);
+	int hooked = 0;
+	lc = (const struct load_command *)(h + 1);
+	for (uint32_t i = 0; i < h->ncmds; i++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize)) {
+		if (lc->cmd != LC_SEGMENT_64) {
+			continue;
+		}
+		const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+		const struct section_64 *sc = (const struct section_64 *)(sg + 1);
+		for (uint32_t k = 0; k < sg->nsects; k++, sc++) {
+			uint32_t type = sc->flags & SECTION_TYPE;
+			if (type != S_NON_LAZY_SYMBOL_POINTERS && type != S_LAZY_SYMBOL_POINTERS) {
+				continue;
+			}
+			void **slots = (void **)((uintptr_t)slide + sc->addr);
+			for (uint64_t j = 0; j < sc->size / sizeof(void *); j++) {
+				uint32_t si = ind[sc->reserved1 + j];
+				if (si & (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) {
+					continue;
+				}
+				if (strcmp(strs + syms[si].n_un.n_strx, "_FigSignalErrorAt") != 0) {
+					continue;
+				}
+				if (lv_fse_orig == NULL && slots[j] != (void *)lv_fse_log) {
+					lv_fse_orig = (int32_t (*)(int32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t))slots[j];
+				}
+				vm_address_t pg = (vm_address_t)&slots[j] & ~(vm_address_t)(vm_page_size - 1);
+				vm_protect(mach_task_self(), pg, vm_page_size, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+				slots[j] = (void *)lv_fse_log;
+				hooked++;
+			}
+		}
+	}
+	fprintf(stderr, "LVMetal: camdiag: FigSignalErrorAt in %s: %d slots\n", di.dli_fname, hooked);
+}
+
 static void
 lv_camdiag_install(void)
 {
@@ -245,6 +336,7 @@ lv_camdiag_install(void)
 	/* (DIAG) +[NSBundle bundleWithPath:] for the processor bundles: the path CMCapture builds and the answer */
 	static int nsb;
 	if (!nsb++) {
+		_dyld_register_func_for_add_image(lv_fse_image);
 		Method m = class_getClassMethod(objc_getClass("NSBundle"), sel_registerName("bundleWithPath:"));
 		if (m != NULL) {
 			IMP o = method_getImplementation(m);
