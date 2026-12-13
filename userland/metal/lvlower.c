@@ -8,6 +8,11 @@
  *  - textures and samplers: gallium slot = Iridium's internal binding;
  *  - SSBO/UBO loads in 32-bit words, half varyings passed as 32-bit.
  */
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
+#include <stdlib.h>
+#include <string.h>
 #include "compiler/spirv/nir_spirv.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
@@ -59,6 +64,76 @@ lower_res(nir_builder *b, nir_intrinsic_instr *in, void *data)
    default:
       return false;
    }
+}
+
+/*
+ * Metal keeps half denormals (from 6e-8), the a5xx flushes them in its half ALU. NRF's chroma denoiser has noise
+ * thresholds in that range in dark parts of a picture: flushed to 0 there, every weight of its bilateral filter is 0
+ * and the texel 0/0 - green blocks in the photos. Boot-arg lv_half32 (default 1): float ALU on halves runs in 32 bits
+ * (the values stay 32-bit between such operations; they are rounded to 16 bits where they are stored or selected).
+ */
+static unsigned
+half32_size(const nir_instr *in, void *data)
+{
+   (void)data;
+   if (in->type != nir_instr_type_alu)
+      return 0;
+   const nir_alu_instr *a = nir_instr_as_alu(in);
+   const nir_op_info *info = &nir_op_infos[a->op];
+   if (info->is_conversion)
+      return 0;
+   bool fl = false, half = a->def.bit_size == 16;
+   if (nir_alu_type_get_type_size(info->output_type) != 0 && info->output_type != nir_type_bool1)
+      return 0;
+   fl |= nir_alu_type_get_base_type(info->output_type) == nir_type_float;
+   for (unsigned i = 0; i < info->num_inputs; i++) {
+      if (nir_alu_type_get_type_size(info->input_types[i]) != 0)
+         return 0;
+      fl |= nir_alu_type_get_base_type(info->input_types[i]) == nir_type_float;
+      half |= nir_src_bit_size(a->src[i].src) == 16;
+   }
+   return fl && half ? 32 : 0;
+}
+
+/* f2f32(f2f16(a@32)) -> a: what lowering the halves' operations left between two of them */
+static bool
+half32_unround(nir_builder *b, nir_alu_instr *a, void *data)
+{
+   (void)b; (void)data;
+   if (a->op != nir_op_f2f32)
+      return false;
+   nir_alu_instr *in = nir_src_as_alu_instr(a->src[0].src);
+   if (!in || (in->op != nir_op_f2f16 && in->op != nir_op_f2f16_rtne && in->op != nir_op_f2f16_rtz &&
+               in->op != nir_op_f2fmp) || nir_src_bit_size(in->src[0].src) != 32)
+      return false;
+   for (unsigned c = 0; c < a->def.num_components; c++) {
+      if (a->src[0].swizzle[c] != c || in->src[0].swizzle[c] != c)
+         return false;
+   }
+   if (a->def.num_components != in->src[0].src.ssa->num_components)
+      return false;
+   nir_def_rewrite_uses(&a->def, in->src[0].src.ssa);
+   return true;
+}
+
+static int
+half32_on(void)
+{
+   static int on = -1;
+   if (on < 0) {
+      on = 1;
+#ifdef __APPLE__
+      char ba[1024];
+      size_t n = sizeof(ba) - 1;
+      if (sysctlbyname("kern.bootargs", ba, &n, NULL, 0) == 0) {
+         ba[n] = 0;
+         const char *p = strstr(ba, "lv_half32=");
+         if (p != NULL && (p == ba || p[-1] == ' '))
+            on = atoi(p + 10) != 0;
+      }
+#endif
+   }
+   return on;
 }
 
 /* a5xx has no 16-bit varyings (ldlv/bary half dst fails validation): pass them as 32-bit */
@@ -350,6 +425,10 @@ mem:
    NIR_PASS_V(s, nir_lower_samplers);
    NIR_PASS_V(s, nir_shader_intrinsics_pass, lower_image, nir_metadata_control_flow, NULL);
    s->info.num_images = 8;
+   if (half32_on()) {
+      NIR_PASS_V(s, nir_lower_bit_size, half32_size, NULL);
+      NIR_PASS_V(s, nir_shader_alu_pass, half32_unround, nir_metadata_control_flow, NULL);
+   }
    NIR_PASS_V(s, nir_opt_dce);
    if (map) {
       /* what the function constants leave (VideoToolbox: most textures are behind constant branches) */
