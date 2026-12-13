@@ -24,7 +24,10 @@ import adt
 # 2.81 GB. Since xnu 1197 the GPU maps iOS's own pages through its SMMU by default and the pool holds only
 # the window server's screens (peak ~81 MB): pool 128 MB (64 MB chunks; the base is a 32 MB block), 3.31 GB
 # for iOS. Kernels before 1197, or gpu_identity=1, need the 0xca000000 layout (*-2.81g.adt).
-PHYS_BASE, MEM_SIZE = 0xAA000000, 0x17E000000 - 0xAA000000
+# 2026-12-13 (runs cf1213e/f): the camera's surfaces (preview 1504x1128 x ~20, stills, metadata) and the raw buffers
+# took the 128 MB pool to 125 MB; surfaces that no longer fit came from iOS's RAM, where the GPU does not read
+# them (black preview). Pool 256 MB (base 0xb2000000), 3.19 GB for iOS.
+PHYS_BASE, MEM_SIZE = 0xB2000000, 0x17E000000 - 0xB2000000
 SOC_BASE = 0x01000000           # /arm-io children are relative to this; must not be 0
 GICD, GICD_SIZE = 0x17A00000, 0x10000
 GICR, GICR_SIZE = 0x17B00000, 0x100000
