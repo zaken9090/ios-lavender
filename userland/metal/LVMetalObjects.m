@@ -1596,6 +1596,16 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	if (lv_tt_left > 0 && lv_tt_on(_pipe)) {
 		fprintf(stderr, "LVMetal: trace %s: dispatch %lux%lu groups of %lux%lu\n", _pipe != nil ? _pipe->_name.UTF8String : "-",
 		    (unsigned long)g.width, (unsigned long)g.height, (unsigned long)t.width, (unsigned long)t.height);
+		for (unsigned k = 0; k < 4; k++) {
+			id b = _buf[k];
+			const uint8_t *c = [b respondsToSelector:@selector(contents)] ? (const uint8_t *)[b contents] : NULL;
+			if (c != NULL) {
+				c += _off[k];
+				fprintf(stderr, "LVMetal: trace   buffer %u (%s, offset %lu): %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
+				    k, object_getClassName(b), (unsigned long)_off[k], c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8], c[9],
+				    c[10], c[11], c[12], c[13], c[14], c[15]);
+			}
+		}
 	}
 	[self lv_record:g block:t];
 }
