@@ -1256,6 +1256,9 @@ lv_default_depth(void)
 }
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return (NSUInteger)lv_bootarg("lv_metal_maxthreads", 128); }   /* (512 hung the GPU, run prdl) */
 - (NSUInteger)threadExecutionWidth { return 32; }
+/* a kernel's imageblock (NRF's pyramid): each thread stores its own elements straight to the texture (the cache's
+ * lowering), so no block memory is used; the answer is the size Metal would use, 8 bytes an element being the kernel's */
+- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { return d.width * d.height * 8; }
 - (NSUInteger)staticThreadgroupMemoryLength { return 0; }
 - (BOOL)supportIndirectCommandBuffers { return NO; }
 - (void)dealloc
@@ -1307,6 +1310,7 @@ lv_default_depth(void)
 - (void)popDebugGroup { }
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s { (void)s; }
 - (MTLDispatchType)dispatchType { return MTLDispatchTypeSerial; }
+- (void)setImageblockWidth:(NSUInteger)w height:(NSUInteger)h { (void)w; (void)h; }   /* (see imageblockMemoryLength...) */
 
 - (void)lv_record:(MTLSize)groups block:(MTLSize)block
 {

@@ -1712,6 +1712,56 @@ lvmtl_cstest(void)
       }
       pipe_resource_reference(&pb, NULL);
    }
+   /*
+    * T21 (before T20, which may hang): the size of a written texture asked in a kernel (ir3 getsize on the image's
+    * texture state; so far only fragment functions asked a size, of sampled textures). The NRF pyramid kernel
+    * compares its position with the output's size before it writes: a size of 0 would make it write nothing.
+    * One thread writes (width - 256, height) / 255 of T7's 281x91 BGRA image into its first pixel: 25, 91.
+    */
+   if (ok && img2) {
+      cs_begin(&b, "lv_t21");
+      nir_def *zero = nir_imm_int(&b, 0);
+      nir_def *size = nir_image_size(&b, 2, 32, nir_imm_int(&b, 1), zero, .image_dim = GLSL_SAMPLER_DIM_2D,
+                                     .format = PIPE_FORMAT_NONE);
+      nir_def *w = nir_fmul_imm(&b, nir_i2f32(&b, nir_iadd_imm(&b, nir_channel(&b, size, 0), -256)), 1.0 / 255);
+      nir_def *h = nir_fmul_imm(&b, nir_i2f32(&b, nir_channel(&b, size, 1)), 1.0 / 255);
+      nir_image_store(&b, nir_imm_int(&b, 1), nir_vec4(&b, zero, zero, zero, zero), nir_undef(&b, 1, 32),
+                      nir_vec4(&b, w, h, nir_imm_float(&b, 0.0f), nir_imm_float(&b, 1.0f)), zero,
+                      .image_dim = GLSL_SAMPLER_DIM_2D, .format = PIPE_FORMAT_NONE, .src_type = nir_type_float32);
+      ok = cs_run("T21 size of a written texture", cs_end(&b), ssbo, img2, NULL, samp, 0xff195b00);
+   }
+   /*
+    * T20: threadgroup memory (ir3 stl / ldl) and the threadgroup barrier, which no kernel run so far has used
+    * (Metal threadgroup variables; a kernel imageblock would need them if its threads read each other's elements).
+    * 2048 threads in groups of 32: each stores its neighbour's number (thread x ^ 1 of the group) into the
+    * neighbour's word of the group's memory, all meet at the barrier, then each copies its own word - written by
+    * the neighbour - into its record (ir3: stl.u32, fence.l.r.w, bar.g.l, ldl.u32). Last on purpose: a hang here
+    * costs one GPU reset and no other test.
+    */
+   uint32_t *clear = ok && big ? calloc(2048, 40) : NULL;
+   if (clear) {
+      pipe_buffer_write(pctx, big, 0, 2048 * 40, clear);
+      free(clear);
+      cs_block[0] = 32;
+      cs_grid[0] = 64;
+      nir_shader *sh = cs_begin(&b, "lv_t20");
+      sh->info.workgroup_size[0] = 32;
+      sh->info.shared_size = 32 * 4;
+      nir_def *first = nir_ishl_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 5);
+      nir_def *x = nir_channel(&b, nir_load_local_invocation_id(&b), 0);
+      nir_def *other = nir_ixor(&b, x, nir_imm_int(&b, 1));
+      nir_store_shared(&b, nir_iadd_imm(&b, nir_iadd(&b, first, other), 0x2000), nir_ishl_imm(&b, other, 2),
+                       .write_mask = 1, .align_mul = 4);
+      nir_barrier(&b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP,
+                  .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared);
+      nir_def *v = nir_load_shared(&b, 1, 32, nir_ishl_imm(&b, x, 2), .align_mul = 4);
+      nir_store_ssbo(&b, v, nir_imm_int(&b, 0), nir_imul_imm(&b, nir_iadd(&b, first, x), 40), .write_mask = 1,
+                     .align_mul = 4);
+      cs_run("T20 threadgroup memory + barrier", cs_end(&b), big, NULL, NULL, samp, 0x2000);
+      ok = cs_count("T20", big, 0x2000);
+      cs_block[0] = 1;
+      cs_grid[0] = 1;
+   }
    pipe_resource_reference(&big, NULL);
    pipe_resource_reference(&img2, NULL);
    pipe_resource_reference(&tex2, NULL);

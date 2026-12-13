@@ -183,6 +183,10 @@ lower_image(nir_builder *b, nir_intrinsic_instr *in, void *data)
  * removed the dead code, the slots still used are numbered again from 0 (textures, samplers, images apart) when one
  * of them is past the A512's limits; map->tex/samp/img[Iridium slot] = the new slot, 0xff not used. Otherwise the
  * map is the identity and the shader as before.
+ * A kernel's slots are always packed: only then does the map say which of the declared textures a specialization
+ * leaves unused (NRF's pyramid_downsample takes its luma or its chroma textures, by two function constants, and the
+ * caller binds only those), and LVMetal skips a dispatch that has an empty texture or image slot below its highest
+ * (Iridium's slots start past the buffers' binding 0, so an unpacked kernel with a buffer argument always has one).
  */
 struct lv_slotmap {
    uint8_t tex[128], samp[128], img[128];
@@ -192,7 +196,7 @@ static void
 lv_pack_slots(nir_shader *s, struct lv_slotmap *m)
 {
    bool used_t[128] = { 0 }, used_s[128] = { 0 }, used_i[128] = { 0 };
-   bool over = false;
+   bool over = s->info.stage == MESA_SHADER_COMPUTE;
    nir_foreach_function_impl (impl, s) {
       nir_foreach_block (block, impl) {
          nir_foreach_instr (instr, block) {

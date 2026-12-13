@@ -292,6 +292,43 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   far) and copies it back after its work, like the staged textures. Two whole-surface copies per use: fine for the
   Live Photo movie's frames; a direct import of the surface's memory as a gallium buffer would save them (needs the
   CPU cache kept in step in both directions).
+- 2026-12-13, the still-photo denoise node's shaders (NRFV3 bundle; host side only, nothing of it run on the phone
+  yet): it draws with the kernel pyramid_downsample and RemixDenoise_vert, DenoiseChroma_frag, RemixLuma_frag,
+  DenoiseRemixLumaChroma_frag, DenoiseLumaDenoiseRemixChroma_frag; the kernel and the last two did not translate.
+  All six translate, lower and compile to ir3 now, also with their function constants set (spv2ir3 -m -s), and are
+  in the local cache (84 functions: `metalcache.py all8.cache ... --base all7.cache default.metallib:<the six>`; the
+  78 old functions' NIR and the old libraries' SPIR-V byte for byte as before).
+  - Imageblock of a kernel (local Iridium): memory of the threadgroup, one element per position
+    (air.imageblock_data(position), sized by the encoder's setImageblockWidth:height:). What the two kernels of the
+    bundle do with it (the IR read): a thread stores into the elements at f(its position in the group) - pyramid:
+    (2x, y) and (2x + 1, y), luma at +0, chroma at +4 - all meet at a barrier for imageblock memory, and the one
+    thread whose element is (0, 0) writes a member of the whole block into a texture
+    (air.write_imageblock_slice_to_texture_2d: the element of the slice pointer goes to the texel given, here
+    f(position in the grid), the block around it). No thread reads an element. So no threadgroup memory is used: a
+    thread keeps what it stored in variables of its own (value, position, "stored" flag) and, at the slice write -
+    whose "my element is (0, 0)" condition is taken as true in every thread - writes its own elements at the write's
+    texel + (element - element of the slice pointer), inside the texture only. The barrier is dropped. Iridium checks
+    the shape (elements only stored or sliced, whole-block write alone under that condition, texel and element the
+    same shifts / products of the grid and group positions) and refuses any other. Assumed, not checkable: every
+    element the group stores lies in the block the encoder sized; cut at the texture's edge as Metal does.
+  - Also local Iridium: a texture handle put into a struct value (kept symbolically; the two fragment functions
+    leave it unused); `getelementptr T, array variable, n` as the array's element n (they fill a local half[25]);
+    a written texture read or written at 16-bit coordinates gets 32-bit ones (ir3's image offset maths).
+  - lvlower.c: a kernel's slots are always packed (before: only past the A512's limits). The map then tells LVMetal
+    which declared textures a specialization leaves unused (pyramid_downsample: luma or chroma by two function
+    constants, only those bound), and there is no empty slot below the used ones (LVMetal skips such a dispatch;
+    Iridium's slots start past the buffers' binding 0).
+  - Self-tests (lv_metal_cstest): T21 the size of a written texture asked in a kernel (the pyramid kernel compares
+    with it before it writes; ir3 getsize on the image's texture state), T20 threadgroup memory + barrier (ir3 stl,
+    ldl, bar, fence; not needed by these kernels, for Metal threadgroup variables; last, it may hang).
+  - New to the A512 in these shaders (no function of the old cache has them): gather4r/g with and without offset
+    (the kernel: 115 gathers through a pixel-coordinate nearest sampler), getsize of an image, and in the fragment
+    functions samgq, getlod, getinfo (Iridium's sample with a variable offset), sam.o, rndne.f, min.s/max.s. The
+    half derivative (dfdx/dfdy of a half) is still as noted on 2026-12-02.
+  - Not done: FuseLumaBand_Frag and its three siblings (arrays of textures, render target inputs);
+    blackSubtractAndAddingContrast (the same imageblock shape: translates and compiles, but reads its read_write
+    texture - ldib, never run on the A512 - so it is not in the cache); air.is_null_texture stays "unbound"
+    (the remix functions' skin and sky masks are never used).
 
 ## Stage 3 next: running the shaders (plan)
 
