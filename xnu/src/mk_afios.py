@@ -6,8 +6,8 @@ commands and reads the AF section of each frame's metadata. Taken now:
   a scan; with "lock" the lens then stays until continuous AF is switched on again;
 - 0x702 manual focus (+0xc position 0..255, +0x10 command tag): the lens there, no automatic scans;
 - 0x840f continuous AF (+0xc on/off); 0x8409 focus mode (kept, read back by 0x840a);
-- 0x8401 AF window (+0xc index, +0x10 u16 x, y, width, height): window 0 is the region the sharpness is measured
-  in (full-sensor coordinates 4000x3000 when it fits there, else the middle third);
+- 0x8401 AF window (+0xc index 0..15, +0x10 u16 x, y, width, height on a 0..1000 scale; iOS's default is a 5x3 grid
+  around the middle): the sharpness is measured in the box around the windows (else the middle third);
 - getters 0x703 (position), 0x709 (DAC code).
 AF section (3): focus score +0x0 and window 0's +0x1c, scan position +0x8, one-shot busy +0x16, stable +0x18,
 position +0x1a / +0xd3e, lens moving +0x1a8, focus mode +0x1ac, focusing state +0xaa8 (1 scanning), continuous AF
@@ -43,7 +43,7 @@ patch('iokit/Kernel/arm/LavenderIsp.cpp', [
 	/* (mk_afios.py) iOS's side: a one-shot scan asked for, hold after it, manual position, continuous AF, the
 	 * echoed tags, focus mode, window 0 (full-sensor x, y, w, h; w 0: the middle third) */
 	uint32_t oneshot, hold, manual, cont, focustag, mantag, mode, lastpos, lastscore;
-	uint16_t win[4];
+	uint16_t win[16][4];
 } s_afs;
 
 /* (mk_afios.py) lens code <-> iOS's position (0 infinity .. 255 macro) */
@@ -115,14 +115,23 @@ isp_af_code(uint32_t pos)
 } s_job;'''),
 ('''	s_job.bands = s_band_threads + 1 < s_cam_bands ? s_band_threads + 1 : s_cam_bands;''',
  '''	s_job.bands = s_band_threads + 1 < s_cam_bands ? s_band_threads + 1 : s_cam_bands;
-	/* (mk_afios.py) window 0 when iOS gave one inside the 4000x3000 sensor, else the middle third */
+	/* (mk_afios.py) the box around iOS's AF windows (0..1000 on both axes), else the middle third */
 	{
-		const uint16_t *w = s_afs.win;
-		if (w[2] >= 64 && w[3] >= 64 && w[0] + w[2] <= 4000u && w[1] + w[3] <= 3000u) {
-			s_job.ax0 = (uint32_t)w[0] * W / 4000;
-			s_job.ax1 = (uint32_t)(w[0] + w[2]) * W / 4000;
-			s_job.ay0 = (uint32_t)w[1] * H / 3000;
-			s_job.ay1 = (uint32_t)(w[1] + w[3]) * H / 3000;
+		uint32_t x0 = 1000, y0 = 1000, x1 = 0, y1 = 0;
+		for (unsigned i = 0; i < 16; i++) {
+			const uint16_t *w = s_afs.win[i];
+			if (w[2] != 0 && w[3] != 0 && w[0] + w[2] <= 1000u && w[1] + w[3] <= 1000u) {
+				x0 = w[0] < x0 ? w[0] : x0;
+				y0 = w[1] < y0 ? w[1] : y0;
+				x1 = w[0] + w[2] > x1 ? w[0] + w[2] : x1;
+				y1 = w[1] + w[3] > y1 ? w[1] + w[3] : y1;
+			}
+		}
+		if (x1 >= x0 + 20 && y1 >= y0 + 20) {
+			s_job.ax0 = x0 * W / 1000;
+			s_job.ax1 = x1 * W / 1000;
+			s_job.ay0 = y0 * H / 1000;
+			s_job.ay1 = y1 * H / 1000;
 		} else {
 			s_job.ax0 = W / 3;
 			s_job.ax1 = 2 * W / 3;
@@ -223,8 +232,8 @@ isp_af_code(uint32_t pos)
 		what = "focus mode get";
 		break;
 	case 0x8401:
-		if (len >= 0x18 && a1 == 0) {
-			memcpy(s_afs.win, buf + 0x10, 8);
+		if (len >= 0x18 && a1 < 16) {
+			memcpy(s_afs.win[a1], buf + 0x10, 8);
 		}
 		if (len >= 0x18) {
 			uint16_t w[4];

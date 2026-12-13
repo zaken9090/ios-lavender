@@ -1,15 +1,15 @@
-From 550dc6eaf0b6f10678e6c748cd8eadd4804bffce Mon Sep 17 00:00:00 2001
+From 94ad2219655625d59dea08e2846e0fccb71e686a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 19:11:01 +0000
+Date: Sun, 13 Dec 2026 19:12:04 +0000
 Subject: [PATCH] lavender: the ISP's autofocus speaks H10ISP's focus commands
  and AF metadata
 
 ---
- iokit/Kernel/arm/LavenderIsp.cpp | 144 +++++++++++++++++++++++++++++--
- 1 file changed, 138 insertions(+), 6 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 153 +++++++++++++++++++++++++++++--
+ 1 file changed, 147 insertions(+), 6 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index d15a3ab..ed367e1 100644
+index d15a3ab..0c1ddcf 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -286,8 +286,27 @@ static struct {
@@ -19,7 +19,7 @@ index d15a3ab..ed367e1 100644
 +	/* (mk_afios.py) iOS's side: a one-shot scan asked for, hold after it, manual position, continuous AF, the
 +	 * echoed tags, focus mode, window 0 (full-sensor x, y, w, h; w 0: the middle third) */
 +	uint32_t oneshot, hold, manual, cont, focustag, mantag, mode, lastpos, lastscore;
-+	uint16_t win[4];
++	uint16_t win[16][4];
  } s_afs;
  
 +/* (mk_afios.py) lens code <-> iOS's position (0 infinity .. 255 macro) */
@@ -89,18 +89,27 @@ index d15a3ab..ed367e1 100644
  		}
  	}
  	s_band_out[k].ysum = ysum;
-@@ -668,6 +698,22 @@ isp_fill_camera(SweetSurface *s)
+@@ -668,6 +698,31 @@ isp_fill_camera(SweetSurface *s)
  	s_job.front = front;
  	s_job.full = full;
  	s_job.bands = s_band_threads + 1 < s_cam_bands ? s_band_threads + 1 : s_cam_bands;
-+	/* (mk_afios.py) window 0 when iOS gave one inside the 4000x3000 sensor, else the middle third */
++	/* (mk_afios.py) the box around iOS's AF windows (0..1000 on both axes), else the middle third */
 +	{
-+		const uint16_t *w = s_afs.win;
-+		if (w[2] >= 64 && w[3] >= 64 && w[0] + w[2] <= 4000u && w[1] + w[3] <= 3000u) {
-+			s_job.ax0 = (uint32_t)w[0] * W / 4000;
-+			s_job.ax1 = (uint32_t)(w[0] + w[2]) * W / 4000;
-+			s_job.ay0 = (uint32_t)w[1] * H / 3000;
-+			s_job.ay1 = (uint32_t)(w[1] + w[3]) * H / 3000;
++		uint32_t x0 = 1000, y0 = 1000, x1 = 0, y1 = 0;
++		for (unsigned i = 0; i < 16; i++) {
++			const uint16_t *w = s_afs.win[i];
++			if (w[2] != 0 && w[3] != 0 && w[0] + w[2] <= 1000u && w[1] + w[3] <= 1000u) {
++				x0 = w[0] < x0 ? w[0] : x0;
++				y0 = w[1] < y0 ? w[1] : y0;
++				x1 = w[0] + w[2] > x1 ? w[0] + w[2] : x1;
++				y1 = w[1] + w[3] > y1 ? w[1] + w[3] : y1;
++			}
++		}
++		if (x1 >= x0 + 20 && y1 >= y0 + 20) {
++			s_job.ax0 = x0 * W / 1000;
++			s_job.ax1 = x1 * W / 1000;
++			s_job.ay0 = y0 * H / 1000;
++			s_job.ay1 = y1 * H / 1000;
 +		} else {
 +			s_job.ax0 = W / 3;
 +			s_job.ax1 = 2 * W / 3;
@@ -112,7 +121,7 @@ index d15a3ab..ed367e1 100644
  	uint32_t workers = s_band_threads;
  	if (workers != 0) {
  		s_job_done = 0;
-@@ -1109,14 +1155,31 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
+@@ -1109,14 +1164,31 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
  			 * +0x9c no face rectangle, +0xaa2 the statistics are new (state 0 at +0xaa8: focused), +0xd20 no focus
  			 * region, +0xd3c the block is valid */
  			uint16_t focus = (uint16_t)(s_isp_focus > 255 ? 255 : s_isp_focus);
@@ -147,7 +156,7 @@ index d15a3ab..ed367e1 100644
  			isp_put32(b, len, 0x09c, 0xffff);
  			isp_put16(b, len, 0xaa2, 1);
  			isp_put32(b, len, 0xd20, 0xffffffff);
-@@ -1301,6 +1364,74 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -1301,6 +1373,74 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  		isp_torch(0);
  		what = "torch off";
  		break;
@@ -196,8 +205,8 @@ index d15a3ab..ed367e1 100644
 +		what = "focus mode get";
 +		break;
 +	case 0x8401:
-+		if (len >= 0x18 && a1 == 0) {
-+			memcpy(s_afs.win, buf + 0x10, 8);
++		if (len >= 0x18 && a1 < 16) {
++			memcpy(s_afs.win[a1], buf + 0x10, 8);
 +		}
 +		if (len >= 0x18) {
 +			uint16_t w[4];
@@ -222,7 +231,7 @@ index d15a3ab..ed367e1 100644
  	default:
  		break;
  	}
-@@ -1404,6 +1535,7 @@ lv_isp_start(void)
+@@ -1404,6 +1544,7 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_isp_meta", &s_isp_meta, sizeof(s_isp_meta));              /* (mk_ispmeta.py) */
  	PE_parse_boot_argn("lv_isp_focus", &s_isp_focus, sizeof(s_isp_focus));
  	PE_parse_boot_argn("lv_af", &s_af, sizeof(s_af));                /* (mk_af.py) */
