@@ -9,10 +9,9 @@ items and never called the driver.
 Now control 2 is published with "multi-selector" (docs/IOAUDIO2-ABI.md section 1); its "value" is then an array of
 the chosen item IDs (the HAL reads it with CACFDictionary::GetArray, "there is no selector value" otherwise, and fails
 the set with 'nope'). The driver takes
-SetMultiControlValue (selector 8: control ID, then the item IDs): the top microphone records if any chosen item is a
+SetMultiControlValue (selector 8: in the control ID, then the item IDs; out the applied item IDs): the top microphone records if any chosen item is a
 top one ('smic' back, 'fmic' front), else the bottom one. Like a single set (selector 2) it republishes the device
-and sends 'cval' for control 2 and the device's 'prop' {'ssrc', 'inpt'}: the HAL waits for the latter (with 'cval'
-alone it still timed out).
+and sends 'cval' for control 2 and the device's 'prop' {'ssrc', 'inpt'}.
 
 usage: python mk_audiosrc.py XNU_TREE
 """
@@ -89,9 +88,10 @@ rep('''	case 5:
 			dev->srcMask = mask;
 			lv_mic_select(ch);
 			LOG("%s: data sources set (%s mic)", dev->uid, ch ? "top" : "bottom");
-			if (a->structureOutput != NULL && a->structureOutputSize != 0) {
-				uint32_t o = a->structureOutputSize < a->structureInputSize ? a->structureOutputSize : a->structureInputSize;
-				memcpy(a->structureOutput, a->structureInput, o);
+			if (a->structureOutput != NULL) {       /* the applied item IDs (the HAL's out values), no control ID */
+				uint32_t o = a->structureInputSize - 4;
+				o = a->structureOutputSize < o ? a->structureOutputSize & ~3u : o;
+				memcpy(a->structureOutput, (const uint8_t *)a->structureInput + 4, o);
 				a->structureOutputSize = o;
 			}
 			dev->publish(this);
