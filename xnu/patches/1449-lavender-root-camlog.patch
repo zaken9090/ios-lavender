@@ -1,0 +1,27 @@
+From 0de2470b359e4b6fc60f60323d451d2016f28650 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 15:53:14 +0000
+Subject: [PATCH] lavender: DIAG - an optional log-level file for the Camera
+ app among the root files
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/topaz_fw.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
+index 8799d93..4b77071 100644
+--- a/bsd/dev/topaz_fw.c
++++ b/bsd/dev/topaz_fw.c
+@@ -470,6 +470,8 @@ lavender_userland_install(void)
+ 		{ "CoreWiFi.plist", "/System/Library/FeatureFlags/Domain/CoreWiFi.plist" },
+ 		/* lavender (mk_rootcm.py): CMCapture / H10ISP debug switches, only when the payload has them */
+ 		{ "coremedia.plist", "/private/var/mobile/Library/Preferences/com.apple.coremedia.plist" },
++		/* lavender (mk_rootcamlog.py): the Camera app's log levels, only when the payload has them */
++		{ "camlog.plist", "/Library/Preferences/Logging/Subsystems/com.apple.camera.plist" },
+ 		/* lavender (mk_rootave.py): the AVE encoder's log switches, only when the payload has them */
+ 		{ "ave_log.cfg", "/private/var/mobile/Media/DCIM/ave_log.cfg" },
+ 	};
+-- 
+2.53.0
+
