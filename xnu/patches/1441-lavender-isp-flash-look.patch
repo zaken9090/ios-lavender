@@ -1,0 +1,82 @@
+From cfa0ba9bb4699a9eb7cc444ad1fd704ddd1b01b3 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 10:28:13 +0000
+Subject: [PATCH] lavender: the display flash lights in the scene's colour, and
+ its still waits for the light
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 1b4601c..33b3772 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -136,6 +136,9 @@ static volatile uint32_t s_isp_still_req;
+ /* lavender (mk_ispflash.py): the display flash was prepared (op 0x135, 1) / the next still had it; lv_isp_flash */
+ static volatile uint32_t s_isp_flash_prep, s_isp_flash_still;
+ static uint32_t s_isp_flash = 1;
++/* lavender (mk_ispflashlook.py): a still with the display flash waits this long (ms) after the capture command */
++static uint32_t s_isp_flash_wait = 150;
++static uint64_t s_isp_flash_t0;
+ static uint32_t s_isp_still_wait = 1000;
+ static uint64_t s_isp_still_since;
+ 
+@@ -1008,6 +1011,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 			still = true;
+ 		}
+ 	}
++	/* lavender (mk_ispflashlook.py): the display flash's light is on the panel a frame or two after the command */
++	if (still && s_isp_flash_still && s_isp_flash_wait != 0) {
++		uint64_t fns = 0;
++		absolutetime_to_nanoseconds(mach_absolute_time() - s_isp_flash_t0, &fns);
++		still = fns / 1000000 >= s_isp_flash_wait;
++	}
+ 	if (still && isp_take_pair(2, 3, &bi, &bm)) {
+ 		if (s_isp_still_req != 0) {
+ 			s_isp_still_req--;
+@@ -1341,15 +1350,22 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
+ 			isp_put16(b, len, 0xd3e, focus);
+ 			break;
+ 		}
+-		case 4:         /* AWB: stable, colour temperature, the computed / grey world / current gains */
++		case 4: {       /* AWB: stable, colour temperature, the computed / grey world gains, the light's estimate */
+ 			isp_put16(b, len, 0x004, 1);
+ 			isp_put32(b, len, 0x008, 5000);
++			/* lavender (mk_ispflashlook.py): +0xac the light's RGB estimate (the inverse of the gains, the strongest
++			 * channel 0xffff; the display flash takes its colour from it) */
++			uint32_t gmin = wb[0];
++			for (uint32_t i = 1; i < 3; i++) {
++				gmin = wb[i] < gmin ? wb[i] : gmin;
++			}
+ 			for (uint32_t i = 0; i < 3; i++) {
+ 				isp_put16(b, len, 0x00c + 2 * i, wb[i]);
+ 				isp_put16(b, len, 0x08c + 2 * i, wb[i]);
+-				isp_put16(b, len, 0x0ac + 2 * i, wb[i]);
++				isp_put16(b, len, 0x0ac + 2 * i, (uint16_t)(wb[i] ? 65535u * gmin / wb[i] : 0xffff));
+ 			}
+ 			break;
++		}
+ 		case 7:         /* applied colour: gains, identity matrix (Q4.12), black level */
+ 			for (uint32_t i = 0; i < 3; i++) {
+ 				isp_put16(b, len, 0x058 + 2 * i, wb[i]);
+@@ -1448,6 +1464,7 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 		if (s_isp_flash_prep) {
+ 			s_isp_flash_prep = 0;
+ 			s_isp_flash_still = s_isp_flash;
++			s_isp_flash_t0 = mach_absolute_time();  /* (mk_ispflashlook.py) */
+ 			what = "still capture: one still, display flash";
+ 		}
+ 		break;
+@@ -1782,6 +1799,7 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		s_isp_flash_prep = 0;                   /* (mk_ispflash.py) */
+ 		s_isp_flash_still = 0;
+ 		(void)PE_parse_boot_argn("lv_isp_flash", &s_isp_flash, sizeof(s_isp_flash));
++		(void)PE_parse_boot_argn("lv_isp_flash_wait", &s_isp_flash_wait, sizeof(s_isp_flash_wait));
+ 		s_isp_still_since = 0;
+ 		s_isp_run = 1;
+ 		s_isp_sess_sends = 0;                   /* (mk_ispsesslog.py) */
+-- 
+2.53.0
+
