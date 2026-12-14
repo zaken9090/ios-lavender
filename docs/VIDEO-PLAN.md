@@ -330,9 +330,12 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   ~85 ms after the stop, while the live thread is still parking the lens and switching the sensor off: the start
   found the camera busy, the ISP ran without frames and mediaserverd reset the session after 2 s (Camera:
   AVFoundation -11819; seen every time on the switch to time-lapse). Now the start waits (20-30 ms seen).
-- **Time-lapse: no frames (open).** With 1448 the session runs and the UI records, but the Camera app never asks
-  for a still: CAMTimelapseController only captures once focus is locked, and the lock completes when the frame
-  metadata's ManualFocusCommandID (AF section +0xaa4, echoed from ISP command 0x702) reaches the request's ID.
-  iOS's autofocus processor in mediaserverd never sends 0x702 (nor 0x8415/0x407/0x840f) - only AF windows - so
-  the lock never completes. Next: why the AF processor issues no focus commands. 1449 (mk_rootcamlog.py, DIAG):
-  optional Camera log-level root file (did not raise the stderr copy above error level).
+- **Time-lapse: no frames - fixed by 1450.** CAMTimelapseController captures only once focus is locked; the lock
+  completes when the frame metadata's ManualFocusCommandID (AF section +0xaa4, echoed from ISP command 0x702)
+  reaches the request's ID. iOS's autofocus processor (CMCapture) took the manual focus request but never sent
+  0x702: when it is created it reads the stream's supported properties, and H10ISP left the focus commands
+  (ManualFocusNow, LockAFNow, ...) out because the channel info (ISP command 0x10d) did not mark a focus actuator
+  (bit 0 at +0x30; the property table entries require it). 1450 (mk_afcap.py) sets that bit for the back camera
+  (boot-arg lv_cam_afcap=0: off). Run af1214e: focus lock by 0x702, 20 stills in 30 s, the movie saved; photo
+  and tap to focus unchanged (af1214f). Found with a DIAG method hook in mediaserverd (removed). 1449
+  (mk_rootcamlog.py, DIAG): optional Camera log-level root file (did not raise the stderr copy above error level).
