@@ -1,0 +1,30 @@
+From 5c25c6c9ee45090fc57bb0e52f822a8036ff3a6c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 17:30:39 +0000
+Subject: [PATCH] lavender: the back camera reports its autofocus to H10ISP
+ (focus commands supported)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index dbe8a99..cbe33ca 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1621,6 +1621,11 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 			isp_put16(buf, len, 0x14, 1);
+ 			isp_put16(buf, len, 0x18, 1);
+ 			isp_put16(buf, len, 0x1a, a0 == 0 ? 0x0101 : 0);
++			/* lavender (mk_afcap.py): bit 0 at +0x30 = a focus actuator: the stream supports the focus
++			 * commands (ManualFocusNow, LockAFNow, ...), which iOS's autofocus processor checks */
++			uint32_t afcap = 1;
++			(void)PE_parse_boot_argn("lv_cam_afcap", &afcap, sizeof(afcap));
++			isp_put32(buf, len, 0x30, a0 == 0 && afcap ? 1 : 0);
+ 		}
+ 		what = a0 == 0 ? "channel info: back 0x343, torch" : a0 == 2 ? "channel info: front 0x354" : "channel info: none";
+ 		break;
+-- 
+2.53.0
+
