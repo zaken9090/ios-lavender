@@ -87,12 +87,20 @@ rep('''	case 5:
 			dev->source = first;
 			dev->srcMask = mask;
 			lv_mic_select(ch);
-			LOG("%s: data sources set (%s mic)", dev->uid, ch ? "top" : "bottom");
-			if (a->structureOutput != NULL) {       /* the applied item IDs (the HAL's out values), no control ID */
-				uint32_t o = a->structureInputSize - 4;
+			LOG("%s: data sources set (%s mic); out struct %s, %u bytes room, out descriptor %s", dev->uid, ch ? "top" : "bottom",
+			    a->structureOutput != NULL ? "inline" : "none", a->structureOutputSize,
+			    a->structureOutputDescriptor != NULL ? "yes" : "no");
+			/* out: the applied item IDs (the HAL's out values, compared with what it asked for), no control ID */
+			const uint8_t *vals = (const uint8_t *)a->structureInput + 4;
+			uint32_t o = a->structureInputSize - 4;
+			if (a->structureOutput != NULL) {
 				o = a->structureOutputSize < o ? a->structureOutputSize & ~3u : o;
-				memcpy(a->structureOutput, (const uint8_t *)a->structureInput + 4, o);
+				memcpy(a->structureOutput, vals, o);
 				a->structureOutputSize = o;
+			} else if (a->structureOutputDescriptor != NULL) {
+				o = a->structureOutputDescriptorSize < o ? a->structureOutputDescriptorSize & ~3u : o;
+				a->structureOutputDescriptor->writeBytes(0, vals, o);
+				a->structureOutputDescriptorSize = o;
 			}
 			dev->publish(this);
 			dev->notify(2, 0x6376616c /* 'cval' */, first);
