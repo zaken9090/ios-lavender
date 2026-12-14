@@ -1,16 +1,16 @@
-From 653d89d01f2d48aff1044ae4e5a404fedc1ede75 Mon Sep 17 00:00:00 2001
+From 3691603d523d45c575c490f7258a4b09fbd8b8c2 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 11:31:02 +0000
+Date: Mon, 14 Dec 2026 11:49:50 +0000
 Subject: [PATCH] lavender: a crash line names the file each code address is in
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  bsd/kern/proc_info.c   | 32 ++++++++++++++++++++++++++++++++
- osfmk/kern/exception.c | 33 +++++++++++++++++++++++++++++++++
- 2 files changed, 65 insertions(+)
+ osfmk/kern/exception.c | 32 ++++++++++++++++++++++++++++++++
+ 2 files changed, 64 insertions(+)
 
 diff --git a/bsd/kern/proc_info.c b/bsd/kern/proc_info.c
-index 82607ee..acbe55b 100644
+index 82607ee..7bfe046 100644
 --- a/bsd/kern/proc_info.c
 +++ b/bsd/kern/proc_info.c
 @@ -1121,6 +1121,38 @@ proc_pidregionpathinfo(proc_t p, uint64_t arg, user_addr_t buffer, __unused uint
@@ -19,7 +19,7 @@ index 82607ee..acbe55b 100644
  
 +/*
 + * lavender (mk_crashimg.py): the file the address is mapped from (for the CRASH lines): its path and the address's
-+ * offset in the file. 0 when the address is in no file mapping.
++ * offset in the file. 0 when the address is in no file mapping or in the shared cache.
 + */
 +int lv_crash_img(task_t task, uint64_t addr, char *path, int len, uint64_t *off);
 +int
@@ -39,7 +39,7 @@ index 82607ee..acbe55b 100644
 +	if (vnode_getwithvid(vp, vnodeid) == 0) {
 +		int count = len;
 +		path[0] = 0;
-+		if (vn_getpath(vp, path, &count) == 0) {
++		if (vn_getpath(vp, path, &count) == 0 && strstr(path, "dyld_shared_cache") == NULL) {
 +			path[len - 1] = 0;
 +			*off = addr - ri.pri_address + ri.pri_offset;
 +			found = 1;
@@ -53,10 +53,10 @@ index 82607ee..acbe55b 100644
  proc_pidregionpathinfo2(proc_t p, uint64_t arg, user_addr_t buffer, __unused uint32_t buffersize, int32_t *retval)
  {
 diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
-index 89dfa3c..4054fb8 100644
+index 89dfa3c..0732a58 100644
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -874,6 +874,39 @@ sweet_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subc
+@@ -874,6 +874,38 @@ sweet_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subc
  	}
  	printf("%s\n", line);
  
@@ -83,8 +83,7 @@ index 89dfa3c..4054fb8 100644
 +		last[0] = 0;
 +		for (int i = 0; i < na; i++) {
 +			uint64_t off = 0;
-+			if (lv_crash_img(task, addrs[i], ipath, (int)sizeof(ipath), &off) == 0 ||
-+			    strstr(ipath, "dyld_shared_cache") != NULL) {
++			if (lv_crash_img(task, addrs[i], ipath, (int)sizeof(ipath), &off) == 0) {
 +				continue;
 +			}
 +			bool same = strcmp(ipath, last) == 0;

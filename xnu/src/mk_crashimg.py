@@ -25,7 +25,7 @@ patch(f'{tree}/bsd/kern/proc_info.c', [('''int
 proc_pidregionpathinfo2(proc_t p, uint64_t arg, user_addr_t buffer, __unused uint32_t buffersize, int32_t *retval)''',
 '''/*
  * lavender (mk_crashimg.py): the file the address is mapped from (for the CRASH lines): its path and the address's
- * offset in the file. 0 when the address is in no file mapping.
+ * offset in the file. 0 when the address is in no file mapping or in the shared cache.
  */
 int lv_crash_img(task_t task, uint64_t addr, char *path, int len, uint64_t *off);
 int
@@ -45,7 +45,7 @@ lv_crash_img(task_t task, uint64_t addr, char *path, int len, uint64_t *off)
 	if (vnode_getwithvid(vp, vnodeid) == 0) {
 		int count = len;
 		path[0] = 0;
-		if (vn_getpath(vp, path, &count) == 0) {
+		if (vn_getpath(vp, path, &count) == 0 && strstr(path, "dyld_shared_cache") == NULL) {
 			path[len - 1] = 0;
 			*off = addr - ri.pri_address + ri.pri_offset;
 			found = 1;
@@ -86,8 +86,7 @@ patch(f'{tree}/osfmk/kern/exception.c', [('''	printf("%s\\n", line);
 		last[0] = 0;
 		for (int i = 0; i < na; i++) {
 			uint64_t off = 0;
-			if (lv_crash_img(task, addrs[i], ipath, (int)sizeof(ipath), &off) == 0 ||
-			    strstr(ipath, "dyld_shared_cache") != NULL) {
+			if (lv_crash_img(task, addrs[i], ipath, (int)sizeof(ipath), &off) == 0) {
 				continue;
 			}
 			bool same = strcmp(ipath, last) == 0;
