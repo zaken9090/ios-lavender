@@ -348,5 +348,14 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   CPU conversion (~48 ms of CPU a 1080p frame) saturates all cores, the Camera app then missed the record button,
   and the encoder takes 22-29 ms a 1080p HEVC frame at 300 MHz with one input in flight (~28 frames/s reached at
   60). So 1451 is off by default (lv_cam_hfr=1 on, lv_cam_hfr_max) and Slo-mo records 30 real frames a second as
-  before. Real slow motion needs the conversion off the CPU (the VFE's pixel pipeline or the GPU) and a faster
-  encoder clock.
+  before. Real slow motion needs the conversion off the CPU and a faster encoder. The GPU was tried (runs
+  gp1214a-gp1215h, removed; see LEFTOVERS): a compute shader in mediaserverd converted the raw frames correctly
+  and took the kernel's CPU from ~120 % to ~50 % at 30 frames/s, but with the camera's UI on screen a job waits
+  10-35 ms in the GPU's single ring behind backboardd's frames (7-12 ms of its own): at most ~30 frames/s through
+  the GPU, waited for in the tick or one tick later, against ~95 on the CPU bands. The GPU has no room left next
+  to the UI; what is left is the VFE's pixel pipeline (not reverse-engineered) and the encoder (one input in
+  flight, 300 MHz).
+- **Photo mode: CMPhoto encodes preview frames to JPEG all the time (open).** In Photo mode (Live Photo on) the
+  kernel's JPEG service gets ~18 encodes a second of the 1504x1128 preview frames, ~47 ms of CPU each (runs
+  gp1215e/f, lv_jpeg_log=100000): mediaserverd 130-190 % CPU while the viewfinder is open, with or without the
+  GPU path. Not seen in Video mode. Why CMPhoto encodes them (Live Photo's still ring?) is not known yet.

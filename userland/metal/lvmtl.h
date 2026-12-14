@@ -166,20 +166,4 @@ void lvmtl_pass_end(void);
 void lvmtl_buffer_copy(lvmtl_res *dst, size_t dst_off, lvmtl_res *src, size_t src_off, size_t size);
 /* flush the GPU work; wait != 0: return when done */
 void lvmtl_flush(int wait);
-/*
- * lavender (xnu 1454, LVIspGPU.m): one camera frame, raw RAW10 to 4:2:0, the layout of the kernel's
- * struct lv_isp_gpujob. Returns 0 when the GPU wrote the outputs (waited for), else a code (see lvmtl.c).
- */
-struct lvmtl_isp_job {
-	uint32_t magic, seq;
-	uint32_t raw_sid, raw_w, raw_h, raw_bpr;        /* raw surface raw_w x raw_h bytes; a frame line is raw_bpr bytes */
-	uint32_t rx0, rwu, ry0, rhu, front, full, W, H, nout, raw_lines;
-	struct {
-		uint32_t sid, yoff, ybpr, coff, cbpr, pad;
-		uint64_t pa;
-	} out[2];
-	uint64_t raw_pa;
-	uint8_t lut[3][1024];
-};
-int lvmtl_isp_convert(const struct lvmtl_isp_job *j);
 #endif
