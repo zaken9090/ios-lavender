@@ -313,3 +313,15 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
 - **1444 (mk_crashimg.py):** CRASH lines name the file (and file offset) of pc, lr and each frame outside the shared
   cache - for a rare mediaserverd SIGSEGV after a rear photo (run cf1214zx, pc outside libOSMesa and LVMetal, not
   seen again in 11 photos of runs cf1214zy/zz).
+- **Modes (runs md1214a-h):** Portrait (single-camera, "natural light"), Square, Pano (preview, sweep start/stop)
+  take pictures; Slo-mo records (HEVC "240 fps" session, but the sensor gives 30 fps - real slow motion needs the
+  S5KGM1's 120 fps mode 5 and a faster conversion); Time-lapse previews and its UI records, but no encoder session
+  opens and no movie appears (open; the Camera app's own log is not reachable with applog_name).
+  Diagnostic trap: with sweetstderr=mediase VideoToolbox's preview rotation fails (-12219) in time-lapse - an
+  artefact of the logging, not a defect.
+- **1446 (mk_ispreturn.py): ReturnAllUnusedBuffers.** H10ISP's stopReceive waited 2001 x 1 ms for the buffers
+  the kernel still held (StopCamera dropped them). Now command 0x104 sends each queued buffer back ({0, 0, sid})
+  and every camera stop is 2.2 s shorter (mode change reconfiguration ~3 s -> 0.6-0.9 s; changes that also
+  restart the audio IO still wait ~2 s in the HAL after the Actuator device's IO stop - open).
+- **1447 (mk_actslew.py): the lens glides.** Camera start jumped the lens from rest to its code, park and AF moves
+  were jumps: audible clicks. Every move now goes in steps of lv_act_slew codes (16) lv_act_slew_us apart (1000).
