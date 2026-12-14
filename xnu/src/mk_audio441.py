@@ -15,7 +15,8 @@ Now, like the original:
 - zero time stamps are exact: host time = start + frames x 1e9 / rate in host ticks, computed in 128 bits from the
   timebase (48000 Hz = exactly 400 ticks a frame here), not truncated nanoseconds converted again. Engine deadlines
   use the same.
-A rate change (HAL selector 4) stops and restarts a running engine and republishes the device's properties.
+A rate change (HAL selector 4) stops and restarts a running engine, republishes the device's properties and notifies
+the HAL ('nsrt' for the device, 'pft '/'sfmt' for its streams), which waits for that before it uses the rate.
 
 usage: python mk_audio441.py XNU_TREE
 """
@@ -187,7 +188,16 @@ IOAudio2Device::setRate(uint32_t hz)
 	IOLockUnlock(lock);
 	publish(this);
 	LOG("%s: sample rate %u Hz%s", uid, hz, was ? " (engine restarted)" : "");
-	return was ? startIO() : kIOReturnSuccess;
+	IOReturn r = was ? startIO() : kIOReturnSuccess;
+	/* the HAL waits for these before it takes the new rate (it times out after 2 s otherwise) */
+	notify(0, 0x6e737274 /* 'nsrt' */, hz);
+	notify(A2Stream, 0x70667420 /* 'pft ' */, hz);
+	notify(A2Stream, 0x73666d74 /* 'sfmt' */, hz);
+	if (duplex) {
+		notify(A2Stream + 1, 0x70667420, hz);
+		notify(A2Stream + 1, 0x73666d74, hz);
+	}
+	return r;
 }
 
 /* the microphone (48 kHz from the ADSP) at the device rate: linear, 160/147 source steps for 44.1 kHz */

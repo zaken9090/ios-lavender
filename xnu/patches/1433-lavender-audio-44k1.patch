@@ -1,16 +1,16 @@
-From 9d8d1948efccd3443218aa065acf1414ed7dde54 Mon Sep 17 00:00:00 2001
+From f74b5dad0bc6ead397cf7a89b67cfe02a729af3b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 01:00:07 +0000
+Date: Mon, 14 Dec 2026 01:14:03 +0000
 Subject: [PATCH] lavender: the Codec device also runs at 44.1 kHz, and zero
  time stamps are exact
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 143 ++++++++++++++++++++++----
- 1 file changed, 123 insertions(+), 20 deletions(-)
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 152 ++++++++++++++++++++++----
+ 1 file changed, 132 insertions(+), 20 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index 3970b0f..7fc1dbf 100644
+index 3970b0f..b539e7b 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
 @@ -155,11 +155,15 @@ a2fixed(uint32_t hz)
@@ -117,7 +117,7 @@ index 3970b0f..7fc1dbf 100644
  		if (o != NULL) {
  			e->setProperty("output streams", o);
  			o->release();
-@@ -535,6 +555,78 @@ IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
+@@ -535,6 +555,87 @@ IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
  	    type & 0xFF, object, value, r);
  }
  
@@ -139,7 +139,16 @@ index 3970b0f..7fc1dbf 100644
 +	IOLockUnlock(lock);
 +	publish(this);
 +	LOG("%s: sample rate %u Hz%s", uid, hz, was ? " (engine restarted)" : "");
-+	return was ? startIO() : kIOReturnSuccess;
++	IOReturn r = was ? startIO() : kIOReturnSuccess;
++	/* the HAL waits for these before it takes the new rate (it times out after 2 s otherwise) */
++	notify(0, 0x6e737274 /* 'nsrt' */, hz);
++	notify(A2Stream, 0x70667420 /* 'pft ' */, hz);
++	notify(A2Stream, 0x73666d74 /* 'sfmt' */, hz);
++	if (duplex) {
++		notify(A2Stream + 1, 0x70667420, hz);
++		notify(A2Stream + 1, 0x73666d74, hz);
++	}
++	return r;
 +}
 +
 +/* the microphone (48 kHz from the ADSP) at the device rate: linear, 160/147 source steps for 44.1 kHz */
@@ -196,7 +205,7 @@ index 3970b0f..7fc1dbf 100644
  IOReturn
  IOAudio2Device::startIO()
  {
-@@ -551,6 +643,8 @@ IOAudio2Device::startIO()
+@@ -551,6 +652,8 @@ IOAudio2Device::startIO()
  			lv_mic_running(true);
  		}
  		startTime = mach_absolute_time();
@@ -205,7 +214,7 @@ index 3970b0f..7fc1dbf 100644
  		A2Status *s = status();
  		s->sampleTime = 0;
  		s->hostTime = startTime;
-@@ -623,8 +717,8 @@ IOAudio2Device::run()
+@@ -623,8 +726,8 @@ IOAudio2Device::run()
  		if (!live) {
  			break;
  		}
@@ -216,7 +225,7 @@ index 3970b0f..7fc1dbf 100644
  			late++;
  		} else {
  			clock_delay_until(deadline);
-@@ -660,9 +754,9 @@ IOAudio2Device::run()
+@@ -660,9 +763,9 @@ IOAudio2Device::run()
  				bzero(buf, rest * 2 * ch);
  			}
  		} else if (mic) {
@@ -228,7 +237,7 @@ index 3970b0f..7fc1dbf 100644
  			}
  			for (uint32_t i = 0; i < first; i++) {
  				int32_t v = at[i] < 0 ? -at[i] : at[i];
-@@ -681,19 +775,19 @@ IOAudio2Device::run()
+@@ -681,19 +784,19 @@ IOAudio2Device::run()
  					int32_t v = operiod[i] < 0 ? -operiod[i] : operiod[i];
  					opeak = v > opeak ? v : opeak;
  				}
@@ -251,7 +260,7 @@ index 3970b0f..7fc1dbf 100644
  			lastlog = mach_absolute_time();
  			LOG("%s: peak %d in the last second, %llu frames, %llu late periods, HAL write end %llu%s", uid, peak, done, late,
  			    status()->writeEnd, haptic ? (hap_playing ? ", motor on" : ", motor off") : "");
-@@ -826,7 +920,16 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -826,7 +929,16 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  		if (a->structureInputSize == sizeof(r)) {
  			memcpy(&r, a->structureInput, sizeof(r));
  		}
