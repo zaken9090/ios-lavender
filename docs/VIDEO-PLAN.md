@@ -277,3 +277,18 @@ Known-good kernel: run-48199584793 (xnu 1325-1331).
    and kills), CPU load during playback (LVP lines), idle current with the Venus clocks gated.
 
 Rules: tunables are boot-args with defaults; the Venus firmware stays on the phone; no Apple files in the repo.
+
+## Camera: switching cameras and the front photo (xnu 1437-1439, 2026-12-14)
+
+- **1437 (mk_camswitch.py):** the iOS flip from the rear to the front camera started the front path while the
+  rear one was up; the old path is now taken down as the old camera (its CSIPHY, CSID and phytimer) first.
+- **1438 (mk_camvfepower.py):** every camera session after a path take-down got only VFE bus overflows. Keeping the
+  VFE0 power domain on cures it (runs cf1214zn-zq); writing the VFE's SMMU entries again does not. Some VFE state
+  that our set-up does not program is lost with the domain (not understood yet, LEFTOVERS). `lv_cam_vfe_off=1`
+  powers it off as before.
+- **1439 (mk_ispstillreq.py):** a front photo crashed mediaserverd and left the screen dark. The front camera
+  flashes with the display, so H10ISP gives the still's buffers on the prepare command and sends the capture
+  command after it; the kernel gave the still before the capture command, so H10ISP's pending-still count never
+  went back to 0, and stopping the stream posted StillImageCaptureFailure for a still already delivered (the
+  coordinator node left its dispatch group twice). Now each capture command (op 0x21c) allows one still; buffers
+  that wait `lv_isp_still_wait` ms (1000) without one still get a still, with a log line.
