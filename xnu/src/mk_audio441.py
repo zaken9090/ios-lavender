@@ -21,7 +21,8 @@ Now, like the original:
   the resamplers take 20 ppm more microphone samples a frame (and give the output 20 ppm more), so the ADSP FIFOs
   stay level.
 A rate change (HAL selector 4) stops and restarts a running engine, republishes the device's properties and sends the HAL
-'prop' notifications (the device's 'nsrt', the streams' 'pft '/'sfmt'): it waits for them before it uses the rate.
+a 'conf' (it re-reads the stream formats, acks with selector 3) and 'prop' notifications (the device's 'nsrt', the
+streams' 'pft '/'sfmt'): it waits for them before it uses the rate.
 
 usage: python mk_audio441.py XNU_TREE
 """
@@ -162,6 +163,14 @@ rep('''				lv_cdc_play(operiod, A2Period);         /* mk_codecplay.py: dropped u
 rep('''		if ((!isInput || mic) && mach_absolute_time() - lastlog > a2abs(A2Rate)) {''',
     '''		if ((!isInput || mic) && mach_absolute_time() - lastlog > a2abs(rate, rate)) {''')
 
+# selector 3: the HAL's ack of a 'conf'
+rep('''	case 3:
+		return kIOReturnSuccess;
+	case 4: {''', '''	case 3:
+		LOG("%s: config change acked (rate %u Hz)", dev->uid, dev->rate);      /* (mk_audio441.py) */
+		return kIOReturnSuccess;
+	case 4: {''')
+
 # selector 4: set the nominal rate
 rep('''	case 4: {
 		int64_t r = 0;
@@ -222,6 +231,8 @@ IOAudio2Device::rateChanged(uint32_t hz)
 {
 	/* 'prop' notifications (docs/IOAUDIO2-ABI.md section 4): object 0 = the device, payload = the property address */
 	const uint32_t prop = 0x70726f70, glob = 0x676c6f62;
+	/* 'conf': the HAL re-reads the streams (their formats) from the registry and acks with selector 3 */
+	notify(0, 0x636f6e66 /* 'conf' */, hz);
 	notify(0, prop, 0x6e737274 /* 'nsrt' */, glob);
 	notify(A2Stream, prop, 0x70667420 /* 'pft ' */, glob);
 	notify(A2Stream, prop, 0x73666d74 /* 'sfmt' */, glob);
