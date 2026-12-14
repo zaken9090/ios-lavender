@@ -1839,3 +1839,269 @@ lvmtl_flush(int wait)
    }
    UNLOCK;
 }
+
+/*
+ * lavender (xnu 1454): the camera frame's conversion, raw RAW10 (the S5KGM1's GRBG, the OV13855's BGGR) to two-plane
+ * 4:2:0, as LavenderIsp.cpp's isp_band on the CPU: one 2x2 Bayer cell per output pixel (nearest, the crop's rows
+ * and columns from tables), black level + digital gain + white balance + gamma from the frame's three tables, BT.601
+ * (video range for 420v), the chroma of each 2x2 block from its top-left pixel. One thread a 2x2 block of the output.
+ * The parameter SSBO: words 0-15 parameters (W, H, front, full), 16.. the tables (3 x 1024), then the column table
+ * (raw x of each output column) and the row table (raw y of each output row).
+ */
+#define ISP_P_LUT   16
+#define ISP_P_COLX  (ISP_P_LUT + 3 * 1024)
+#define ISP_P_ROWY  (ISP_P_COLX + 4096)
+#define ISP_P_WORDS (ISP_P_ROWY + 4096)
+
+static void *isp_cs;
+static struct pipe_resource *isp_params;
+static void *isp_samp;
+static struct {
+   uint32_t sid, off, fmt;
+   uint64_t pa;
+   struct pipe_resource *pr;
+   struct pipe_sampler_view *sv;
+} isp_imp[24];
+static unsigned isp_imp_next;
+
+static nir_def *
+isp_word(nir_builder *b, nir_def *idx)
+{
+   return nir_load_ssbo(b, 1, 32, nir_imm_int(b, 0), nir_ishl_imm(b, idx, 2), .align_mul = 4);
+}
+
+static nir_def *
+isp_byte(nir_builder *b, nir_def *x, nir_def *y)
+{
+   nir_tex_instr *tx = nir_tex_instr_create(b->shader, 2);
+   tx->op = nir_texop_txf;
+   tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tx->dest_type = nir_type_float32;
+   tx->coord_components = 2;
+   tx->texture_index = 0;
+   tx->sampler_index = 0;
+   tx->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, nir_vec2(b, x, y));
+   tx->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
+   nir_def_init(&tx->instr, &tx->def, 4, 32);
+   nir_builder_instr_insert(b, &tx->instr);
+   return nir_f2u32(b, nir_fadd_imm(b, nir_fmul_imm(b, nir_channel(b, &tx->def, 0), 255.0f), 0.5f));
+}
+
+/* the gamma-corrected R, G, B (0..255) of output pixel (x, y) */
+static void
+isp_rgb(nir_builder *b, nir_def *x, nir_def *y, nir_def *front, nir_def **R, nir_def **G, nir_def **B)
+{
+   nir_def *rx = isp_word(b, nir_iadd_imm(b, x, ISP_P_COLX));
+   nir_def *ry = isp_word(b, nir_iadd_imm(b, y, ISP_P_ROWY));
+   nir_def *grp = nir_imul_imm(b, nir_ushr_imm(b, rx, 2), 5);
+   nir_def *kk = nir_iand_imm(b, rx, 3);
+   nir_def *bb = nir_iadd(b, grp, kk), *lo = nir_iadd_imm(b, grp, 4);
+   nir_def *ry1 = nir_iadd_imm(b, ry, 1);
+   nir_def *s0 = nir_ishl_imm(b, kk, 1), *s1 = nir_iadd_imm(b, nir_ishl_imm(b, kk, 1), 2);
+   nir_def *l0 = isp_byte(b, lo, ry), *l1 = isp_byte(b, lo, ry1);
+   nir_def *p00 = nir_ior(b, nir_ishl_imm(b, isp_byte(b, bb, ry), 2), nir_iand_imm(b, nir_ushr(b, l0, s0), 3));
+   nir_def *p01 = nir_ior(b, nir_ishl_imm(b, isp_byte(b, nir_iadd_imm(b, bb, 1), ry), 2), nir_iand_imm(b, nir_ushr(b, l0, s1), 3));
+   nir_def *p10 = nir_ior(b, nir_ishl_imm(b, isp_byte(b, bb, ry1), 2), nir_iand_imm(b, nir_ushr(b, l1, s0), 3));
+   nir_def *p11 = nir_ior(b, nir_ishl_imm(b, isp_byte(b, nir_iadd_imm(b, bb, 1), ry1), 2), nir_iand_imm(b, nir_ushr(b, l1, s1), 3));
+   nir_def *isf = nir_ine_imm(b, front, 0);
+   /* main GRBG (G R / B G); front BGGR (B G / G R) */
+   nir_def *r = nir_bcsel(b, isf, p11, p01);
+   nir_def *g = nir_bcsel(b, isf, nir_ushr_imm(b, nir_iadd(b, p01, p10), 1), nir_ushr_imm(b, nir_iadd(b, p00, p11), 1));
+   nir_def *bl = nir_bcsel(b, isf, p00, p10);
+   *R = isp_word(b, nir_iadd_imm(b, r, ISP_P_LUT));
+   *G = isp_word(b, nir_iadd_imm(b, g, ISP_P_LUT + 1024));
+   *B = isp_word(b, nir_iadd_imm(b, bl, ISP_P_LUT + 2048));
+}
+
+static nir_def *
+isp_clamp255(nir_builder *b, nir_def *v)
+{
+   return nir_imin(b, nir_imax(b, v, nir_imm_int(b, 0)), nir_imm_int(b, 255));
+}
+
+static void *
+isp_build(void)
+{
+   nir_builder b;
+   nir_shader *sh = cs_begin(&b, "lv_isp");
+   sh->info.workgroup_size[0] = 8;
+   sh->info.workgroup_size[1] = 8;
+   nir_def *id = nir_load_global_invocation_id(&b, 32);
+   nir_def *bx = nir_channel(&b, id, 0), *by = nir_channel(&b, id, 1);
+   nir_def *W = isp_word(&b, nir_imm_int(&b, 0)), *H = isp_word(&b, nir_imm_int(&b, 1));
+   nir_def *front = isp_word(&b, nir_imm_int(&b, 2)), *full = isp_word(&b, nir_imm_int(&b, 3));
+   nir_def *x = nir_ishl_imm(&b, bx, 1), *y = nir_ishl_imm(&b, by, 1);
+   nir_push_if(&b, nir_iand(&b, nir_ult(&b, x, W), nir_ult(&b, y, H)));
+   nir_def *isfull = nir_ine_imm(&b, full, 0);
+   nir_def *zero = nir_imm_int(&b, 0);
+   for (int k = 0; k < 4; k++) {
+      nir_def *px = nir_iadd_imm(&b, x, k & 1), *py = nir_iadd_imm(&b, y, k >> 1);
+      nir_def *R, *G, *B;
+      isp_rgb(&b, px, py, front, &R, &G, &B);
+      nir_def *Y = nir_ushr_imm(&b, nir_iadd(&b, nir_iadd(&b, nir_imul_imm(&b, R, 77), nir_imul_imm(&b, G, 150)),
+                                            nir_imul_imm(&b, B, 29)), 8);
+      nir_def *Yo = nir_bcsel(&b, isfull, Y, nir_iadd_imm(&b, nir_ushr_imm(&b, nir_imul_imm(&b, Y, 219), 8), 16));
+      nir_def *yv = nir_fmul_imm(&b, nir_u2f32(&b, Yo), 1.0f / 255.0f);
+      nir_image_store(&b, nir_imm_int(&b, 0), nir_vec4(&b, px, py, zero, zero), nir_undef(&b, 1, 32),
+                      nir_vec4(&b, yv, yv, yv, nir_imm_float(&b, 1.0f)), zero, .image_dim = GLSL_SAMPLER_DIM_2D,
+                      .format = PIPE_FORMAT_NONE, .src_type = nir_type_float32);
+      if (k == 0) {
+         nir_def *cb = nir_iadd_imm(&b, nir_ishr_imm(&b, nir_iadd(&b, nir_iadd(&b, nir_imul_imm(&b, R, -43),
+                                    nir_imul_imm(&b, G, -85)), nir_imul_imm(&b, B, 128)), 8), 128);
+         nir_def *cr = nir_iadd_imm(&b, nir_ishr_imm(&b, nir_iadd(&b, nir_iadd(&b, nir_imul_imm(&b, R, 128),
+                                    nir_imul_imm(&b, G, -107)), nir_imul_imm(&b, B, -21)), 8), 128);
+         nir_def *cbv = nir_iadd_imm(&b, nir_ishr_imm(&b, nir_imul_imm(&b, nir_iadd_imm(&b, cb, -128), 224), 8), 128);
+         nir_def *crv = nir_iadd_imm(&b, nir_ishr_imm(&b, nir_imul_imm(&b, nir_iadd_imm(&b, cr, -128), 224), 8), 128);
+         cb = isp_clamp255(&b, nir_bcsel(&b, isfull, cb, cbv));
+         cr = isp_clamp255(&b, nir_bcsel(&b, isfull, cr, crv));
+         nir_image_store(&b, nir_imm_int(&b, 1), nir_vec4(&b, bx, by, zero, zero), nir_undef(&b, 1, 32),
+                         nir_vec4(&b, nir_fmul_imm(&b, nir_u2f32(&b, cb), 1.0f / 255.0f),
+                                  nir_fmul_imm(&b, nir_u2f32(&b, cr), 1.0f / 255.0f), nir_imm_float(&b, 0.0f),
+                                  nir_imm_float(&b, 1.0f)),
+                         zero, .image_dim = GLSL_SAMPLER_DIM_2D, .format = PIPE_FORMAT_NONE,
+                         .src_type = nir_type_float32);
+      }
+   }
+   nir_pop_if(&b, NULL);
+   return cs_end(&b);
+}
+
+/* a surface's plane as a gallium texture, kept by (surface, memory, offset, format) (lock held) */
+static int
+isp_import(uint32_t sid, uint64_t pa, enum pipe_format fmt, unsigned w, unsigned h, unsigned off, unsigned stride)
+{
+   for (unsigned i = 0; i < ARRAY_SIZE(isp_imp); i++) {
+      if (isp_imp[i].pr && isp_imp[i].sid == sid && isp_imp[i].pa == pa && isp_imp[i].off == off &&
+          isp_imp[i].fmt == (uint32_t)fmt && isp_imp[i].pr->width0 == w && isp_imp[i].pr->height0 == h)
+         return (int)i;
+   }
+   struct redwood_drm_surface s = { .surface = sid };
+   if (query_fd < 0 || redwood_drm_surface(query_fd, &s) != 0) {
+      fprintf(stderr, "lvmtl: isp: surface %u: no description\n", sid);
+      return -1;
+   }
+   struct pipe_resource t = { 0 };
+   t.target = PIPE_TEXTURE_2D;
+   t.format = fmt;
+   t.width0 = w;
+   t.height0 = h;
+   t.depth0 = t.array_size = 1;
+   t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_IMAGE;
+   struct winsys_handle hd = { .type = WINSYS_HANDLE_TYPE_FD };
+   hd.handle = sid;
+   hd.stride = stride;
+   hd.offset = off;
+   hd.size = s.size;
+   struct pipe_resource *pr = screen->resource_from_handle(screen, &t, &hd, 0);
+   if (!pr) {
+      fprintf(stderr, "lvmtl: isp: surface %u plane at %u (%ux%u, %u a row, fmt %d): no import\n", sid, off, w, h,
+              stride, (int)fmt);
+      return -1;
+   }
+   unsigned i = isp_imp_next++ % ARRAY_SIZE(isp_imp);
+   if (isp_imp[i].sv)
+      pipe_sampler_view_reference(&isp_imp[i].sv, NULL);
+   pipe_resource_reference(&isp_imp[i].pr, NULL);
+   isp_imp[i].sid = sid;
+   isp_imp[i].pa = pa;
+   isp_imp[i].off = off;
+   isp_imp[i].fmt = fmt;
+   isp_imp[i].pr = pr;
+   isp_imp[i].sv = NULL;
+   return (int)i;
+}
+
+LVMTL_EXPORT int
+lvmtl_isp_convert(const struct lvmtl_isp_job *j)
+{
+   if (j->W < 2 || j->H < 2 || j->W > 4096 || j->H > 4096 || j->nout < 1 || j->nout > 2)
+      return 1;
+   LOCK;
+   if (!isp_cs) {
+      isp_cs = isp_build();
+      struct pipe_resource t = { 0 };
+      t.target = PIPE_BUFFER;
+      t.format = PIPE_FORMAT_R8_UNORM;
+      t.width0 = ISP_P_WORDS * 4;
+      t.height0 = t.depth0 = t.array_size = 1;
+      t.bind = PIPE_BIND_SHADER_BUFFER;
+      isp_params = screen->resource_create(screen, &t);
+      struct pipe_sampler_state ss = { 0 };
+      ss.wrap_s = ss.wrap_t = ss.wrap_r = PIPE_TEX_WRAP_CLAMP_TO_EDGE;
+      ss.min_img_filter = ss.mag_img_filter = PIPE_TEX_FILTER_NEAREST;
+      ss.max_lod = 0.0f;
+      isp_samp = pctx->create_sampler_state(pctx, &ss);
+      fprintf(stderr, "lvmtl: isp: conversion shader %s, parameters %s\n", isp_cs ? "built" : "FAILED",
+              isp_params ? "ok" : "FAILED");
+   }
+   if (!isp_cs || !isp_params || !isp_samp) {
+      UNLOCK;
+      return 2;
+   }
+   int ri = isp_import(j->raw_sid, j->raw_pa, PIPE_FORMAT_R8_UNORM, j->raw_bpr, j->raw_h, 0, j->raw_bpr);
+   int yi[2] = { -1, -1 }, ci[2] = { -1, -1 };
+   for (unsigned o = 0; o < j->nout; o++) {
+      yi[o] = isp_import(j->out[o].sid, j->out[o].pa, PIPE_FORMAT_R8_UNORM, j->W, j->H, j->out[o].yoff, j->out[o].ybpr);
+      ci[o] = isp_import(j->out[o].sid, j->out[o].pa, PIPE_FORMAT_R8G8_UNORM, j->W / 2, j->H / 2, j->out[o].coff,
+                         j->out[o].cbpr);
+   }
+   if (ri < 0 || yi[0] < 0 || ci[0] < 0 || (j->nout == 2 && (yi[1] < 0 || ci[1] < 0))) {
+      UNLOCK;
+      return 3;
+   }
+   /* the parameters, the tables, the crop's columns and rows */
+   static uint32_t p[ISP_P_WORDS];
+   memset(p, 0, ISP_P_LUT * 4);
+   p[0] = j->W;
+   p[1] = j->H;
+   p[2] = j->front;
+   p[3] = j->full;
+   for (unsigned c = 0; c < 3; c++)
+      for (unsigned v = 0; v < 1024; v++)
+         p[ISP_P_LUT + c * 1024 + v] = j->lut[c][v];
+   for (uint32_t x = 0; x < j->W; x++)
+      p[ISP_P_COLX + x] = (j->rx0 + (uint32_t)((uint64_t)x * j->rwu / j->W)) & ~1u;
+   for (uint32_t y = 0; y < j->H; y++) {
+      uint32_t ry = (j->ry0 + (uint32_t)((uint64_t)y * j->rhu / j->H)) & ~1u;
+      p[ISP_P_ROWY + y] = ry + 1 < j->raw_h ? ry : (j->raw_h - 2) & ~1u;
+   }
+   pipe_buffer_write(pctx, isp_params, 0, ISP_P_ROWY * 4 + j->H * 4, p);
+   if (!isp_imp[ri].sv) {
+      struct pipe_sampler_view tv;
+      u_sampler_view_default_template(&tv, isp_imp[ri].pr, isp_imp[ri].pr->format);
+      isp_imp[ri].sv = pctx->create_sampler_view(pctx, isp_imp[ri].pr, &tv);
+   }
+   pctx->bind_compute_state(pctx, isp_cs);
+   struct pipe_shader_buffer sb = { .buffer = isp_params, .buffer_size = ISP_P_WORDS * 4 };
+   pctx->set_shader_buffers(pctx, PIPE_SHADER_COMPUTE, 0, 1, &sb, 1);
+   struct pipe_sampler_view *v[1] = { isp_imp[ri].sv };
+   pctx->set_sampler_views(pctx, PIPE_SHADER_COMPUTE, 0, 1, 0, false, v);
+   void *s1[1] = { isp_samp };
+   pctx->bind_sampler_states(pctx, PIPE_SHADER_COMPUTE, 0, 1, s1);
+   for (unsigned o = 0; o < j->nout; o++) {
+      struct pipe_image_view iv[2];
+      memset(iv, 0, sizeof(iv));
+      iv[0].resource = isp_imp[yi[o]].pr;
+      iv[0].format = PIPE_FORMAT_R8_UNORM;
+      iv[1].resource = isp_imp[ci[o]].pr;
+      iv[1].format = PIPE_FORMAT_R8G8_UNORM;
+      iv[0].access = iv[0].shader_access = iv[1].access = iv[1].shader_access = PIPE_IMAGE_ACCESS_WRITE;
+      pctx->set_shader_images(pctx, PIPE_SHADER_COMPUTE, 0, 2, 6, iv);
+      struct pipe_grid_info g = { 0 };
+      g.work_dim = 2;
+      g.block[0] = g.block[1] = 8;
+      g.block[2] = 1;
+      g.grid[0] = (j->W / 2 + 7) / 8;
+      g.grid[1] = (j->H / 2 + 7) / 8;
+      g.grid[2] = 1;
+      pctx->launch_grid(pctx, &g);
+   }
+   struct pipe_fence_handle *f = NULL;
+   pctx->flush(pctx, &f, 0);
+   if (f) {
+      screen->fence_finish(screen, NULL, f, OS_TIMEOUT_INFINITE);
+      screen->fence_reference(screen, &f, NULL);
+   }
+   UNLOCK;
+   return 0;
+}
