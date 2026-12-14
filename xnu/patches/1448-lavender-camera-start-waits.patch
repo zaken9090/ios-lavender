@@ -1,0 +1,42 @@
+From ca8a207d1e0e8d78e26d7b11f6fd5bccfd44ed5f Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 15:28:28 +0000
+Subject: [PATCH] lavender: a camera start waits for the last session's stop -
+ no reset after a fast mode change
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index f54a072..97018b9 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1691,10 +1691,20 @@ void
+ lv_cam_live_start(unsigned front)
+ {
+ 	thread_t thread;
++	uint32_t waitms = 1500, waited = 0;     /* (mk_livewait.py) */
+ 
+-	if (!OSCompareAndSwap(0, 1, &cam_busy)) {
+-		printf("LV CAM: live: the camera is busy\n");
+-		return;
++	(void)PE_parse_boot_argn("lv_cam_startwait_ms", &waitms, sizeof(waitms));
++	while (!OSCompareAndSwap(0, 1, &cam_busy)) {
++		/* (mk_livewait.py) the last live session is still stopping (lens park, sensor off): wait for it */
++		if (cam_mode != 2 || cam_live_on || waited >= waitms) {
++			printf("LV CAM: live: the camera is busy (waited %u ms)\n", waited);
++			return;
++		}
++		delay(5000);
++		waited += 5;
++	}
++	if (waited != 0) {
++		printf("LV CAM: live: waited %u ms for the last session to stop\n", waited);
+ 	}
+ 	unsigned res = front ? 1 : 2;
+ 	if (cam_res != res || cam_front != front) {
+-- 
+2.53.0
+
