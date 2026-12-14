@@ -2165,13 +2165,16 @@ lvmtl_isp_convert(const struct lvmtl_isp_job *j)
       g.grid[2] = 1;
       pctx->launch_grid(pctx, &g);
    }
+   /* the wait without the lock: LVMetal's command buffers (CoreMedia's kernels in this process) go on meanwhile */
    struct pipe_fence_handle *f = NULL;
    pctx->flush(pctx, &f, 0);
+   UNLOCK;
    if (f) {
       screen->fence_finish(screen, NULL, f, OS_TIMEOUT_INFINITE);
+      LOCK;
       screen->fence_reference(screen, &f, NULL);
+      UNLOCK;
    }
-   UNLOCK;
    if (tlog) {
       int64_t t3 = os_time_get_nano();
       fprintf(stderr, "lvmtl: isp: frame %u: lock %lld us, imports %lld us, tables %lld us, GPU %lld us\n", j->seq,
