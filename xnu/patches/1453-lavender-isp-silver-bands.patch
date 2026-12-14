@@ -1,0 +1,92 @@
+From f0bcb98eea025a4355770bb60ec59b9096f79ea4 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 19:09:19 +0000
+Subject: [PATCH] lavender: conversion bands on the Silver cores too
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 33 ++++++++++++++++++++++++++++----
+ 1 file changed, 29 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 9ce2f6a..9a35453 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -496,7 +496,11 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
+  * lavender (mk_camfast2.py): the conversion in horizontal bands, band 0 on the frame tick's thread and the others on
+  * band threads (lv_cam_bands, default 4); each band copies its own raw lines and builds its own rows.
+  */
+-#define ISP_NBAND 4
++#define ISP_NBAND 8                     /* lavender (mk_ispebands.py): 4 Gold + up to 4 Silver */
++#define ISP_NGOLD 4
++extern "C" void thread_bind_cluster_type(thread_t, char, bool);
++static uint32_t s_cam_ebands, s_cam_ewt = 40;
++static uint32_t s_band_y[ISP_NBAND + 1];        /* (mk_ispebands.py) band k: rows s_band_y[k] .. s_band_y[k + 1] */
+ static struct {
+ 	const uint8_t *raw;
+ 	uint8_t *va;
+@@ -514,7 +518,7 @@ static struct {
+ 	uint64_t ysum, asum, asumY, an, gsum, gn;
+ 	uint64_t wr, wg, wb, wn, nr, ng, nb, nn;        /* (mk_camawb.py) all mid-tone cells / the near-grey ones */
+ } s_band_out[ISP_NBAND];
+-static uint32_t s_cam_bands = ISP_NBAND, s_band_threads;
++static uint32_t s_cam_bands = ISP_NGOLD, s_band_threads;
+ static volatile uint32_t s_job_gen;
+ static volatile SInt32 s_job_done;
+ static IOLock *s_band_lock;
+@@ -527,7 +531,7 @@ isp_band(unsigned k)
+ 	static uint8_t lines[ISP_NBAND][2][8192], yrow[ISP_NBAND][4096], crow[ISP_NBAND][4096];
+ 	const uint32_t W = s_job.W, H = s_job.H, rs = s_job.rs;
+ 	const bool front = s_job.front != 0, full = s_job.full != 0;
+-	uint32_t y0 = (H * k / s_job.bands) & ~1u, y1 = k + 1 == s_job.bands ? H : (H * (k + 1) / s_job.bands) & ~1u;
++	uint32_t y0 = s_band_y[k], y1 = s_band_y[k + 1];      /* (mk_ispebands.py) */
+ 	const uint8_t *lr = s_lut[0], *lg = s_lut[1], *lb = s_lut[2];
+ 	const uint32_t n = rs < sizeof(lines[0][0]) ? rs : (uint32_t)sizeof(lines[0][0]);
+ 	uint64_t ysum = 0, asum = 0, asumY = 0, an = 0, gsum = 0;
+@@ -658,6 +662,9 @@ isp_band_worker(void *arg, wait_result_t)
+ {
+ 	const unsigned k = (unsigned)(uintptr_t)arg;
+ 	uint32_t seen = 0;
++	if (k >= ISP_NGOLD) {
++		thread_bind_cluster_type(current_thread(), 'E', false);        /* (mk_ispebands.py) a Silver band */
++	}
+ 	IOLockLock(s_band_lock);
+ 	seen = s_job_gen;
+ 	for (;;) {
+@@ -680,7 +687,13 @@ static void
+ isp_bands_start(void)
+ {
+ 	PE_parse_boot_argn("lv_cam_bands", &s_cam_bands, sizeof(s_cam_bands));
+-	s_cam_bands = s_cam_bands < 1 ? 1 : s_cam_bands > ISP_NBAND ? ISP_NBAND : s_cam_bands;
++	s_cam_bands = s_cam_bands < 1 ? 1 : s_cam_bands > ISP_NGOLD ? ISP_NGOLD : s_cam_bands;
++	/* lavender (mk_ispebands.py): Silver bands after the Gold ones (only with all four Gold bands) */
++	PE_parse_boot_argn("lv_cam_ebands", &s_cam_ebands, sizeof(s_cam_ebands));
++	PE_parse_boot_argn("lv_cam_ewt", &s_cam_ewt, sizeof(s_cam_ewt));
++	s_cam_ebands = s_cam_bands == ISP_NGOLD && s_cam_ebands <= ISP_NBAND - ISP_NGOLD ? s_cam_ebands : 0;
++	s_cam_ewt = s_cam_ewt < 5 ? 5 : s_cam_ewt > 200 ? 200 : s_cam_ewt;
++	s_cam_bands += s_cam_ebands;
+ 	s_band_lock = IOLockAlloc();
+ 	for (unsigned k = 1; s_band_lock != NULL && k < s_cam_bands; k++) {
+ 		thread_t t;
+@@ -817,6 +830,18 @@ isp_fill_camera(SweetSurface *s)
+ 		s_job.cp2 = &s_twin->planes[1];
+ 	}
+ 	s_job.bands = s_band_threads + 1 < s_cam_bands ? s_band_threads + 1 : s_cam_bands;
++	{
++		/* lavender (mk_ispebands.py): rows by weight, Gold bands 100, Silver ones s_cam_ewt; even row counts */
++		uint32_t tw = 0, acc = 0;
++		for (uint32_t k = 0; k < s_job.bands; k++) {
++			tw += k < ISP_NGOLD ? 100 : s_cam_ewt;
++		}
++		s_band_y[0] = 0;
++		for (uint32_t k = 0; k < s_job.bands; k++) {
++			acc += k < ISP_NGOLD ? 100 : s_cam_ewt;
++			s_band_y[k + 1] = k + 1 == s_job.bands ? H : (uint32_t)((uint64_t)H * acc / tw) & ~1u;
++		}
++	}
+ 	/* (mk_afios.py) the box around iOS's AF windows (0..1000 on both axes), else the middle third */
+ 	{
+ 		uint32_t x0 = 1000, y0 = 1000, x1 = 0, y1 = 0;
+-- 
+2.53.0
+
