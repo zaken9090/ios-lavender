@@ -1,0 +1,33 @@
+From 42e6856119ab9449a2ec87beaeecf4907809e7f4 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 08:55:14 +0000
+Subject: [PATCH] lavender: the VFE0 power domain stays up once the camera path
+ was set
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 5d55cd5..11178ef 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -707,7 +707,13 @@ cam_rdi_clk_off(void)
+ 	for (unsigned i = CR_NBR; i-- > 0;) {
+ 		(void)cam_branch(cr_branches[i].off, false, cr_branches[i].name);
+ 	}
+-	wr(cam_mmcc, 0x3664, rd(cam_mmcc, 0x3664) | 1);         /* VFE0 power domain off */
++	/* lavender (mk_camvfepower.py): the VFE0 power domain stays up - after it was off once, the VFE's bus
++	 * overflowed on every frame of the next session (some state our set-up does not write is lost) */
++	uint32_t vfe_off = 0;
++	(void)PE_parse_boot_argn("lv_cam_vfe_off", &vfe_off, sizeof(vfe_off));
++	if (vfe_off) {
++		wr(cam_mmcc, 0x3664, rd(cam_mmcc, 0x3664) | 1);         /* VFE0 power domain off */
++	}
+ 	(void)cam_rcg(0x3600, 0, "vfe0");
+ 	(void)cam_rcg(0x3100, 0, "csi1");
+ 	(void)cam_rcg(cam_front ? 0x3060 : 0x3030, 0, "phytimer");
+-- 
+2.53.0
+
