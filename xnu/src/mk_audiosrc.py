@@ -58,7 +58,8 @@ rep('''				a2num(v, "value", source != 0 ? source : A2_IMIC);''', '''				OSArray
 rep('''				LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");''',
     '''				LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
 				dev->srcMask = 1u << i;         /* lavender (mk_audiosrc.py) */
-				dev->publish(this);     /* the registry's control value */
+				dev->publish(dev);      /* the registry's control value: a multi-selector is re-read from the device */
+				dev->publish(this);
 				dev->notify(2, 0x6376616c /* 'cval' */, dev->source);
 				dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);''')
 
@@ -103,6 +104,7 @@ rep('''	case 5:
 				a->structureOutputDescriptor->writeBytes(0, vals, o);
 				a->structureOutputDescriptorSize = o;
 			}
+			dev->publish(dev);              /* the HAL re-reads a multi-selector's value from the device on 'cval' */
 			dev->publish(this);
 			dev->notify(2, 0x6376616c /* 'cval' */, first);
 			dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);

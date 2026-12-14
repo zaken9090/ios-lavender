@@ -1,16 +1,16 @@
-From 7315fa2db7c8616e5b57319b2b06eebd32146791 Mon Sep 17 00:00:00 2001
+From 1c2271838589fb86b0869ff7737c1e0e69035a69 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 05:01:36 +0000
+Date: Mon, 14 Dec 2026 07:45:28 +0000
 Subject: [PATCH] lavender: the Codec input data source is a multi-selector, as
  the HAL uses it
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 61 ++++++++++++++++++++++++++-
- 1 file changed, 60 insertions(+), 1 deletion(-)
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 63 ++++++++++++++++++++++++++-
+ 1 file changed, 62 insertions(+), 1 deletion(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index b93c717..7bb5bb8 100644
+index b93c717..83e3d5d 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
 @@ -244,6 +244,7 @@ public:
@@ -45,18 +45,19 @@ index b93c717..7bb5bb8 100644
  				v->setObject("read only", kOSBooleanFalse);
  				v->setObject("name", nm);
  				for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
-@@ -935,6 +949,10 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -935,6 +949,11 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  					dev->source = a2_src[i].id;
  					lv_mic_select(a2_src[i].ch);
  					LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
 +				dev->srcMask = 1u << i;         /* lavender (mk_audiosrc.py) */
-+				dev->publish(this);     /* the registry's control value */
++				dev->publish(dev);      /* the registry's control value: a multi-selector is re-read from the device */
++				dev->publish(this);
 +				dev->notify(2, 0x6376616c /* 'cval' */, dev->source);
 +				dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);
  					if (a->scalarOutputCount >= 1) {
  						a->scalarOutput[0] = dev->source;
  						a->scalarOutputCount = 1;
-@@ -964,6 +982,47 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -964,6 +983,48 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  		}
  		return sr;
  	}
@@ -95,6 +96,7 @@ index b93c717..7bb5bb8 100644
 +				a->structureOutputDescriptor->writeBytes(0, vals, o);
 +				a->structureOutputDescriptorSize = o;
 +			}
++			dev->publish(dev);              /* the HAL re-reads a multi-selector's value from the device on 'cval' */
 +			dev->publish(this);
 +			dev->notify(2, 0x6376616c /* 'cval' */, first);
 +			dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);
