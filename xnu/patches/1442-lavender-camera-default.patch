@@ -1,0 +1,35 @@
+From 0477f1ebf5830ced142d91eb25f3219fc3ce1492 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 10:50:48 +0000
+Subject: [PATCH] lavender: the camera is on by default
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 33b3772..05bbafc 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -30,7 +30,7 @@ isp_ms(void)
+ 	return (unsigned)(ns / 1000000);
+ }
+ 
+-static uint32_t s_isp_platform = 0xc0;  /* lavender (mk_isp5.py): H10ISP platform without a motion manager */
++static uint32_t s_isp_platform = 0xa0;  /* lavender (mk_camdefault.py): H10ISP platform with a motion manager */
+ 
+ class AppleH10CamIn : public IOService {
+ 	OSDeclareDefaultStructors(AppleH10CamIn);
+@@ -1825,7 +1825,7 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ extern "C" void
+ lv_isp_start(void)
+ {
+-	uint32_t on = 0;
++	uint32_t on = 1;                        /* lavender (mk_camdefault.py): on by default */
+ 	PE_parse_boot_argn("lv_isp", &on, sizeof(on));
+ 	if (on == 0) {
+ 		return;
+-- 
+2.53.0
+
