@@ -1,0 +1,127 @@
+From 01bcf37cc8254af5221262fe4df2306ba0d027df Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 18:04:29 +0000
+Subject: [PATCH] lavender: high frame rates - the sensor mode follows the
+ frame rate iOS asks for
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c              | 24 ++++++++++++++++++++++--
+ iokit/Kernel/arm/LavenderIsp.cpp | 17 ++++++++++++++++-
+ 2 files changed, 38 insertions(+), 3 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 97018b9..955cfe7 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -266,6 +266,7 @@ cam_scan(unsigned m)
+ /* ---------------- lv:camraw (mk_camraw1.py): the main sensor's tables from the vendor partition */
+ static unsigned cam_mode;               /* 0 lv:camid; 1 lv:camraw; 2 live for the ISP emulation (mk_camlive.py) */
+ static unsigned cam_res = 2, cam_mclk = 24;
++static unsigned cam_live_fps = 30, cam_live_fps_next = 30;     /* lavender (mk_camhfr.py) */
+ static unsigned cam_front, cam_addr = 0x10;     /* lavender (mk_camraw3.py): 0 main S5KGM1, 1 front OV13855 */
+ static uint32_t cr_w = 2000, cr_h = 1500, cr_stride = 2504;
+ 
+@@ -1706,7 +1707,9 @@ lv_cam_live_start(unsigned front)
+ 	if (waited != 0) {
+ 		printf("LV CAM: live: waited %u ms for the last session to stop\n", waited);
+ 	}
+-	unsigned res = front ? 1 : 2;
++	/* lavender (mk_camhfr.py): the back sensor's 2000x1500 modes 2..5 run at 30, 60, 90, 120 frames/s */
++	unsigned res = front ? 1 : cam_live_fps_next > 90 ? 5 : cam_live_fps_next > 60 ? 4 : cam_live_fps_next > 30 ? 3 : 2;
++	cam_live_fps = front ? 30 : 30 * (res - 1);
+ 	if (cam_res != res || cam_front != front) {
+ 		cam_res = res;
+ 		cam_front = front;
+@@ -1728,6 +1731,23 @@ lv_cam_live_start(unsigned front)
+ 	}
+ }
+ 
++/* lavender (mk_camhfr.py): the frame rate the next live start should reach; returns the sensor's rate for it */
++unsigned lv_cam_live_rate(unsigned front, unsigned fps);
++unsigned
++lv_cam_live_rate(unsigned front, unsigned fps)
++{
++	uint32_t on = 1, max = 120;
++	(void)PE_parse_boot_argn("lv_cam_hfr", &on, sizeof(on));
++	(void)PE_parse_boot_argn("lv_cam_hfr_max", &max, sizeof(max));
++	if (!on || front || fps <= 30) {
++		cam_live_fps_next = 30;
++	} else {
++		fps = fps > max ? max : fps;
++		cam_live_fps_next = fps > 90 ? 120 : fps > 60 ? 90 : fps > 30 ? 60 : 30;
++	}
++	return cam_live_fps_next;
++}
++
+ void
+ lv_cam_live_stop(void)
+ {
+@@ -1781,7 +1801,7 @@ lv_cam_live_ae(uint32_t lin16)
+ 	uint32_t vts = cam_live_vts, maxexp = vts - 16, target = 1000;
+ 	(void)PE_parse_boot_argn("lv_cam_maxexp", &maxexp, sizeof(maxexp));
+ 	(void)PE_parse_boot_argn("lv_cam_aetarget", &target, sizeof(target));
+-	uint32_t p10 = vts * 3 / 10;            /* lines in 10 ms at 30 frames/s */
++	uint32_t p10 = vts * cam_live_fps / 100;        /* lines in 10 ms (mk_camhfr.py: at the sensor's rate) */
+ 	if (p10 == 0) {
+ 		p10 = 1;
+ 	}
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index cbe33ca..af5442f 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -284,6 +284,7 @@ isp_motion_fill(uint8_t *m, uint32_t size, uint64_t now, uint32_t wout, uint32_t
+ extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);
+ /* (mk_camlive.py) bsd/dev/sweet_cam.c */
+ extern "C" void lv_cam_live_start(unsigned front);
++extern "C" unsigned lv_cam_live_rate(unsigned front, unsigned fps);   /* (mk_camhfr.py) */
+ extern "C" void lv_cam_live_stop(void);
+ extern "C" int lv_cam_live_frame(const uint8_t **raw, uint32_t *w, uint32_t *h, uint32_t *stride, uint32_t *seq, uint32_t *front);
+ extern "C" uint32_t lv_cam_live_ae(uint32_t lin16);           /* (mk_camfast2.py) */
+@@ -1327,6 +1328,8 @@ static const struct isp_cfg isp_front[] = {
+ };
+ #define ISP_NCFG        9
+ static uint32_t s_isp_cfg_sel[4] = { 8, 0, 3, 0 };
++static uint32_t s_isp_maxfps[4];        /* lavender (mk_camhfr.py): SetMaximumFrameRate per channel, 8.8 */
++static uint32_t s_isp_fps_arg;          /* lv_isp_fps given: a fixed tick */
+ 
+ /*
+  * lavender (mk_ispmeta.py): the metadata sections of a preview frame, from at on; offs[n] gets section n's place.
+@@ -1646,6 +1649,13 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 		}
+ 		what = "camera config select";
+ 		break;
++	case 0x208:
++		/* lavender (mk_camhfr.py): SetMaximumFrameRate (8.8): the next camera start's sensor mode follows it */
++		if (a0 < 4) {
++			s_isp_maxfps[a0] = a1;
++		}
++		what = "maximum frame rate";
++		break;
+ 	case 0x814:
+ 		isp_put16(buf, len, 0xc, 0x400);
+ 		what = "relative zoom factor 1.0";
+@@ -1934,6 +1944,11 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		if (s_isp_frames == 2) {
+ 			uint32_t front = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 1 : 0;
+ 			(void)PE_parse_boot_argn("lv_cam_live_front", &front, sizeof(front));       /* test: the front sensor on any channel */
++			/* lavender (mk_camhfr.py): the sensor mode for the asked frame rate; the frame tick runs at its rate */
++			uint32_t r = lv_cam_live_rate(front, (s_isp_maxfps[s_isp_live_ch] + 128) >> 8);
++			if (!s_isp_fps_arg) {
++				s_isp_fps = r;
++			}
+ 			lv_cam_live_start(front);
+ 		}
+ 		LOG("t=%u camera started (channel %llu): %s frames at %u fps", isp_ms(),
+@@ -1978,7 +1993,7 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_isp_torch_ma", &s_isp_torch_ma, sizeof(s_isp_torch_ma));
+ 	PE_parse_boot_argn("lv_isp_drvlog", &s_isp_drvlog, sizeof(s_isp_drvlog));
+ 	PE_parse_boot_argn("lv_isp_frames", &s_isp_frames, sizeof(s_isp_frames));
+-	PE_parse_boot_argn("lv_isp_fps", &s_isp_fps, sizeof(s_isp_fps));
++	s_isp_fps_arg = PE_parse_boot_argn("lv_isp_fps", &s_isp_fps, sizeof(s_isp_fps));
+ 	/* lavender (mk_camawb.py): fixed gains given: no automatic white balance */
+ 	PE_parse_boot_argn("lv_cam_awb", &s_cam_awb, sizeof(s_cam_awb));
+ 	if (PE_parse_boot_argn("lv_cam_wb_r", &s_cam_wb_r, sizeof(s_cam_wb_r)) |
+-- 
+2.53.0
+
