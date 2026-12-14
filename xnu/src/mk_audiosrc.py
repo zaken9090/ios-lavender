@@ -6,7 +6,9 @@ sub-ports active on device 33: { 'smic', 'fmic' }"), i.e. sets two items of the 
 [ssrc/inpt/0] (property was set = 0)"). The control was published as a single selector: the HAL could not set two
 items and never called the driver.
 
-Now control 2 is published with "multi-selector" (docs/IOAUDIO2-ABI.md section 1) and the driver takes
+Now control 2 is published with "multi-selector" (docs/IOAUDIO2-ABI.md section 1); its "value" is then an array of
+the chosen item IDs (the HAL reads it with CACFDictionary::GetArray, "there is no selector value" otherwise, and fails
+the set with 'nope'). The driver takes
 SetMultiControlValue (selector 8: control ID, then the item IDs): the top microphone records if any chosen item is a
 top one ('smic' back, 'fmic' front), else the bottom one. Like a single set (selector 2) it republishes the device
 and sends 'cval' for control 2, which the HAL waits for.
@@ -32,10 +34,28 @@ rep('''			a2num(v, "class", 0x64737263);              /* 'dsrc' */
 				a2num(v, "base class", 0x736c6374);         /* 'slct' */
 				v->setObject("multi-selector", kOSBooleanTrue);     /* lavender (mk_audiosrc.py) */''')
 
+# the chosen items: a mask over a2_src
+rep('''	uint32_t source;                /* its data source (a2_src) */''', '''	uint32_t source;                /* its data source (a2_src) */
+	uint32_t srcMask;               /* lavender (mk_audiosrc.py): the chosen items, a bit per a2_src entry */''')
+rep('''				a2num(v, "value", source != 0 ? source : A2_IMIC);''', '''				OSArray *cur = OSArray::withCapacity(3);  /* (mk_audiosrc.py) multi-selector: the chosen IDs */
+				for (unsigned i = 0; cur != NULL && i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
+					bool on = srcMask != 0 ? (srcMask >> i & 1) != 0 : a2_src[i].id == (source != 0 ? source : A2_IMIC);
+					OSNumber *num = on ? OSNumber::withNumber(a2_src[i].id, 32) : NULL;
+					if (num != NULL) {
+						cur->setObject(num);
+						num->release();
+					}
+				}
+				if (cur != NULL) {
+					v->setObject("value", cur);
+					cur->release();
+				}''')
+
 # a single set tells the HAL too
 rep('''				LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");''',
     '''				LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
-				dev->publish(this);     /* lavender (mk_audiosrc.py): the registry's control value */
+				dev->srcMask = 1u << i;         /* lavender (mk_audiosrc.py) */
+				dev->publish(this);     /* the registry's control value */
 				dev->notify(2, 0x6376616c /* 'cval' */, dev->source);   /* the HAL waits for it */''')
 
 # selector 8: SetMultiControlValue
@@ -50,12 +70,13 @@ rep('''	case 5:
 			memcpy(w, a->structureInput, n * 4);
 			LOG("%s: multi control set, %u bytes: %#x %#x %#x %#x %#x %#x", dev->uid, a->structureInputSize, w[0], w[1],
 			    w[2], w[3], w[4], w[5]);
-			uint32_t first = 0, ch = 0;
+			uint32_t first = 0, ch = 0, mask = 0;
 			for (uint32_t k = 1; k < n; k++) {
 				for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
 					if (w[k] == a2_src[i].id) {
 						first = first != 0 ? first : w[k];
 						ch |= a2_src[i].ch;
+						mask |= 1u << i;
 					}
 				}
 			}
@@ -63,6 +84,7 @@ rep('''	case 5:
 				return kIOReturnBadArgument;
 			}
 			dev->source = first;
+			dev->srcMask = mask;
 			lv_mic_select(ch);
 			LOG("%s: data sources set (%s mic)", dev->uid, ch ? "top" : "bottom");
 			if (a->structureOutput != NULL && a->structureOutputSize != 0) {

@@ -1,36 +1,61 @@
-From 9efe7620dc7331a907addacd99bf6562f04565d4 Mon Sep 17 00:00:00 2001
+From 3c04f080f5d502699e9962dfff85c15cfd432520 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 03:51:39 +0000
+Date: Mon, 14 Dec 2026 04:06:02 +0000
 Subject: [PATCH] lavender: the Codec input data source is a multi-selector, as
  the HAL uses it
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 34 +++++++++++++++++++++++++++
- 1 file changed, 34 insertions(+)
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 52 ++++++++++++++++++++++++++-
+ 1 file changed, 51 insertions(+), 1 deletion(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index b93c717..14b30ed 100644
+index b93c717..4ee073a 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-@@ -404,6 +404,7 @@ IOAudio2Device::publish(IORegistryEntry *e)
+@@ -244,6 +244,7 @@ public:
+ 	bool haptic;                    /* lavender (mk_haptics.py): "Actuator", the stream drives the motor */
+ 	bool mic;                       /* lavender (mk_codecin.py): "Codec", the stream is the microphone */
+ 	uint32_t source;                /* its data source (a2_src) */
++	uint32_t srcMask;               /* lavender (mk_audiosrc.py): the chosen items, a bit per a2_src entry */
+ 	bool duplex;                    /* lavender (mk_codecout.py): "Codec" also has an output stream (Receiver / headphones) */
+ 	IOBufferMemoryDescriptor *oring;
+ 	uint32_t rcvMute;
+@@ -404,9 +405,22 @@ IOAudio2Device::publish(IORegistryEntry *e)
  				a2num(v, "control ID", 2);
  				a2num(v, "class", 0x64737263);              /* 'dsrc' */
  				a2num(v, "base class", 0x736c6374);         /* 'slct' */
 +				v->setObject("multi-selector", kOSBooleanTrue);     /* lavender (mk_audiosrc.py) */
  				a2num(v, "scope", 0x696e7074);              /* 'inpt' */
  				a2num(v, "element", 0);
- 				a2num(v, "value", source != 0 ? source : A2_IMIC);
-@@ -935,6 +936,8 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+-				a2num(v, "value", source != 0 ? source : A2_IMIC);
++				OSArray *cur = OSArray::withCapacity(3);  /* (mk_audiosrc.py) multi-selector: the chosen IDs */
++				for (unsigned i = 0; cur != NULL && i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
++					bool on = srcMask != 0 ? (srcMask >> i & 1) != 0 : a2_src[i].id == (source != 0 ? source : A2_IMIC);
++					OSNumber *num = on ? OSNumber::withNumber(a2_src[i].id, 32) : NULL;
++					if (num != NULL) {
++						cur->setObject(num);
++						num->release();
++					}
++				}
++				if (cur != NULL) {
++					v->setObject("value", cur);
++					cur->release();
++				}
+ 				v->setObject("read only", kOSBooleanFalse);
+ 				v->setObject("name", nm);
+ 				for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
+@@ -935,6 +949,9 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  					dev->source = a2_src[i].id;
  					lv_mic_select(a2_src[i].ch);
  					LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
-+				dev->publish(this);     /* lavender (mk_audiosrc.py): the registry's control value */
++				dev->srcMask = 1u << i;         /* lavender (mk_audiosrc.py) */
++				dev->publish(this);     /* the registry's control value */
 +				dev->notify(2, 0x6376616c /* 'cval' */, dev->source);   /* the HAL waits for it */
  					if (a->scalarOutputCount >= 1) {
  						a->scalarOutput[0] = dev->source;
  						a->scalarOutputCount = 1;
-@@ -964,6 +967,37 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -964,6 +981,39 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  		}
  		return sr;
  	}
@@ -40,12 +65,13 @@ index b93c717..14b30ed 100644
 +			memcpy(w, a->structureInput, n * 4);
 +			LOG("%s: multi control set, %u bytes: %#x %#x %#x %#x %#x %#x", dev->uid, a->structureInputSize, w[0], w[1],
 +			    w[2], w[3], w[4], w[5]);
-+			uint32_t first = 0, ch = 0;
++			uint32_t first = 0, ch = 0, mask = 0;
 +			for (uint32_t k = 1; k < n; k++) {
 +				for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
 +					if (w[k] == a2_src[i].id) {
 +						first = first != 0 ? first : w[k];
 +						ch |= a2_src[i].ch;
++						mask |= 1u << i;
 +					}
 +				}
 +			}
@@ -53,6 +79,7 @@ index b93c717..14b30ed 100644
 +				return kIOReturnBadArgument;
 +			}
 +			dev->source = first;
++			dev->srcMask = mask;
 +			lv_mic_select(ch);
 +			LOG("%s: data sources set (%s mic)", dev->uid, ch ? "top" : "bottom");
 +			if (a->structureOutput != NULL && a->structureOutputSize != 0) {
