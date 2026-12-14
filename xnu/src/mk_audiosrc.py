@@ -11,7 +11,8 @@ the chosen item IDs (the HAL reads it with CACFDictionary::GetArray, "there is n
 the set with 'nope'). The driver takes
 SetMultiControlValue (selector 8: control ID, then the item IDs): the top microphone records if any chosen item is a
 top one ('smic' back, 'fmic' front), else the bottom one. Like a single set (selector 2) it republishes the device
-and sends 'cval' for control 2, which the HAL waits for.
+and sends 'cval' for control 2 and the device's 'prop' {'ssrc', 'inpt'}: the HAL waits for the latter (with 'cval'
+alone it still timed out).
 
 usage: python mk_audiosrc.py XNU_TREE
 """
@@ -56,7 +57,8 @@ rep('''				LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i
     '''				LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
 				dev->srcMask = 1u << i;         /* lavender (mk_audiosrc.py) */
 				dev->publish(this);     /* the registry's control value */
-				dev->notify(2, 0x6376616c /* 'cval' */, dev->source);   /* the HAL waits for it */''')
+				dev->notify(2, 0x6376616c /* 'cval' */, dev->source);
+				dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);''')
 
 # selector 8: SetMultiControlValue
 rep('''	case 5:
@@ -94,6 +96,7 @@ rep('''	case 5:
 			}
 			dev->publish(this);
 			dev->notify(2, 0x6376616c /* 'cval' */, first);
+			dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);
 			return kIOReturnSuccess;
 		}
 		return kIOReturnBadArgument;
