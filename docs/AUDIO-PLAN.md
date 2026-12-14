@@ -203,5 +203,11 @@ path exists, so each kernel piece has been proven before iOS touches it.
   change sends 'conf' (the HAL re-reads the stream formats) and 'prop' for 'nsrt', 'pft ', 'sfmt'. Recording
   saves the movie at 30 fps (runs cf1214zb-zd).
 - **Codec data source multi-selector (xnu 1435, mk_audiosrc.py):** the HAL sets two sub-ports ('smic' + 'fmic')
-  for video; control 2 is a multi-selector, selector 8 picks the top microphone for them. Open: the HAL still waits
-  2 s for [ssrc/inpt/0] at Camera start.
+  for video; control 2 is a multi-selector, selector 8 picks the top microphone for them. The value is published on
+  the device too: the HAL re-reads a multi-selector from the device's registry entry on 'cval' (it used to read the
+  stale single item back and wait 2 s for [ssrc/inpt/0]).
+- **One input channel per data source (xnu 1436, mk_micchans.py):** with two active sub-ports VirtualAudio waits for
+  a two-channel input stream ([sfmt/glob/0], 2 s at every boot). The Codec input now has one channel per chosen
+  item, each from its microphone (TopazAudio's FIFO keeps both ADC channels; 'smic' and 'fmic' are both the top
+  microphone on this phone); a new count re-publishes the stream and sends 'conf'. No HAL waits left at boot or at
+  Camera start (run cf1214zl); recording takes 2 channels, 0 underruns.
