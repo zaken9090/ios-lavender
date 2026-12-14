@@ -1,8 +1,8 @@
-From 01bcf37cc8254af5221262fe4df2306ba0d027df Mon Sep 17 00:00:00 2001
+From 5699418ba41ece046c923db04cf57178ef4a75c9 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 18:04:29 +0000
+Date: Mon, 14 Dec 2026 19:32:24 +0000
 Subject: [PATCH] lavender: high frame rates - the sensor mode follows the
- frame rate iOS asks for
+ frame rate iOS asks for (off by default)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
@@ -11,7 +11,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 38 insertions(+), 3 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 97018b9..955cfe7 100644
+index 97018b9..b370a03 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -266,6 +266,7 @@ cam_scan(unsigned m)
@@ -42,7 +42,7 @@ index 97018b9..955cfe7 100644
 +unsigned
 +lv_cam_live_rate(unsigned front, unsigned fps)
 +{
-+	uint32_t on = 1, max = 120;
++	uint32_t on = 0, max = 120;
 +	(void)PE_parse_boot_argn("lv_cam_hfr", &on, sizeof(on));
 +	(void)PE_parse_boot_argn("lv_cam_hfr_max", &max, sizeof(max));
 +	if (!on || front || fps <= 30) {

@@ -5,7 +5,10 @@ rate 240 by command 0x208) recorded 30 real frames a second. The sensor library 
 60, 90 and 120 frames/s (modes 3, 4, 5). Now the kernel keeps the maximum frame rate each channel was given
 (0x208, 8.8 fixed point) and the camera start picks the slowest back sensor mode that reaches it (at most 120);
 the frame tick runs at the sensor's rate and the AE's 10 ms steps follow it. The front OV13855 stays at 30.
-Boot-args: lv_cam_hfr=0 keeps 30 frames/s; lv_cam_hfr_max (default 120) caps the rate.
+Off by default (lv_cam_hfr=1 turns it on, lv_cam_hfr_max caps the rate, default 120): the frames reach iOS, but
+the conversion on the CPU and the encoder (22-29 ms a 1080p frame at 300 MHz) cannot keep up - at 120 the CPU is
+saturated and the Camera app missed the record button (runs hf1214b/f), at 60 half the frames are dropped
+(hf1214e). Real slow motion needs the conversion off the CPU.
 
 usage: python mk_camhfr.py XNU_TREE
 """
@@ -44,7 +47,7 @@ unsigned lv_cam_live_rate(unsigned front, unsigned fps);
 unsigned
 lv_cam_live_rate(unsigned front, unsigned fps)
 {
-	uint32_t on = 1, max = 120;
+	uint32_t on = 0, max = 120;
 	(void)PE_parse_boot_argn("lv_cam_hfr", &on, sizeof(on));
 	(void)PE_parse_boot_argn("lv_cam_hfr_max", &max, sizeof(max));
 	if (!on || front || fps <= 30) {

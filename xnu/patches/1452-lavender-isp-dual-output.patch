@@ -1,6 +1,6 @@
-From ca86d09c2cf201bff37f9f2442fa70fb120346d3 Mon Sep 17 00:00:00 2001
+From ecf9256c5f3219bed009d8ac8933468e385a4165 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 18:31:26 +0000
+Date: Mon, 14 Dec 2026 19:32:24 +0000
 Subject: [PATCH] lavender: one conversion for both outputs of a frame
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

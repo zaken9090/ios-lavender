@@ -1,6 +1,6 @@
-From f0bcb98eea025a4355770bb60ec59b9096f79ea4 Mon Sep 17 00:00:00 2001
+From dcce9a0e279f31cb4e4d7eae033650a43b8f60b5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 19:09:19 +0000
+Date: Mon, 14 Dec 2026 19:32:24 +0000
 Subject: [PATCH] lavender: conversion bands on the Silver cores too
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

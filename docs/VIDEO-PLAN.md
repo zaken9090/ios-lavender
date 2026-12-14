@@ -339,3 +339,14 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   (boot-arg lv_cam_afcap=0: off). Run af1214e: focus lock by 0x702, 20 stills in 30 s, the movie saved; photo
   and tap to focus unchanged (af1214f). Found with a DIAG method hook in mediaserverd (removed). 1449
   (mk_rootcamlog.py, DIAG): optional Camera log-level root file (did not raise the stderr copy above error level).
+- **Slo-mo at the sensor's real rate (1451-1453, open).** Slo-mo asks H10ISP for 240 frames/s (config 3, command
+  0x208). 1451 (mk_camhfr.py) keeps the maximum rate per channel and starts the S5KGM1's 2000x1500 mode 3/4/5
+  (60/90/120 frames/s; the sensor really gives 120, 600 frames in 5 s) and runs the frame tick at that rate; the AE
+  caps the exposure at the shorter frame. 1452 (mk_ispdual.py) converts each frame once for both outputs (preview
+  and video, same size and format), 1453 (mk_ispebands.py) can add conversion bands on the Silver cores
+  (lv_cam_ebands, weight lv_cam_ewt). Measured (runs hf1214a-f): frames to iOS 48 -> 75 -> 95 a second, but the
+  CPU conversion (~48 ms of CPU a 1080p frame) saturates all cores, the Camera app then missed the record button,
+  and the encoder takes 22-29 ms a 1080p HEVC frame at 300 MHz with one input in flight (~28 frames/s reached at
+  60). So 1451 is off by default (lv_cam_hfr=1 on, lv_cam_hfr_max) and Slo-mo records 30 real frames a second as
+  before. Real slow motion needs the conversion off the CPU (the VFE's pixel pipeline or the GPU) and a faster
+  encoder clock.
