@@ -304,3 +304,12 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   LVMetal gives mediaserverd a device by default and `lv_gl_soft` names no program by default. With softpipe GL in
   mediaserverd (OSMESA_SOFTWARE set for the process) LVMetal's GPU path failed, NRF's noise-reduction passes did
   not run and every photo (and its thumbnail) was green.
+- **1443 (mk_camawb.py): automatic white balance.** The conversion had two fixed gains (one rear run's grey world)
+  for both cameras and every light. Now each frame's mid-tone cells (every 4th row) set them: the near-grey cells
+  (red and blue within 25 % of green with the gains in force) when they are at least 2 % of the cells, else grey
+  world; R 160..1000/256, B 160..1200/256, 1/8 of the way a frame, one state per camera. Run cf1214zx: rear
+  R 371 B 610, front R 390 B 455 (the front's blue cast gone, a monitor's real colour kept). `lv_cam_awb=0` or
+  `lv_cam_wb_r`/`lv_cam_wb_b`: fixed gains.
+- **1444 (mk_crashimg.py):** CRASH lines name the file (and file offset) of pc, lr and each frame outside the shared
+  cache - for a rare mediaserverd SIGSEGV after a rear photo (run cf1214zx, pc outside libOSMesa and LVMetal, not
+  seen again in 11 photos of runs cf1214zy/zz).
