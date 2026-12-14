@@ -1,16 +1,16 @@
-From 44b556c9b413c1fb7cf3f3027c159d0b17f19b93 Mon Sep 17 00:00:00 2001
+From 6dd44cf1570ff2ff6bce0170c9eee05230682649 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 01:52:59 +0000
+Date: Mon, 14 Dec 2026 02:03:39 +0000
 Subject: [PATCH] lavender: the Codec device also runs at 44.1 kHz, and zero
  time stamps are exact
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 171 ++++++++++++++++++++++----
- 1 file changed, 147 insertions(+), 24 deletions(-)
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 173 ++++++++++++++++++++++----
+ 1 file changed, 149 insertions(+), 24 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index 3970b0f..fccd76c 100644
+index 3970b0f..2f83f22 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
 @@ -155,11 +155,15 @@ a2fixed(uint32_t hz)
@@ -129,7 +129,7 @@ index 3970b0f..fccd76c 100644
  {
  	struct {
  		mach_msg_header_t h;
-@@ -529,10 +550,101 @@ IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
+@@ -529,10 +550,103 @@ IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
  	m.object = object;
  	m.type = type;
  	m.payload[0] = value;
@@ -166,19 +166,21 @@ index 3970b0f..fccd76c 100644
 +	return r;
 +}
 +
-+/* the HAL waits for these before it takes a rate (it times out after 2 s and fails the set otherwise): the stream
-+ * format notifications make it read the device's properties again */
++/* the HAL waits for the nominal rate's property-changed notification before it takes a rate (it times out after
++ * 2 s and fails the set otherwise), also when the rate stays */
 +void
 +IOAudio2Device::rateChanged(uint32_t hz)
 +{
-+	/* the rate as the registry has it: 32.32 fixed point (payload words 0, 1) */
-+	notify(0, 0x6e737274 /* 'nsrt' */, 0, hz);
-+	notify(A2Stream, 0x70667420 /* 'pft ' */, 0, hz);
-+	notify(A2Stream, 0x73666d74 /* 'sfmt' */, 0, hz);
++	/* 'prop' notifications (docs/IOAUDIO2-ABI.md section 4): object 0 = the device, payload = the property address */
++	const uint32_t prop = 0x70726f70, glob = 0x676c6f62;
++	notify(0, prop, 0x6e737274 /* 'nsrt' */, glob);
++	notify(A2Stream, prop, 0x70667420 /* 'pft ' */, glob);
++	notify(A2Stream, prop, 0x73666d74 /* 'sfmt' */, glob);
 +	if (duplex) {
-+		notify(A2Stream + 1, 0x70667420, 0, hz);
-+		notify(A2Stream + 1, 0x73666d74, 0, hz);
++		notify(A2Stream + 1, prop, 0x70667420, glob);
++		notify(A2Stream + 1, prop, 0x73666d74, glob);
 +	}
++	(void)hz;
 +}
 +
 +/* the microphone (48 kHz from the ADSP) at the device rate: linear, 160/147 source steps for 44.1 kHz */
@@ -233,7 +235,7 @@ index 3970b0f..fccd76c 100644
  }
  
  IOReturn
-@@ -551,6 +663,8 @@ IOAudio2Device::startIO()
+@@ -551,6 +665,8 @@ IOAudio2Device::startIO()
  			lv_mic_running(true);
  		}
  		startTime = mach_absolute_time();
@@ -242,7 +244,7 @@ index 3970b0f..fccd76c 100644
  		A2Status *s = status();
  		s->sampleTime = 0;
  		s->hostTime = startTime;
-@@ -623,8 +737,8 @@ IOAudio2Device::run()
+@@ -623,8 +739,8 @@ IOAudio2Device::run()
  		if (!live) {
  			break;
  		}
@@ -253,7 +255,7 @@ index 3970b0f..fccd76c 100644
  			late++;
  		} else {
  			clock_delay_until(deadline);
-@@ -660,9 +774,9 @@ IOAudio2Device::run()
+@@ -660,9 +776,9 @@ IOAudio2Device::run()
  				bzero(buf, rest * 2 * ch);
  			}
  		} else if (mic) {
@@ -265,7 +267,7 @@ index 3970b0f..fccd76c 100644
  			}
  			for (uint32_t i = 0; i < first; i++) {
  				int32_t v = at[i] < 0 ? -at[i] : at[i];
-@@ -681,19 +795,19 @@ IOAudio2Device::run()
+@@ -681,19 +797,19 @@ IOAudio2Device::run()
  					int32_t v = operiod[i] < 0 ? -operiod[i] : operiod[i];
  					opeak = v > opeak ? v : opeak;
  				}
@@ -288,7 +290,7 @@ index 3970b0f..fccd76c 100644
  			lastlog = mach_absolute_time();
  			LOG("%s: peak %d in the last second, %llu frames, %llu late periods, HAL write end %llu%s", uid, peak, done, late,
  			    status()->writeEnd, haptic ? (hap_playing ? ", motor on" : ", motor off") : "");
-@@ -826,7 +940,16 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -826,7 +942,16 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  		if (a->structureInputSize == sizeof(r)) {
  			memcpy(&r, a->structureInput, sizeof(r));
  		}

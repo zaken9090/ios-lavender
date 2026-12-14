@@ -15,8 +15,8 @@ Now, like the original:
 - zero time stamps are exact: host time = start + frames x 1e9 / rate in host ticks, computed in 128 bits from the
   timebase (48000 Hz = exactly 400 ticks a frame here), not truncated nanoseconds converted again. Engine deadlines
   use the same.
-A rate change (HAL selector 4) stops and restarts a running engine, republishes the device's properties and notifies
-the HAL ('nsrt' for the device, 'pft '/'sfmt' for its streams), which waits for that before it uses the rate.
+A rate change (HAL selector 4) stops and restarts a running engine, republishes the device's properties and sends the HAL
+'prop' notifications (the device's 'nsrt', the streams' 'pft '/'sfmt'): it waits for them before it uses the rate.
 
 usage: python mk_audio441.py XNU_TREE
 """
@@ -204,19 +204,21 @@ IOAudio2Device::setRate(uint32_t hz)
 	return r;
 }
 
-/* the HAL waits for these before it takes a rate (it times out after 2 s and fails the set otherwise): the stream
- * format notifications make it read the device's properties again */
+/* the HAL waits for the nominal rate's property-changed notification before it takes a rate (it times out after
+ * 2 s and fails the set otherwise), also when the rate stays */
 void
 IOAudio2Device::rateChanged(uint32_t hz)
 {
-	/* the rate as the registry has it: 32.32 fixed point (payload words 0, 1) */
-	notify(0, 0x6e737274 /* 'nsrt' */, 0, hz);
-	notify(A2Stream, 0x70667420 /* 'pft ' */, 0, hz);
-	notify(A2Stream, 0x73666d74 /* 'sfmt' */, 0, hz);
+	/* 'prop' notifications (docs/IOAUDIO2-ABI.md section 4): object 0 = the device, payload = the property address */
+	const uint32_t prop = 0x70726f70, glob = 0x676c6f62;
+	notify(0, prop, 0x6e737274 /* 'nsrt' */, glob);
+	notify(A2Stream, prop, 0x70667420 /* 'pft ' */, glob);
+	notify(A2Stream, prop, 0x73666d74 /* 'sfmt' */, glob);
 	if (duplex) {
-		notify(A2Stream + 1, 0x70667420, 0, hz);
-		notify(A2Stream + 1, 0x73666d74, 0, hz);
+		notify(A2Stream + 1, prop, 0x70667420, glob);
+		notify(A2Stream + 1, prop, 0x73666d74, glob);
 	}
+	(void)hz;
 }
 
 /* the microphone (48 kHz from the ADSP) at the device rate: linear, 160/147 source steps for 44.1 kHz */
