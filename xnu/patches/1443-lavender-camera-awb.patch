@@ -1,0 +1,170 @@
+From fa23b18ef37dd8d3d01ed77c85f1c356f1aa2b3e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 11:17:36 +0000
+Subject: [PATCH] lavender: automatic white balance, one per camera
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 75 +++++++++++++++++++++++++++++++-
+ 1 file changed, 73 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 05bbafc..a2f9a06 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -427,6 +427,10 @@ isp_af_frame(uint32_t mean)
+ }
+ extern "C" uint64_t lv_cam_live_pa(void);       /* (mk_ispfast.py) the raw buffer's physical address */
+ static uint32_t s_cam_wb_r = 346, s_cam_wb_b = 561;     /* 1/256: the grey-world gains of run cr1212c */
++/* lavender (mk_camawb.py): automatic white balance (lv_cam_awb), each camera's gains (0 back, 1 front) */
++static uint32_t s_cam_awb = 1;
++static uint32_t s_awb_r[2] = { 346, 346 }, s_awb_b[2] = { 561, 561 };
++static int s_awb_cam = -1;
+ static uint8_t s_cam_gamma[256];
+ static uint32_t s_cam_dg = 256;         /* digital gain, 1/256; the ISP's part of the AE (mk_camfast2.py: what the sensor
+                                          * cannot reach) */
+@@ -500,6 +504,7 @@ static struct {
+ } s_job;
+ static struct {
+ 	uint64_t ysum, asum, asumY, an, gsum, gn;
++	uint64_t wr, wg, wb, wn, nr, ng, nb, nn;        /* (mk_camawb.py) all mid-tone cells / the near-grey ones */
+ } s_band_out[ISP_NBAND];
+ static uint32_t s_cam_bands = ISP_NBAND, s_band_threads;
+ static volatile uint32_t s_job_gen;
+@@ -518,6 +523,8 @@ isp_band(unsigned k)
+ 	const uint8_t *lr = s_lut[0], *lg = s_lut[1], *lb = s_lut[2];
+ 	const uint32_t n = rs < sizeof(lines[0][0]) ? rs : (uint32_t)sizeof(lines[0][0]);
+ 	uint64_t ysum = 0, asum = 0, asumY = 0, an = 0, gsum = 0;
++	uint64_t wr = 0, wg = 0, wb = 0, wn = 0, nr = 0, ng = 0, nb = 0, nn = 0;      /* (mk_camawb.py) */
++	const int64_t awr = s_cam_wb_r, awb = s_cam_wb_b;
+ 	uint32_t have = ~0u;
+ 	uint64_t rowY = 0, rowG = 0;            /* lavender (mk_ispreuse.py): the sums of the last computed row */
+ 	for (uint32_t y = y0; y < y1; y++) {
+@@ -537,6 +544,7 @@ isp_band(unsigned k)
+ 		const uint8_t *r0 = lines[k][0], *r1 = lines[k][1];
+ 		uint32_t lastb = ~0u;
+ 		int Y = 0, cb = 0, cr = 0;
++		const bool stat = (y & 3) == 0;         /* (mk_camawb.py) the white balance's rows */
+ 		uint64_t ys0 = ysum, gs0 = gsum;
+ 		for (uint32_t x = 0; x < W; x++) {
+ 			uint32_t b = s_colb[x];
+@@ -563,6 +571,21 @@ isp_band(unsigned k)
+ 			}
+ 			rowG = (uint32_t)(G > 64 ? G - 64 : 0);         /* (mk_ispreuse.py) this cell's (kept for its repeats) */
+ 			gsum += rowG;
++			/* lavender (mk_camawb.py): mid-tone cells for the white balance; near-grey with the gains in force */
++			if (stat && G > 96 && G < 960 && R < 960 && B < 960) {
++				int64_t lr0 = R > 64 ? R - 64 : 0, lg0 = G - 64, lb0 = B > 64 ? B - 64 : 0;
++				wr += (uint64_t)lr0;
++				wg += (uint64_t)lg0;
++				wb += (uint64_t)lb0;
++				wn++;
++				int64_t dr = ((lr0 * awr) >> 8) - lg0, db = ((lb0 * awb) >> 8) - lg0;
++				if (4 * (dr < 0 ? -dr : dr) < lg0 && 4 * (db < 0 ? -db : db) < lg0) {
++					nr += (uint64_t)lr0;
++					ng += (uint64_t)lg0;
++					nb += (uint64_t)lb0;
++					nn++;
++				}
++			}
+ 			R = lr[R];                                 /* 10 bits, black 64, digital gain x white balance, gamma */
+ 			G = lg[G];
+ 			B = lb[B];
+@@ -606,6 +629,14 @@ isp_band(unsigned k)
+ 	s_band_out[k].an = an;
+ 	s_band_out[k].gsum = gsum;
+ 	s_band_out[k].gn = (uint64_t)(y1 - y0) * W;
++	s_band_out[k].wr = wr;                  /* (mk_camawb.py) */
++	s_band_out[k].wg = wg;
++	s_band_out[k].wb = wb;
++	s_band_out[k].wn = wn;
++	s_band_out[k].nr = nr;
++	s_band_out[k].ng = ng;
++	s_band_out[k].nb = nb;
++	s_band_out[k].nn = nn;
+ }
+ 
+ static void
+@@ -728,6 +759,12 @@ isp_fill_camera(SweetSurface *s)
+ 	}
+ 	/* Bayer: main GRBG (G R / B G), front BGGR (B G / G R) */
+ 	s_af_front = front;
++	/* lavender (mk_camawb.py): switching cameras: that camera's last gains */
++	if (s_cam_awb && s_awb_cam != (front ? 1 : 0)) {
++		s_awb_cam = front ? 1 : 0;
++		s_cam_wb_r = s_awb_r[s_awb_cam];
++		s_cam_wb_b = s_awb_b[s_awb_cam];
++	}
+ 	int64_t gg = (int64_t)s_cam_dg << 8, gr = (int64_t)s_cam_dg * s_cam_wb_r, gb = (int64_t)s_cam_dg * s_cam_wb_b;
+ 	/* lavender (mk_ispfast.py): black level, gain and gamma of a 10-bit value per colour, one table each */
+ 	static int64_t lutFor[3] = { -1, -1, -1 };
+@@ -802,7 +839,16 @@ isp_fill_camera(SweetSurface *s)
+ 	}
+ 	OSMemoryBarrier();
+ 	uint64_t ysum = 0, asum = 0, asumY = 0, an = 0, gsum = 0, gn = 0;
++	uint64_t awr = 0, awg = 0, awb = 0, awn = 0, anr = 0, ang = 0, anb = 0, ann = 0;     /* (mk_camawb.py) */
+ 	for (uint32_t k = 0; k < s_job.bands; k++) {
++		awr += s_band_out[k].wr;
++		awg += s_band_out[k].wg;
++		awb += s_band_out[k].wb;
++		awn += s_band_out[k].wn;
++		anr += s_band_out[k].nr;
++		ang += s_band_out[k].ng;
++		anb += s_band_out[k].nb;
++		ann += s_band_out[k].nn;
+ 		ysum += s_band_out[k].ysum;
+ 		asum += s_band_out[k].asum;
+ 		asumY += s_band_out[k].asumY;
+@@ -817,6 +863,24 @@ isp_fill_camera(SweetSurface *s)
+ 	if (gn != 0) {
+ 		s_cam_lin16 = (uint32_t)(gsum * 4 / gn);        /* 10-bit above black / 4 = 8-bit, x16 */
+ 	}
++	/* lavender (mk_camawb.py): the white balance: the near-grey cells when there are enough, else grey world */
++	bool awb_grey = false;
++	if (s_cam_awb && awn >= 256) {
++		awb_grey = ann * 50 >= awn && ann >= 64;
++		uint64_t sr = awb_grey ? anr : awr, sg = awb_grey ? ang : awg, sb = awb_grey ? anb : awb;
++		if (sr != 0 && sb != 0 && sg != 0) {
++			int64_t tr = (int64_t)(sg * 256 / sr), tb = (int64_t)(sg * 256 / sb);
++			tr = tr < 160 ? 160 : tr > 1000 ? 1000 : tr;
++			tb = tb < 160 ? 160 : tb > 1200 ? 1200 : tb;
++			int64_t r0 = s_cam_wb_r, b0 = s_cam_wb_b, dr = (tr - r0) / 8, db = (tb - b0) / 8;
++			dr = dr != 0 ? dr : (tr > r0) - (tr < r0);
++			db = db != 0 ? db : (tb > b0) - (tb < b0);
++			s_cam_wb_r = (uint32_t)(r0 + dr);
++			s_cam_wb_b = (uint32_t)(b0 + db);
++			s_awb_r[front ? 1 : 0] = s_cam_wb_r;
++			s_awb_b[front ? 1 : 0] = s_cam_wb_b;
++		}
++	}
+ 	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
+ 	sweet_surface_touch(s);
+ 	static uint32_t n;
+@@ -831,6 +895,9 @@ isp_fill_camera(SweetSurface *s)
+ 		    full ? "420f" : "420v", ns / 1000000, s_job.bands, ysum / ((uint64_t)W * H), s_cam_lin16, mid[0], mid[1], mid[2],
+ 		    mid[3], mid[4], s_cam_dg, ym[0], cm[0], cm[1], yp->width, yp->height, yp->bytesPerRow, cp->width, cp->height,
+ 		    cp->bytesPerRow);
++		/* lavender (mk_camawb.py) */
++		LOG("camera frame %u: white balance R %u/256 B %u/256 (%s, %llu of %llu cells near grey)", n, s_cam_wb_r,
++		    s_cam_wb_b, !s_cam_awb ? "fixed" : awb_grey ? "grey cells" : "grey world", ann, awn);
+ 	}
+ 	return (int)(ysum / ((uint64_t)W * H));
+ }
+@@ -1853,8 +1920,12 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_isp_drvlog", &s_isp_drvlog, sizeof(s_isp_drvlog));
+ 	PE_parse_boot_argn("lv_isp_frames", &s_isp_frames, sizeof(s_isp_frames));
+ 	PE_parse_boot_argn("lv_isp_fps", &s_isp_fps, sizeof(s_isp_fps));
+-	PE_parse_boot_argn("lv_cam_wb_r", &s_cam_wb_r, sizeof(s_cam_wb_r));
+-	PE_parse_boot_argn("lv_cam_wb_b", &s_cam_wb_b, sizeof(s_cam_wb_b));
++	/* lavender (mk_camawb.py): fixed gains given: no automatic white balance */
++	PE_parse_boot_argn("lv_cam_awb", &s_cam_awb, sizeof(s_cam_awb));
++	if (PE_parse_boot_argn("lv_cam_wb_r", &s_cam_wb_r, sizeof(s_cam_wb_r)) |
++	    PE_parse_boot_argn("lv_cam_wb_b", &s_cam_wb_b, sizeof(s_cam_wb_b))) {
++		s_cam_awb = 0;
++	}
+ 	s_isp_lock = IOLockAlloc();
+ 	s_isp_tc = thread_call_allocate_with_options(isp_frame_tick, NULL, THREAD_CALL_PRIORITY_HIGH, 0);
+ 	isp_bands_start();                      /* (mk_camfast2.py) */
+-- 
+2.53.0
+
