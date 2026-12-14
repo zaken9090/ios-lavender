@@ -3,8 +3,10 @@ r"""lavender: the camera frames' conversion on the GPU (patch 1454), kernel side
 The raw-to-4:2:0 conversion on the CPU costs ~48 ms of CPU a 1080p frame: at the sensor's 120 frames/s it takes
 every core (runs hf1214a-f). Now, with boot-arg lv_isp_gpu=1, a helper thread in mediaserverd (LVMetal, built
 into the userland: LVIspGPU.m) converts each frame on the Adreno:
-  - the raw buffers are GPU-pool memory with rows of a multiple of 64 bytes (the GPU's pitch) and each is
-    published once as an 8-bit surface the GPU imports (sweet_surface_create_pool_view);
+  - the raw buffers are GPU-pool memory, each published once as an 8-bit surface the GPU imports
+    (sweet_surface_create_pool_view) - 2048 bytes a row, whatever the frame's lines are (the VFE writes the frame
+    as one stream of 2504-byte lines, no multiple of the GPU's 64-byte pitch): the shader finds a raw byte by its
+    address;
   - the frame tick still runs the CPU bands, but only for the statistics (every 4th row, no output: AE, AWB, AF
     as before) and then posts a job: the raw surface, the crop, the colour tables of this frame and the output
     surfaces with their planes; the helper takes it with selector 90 (blocks up to a second) and answers with
@@ -93,12 +95,6 @@ mach_port_name_t
 sweet_surface_port_in_task(SweetSurface *s, task_t task)''')
 
 # ---------------------------------------------------------------- sweet_cam.c: GPU-friendly raw buffers
-sub(cam, '''		cr_stride = (cr_w * 10 / 8 + 7) & ~7u;          /* RAW10, 8-byte lines */''',
-    '''		cr_stride = (cr_w * 10 / 8 + 7) & ~7u;          /* RAW10, 8-byte lines */
-		/* lavender (mk_ispgpu.py): lines of a multiple of 64 bytes (the GPU's pitch) when the buffer has room */
-		if ((uint64_t)((cr_w * 10 / 8 + 63) & ~63u) * cr_h <= (4u << 20)) {      /* (RDI_BUF) */
-			cr_stride = (cr_w * 10 / 8 + 63) & ~63u;
-		}''')
 sub(cam, '''		uint64_t pa = 0;
 		void *va = topaz_pool_alloc(RDI_BUF, &pa);       /* zeroed, Normal NC, below 4 GB; kept */''',
     '''		uint64_t pa = 0;
@@ -126,8 +122,8 @@ sub(isp, '''static uint32_t s_cam_dual = 1;''', '''static uint32_t s_cam_dual = 
  */
 struct lv_isp_gpujob {
 	uint32_t magic, seq;
-	uint32_t raw_sid, raw_w, raw_h, raw_bpr;        /* the raw buffer's surface: raw_bpr bytes a line, 8-bit */
-	uint32_t rx0, rwu, ry0, rhu, front, full, W, H, nout, pad;
+	uint32_t raw_sid, raw_w, raw_h, raw_bpr;        /* the raw buffer's surface (raw_w x raw_h bytes), the frame's line */
+	uint32_t rx0, rwu, ry0, rhu, front, full, W, H, nout, raw_lines;
 	struct {
 		uint32_t sid, yoff, ybpr, coff, cbpr, pad;
 		uint64_t pa;                            /* (the helper keeps its imports by id and memory) */
@@ -222,23 +218,23 @@ isp_gpu_convert(SweetSurface *si, SweetSurface *s2, int *mean_out)
 	if (mean < 0 || rpa == 0) {
 		return false;
 	}
-	/* the raw buffer's surface, made once */
+	/* the raw buffer's surface, made once: 2048-byte rows over the whole frame */
+	const uint32_t raw_rows = (uint32_t)(((uint64_t)s_job.rs * s_job.rh + 2047) / 2048);
 	SweetSurface *rs = NULL;
 	for (unsigned i = 0; i < 8 && rs == NULL; i++) {
-		if (s_gpu_raw[i].pa == rpa && s_gpu_raw[i].s != NULL && s_gpu_raw[i].s->bytesPerRow == s_job.rs &&
-		    s_gpu_raw[i].s->height == s_job.rh) {
+		if (s_gpu_raw[i].pa == rpa && s_gpu_raw[i].s != NULL && s_gpu_raw[i].s->height == raw_rows) {
 			rs = s_gpu_raw[i].s;
 		} else if (s_gpu_raw[i].pa == 0) {
-			rs = sweet_surface_create_pool_view(rpa, s_job.rs, s_job.rh, s_job.rs, 1, 0x4c303038);       /* L008 */
+			rs = sweet_surface_create_pool_view(rpa, 2048, raw_rows, 2048, 1, 0x4c303038);       /* L008 */
 			if (rs == NULL) {
 				return false;
 			}
 			s_gpu_raw[i].pa = rpa;
 			s_gpu_raw[i].s = rs;
-			LOG("gpu: raw buffer %#llx as surface %u (%ux%u)", rpa, rs->id, s_job.rs, s_job.rh);
+			LOG("gpu: raw buffer %#llx as surface %u (2048 x %u bytes; lines of %u)", rpa, rs->id, raw_rows, s_job.rs);
 		}
 	}
-	if (rs == NULL || (s_job.rs & 63) != 0) {
+	if (rs == NULL || raw_rows > 4096) {
 		return false;
 	}
 	struct lv_isp_gpujob *j = &s_gpu_job;
@@ -247,9 +243,10 @@ isp_gpu_convert(SweetSurface *si, SweetSurface *s2, int *mean_out)
 	j->magic = LV_ISP_GPUJOB_MAGIC;
 	j->seq = ++s_gpu_seq;
 	j->raw_sid = rs->id;
-	j->raw_w = s_job.rs;
-	j->raw_h = s_job.rh;
+	j->raw_w = 2048;
+	j->raw_h = raw_rows;
 	j->raw_bpr = s_job.rs;
+	j->raw_lines = s_job.rh;
 	j->raw_pa = rpa;
 	j->rx0 = s_job.rx0;
 	j->rwu = s_job.rwu;

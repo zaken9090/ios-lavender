@@ -172,8 +172,8 @@ void lvmtl_flush(int wait);
  */
 struct lvmtl_isp_job {
 	uint32_t magic, seq;
-	uint32_t raw_sid, raw_w, raw_h, raw_bpr;
-	uint32_t rx0, rwu, ry0, rhu, front, full, W, H, nout, pad;
+	uint32_t raw_sid, raw_w, raw_h, raw_bpr;        /* raw surface raw_w x raw_h bytes; a frame line is raw_bpr bytes */
+	uint32_t rx0, rwu, ry0, rhu, front, full, W, H, nout, raw_lines;
 	struct {
 		uint32_t sid, yoff, ybpr, coff, cbpr, pad;
 		uint64_t pa;

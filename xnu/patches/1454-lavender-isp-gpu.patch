@@ -1,33 +1,22 @@
-From 83ef1b8d2e3415806eecea208108267752644baa Mon Sep 17 00:00:00 2001
+From bc83b0218bdf9d110fbfb73089755b67179cc1f7 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 20:21:50 +0000
+Date: Mon, 14 Dec 2026 20:44:23 +0000
 Subject: [PATCH] lavender: the camera frames' conversion on the GPU (kernel
  side, lv_isp_gpu)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- bsd/dev/sweet_cam.c               |  15 +-
- iokit/Kernel/arm/LavenderIsp.cpp  | 263 ++++++++++++++++++++++++++++--
+ bsd/dev/sweet_cam.c               |  11 +-
+ iokit/Kernel/arm/LavenderIsp.cpp  | 264 ++++++++++++++++++++++++++++--
  iokit/Kernel/arm/SweetSurface.cpp |  32 +++-
  iokit/Kernel/arm/SweetSurface.h   |   7 +
- 4 files changed, 304 insertions(+), 13 deletions(-)
+ 4 files changed, 301 insertions(+), 13 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index b370a03..514747b 100644
+index b370a03..2ce3fff 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -535,6 +535,10 @@ cam_lib_load(void)
- 		cr_w = le16(o);
- 		cr_h = le16(o + 2);
- 		cr_stride = (cr_w * 10 / 8 + 7) & ~7u;          /* RAW10, 8-byte lines */
-+		/* lavender (mk_ispgpu.py): lines of a multiple of 64 bytes (the GPU's pitch) when the buffer has room */
-+		if ((uint64_t)((cr_w * 10 / 8 + 63) & ~63u) * cr_h <= (4u << 20)) {      /* (RDI_BUF) */
-+			cr_stride = (cr_w * 10 / 8 + 63) & ~63u;
-+		}
- 	}
- 	return true;
- bad:
-@@ -742,7 +746,16 @@ cam_rdi_on(void)
+@@ -742,7 +742,16 @@ cam_rdi_on(void)
  	}
  	if (cr_buf == 0) {
  		uint64_t pa = 0;
@@ -46,7 +35,7 @@ index b370a03..514747b 100644
  			cr_buf = (vm_offset_t)va;
  			cr_buf_pa = pa;
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 9a35453..7c604fc 100644
+index 9a35453..110a8bd 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -508,12 +508,39 @@ static struct {
@@ -67,8 +56,8 @@ index 9a35453..7c604fc 100644
 + */
 +struct lv_isp_gpujob {
 +	uint32_t magic, seq;
-+	uint32_t raw_sid, raw_w, raw_h, raw_bpr;        /* the raw buffer's surface: raw_bpr bytes a line, 8-bit */
-+	uint32_t rx0, rwu, ry0, rhu, front, full, W, H, nout, pad;
++	uint32_t raw_sid, raw_w, raw_h, raw_bpr;        /* the raw buffer's surface (raw_w x raw_h bytes), the frame's line */
++	uint32_t rx0, rwu, ry0, rhu, front, full, W, H, nout, raw_lines;
 +	struct {
 +		uint32_t sid, yoff, ybpr, coff, cbpr, pad;
 +		uint64_t pa;                            /* (the helper keeps its imports by id and memory) */
@@ -172,7 +161,7 @@ index 9a35453..7c604fc 100644
  	if (s_job.va2 != NULL) {                        /* (mk_ispdual.py) */
  		const struct sweet_surface_plane *y2 = s_job.yp2, *c2 = s_job.cp2;
  		sweet_dcache_flush((vm_offset_t)(s_job.va2 + y2->offset), (unsigned)(c2->offset + (uint64_t)c2->bytesPerRow * c2->height -
-@@ -959,6 +996,194 @@ isp_fill_camera(SweetSurface *s)
+@@ -959,6 +996,195 @@ isp_fill_camera(SweetSurface *s)
  	return (int)(ysum / ((uint64_t)W * H));
  }
  
@@ -213,23 +202,23 @@ index 9a35453..7c604fc 100644
 +	if (mean < 0 || rpa == 0) {
 +		return false;
 +	}
-+	/* the raw buffer's surface, made once */
++	/* the raw buffer's surface, made once: 2048-byte rows over the whole frame */
++	const uint32_t raw_rows = (uint32_t)(((uint64_t)s_job.rs * s_job.rh + 2047) / 2048);
 +	SweetSurface *rs = NULL;
 +	for (unsigned i = 0; i < 8 && rs == NULL; i++) {
-+		if (s_gpu_raw[i].pa == rpa && s_gpu_raw[i].s != NULL && s_gpu_raw[i].s->bytesPerRow == s_job.rs &&
-+		    s_gpu_raw[i].s->height == s_job.rh) {
++		if (s_gpu_raw[i].pa == rpa && s_gpu_raw[i].s != NULL && s_gpu_raw[i].s->height == raw_rows) {
 +			rs = s_gpu_raw[i].s;
 +		} else if (s_gpu_raw[i].pa == 0) {
-+			rs = sweet_surface_create_pool_view(rpa, s_job.rs, s_job.rh, s_job.rs, 1, 0x4c303038);       /* L008 */
++			rs = sweet_surface_create_pool_view(rpa, 2048, raw_rows, 2048, 1, 0x4c303038);       /* L008 */
 +			if (rs == NULL) {
 +				return false;
 +			}
 +			s_gpu_raw[i].pa = rpa;
 +			s_gpu_raw[i].s = rs;
-+			LOG("gpu: raw buffer %#llx as surface %u (%ux%u)", rpa, rs->id, s_job.rs, s_job.rh);
++			LOG("gpu: raw buffer %#llx as surface %u (2048 x %u bytes; lines of %u)", rpa, rs->id, raw_rows, s_job.rs);
 +		}
 +	}
-+	if (rs == NULL || (s_job.rs & 63) != 0) {
++	if (rs == NULL || raw_rows > 4096) {
 +		return false;
 +	}
 +	struct lv_isp_gpujob *j = &s_gpu_job;
@@ -238,9 +227,10 @@ index 9a35453..7c604fc 100644
 +	j->magic = LV_ISP_GPUJOB_MAGIC;
 +	j->seq = ++s_gpu_seq;
 +	j->raw_sid = rs->id;
-+	j->raw_w = s_job.rs;
-+	j->raw_h = s_job.rh;
++	j->raw_w = 2048;
++	j->raw_h = raw_rows;
 +	j->raw_bpr = s_job.rs;
++	j->raw_lines = s_job.rh;
 +	j->raw_pa = rpa;
 +	j->rx0 = s_job.rx0;
 +	j->rwu = s_job.rwu;
@@ -367,7 +357,7 @@ index 9a35453..7c604fc 100644
  /* (mk_ispstill.py) one image of pool pi and one metadata buffer of pool pm out of the queue */
  static bool
  isp_take_pair(uint32_t pi, uint32_t pm, struct isp_buf *bi, struct isp_buf *bm)
-@@ -1174,7 +1399,11 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -1174,7 +1400,11 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  			SweetSurface *s2d = two ? sweet_surface_copy(b2.sid) : NULL;
  			s_twin = s_cam_dual ? s2d : NULL;
  			s_twin_done = false;
@@ -380,7 +370,7 @@ index 9a35453..7c604fc 100644
  			s_twin = NULL;
  			if (mean >= 0) {
  				s_isp_mean = (uint32_t)mean;    /* (mk_ispmeta.py) the AE section's scene brightness */
-@@ -1965,6 +2194,12 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -1965,6 +2195,12 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  		return isp_command(fWho, args->scalarInput[0], args->scalarInput[1]);
  	}
  	/* (mk_isp11.py) frames */
@@ -393,7 +383,7 @@ index 9a35453..7c604fc 100644
  	if (selector == 13 && args->structureOutput != NULL && args->structureOutputSize >= 16) {
  		uint64_t now = mach_absolute_time();
  		memcpy(args->structureOutput, &now, 8);         /* host time */
-@@ -1998,6 +2233,12 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -1998,6 +2234,12 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  		s_isp_still_since = 0;
  		s_isp_run = 1;
  		s_isp_sess_sends = 0;                   /* (mk_ispsesslog.py) */

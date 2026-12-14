@@ -1845,8 +1845,10 @@ lvmtl_flush(int wait)
  * 4:2:0, as LavenderIsp.cpp's isp_band on the CPU: one 2x2 Bayer cell per output pixel (nearest, the crop's rows
  * and columns from tables), black level + digital gain + white balance + gamma from the frame's three tables, BT.601
  * (video range for 420v), the chroma of each 2x2 block from its top-left pixel. One thread a 2x2 block of the output.
- * The parameter SSBO: words 0-15 parameters (W, H, front, full), 16.. the tables (3 x 1024), then the column table
- * (raw x of each output column) and the row table (raw y of each output row).
+ * The parameter SSBO: words 0-15 parameters (W, H, front, full, the raw line's bytes), 16.. the tables (3 x 1024),
+ * then the column table (raw x of each output column) and the row table (raw y of each output row). The raw frame
+ * is one stream of lines (2504 bytes for the S5KGM1's 2000 pixels, no multiple of the GPU's pitch): the surface
+ * is 2048 bytes a row and a raw byte is found by its address.
  */
 #define ISP_P_LUT   16
 #define ISP_P_COLX  (ISP_P_LUT + 3 * 1024)
@@ -1873,6 +1875,9 @@ isp_word(nir_builder *b, nir_def *idx)
 static nir_def *
 isp_byte(nir_builder *b, nir_def *x, nir_def *y)
 {
+   nir_def *a = nir_iadd(b, nir_imul(b, y, isp_word(b, nir_imm_int(b, 4))), x);
+   x = nir_iand_imm(b, a, 2047);
+   y = nir_ushr_imm(b, a, 11);
    nir_tex_instr *tx = nir_tex_instr_create(b->shader, 2);
    tx->op = nir_texop_txf;
    tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
@@ -2038,7 +2043,11 @@ lvmtl_isp_convert(const struct lvmtl_isp_job *j)
       UNLOCK;
       return 2;
    }
-   int ri = isp_import(j->raw_sid, j->raw_pa, PIPE_FORMAT_R8_UNORM, j->raw_bpr, j->raw_h, 0, j->raw_bpr);
+   if (j->raw_w != 2048) {
+      UNLOCK;
+      return 4;
+   }
+   int ri = isp_import(j->raw_sid, j->raw_pa, PIPE_FORMAT_R8_UNORM, j->raw_w, j->raw_h, 0, j->raw_w);
    int yi[2] = { -1, -1 }, ci[2] = { -1, -1 };
    for (unsigned o = 0; o < j->nout; o++) {
       yi[o] = isp_import(j->out[o].sid, j->out[o].pa, PIPE_FORMAT_R8_UNORM, j->W, j->H, j->out[o].yoff, j->out[o].ybpr);
@@ -2056,6 +2065,7 @@ lvmtl_isp_convert(const struct lvmtl_isp_job *j)
    p[1] = j->H;
    p[2] = j->front;
    p[3] = j->full;
+   p[4] = j->raw_bpr;
    for (unsigned c = 0; c < 3; c++)
       for (unsigned v = 0; v < 1024; v++)
          p[ISP_P_LUT + c * 1024 + v] = j->lut[c][v];
@@ -2063,7 +2073,7 @@ lvmtl_isp_convert(const struct lvmtl_isp_job *j)
       p[ISP_P_COLX + x] = (j->rx0 + (uint32_t)((uint64_t)x * j->rwu / j->W)) & ~1u;
    for (uint32_t y = 0; y < j->H; y++) {
       uint32_t ry = (j->ry0 + (uint32_t)((uint64_t)y * j->rhu / j->H)) & ~1u;
-      p[ISP_P_ROWY + y] = ry + 1 < j->raw_h ? ry : (j->raw_h - 2) & ~1u;
+      p[ISP_P_ROWY + y] = ry + 1 < j->raw_lines ? ry : (j->raw_lines - 2) & ~1u;
    }
    pipe_buffer_write(pctx, isp_params, 0, ISP_P_ROWY * 4 + j->H * 4, p);
    if (!isp_imp[ri].sv) {
