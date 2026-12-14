@@ -292,3 +292,15 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   went back to 0, and stopping the stream posted StillImageCaptureFailure for a still already delivered (the
   coordinator node left its dispatch group twice). Now each capture command (op 0x21c) allows one still; buffers
   that wait `lv_isp_still_wait` ms (1000) without one still get a still, with a log line.
+- **1440 (mk_ispflash.py):** the display flash's full-screen layer stayed up after a front photo (screen one flat
+  colour, no touches). H10ISP takes it down when the still's metadata says the flash fired (section 0, +0x2a; it
+  then posts PreFlashComplete and FlashFired). A capture command after PrepareCommand(1) (op 0x135) - the display
+  flash's sequence - now marks its still. `lv_isp_flash=0`: never.
+- **1441 (mk_ispflashlook.py):** the layer's colour is the AWB section's RGB estimate (section 4, +0xac..+0xb0,
+  1.0 = 0x10000); we wrote the gains there (1.0 = 0x1000), so the flash was dark purple. Now the light's colour (the
+  inverse gains, the strongest channel 0xffff), as a True Tone flash. The still waits `lv_isp_flash_wait` ms (150)
+  after the capture command so the light is in the picture.
+- **Camera on by default (1442 mk_camdefault.py + userland):** `lv_isp=1`, `lv_isp_platform=0xa0` in the kernel;
+  LVMetal gives mediaserverd a device by default and `lv_gl_soft` names no program by default. With softpipe GL in
+  mediaserverd (OSMESA_SOFTWARE set for the process) LVMetal's GPU path failed, NRF's noise-reduction passes did
+  not run and every photo (and its thumbnail) was green.

@@ -49,7 +49,7 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   -> MTLAddDevice asserts conformsToProtocol:MTLDeviceSPI (added at run time) -> _MTLDevice's own init must run
   (objc_msgSendSuper; else newDefaultLibraryWithBundle: crashes on a NULL library builder) -> CAMetalLayer wants
   extended-range formats: supportsFamily: answers Apple1-4/Common1-2. Gating: the _MTLDevice subclass exists only in
-  lv_metal_procs (default AegirPoster,SpringBoard); a nil init elsewhere made QuartzCore retry forever and backboardd stopped
+  lv_metal_procs (default AegirPoster,SpringBoard,mediaserverd since the camera change); a nil init elsewhere made QuartzCore retry forever and backboardd stopped
   drawing (mt4), so other processes get a plain NSObject class and Metal passes the plugin over (UI on GL as before).
   Now (mt8): AegirPoster gets the device, loads its default library, asks supportsFamily Apple3/Apple6, then dies in
   its renderer as before Metal (nil inserted into an array): _MTLDevice's own newTexture/newBuffer/pipeline answer nil.
