@@ -330,3 +330,9 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   ~85 ms after the stop, while the live thread is still parking the lens and switching the sensor off: the start
   found the camera busy, the ISP ran without frames and mediaserverd reset the session after 2 s (Camera:
   AVFoundation -11819; seen every time on the switch to time-lapse). Now the start waits (20-30 ms seen).
+- **Time-lapse: no frames (open).** With 1448 the session runs and the UI records, but the Camera app never asks
+  for a still: CAMTimelapseController only captures once focus is locked, and the lock completes when the frame
+  metadata's ManualFocusCommandID (AF section +0xaa4, echoed from ISP command 0x702) reaches the request's ID.
+  iOS's autofocus processor in mediaserverd never sends 0x702 (nor 0x8415/0x407/0x840f) - only AF windows - so
+  the lock never completes. Next: why the AF processor issues no focus commands. 1449 (mk_rootcamlog.py, DIAG):
+  optional Camera log-level root file (did not raise the stderr copy above error level).
