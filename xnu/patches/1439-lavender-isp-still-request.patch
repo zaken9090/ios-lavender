@@ -1,0 +1,105 @@
+From 43688a110408c15f61abf47b714a40cfbc426b0b Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 10:02:24 +0000
+Subject: [PATCH] lavender: a still goes out after H10ISP's capture command,
+ not when its buffers come
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 52 ++++++++++++++++++++++++++++++--
+ 1 file changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 71121ad..5d5cb2f 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -130,6 +130,11 @@ static uint32_t s_isp_back;             /* buffers mediaserverd gave back */
+ static uint32_t s_isp_fno;
+ static uint32_t s_isp_sent;
+ static uint32_t s_isp_sess_sends, s_isp_nopair;    /* lavender (mk_ispsesslog.py): per session */
++/* lavender (mk_ispstillreq.py): stills asked for by the capture command (op 0x21c); how long (ms) a still's buffers
++ * wait for one (lv_isp_still_wait, 0: no wait); since when a still's buffers wait */
++static volatile uint32_t s_isp_still_req;
++static uint32_t s_isp_still_wait = 1000;
++static uint64_t s_isp_still_since;
+ 
+ /*
+  * lavender (mk_ispmotion.py): motion data like the ISP firmware's (frame metadata section 21).
+@@ -857,6 +862,23 @@ isp_take_pair(uint32_t pi, uint32_t pm, struct isp_buf *bi, struct isp_buf *bm)
+ 	return go;
+ }
+ 
++/* lavender (mk_ispstillreq.py): one image of pool pi and one metadata buffer of pool pm are in the queue */
++static bool
++isp_has_pair(uint32_t pi, uint32_t pm)
++{
++	IOLockLock(s_isp_lock);
++	bool img = false, md = false;
++	for (uint32_t i = 0; i < s_isp_nbuf; i++) {
++		if (s_isp_buf[i].pool == pi && isp_is_picture(s_isp_buf[i].fmt)) {
++			img = true;
++		} else if (s_isp_buf[i].pool == pm && s_isp_buf[i].fmt == 0) {
++			md = true;
++		}
++	}
++	IOLockUnlock(s_isp_lock);
++	return img && md;
++}
++
+ /* lavender (mk_ispvideo.py): one image of pool pi out of the queue (a second output of the same frame) */
+ static bool
+ isp_take_img(uint32_t pi, struct isp_buf *bi)
+@@ -959,8 +981,26 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		}
+ 	}
+ 	struct isp_buf bi, bm;
+-	/* (mk_ispstill.py) a still asked for (pools 2 + 3) goes first */
+-	if (isp_take_pair(2, 3, &bi, &bm)) {
++	/* (mk_ispstill.py) a still asked for (pools 2 + 3) goes first; lavender (mk_ispstillreq.py): once H10ISP sent
++	 * the capture command - the front camera's buffers come on the prepare command, before it */
++	bool still = s_isp_still_wait == 0 || s_isp_still_req != 0;
++	if (!still && isp_has_pair(2, 3)) {
++		uint64_t now = mach_absolute_time(), ns = 0;
++		if (s_isp_still_since == 0) {
++			s_isp_still_since = now;
++		}
++		absolutetime_to_nanoseconds(now - s_isp_still_since, &ns);
++		if (ns / 1000000 >= s_isp_still_wait) {
++			LOG("t=%u a still's buffers waited %llu ms without a capture command: the still goes out", isp_ms(),
++			    ns / 1000000);
++			still = true;
++		}
++	}
++	if (still && isp_take_pair(2, 3, &bi, &bm)) {
++		if (s_isp_still_req != 0) {
++			s_isp_still_req--;
++		}
++		s_isp_still_since = 0;
+ 		isp_still(&bi, &bm);
+ 	}
+ 	bool go = isp_take_pair(1, 0, &bi, &bm);
+@@ -1388,6 +1428,11 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 	}
+ 	const char *what = "unknown, zeros";
+ 	switch (op) {
++	case 0x21c:
++		/* lavender (mk_ispstillreq.py): StillImageCaptureNow's capture command: one still may go out */
++		s_isp_still_req++;
++		what = "still capture: one still";
++		break;
+ 	case 0x003:
+ 		{
+ 			/* lavender (mk_ispfast.py): the rate of the clock the frames are stamped with (19.2 MHz here) */
+@@ -1709,6 +1754,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		s_isp_seen = 0;                         /* (mk_ispwait.py) */
+ 		s_isp_waited = 0;
+ 		(void)PE_parse_boot_argn("lv_isp_wait", &s_isp_wait, sizeof(s_isp_wait));
++		(void)PE_parse_boot_argn("lv_isp_still_wait", &s_isp_still_wait, sizeof(s_isp_still_wait));
++		s_isp_still_req = 0;                    /* (mk_ispstillreq.py) */
++		s_isp_still_since = 0;
+ 		s_isp_run = 1;
+ 		s_isp_sess_sends = 0;                   /* (mk_ispsesslog.py) */
+ 		s_isp_nopair = 0;
+-- 
+2.53.0
+
