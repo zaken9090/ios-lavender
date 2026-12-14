@@ -1,0 +1,77 @@
+From 82c230e08f1dfedf24c1e79145ea8fdf45b97077 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 10:26:37 +0000
+Subject: [PATCH] lavender: a still taken with the display flash says the flash
+ fired
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 5d5cb2f..1b4601c 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -133,6 +133,9 @@ static uint32_t s_isp_sess_sends, s_isp_nopair;    /* lavender (mk_ispsesslog.py
+ /* lavender (mk_ispstillreq.py): stills asked for by the capture command (op 0x21c); how long (ms) a still's buffers
+  * wait for one (lv_isp_still_wait, 0: no wait); since when a still's buffers wait */
+ static volatile uint32_t s_isp_still_req;
++/* lavender (mk_ispflash.py): the display flash was prepared (op 0x135, 1) / the next still had it; lv_isp_flash */
++static volatile uint32_t s_isp_flash_prep, s_isp_flash_still;
++static uint32_t s_isp_flash = 1;
+ static uint32_t s_isp_still_wait = 1000;
+ static uint64_t s_isp_still_since;
+ 
+@@ -937,11 +940,20 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+ 		m[sec2 + 0xd] = 1;                      /* count */
+ 		m[sec2 + 0xe] = 1;                      /* last */
+ 		m[sec2 + 0xf] = 0;                      /* pre-bracketing */
++		/* lavender (mk_ispflash.py): taken with the display flash: the flash fired (H10ISP takes its layer
++		 * off the display for this) */
++		if (s_isp_flash_still && offs[0] != 0) {
++			m[offs[0] + 0x2a] = 1;
++		}
+ 		sweet_dcache_flush((vm_offset_t)m, end);
+ 		sweet_surface_touch(sm);
+ 	}
+ 	OSSafeReleaseNULL(si);
+ 	OSSafeReleaseNULL(sm);
++	if (s_isp_flash_still) {
++		LOG("t=%u still %u: taken with the display flash", isp_ms(), fno);
++		s_isp_flash_still = 0;
++	}
+ 	OSAsyncReference64 ref;
+ 	bzero(ref, sizeof(ref));
+ 	memcpy(ref, bi->ref, sizeof(uint64_t) * (bi->nref < kOSAsyncRef64Count ? bi->nref : kOSAsyncRef64Count));
+@@ -1432,6 +1444,17 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 		/* lavender (mk_ispstillreq.py): StillImageCaptureNow's capture command: one still may go out */
+ 		s_isp_still_req++;
+ 		what = "still capture: one still";
++		/* lavender (mk_ispflash.py): after the display flash's prepare command */
++		if (s_isp_flash_prep) {
++			s_isp_flash_prep = 0;
++			s_isp_flash_still = s_isp_flash;
++			what = "still capture: one still, display flash";
++		}
++		break;
++	case 0x135:
++		/* lavender (mk_ispflash.py): PrepareCommand; argument 1 comes before a still with the display flash */
++		s_isp_flash_prep = a1 == 1;
++		what = a1 == 1 ? "prepare: a still with the display flash" : "prepare";
+ 		break;
+ 	case 0x003:
+ 		{
+@@ -1756,6 +1779,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		(void)PE_parse_boot_argn("lv_isp_wait", &s_isp_wait, sizeof(s_isp_wait));
+ 		(void)PE_parse_boot_argn("lv_isp_still_wait", &s_isp_still_wait, sizeof(s_isp_still_wait));
+ 		s_isp_still_req = 0;                    /* (mk_ispstillreq.py) */
++		s_isp_flash_prep = 0;                   /* (mk_ispflash.py) */
++		s_isp_flash_still = 0;
++		(void)PE_parse_boot_argn("lv_isp_flash", &s_isp_flash, sizeof(s_isp_flash));
+ 		s_isp_still_since = 0;
+ 		s_isp_run = 1;
+ 		s_isp_sess_sends = 0;                   /* (mk_ispsesslog.py) */
+-- 
+2.53.0
+
