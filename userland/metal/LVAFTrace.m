@@ -66,6 +66,24 @@ lvaf_manual(id self, SEL cmd, float pos, int req)
 	void *proc = [self respondsToSelector:@selector(_autofocusProcessor)] ?
 	    (__bridge void *)((id (*)(id, SEL))objc_msgSend)(self, @selector(_autofocusProcessor)) : NULL;
 	lvaf_dump("before", proc);
+	static int shown;
+	if (!shown++ && [self respondsToSelector:@selector(captureStream)]) {
+		id st = ((id (*)(id, SEL))objc_msgSend)(self, @selector(captureStream));
+		int err = 0;
+		id sp = nil;
+		if ([st respondsToSelector:@selector(copyProperty:error:)]) {
+			sp = (__bridge_transfer id)((void *(*)(id, SEL, id, int *))objc_msgSend)(st, @selector(copyProperty:error:),
+			    @"SupportedProperties", &err);
+		}
+		fprintf(stderr, "LVAF: stream %s supported properties: %lu (err %d)\n", [[[st class] description] UTF8String],
+		    [sp isKindOfClass:[NSDictionary class]] ? (unsigned long)[(NSDictionary *)sp count] : 0UL, err);
+		for (NSString *k in @[ @"LockAFNow", @"ManualFocusNow", @"FocusNow", @"AutoFocusNow", @"ContinuousAutoFocusNow",
+		         @"PeakTrackingFocusNow", @"AFSearchPositions", @"ExposureBias", @"LockLTMNow", @"AFWindowParams" ]) {
+			id v = [sp isKindOfClass:[NSDictionary class]] ? ((NSDictionary *)sp)[k] : nil;
+			NSString *d = [[v description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+			fprintf(stderr, "LVAF:   %s = %.160s\n", [k UTF8String], v ? [d UTF8String] : "(none)");
+		}
+	}
 	int r = ((int (*)(id, SEL, float, int))lvaf_orig_manual)(self, cmd, pos, req);
 	fprintf(stderr, "LVAF: setFocusModeManualWithLensPosition -> %d\n", r);
 	if (proc != NULL) {
