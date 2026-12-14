@@ -13,6 +13,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 #include "lvmtl.h"
@@ -53,11 +54,13 @@ lvisp_thread(void *arg)
 			}
 			continue;
 		}
+		uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 		int r = conv(&job);
+		uint64_t us = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1000;
 		uint64_t a[2] = { job.seq, (uint64_t)r };
 		(void)IOConnectCallScalarMethod(c, 91, a, 2, NULL, NULL);
-		if (n++ % 600 == 0 || (r != 0 && bad++ < 16)) {
-			fprintf(stderr, "LVIsp: frame %u: %ux%u x%u -> %d\n", job.seq, job.W, job.H, job.nout, r);
+		if (n++ % 300 == 0 || n < 12 || (r != 0 && bad++ < 16)) {
+			fprintf(stderr, "LVIsp: frame %u: %ux%u x%u -> %d in %llu us\n", job.seq, job.W, job.H, job.nout, r, us);
 		}
 	}
 	return NULL;

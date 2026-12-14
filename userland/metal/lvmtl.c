@@ -68,6 +68,7 @@ struct lv_velems {
 };
 static struct pipe_framebuffer_state fb;
 
+#include "util/os_time.h"
 #define LOCK pthread_mutex_lock(&lock)
 #define UNLOCK pthread_mutex_unlock(&lock)
 
@@ -2021,6 +2022,7 @@ lvmtl_isp_convert(const struct lvmtl_isp_job *j)
 {
    if (j->W < 2 || j->H < 2 || j->W > 4096 || j->H > 4096 || j->nout < 1 || j->nout > 2)
       return 1;
+   int64_t tl = os_time_get_nano();
    LOCK;
    if (!isp_cs) {
       isp_cs = isp_build();
@@ -2047,6 +2049,10 @@ lvmtl_isp_convert(const struct lvmtl_isp_job *j)
       UNLOCK;
       return 4;
    }
+   static unsigned ncalls;
+   const bool tlog = ncalls++ < 12 || ncalls % 300 == 0;
+   int64_t t0 = os_time_get_nano();
+   (void)tl;
    int ri = isp_import(j->raw_sid, j->raw_pa, PIPE_FORMAT_R8_UNORM, j->raw_w, j->raw_h, 0, j->raw_w);
    int yi[2] = { -1, -1 }, ci[2] = { -1, -1 };
    for (unsigned o = 0; o < j->nout; o++) {
@@ -2075,7 +2081,9 @@ lvmtl_isp_convert(const struct lvmtl_isp_job *j)
       uint32_t ry = (j->ry0 + (uint32_t)((uint64_t)y * j->rhu / j->H)) & ~1u;
       p[ISP_P_ROWY + y] = ry + 1 < j->raw_lines ? ry : (j->raw_lines - 2) & ~1u;
    }
+   int64_t t1 = os_time_get_nano();
    pipe_buffer_write(pctx, isp_params, 0, ISP_P_ROWY * 4 + j->H * 4, p);
+   int64_t t2 = os_time_get_nano();
    if (!isp_imp[ri].sv) {
       struct pipe_sampler_view tv;
       u_sampler_view_default_template(&tv, isp_imp[ri].pr, isp_imp[ri].pr->format);
@@ -2113,5 +2121,10 @@ lvmtl_isp_convert(const struct lvmtl_isp_job *j)
       screen->fence_reference(screen, &f, NULL);
    }
    UNLOCK;
+   if (tlog) {
+      int64_t t3 = os_time_get_nano();
+      fprintf(stderr, "lvmtl: isp: frame %u: lock %lld us, imports %lld us, parameters %lld us, GPU %lld us\n", j->seq,
+              (long long)(t0 - tl) / 1000, (long long)(t1 - t0) / 1000, (long long)(t2 - t1) / 1000, (long long)(t3 - t2) / 1000);
+   }
    return 0;
 }
