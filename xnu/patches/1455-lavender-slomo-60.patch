@@ -1,0 +1,73 @@
+From 609ec8457dfd961550fdb3ae845882fe71e12e52 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 23:54:52 +0000
+Subject: [PATCH] lavender: Slo-mo at 60 real frames a second by default, Venus
+ at 400 MHz for it
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c                | 2 +-
+ iokit/Kernel/arm/LavenderVenus.cpp | 7 ++++++-
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index b370a03..60a52b6 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1736,7 +1736,7 @@ unsigned lv_cam_live_rate(unsigned front, unsigned fps);
+ unsigned
+ lv_cam_live_rate(unsigned front, unsigned fps)
+ {
+-	uint32_t on = 0, max = 120;
++	uint32_t on = 1, max = 60;              /* lavender (mk_venustop.py): on, 60 (was off, 120) */
+ 	(void)PE_parse_boot_argn("lv_cam_hfr", &on, sizeof(on));
+ 	(void)PE_parse_boot_argn("lv_cam_hfr_max", &max, sizeof(max));
+ 	if (!on || front || fps <= 30) {
+diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
+index 6c3ebea..deb8104 100644
+--- a/iokit/Kernel/arm/LavenderVenus.cpp
++++ b/iokit/Kernel/arm/LavenderVenus.cpp
+@@ -227,6 +227,7 @@ gdsc_on(uint32_t off, const char *name)
+ /* lavender (mk_venusclk.py): the core clock root's configuration (source + divider); 0 = leave it */
+ static uint32_t s_rcg_lo = 0x508;       /* lv_venus_rcg: GPLL0 / 4.5 = 133 MHz, Linux's lowest; 0 = the boot's (XO) */
+ static uint32_t s_rcg_hi = 0x503;       /* lv_venus_rcg_hi: GPLL0 / 2 = 300 MHz for encoding; 0 = never raise */
++static uint32_t s_rcg_top = 0x502;      /* lavender (mk_venustop.py) lv_venus_rcg_top: GPLL0 / 1.5 = 400 MHz, Slo-mo */
+ static uint32_t s_rcg_now;
+ 
+ static void
+@@ -261,6 +262,7 @@ power_on(void)
+ 	IODelay(1);
+ 	PE_parse_boot_argn("lv_venus_rcg", &s_rcg_lo, sizeof(s_rcg_lo));
+ 	PE_parse_boot_argn("lv_venus_rcg_hi", &s_rcg_hi, sizeof(s_rcg_hi));
++	PE_parse_boot_argn("lv_venus_rcg_top", &s_rcg_top, sizeof(s_rcg_top));      /* (mk_venustop.py) */
+ 	s_rcg_now = 0;
+ 	core_clock(s_rcg_lo, "power on");
+ 	ok &= branch_on(VIDEO_AHB_CBCR, "video_ahb", true);
+@@ -2907,10 +2909,12 @@ static void
+ ve_clock(void)
+ {
+ 	static uint32_t lim = 24000000;         /* lv_venus_enc_px: pixels a second the low clock takes */
++	static uint32_t lim2 = 100000000;       /* (mk_venustop.py) lv_venus_enc_px2: and the 300 MHz one */
+ 	static bool read;
+ 	if (!read) {
+ 		read = true;
+ 		PE_parse_boot_argn("lv_venus_enc_px", &lim, sizeof(lim));
++		PE_parse_boot_argn("lv_venus_enc_px2", &lim2, sizeof(lim2));
+ 	}
+ 	uint64_t px = 0;
+ 	for (unsigned k = 0; k < VE_MAXS; k++) {
+@@ -2919,9 +2923,10 @@ ve_clock(void)
+ 		}
+ 	}
+ 	bool hi = s_rcg_hi != 0 && px > lim;
++	bool top = hi && s_rcg_top != 0 && px > lim2;
+ 	char why[64];
+ 	snprintf(why, sizeof(why), "encode load %llu px/s", px);
+-	core_clock(hi ? s_rcg_hi : s_rcg_lo, why);
++	core_clock(top ? s_rcg_top : hi ? s_rcg_hi : s_rcg_lo, why);
+ }
+ static bool s_ve_ready;                         /* the pump runs */
+ static uint32_t s_ve_qp = 26, s_ve_hdr, s_ve_out, s_ve_propms = 5, s_ve_log = 16;
+-- 
+2.53.0
+
