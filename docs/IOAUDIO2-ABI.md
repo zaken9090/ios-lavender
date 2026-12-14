@@ -68,7 +68,14 @@ Use the physical format the kernel plays: s16le interleaved stereo, flags `kAudi
 - Selector (data source, class `'dsrc'`, base `'slct'`): `value` (current item ID) and `selectors`, an array
   of `{value, name, kind}` items. `multi-selector` is optional; with it `value` is an array of the chosen item
   IDs (the HAL reads it with `CACFDictionary::GetArray`, logs "there is no selector value" and fails a set with
-  `'nope'` when it is a number) [R].
+  `'nope'` when it is a number) [R]. On a `cval` notification the HAL does not take the value from the
+  notification for a multi-selector: it re-reads the control dict from the **device's** registry entry
+  (`HALS_IOA2Control::SynchronizeWithRegistry`), so the driver must publish the new `value` on the device, not only
+  on the user client [R].
+- Data sources and channels: VirtualAudio's SubPortPolicy sets the device's `ssrc` to the list of active sub-ports
+  and re-reads it (2 s, `HALPropertySynchronizer`); when the number of sub-ports changes it then waits until the
+  input stream's format has that many channels (`sfmt` with `mChannelsPerFrame` = count). Every active microphone
+  is one channel of the input stream [R].
 - Others: `left value`/`center value`/`right value` (stereo pan), `property selectors`, `descriptor`.
 
 ## 2. IOAudio2DeviceUserClient
