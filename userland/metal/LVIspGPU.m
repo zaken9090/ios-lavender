@@ -80,6 +80,55 @@ lvisp_top(uint64_t wall_us)
 		}
 	}
 	fprintf(stderr, "%s\n", line);
+	/* (diag) where the busiest one is: 40 looks at its pc and lr, 5 ms apart */
+	uint64_t hot = 0, hd = 0;
+	for (unsigned k = 0; k < nc; k++) {
+		uint64_t d0 = cur[k].us;
+		for (unsigned q = 0; q < nlast; q++) {
+			if (last[q].id == cur[k].id) {
+				d0 = cur[k].us - last[q].us;
+			}
+		}
+		if (d0 > hd) {
+			hd = d0;
+			hot = cur[k].id;
+		}
+	}
+	if (task_threads(mach_task_self(), &th, &n) == KERN_SUCCESS) {
+		thread_act_t ht = MACH_PORT_NULL;
+		for (mach_msg_type_number_t i = 0; i < n; i++) {
+			thread_identifier_info_data_t ii;
+			mach_msg_type_number_t ci = THREAD_IDENTIFIER_INFO_COUNT;
+			if (ht == MACH_PORT_NULL && thread_info(th[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&ii, &ci) == KERN_SUCCESS &&
+			    ii.thread_id == hot) {
+				ht = th[i];
+			} else {
+				mach_port_deallocate(mach_task_self(), th[i]);
+			}
+		}
+		vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof(thread_act_t));
+		for (unsigned smp = 0; ht != MACH_PORT_NULL && smp < 40; smp++) {
+			arm_thread_state64_t st;
+			mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
+			if (thread_suspend(ht) == KERN_SUCCESS) {
+				kern_return_t kr = thread_get_state(ht, ARM_THREAD_STATE64, (thread_state_t)&st, &sc);
+				thread_resume(ht);
+				if (kr == KERN_SUCCESS && smp % 4 == 0) {
+					uint64_t pc = arm_thread_state64_get_pc(st), lr = arm_thread_state64_get_lr(st);
+					Dl_info a = { 0 }, b = { 0 };
+					dladdr((void *)pc, &a);
+					dladdr((void *)lr, &b);
+					fprintf(stderr, "LVIsp: hot %llx: pc %s+%#lx lr %s+%#lx\n", hot, a.dli_sname ? a.dli_sname : "?",
+					    a.dli_saddr ? (unsigned long)(pc - (uint64_t)a.dli_saddr) : 0, b.dli_sname ? b.dli_sname : "?",
+					    b.dli_saddr ? (unsigned long)(lr - (uint64_t)b.dli_saddr) : 0);
+				}
+			}
+			usleep(5000);
+		}
+		if (ht != MACH_PORT_NULL) {
+			mach_port_deallocate(mach_task_self(), ht);
+		}
+	}
 	nlast = nc;
 	for (unsigned i = 0; i < nc; i++) {
 		last[i].id = cur[i].id;
