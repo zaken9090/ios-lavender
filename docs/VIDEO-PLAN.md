@@ -323,5 +323,10 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   the kernel still held (StopCamera dropped them). Now command 0x104 sends each queued buffer back ({0, 0, sid})
   and every camera stop is 2.2 s shorter (mode change reconfiguration ~3 s -> 0.6-0.9 s; changes that also
   restart the audio IO still wait ~2 s in the HAL after the Actuator device's IO stop - open).
-- **1447 (mk_actslew.py): the lens glides.** Camera start jumped the lens from rest to its code, park and AF moves
-  were jumps: audible clicks. Every move now goes in steps of lv_act_slew codes (16) lv_act_slew_us apart (1000).
+- **1447 (mk_actslew.py): the lens glides.** Camera start jumped the lens from rest to its code and the park was a
+  jump: audible clicks. Both now go in steps of lv_act_slew codes (16) lv_act_slew_us apart (1000). AF moves stay
+  single writes (gliding them tore frames and made the contrast AF rescan every 2.5 s).
+- **1448 (mk_livewait.py): a camera start waits for the last stop.** With 1446 a mode change can start the camera
+  ~85 ms after the stop, while the live thread is still parking the lens and switching the sensor off: the start
+  found the camera busy, the ISP ran without frames and mediaserverd reset the session after 2 s (Camera:
+  AVFoundation -11819; seen every time on the switch to time-lapse). Now the start waits (20-30 ms seen).
