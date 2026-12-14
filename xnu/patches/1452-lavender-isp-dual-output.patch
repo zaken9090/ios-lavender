@@ -1,0 +1,112 @@
+From ca86d09c2cf201bff37f9f2442fa70fb120346d3 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 18:31:26 +0000
+Subject: [PATCH] lavender: one conversion for both outputs of a frame
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 41 +++++++++++++++++++++++++++++---
+ 1 file changed, 38 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index af5442f..9ce2f6a 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -504,7 +504,12 @@ static struct {
+ 	uint32_t rw, rh, rs, W, H, front, full, bands;
+ 	uint32_t ry0, rhu;                      /* lavender (mk_ispvideo.py): the raw rows used (the output's aspect) */
+ 	uint32_t ax0, ax1, ay0, ay1;            /* (mk_afios.py) the AF window in output pixels */
++	uint8_t *va2;                           /* lavender (mk_ispdual.py): a second image of the same size and format */
++	const struct sweet_surface_plane *yp2, *cp2;
+ } s_job;
++static SweetSurface *s_twin;            /* (mk_ispdual.py) the second image the next conversion may fill too */
++static bool s_twin_done;
++static uint32_t s_cam_dual = 1;
+ static struct {
+ 	uint64_t ysum, asum, asumY, an, gsum, gn;
+ 	uint64_t wr, wg, wb, wn, nr, ng, nb, nn;        /* (mk_camawb.py) all mid-tone cells / the near-grey ones */
+@@ -616,6 +621,12 @@ isp_band(unsigned k)
+ 		if (cout != NULL) {
+ 			memcpy(cout, co, W);
+ 		}
++		if (s_job.va2 != NULL) {                /* (mk_ispdual.py) the same rows into the second image */
++			memcpy(s_job.va2 + s_job.yp2->offset + (uint64_t)y * s_job.yp2->bytesPerRow, yo, W);
++			if (cout != NULL) {
++				memcpy(s_job.va2 + s_job.cp2->offset + (uint64_t)(y / 2) * s_job.cp2->bytesPerRow, co, W);
++			}
++		}
+ 		if (y >= s_job.ay0 && y < s_job.ay1 && (y & 1) == 0) {  /* (mk_af.py, mk_afios.py) sharpness of the AF window */
+ 			for (uint32_t x = s_job.ax0; x < s_job.ax1; x++) {
+ 				int d = (int)yo[x] + (int)yo[x + 1] - (int)yo[x - 2] - (int)yo[x - 3];
+@@ -795,6 +806,16 @@ isp_fill_camera(SweetSurface *s)
+ 	s_job.rhu = rhu;
+ 	s_job.front = front;
+ 	s_job.full = full;
++	/* lavender (mk_ispdual.py): a second image with the same planes: filled by the same pass */
++	s_job.va2 = NULL;
++	s_twin_done = false;
++	if (s_twin != NULL && s_twin != s && s_twin->planeCount >= 2 && s_twin->pixelFormat == s->pixelFormat &&
++	    s_twin->planes[0].width == yp->width && s_twin->planes[0].height == yp->height &&
++	    s_twin->planes[1].width == cp->width && s_twin->planes[1].height == cp->height) {
++		s_job.va2 = (uint8_t *)s_twin->kernelAddress();
++		s_job.yp2 = &s_twin->planes[0];
++		s_job.cp2 = &s_twin->planes[1];
++	}
+ 	s_job.bands = s_band_threads + 1 < s_cam_bands ? s_band_threads + 1 : s_cam_bands;
+ 	/* (mk_afios.py) the box around iOS's AF windows (0..1000 on both axes), else the middle third */
+ 	{
+@@ -886,6 +907,14 @@ isp_fill_camera(SweetSurface *s)
+ 	}
+ 	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
+ 	sweet_surface_touch(s);
++	if (s_job.va2 != NULL) {                        /* (mk_ispdual.py) */
++		const struct sweet_surface_plane *y2 = s_job.yp2, *c2 = s_job.cp2;
++		sweet_dcache_flush((vm_offset_t)(s_job.va2 + y2->offset), (unsigned)(c2->offset + (uint64_t)c2->bytesPerRow * c2->height -
++		    y2->offset));
++		sweet_surface_touch(s_twin);
++		s_job.va2 = NULL;
++		s_twin_done = true;
++	}
+ 	static uint32_t n;
+ 	if (n++ % 60 == 0) {
+ 		uint64_t ns = 0;
+@@ -1116,7 +1145,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		uint64_t now = mach_absolute_time();
+ 		SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid);
+ 		if (si != NULL) {
++			/* lavender (mk_ispdual.py): the video image, filled by the same conversion when it can be */
++			SweetSurface *s2d = two ? sweet_surface_copy(b2.sid) : NULL;
++			s_twin = s_cam_dual ? s2d : NULL;
++			s_twin_done = false;
+ 			int mean = s_isp_frames == 2 ? isp_fill_camera(si) : -1;
++			s_twin = NULL;
+ 			if (mean >= 0) {
+ 				s_isp_mean = (uint32_t)mean;    /* (mk_ispmeta.py) the AE section's scene brightness */
+ 			}
+@@ -1127,12 +1161,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 				isp_af_frame((uint32_t)mean);   /* (mk_af.py) */
+ 			}
+ 			if (two) {
+-				SweetSurface *s2 = sweet_surface_copy(b2.sid);    /* (mk_ispvideo.py) the second output */
+-				if (s2 != NULL && (mean < 0 || isp_fill_camera(s2) < 0)) {
++				SweetSurface *s2 = s2d;         /* (mk_ispvideo.py) the second output; (mk_ispdual.py) done already? */
++				if (s2 != NULL && !s_twin_done && (mean < 0 || isp_fill_camera(s2) < 0)) {
+ 					isp_fill_pattern(s2, fno);
+ 				}
+-				OSSafeReleaseNULL(s2);
+ 			}
++			OSSafeReleaseNULL(s2d);
+ 			if (mean < 0) {
+ 				isp_fill_pattern(si, fno);      /* (no camera frame yet: the pattern) */
+ 			} else if (fno % 4 == 0) {
+@@ -1994,6 +2028,7 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_isp_drvlog", &s_isp_drvlog, sizeof(s_isp_drvlog));
+ 	PE_parse_boot_argn("lv_isp_frames", &s_isp_frames, sizeof(s_isp_frames));
+ 	s_isp_fps_arg = PE_parse_boot_argn("lv_isp_fps", &s_isp_fps, sizeof(s_isp_fps));
++	PE_parse_boot_argn("lv_cam_dual", &s_cam_dual, sizeof(s_cam_dual));    /* (mk_ispdual.py) */
+ 	/* lavender (mk_camawb.py): fixed gains given: no automatic white balance */
+ 	PE_parse_boot_argn("lv_cam_awb", &s_cam_awb, sizeof(s_cam_awb));
+ 	if (PE_parse_boot_argn("lv_cam_wb_r", &s_cam_wb_r, sizeof(s_cam_wb_r)) |
+-- 
+2.53.0
+
