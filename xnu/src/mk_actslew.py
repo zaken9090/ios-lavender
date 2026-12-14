@@ -7,7 +7,8 @@ against its spring: an audible tick.
 
 Now every lens move goes in steps of at most lv_act_slew codes (default 16) lv_act_slew_us apart (default 1000):
 start from the rest (0) up to the code, park down to 0, and the AF's moves. lv_act_slew=0: one write (the old
-moves). A 900-code move takes ~56 ms on the camera thread.
+moves). On the frame loop an AF move takes at most 8 steps a frame (~7 ms; longer waits there tore frames) and
+goes on at the next frame; a 900-code move takes ~7 frames.
 
 usage: python mk_actslew.py XNU_TREE
 """
@@ -33,23 +34,29 @@ cam_act_on(void)''', '''/*
 static uint32_t cam_act_slew = 16, cam_act_slew_us = 1000;
 
 static int
-cam_act_glide(uint32_t code)
+cam_act_glide_n(uint32_t code, uint32_t nmax)
 {
 	uint32_t at = cam_live_af;
 	int bad = 0;
 	if (cam_act_slew == 0 || at == 0xffffffffu) {
 		return cam_act_move(code);
 	}
-	while (at != code && bad == 0) {
+	for (uint32_t n = 0; at != code && bad == 0 && n < nmax; n++) {
 		uint32_t d = at > code ? at - code : code - at;
 		uint32_t st = d < cam_act_slew ? d : cam_act_slew;
 		at = at > code ? at - st : at + st;
 		bad = cam_act_move(at);
-		if (at != code && cam_act_slew_us != 0) {
+		if (at != code && n + 1 < nmax && cam_act_slew_us != 0) {
 			delay((int)cam_act_slew_us);
 		}
 	}
 	return bad;
+}
+
+static int
+cam_act_glide(uint32_t code)
+{
+	return cam_act_glide_n(code, 0xffffffffu);
 }
 
 /* power-up writes, then the lens to the code asked for (or the middle) */
@@ -81,6 +88,6 @@ sub('''	for (uint32_t c = cam_live_af; c > 64;) {
 	}
 	IOSleep(4);''')
 
-sub('''			werr |= cam_act_move(af) << 8;''', '''			werr |= cam_act_glide(af) << 8;         /* (mk_actslew.py) */''')
+sub('''			werr |= cam_act_move(af) << 8;''', '''			werr |= cam_act_glide_n(af, 8) << 8;    /* (mk_actslew.py) 8 steps a frame at most: no torn frames */''')
 
 open(path, 'w', newline='').write(s)

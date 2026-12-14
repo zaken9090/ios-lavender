@@ -1,19 +1,19 @@
-From 93d62ac99aa46489c85954d5874931ade44530e9 Mon Sep 17 00:00:00 2001
+From da52887477feb6d459b95919fd4509b1cfb42c50 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 13:54:53 +0000
+Date: Mon, 14 Dec 2026 14:18:40 +0000
 Subject: [PATCH] lavender: the lens glides - no clicks from the autofocus
  actuator
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- bsd/dev/sweet_cam.c | 47 ++++++++++++++++++++++++++++++++++++++-------
- 1 file changed, 40 insertions(+), 7 deletions(-)
+ bsd/dev/sweet_cam.c | 53 +++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 46 insertions(+), 7 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 11178ef..8d4335c 100644
+index 11178ef..cdc27c6 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1186,6 +1186,32 @@ cam_act_move(uint32_t code)
+@@ -1186,6 +1186,38 @@ cam_act_move(uint32_t code)
  	return r;
  }
  
@@ -24,29 +24,35 @@ index 11178ef..8d4335c 100644
 +static uint32_t cam_act_slew = 16, cam_act_slew_us = 1000;
 +
 +static int
-+cam_act_glide(uint32_t code)
++cam_act_glide_n(uint32_t code, uint32_t nmax)
 +{
 +	uint32_t at = cam_live_af;
 +	int bad = 0;
 +	if (cam_act_slew == 0 || at == 0xffffffffu) {
 +		return cam_act_move(code);
 +	}
-+	while (at != code && bad == 0) {
++	for (uint32_t n = 0; at != code && bad == 0 && n < nmax; n++) {
 +		uint32_t d = at > code ? at - code : code - at;
 +		uint32_t st = d < cam_act_slew ? d : cam_act_slew;
 +		at = at > code ? at - st : at + st;
 +		bad = cam_act_move(at);
-+		if (at != code && cam_act_slew_us != 0) {
++		if (at != code && n + 1 < nmax && cam_act_slew_us != 0) {
 +			delay((int)cam_act_slew_us);
 +		}
 +	}
 +	return bad;
 +}
 +
++static int
++cam_act_glide(uint32_t code)
++{
++	return cam_act_glide_n(code, 0xffffffffu);
++}
++
  /* power-up writes, then the lens to the code asked for (or the middle) */
  static void
  cam_act_on(void)
-@@ -1200,7 +1226,10 @@ cam_act_on(void)
+@@ -1200,7 +1232,10 @@ cam_act_on(void)
  		delay(cam_act.initdelay[i] > 1000 ? (int)cam_act.initdelay[i] : 1000);   /* (the chip wants ~1 ms after power-up) */
  	}
  	uint32_t code = cam_live_want_af != 0xffffffffu ? cam_live_want_af : 1u << (cam_act.bits - 1);
@@ -58,7 +64,7 @@ index 11178ef..8d4335c 100644
  	printf("LV CAM: actuator: on, lens at code %u (errors 0x%x)\n", code, bad);
  }
  
-@@ -1211,12 +1240,16 @@ cam_act_off(void)
+@@ -1211,12 +1246,16 @@ cam_act_off(void)
  	if (cam_front || !cam_act.ok || cam_live_af == 0xffffffffu) {
  		return;
  	}
@@ -80,12 +86,12 @@ index 11178ef..8d4335c 100644
  	IOSleep(4);
  	uint8_t b[2] = { (uint8_t)cam_act.init[0][0], (uint8_t)cam_act.init[0][1] };
  	(void)cci_write(1, cam_act.addr, b, 2);
-@@ -1366,7 +1399,7 @@ cam_live_run(void)
+@@ -1366,7 +1405,7 @@ cam_live_run(void)
  		/* lavender (mk_af.py): the lens to the code the ISP's AF asks for */
  		uint32_t af = cam_live_want_af;
  		if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af) {
 -			werr |= cam_act_move(af) << 8;
-+			werr |= cam_act_glide(af) << 8;         /* (mk_actslew.py) */
++			werr |= cam_act_glide_n(af, 8) << 8;    /* (mk_actslew.py) 8 steps a frame at most: no torn frames */
  		}
  		uint64_t ns = 0;
  		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
