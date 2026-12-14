@@ -1,4 +1,4 @@
-From aa8388cbbb166718f13523139bf28e1d8f296e7e Mon Sep 17 00:00:00 2001
+From 5e410718bd40ba80572ca2232169709d4c48de70 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
 Date: Mon, 14 Dec 2026 13:10:28 +0000
 Subject: [PATCH] lavender: the ISP gives its queued buffers back on
