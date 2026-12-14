@@ -14,7 +14,9 @@ into the userland: LVIspGPU.m) converts each frame on the Adreno:
   - an answer within lv_isp_gpu_wait_ms (default 40) completes the frame (the CPU's cache lines of the outputs
     are dropped, the surfaces get a new seed); no answer: the CPU converts the frame as before, and after three
     misses in a row the GPU path stops until the next camera start.
-Without the boot-arg, or without the helper, nothing changes.
+lv_isp_gpu=2: the frame goes to H10ISP with the next tick instead (the GPU's time overlaps the wait for the
+sensor's next frame: one frame later, more frames a second). Without the boot-arg, or without the helper,
+nothing changes.
 
 usage: python mk_ispgpu.py XNU_TREE
 """
@@ -183,7 +185,8 @@ sub(isp, '''	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->o
 
 sub(isp, '''/* (mk_ispstill.py) one image of pool pi and one metadata buffer of pool pm out of the queue */''', '''/*
  * lavender (mk_ispgpu.py): the frame through the GPU helper. The CPU bands make the statistics only (every 4th
- * row), then the job goes out and the answer is waited for. False: the caller converts on the CPU.
+ * row), then the job goes out; its answer is waited for in the same tick (lv_isp_gpu=1) or in the next one
+ * (lv_isp_gpu=2, the frame goes to H10ISP then).
  */
 static bool
 isp_gpu_plane_ok(SweetSurface *s)
@@ -193,11 +196,21 @@ isp_gpu_plane_ok(SweetSurface *s)
 	       s->gpuPool;
 }
 
+/* the frame out with the helper (lv_isp_gpu=2: done with the next tick) */
+static struct {
+	bool active, two;
+	uint32_t seq, nout;
+	uint64_t t0;
+	SweetSurface *o[2];
+} s_gpu_pend;
+static uint32_t s_gpu_sess_n;
+
+/* the statistics on the CPU, then the job to the helper. False: the caller converts on the CPU. */
 static bool
-isp_gpu_convert(SweetSurface *si, SweetSurface *s2, int *mean_out)
+isp_gpu_post(SweetSurface *si, SweetSurface *s2, int *mean_out)
 {
 	uint64_t now = mach_absolute_time(), ns = 0;
-	if (!s_gpu_on || s_gpu_lock == NULL || s_gpu_alive == 0) {
+	if (!s_gpu_on || s_gpu_lock == NULL || s_gpu_alive == 0 || s_gpu_pend.active) {
 		return false;
 	}
 	absolutetime_to_nanoseconds(now - s_gpu_alive, &ns);
@@ -257,21 +270,47 @@ isp_gpu_convert(SweetSurface *si, SweetSurface *s2, int *mean_out)
 	j->W = s_job.W;
 	j->H = s_job.H;
 	j->nout = two ? 2 : 1;
-	SweetSurface *o[2] = { si, two ? s2 : NULL };
+	s_gpu_pend.o[0] = si;
+	s_gpu_pend.o[1] = two ? s2 : NULL;
 	for (unsigned i = 0; i < j->nout; i++) {
-		j->out[i].sid = o[i]->id;
-		j->out[i].yoff = o[i]->planes[0].offset;
-		j->out[i].ybpr = o[i]->planes[0].bytesPerRow;
-		j->out[i].coff = o[i]->planes[1].offset;
-		j->out[i].cbpr = o[i]->planes[1].bytesPerRow;
-		j->out[i].pa = o[i]->scanoutPhys;
+		j->out[i].sid = s_gpu_pend.o[i]->id;
+		j->out[i].yoff = s_gpu_pend.o[i]->planes[0].offset;
+		j->out[i].ybpr = s_gpu_pend.o[i]->planes[0].bytesPerRow;
+		j->out[i].coff = s_gpu_pend.o[i]->planes[1].offset;
+		j->out[i].cbpr = s_gpu_pend.o[i]->planes[1].bytesPerRow;
+		j->out[i].pa = s_gpu_pend.o[i]->scanoutPhys;
 	}
 	memcpy(j->lut, s_lut, sizeof(j->lut));
-	const uint32_t seq = j->seq;
+	s_gpu_pend.active = true;
+	s_gpu_pend.two = two;
+	s_gpu_pend.seq = j->seq;
+	s_gpu_pend.nout = j->nout;
+	s_gpu_pend.t0 = now;
 	s_gpu_posted++;
 	IOLockWakeup(s_gpu_lock, (void *)&s_gpu_posted, false);
+	IOLockUnlock(s_gpu_lock);
+	*mean_out = mean;
+	return true;
+}
+
+/*
+ * The answer for the frame out, waited for until lv_isp_gpu_wait_ms after it went out (+ extra_ms). True: the
+ * GPU wrote it (*twin: the second image too). False: the caller converts on the CPU; three of those in a row (30
+ * before the first answer of a camera start: the helper builds its shader then) and the GPU path stops until the
+ * next camera start.
+ */
+static bool
+isp_gpu_complete(uint32_t extra_ms, bool *twin)
+{
+	if (!s_gpu_pend.active) {
+		return false;
+	}
+	s_gpu_pend.active = false;
+	const uint32_t seq = s_gpu_pend.seq;
 	uint64_t deadline = 0;
-	clock_interval_to_deadline(s_gpu_wait_ms, kMillisecondScale, &deadline);
+	nanoseconds_to_absolutetime((uint64_t)(s_gpu_wait_ms + extra_ms) * 1000000ull, &deadline);
+	deadline += s_gpu_pend.t0;
+	IOLockLock(s_gpu_lock);
 	while (s_gpu_done != seq) {
 		if (IOLockSleepDeadline(s_gpu_lock, (void *)&s_gpu_done, deadline, THREAD_UNINT) == THREAD_TIMED_OUT) {
 			break;
@@ -283,37 +322,43 @@ isp_gpu_convert(SweetSurface *si, SweetSurface *s2, int *mean_out)
 	}
 	IOLockUnlock(s_gpu_lock);
 	uint64_t us = 0;
-	absolutetime_to_nanoseconds(mach_absolute_time() - now, &us);
+	absolutetime_to_nanoseconds(mach_absolute_time() - s_gpu_pend.t0, &us);
 	s_gpu_us += us / 1000;
 	if (!ok) {
 		s_gpu_fb++;
-		if (++s_gpu_miss >= 3) {
+		if (++s_gpu_miss >= (s_gpu_sess_n != 0 ? 3u : 30u) && s_gpu_on != 0) {
 			s_gpu_on = 0;
-			LOG("gpu: no answer for frame %u (result %#x) three times in a row: the CPU converts until the next camera start",
-			    seq, s_gpu_result);
+			LOG("gpu: no answer for frame %u (result %#x) %u times in a row: the CPU converts until the next camera start",
+			    seq, s_gpu_result, s_gpu_miss);
 		}
 		return false;
 	}
 	s_gpu_miss = 0;
+	s_gpu_sess_n++;
 	/* what the CPU's cache may hold of the outputs is stale now (the lines are clean: drop them) */
-	for (unsigned i = 0; i < j->nout; i++) {
-		uint8_t *va = (uint8_t *)o[i]->kernelAddress();
+	for (unsigned i = 0; i < s_gpu_pend.nout; i++) {
+		SweetSurface *o = s_gpu_pend.o[i];
+		uint8_t *va = (uint8_t *)o->kernelAddress();
 		if (va != NULL) {
-			const struct sweet_surface_plane *yp = &o[i]->planes[0], *cp = &o[i]->planes[1];
+			const struct sweet_surface_plane *yp = &o->planes[0], *cp = &o->planes[1];
 			sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height -
 			    yp->offset));
 		}
-		sweet_surface_touch(o[i]);
+		sweet_surface_touch(o);
 	}
-	if (two) {
-		s_twin_done = true;
-	}
+	*twin = s_gpu_pend.two;
 	if (++s_gpu_n % 300 == 1) {
-		LOG("gpu: frame %u converted by the helper (%u so far, %u by the CPU instead), %llu us a frame with the statistics",
+		LOG("gpu: frame %u converted by the helper (%u so far, %u by the CPU instead), %llu us a frame from the job out",
 		    seq, s_gpu_n, s_gpu_fb, s_gpu_us / s_gpu_n);
 	}
-	*mean_out = mean;
 	return true;
+}
+
+/* lv_isp_gpu=1: the job out and its answer waited for in the same tick */
+static bool
+isp_gpu_convert(SweetSurface *si, SweetSurface *s2, int *mean_out, bool *twin)
+{
+	return isp_gpu_post(si, s2, mean_out) && isp_gpu_complete(0, twin);
 }
 
 /* sel 90: the helper waits for a job (a second at most); sel 91: its answer (seq, result) */
@@ -372,13 +417,236 @@ isp_gpu_answer(IOExternalMethodArguments *args)
 
 /* (mk_ispstill.py) one image of pool pi and one metadata buffer of pool pm out of the queue */''')
 
-sub(isp, '''			int mean = s_isp_frames == 2 ? isp_fill_camera(si) : -1;
-			s_twin = NULL;''', '''			int mean = -1;
-			/* lavender (mk_ispgpu.py): the GPU helper converts the frame when it is there */
-			if (!(s_isp_frames == 2 && isp_gpu_convert(si, s_twin, &mean))) {
-				mean = s_isp_frames == 2 ? isp_fill_camera(si) : -1;
+sub(isp, '''	if (go) {
+		uint32_t fno = ++s_isp_fno;
+		uint64_t now = mach_absolute_time();
+		SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid);
+		if (si != NULL) {
+			/* lavender (mk_ispdual.py): the video image, filled by the same conversion when it can be */
+			SweetSurface *s2d = two ? sweet_surface_copy(b2.sid) : NULL;
+			s_twin = s_cam_dual ? s2d : NULL;
+			s_twin_done = false;
+			int mean = s_isp_frames == 2 ? isp_fill_camera(si) : -1;
+			s_twin = NULL;
+			if (mean >= 0) {
+				s_isp_mean = (uint32_t)mean;    /* (mk_ispmeta.py) the AE section's scene brightness */
 			}
-			s_twin = NULL;''')
+			if (s_isp_stamp) {
+				now = mach_absolute_time();    /* lavender (mk_ispfast.py): the time the frame is ready */
+			}
+			if (mean >= 0) {
+				isp_af_frame((uint32_t)mean);   /* (mk_af.py) */
+			}
+			if (two) {
+				SweetSurface *s2 = s2d;         /* (mk_ispvideo.py) the second output; (mk_ispdual.py) done already? */
+				if (s2 != NULL && !s_twin_done && (mean < 0 || isp_fill_camera(s2) < 0)) {
+					isp_fill_pattern(s2, fno);
+				}
+			}
+			OSSafeReleaseNULL(s2d);
+			if (mean < 0) {
+				isp_fill_pattern(si, fno);      /* (no camera frame yet: the pattern) */
+			} else if (fno % 4 == 0) {
+				/* (mk_camfast2.py) the sensor's exposure and gain from the linear level; a quarter of the way
+				 * to the digital gain it leaves, x1..x64 */
+				uint64_t want = lv_cam_live_ae(s_cam_lin16);
+				want = (s_cam_dg * 3ull + want) / 4;
+				s_cam_dg = (uint32_t)(want < 256 ? 256 : want > 16384 ? 16384 : want);
+			}
+		}
+		uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
+		if (m != NULL) {
+			memcpy(m + 4, &now, 8);
+			memcpy(m + 0xc, &fno, 4);
+			uint32_t mlen = isp_motion_fill(m, sm->allocSize, now, si != NULL ? si->width : 0,
+			    si != NULL ? si->height : 0);       /* (mk_ispmotion.py, mk_ispmeta.py) */
+			sweet_dcache_flush((vm_offset_t)m, mlen);
+			sweet_surface_touch(sm);
+		}
+		OSSafeReleaseNULL(si);
+		OSSafeReleaseNULL(sm);
+		OSAsyncReference64 ref;
+		bzero(ref, sizeof(ref));
+		memcpy(ref, bi.ref, sizeof(uint64_t) * (bi.nref < kOSAsyncRef64Count ? bi.nref : kOSAsyncRef64Count));
+		ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)bi.cb;
+		ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)bi.refcon;
+		io_user_reference_t a[5] = { fno, 0, bm.sid, bi.sid, two ? b2.sid : 0 };
+		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvideo.py) */
+		if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
+			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
+			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);
+		}
+	}
+''', '''	if (go) {
+		/* lavender (mk_ispgpu.py): the frame as a record, sent by isp_out_send (now or with the next tick) */
+		struct isp_out f;
+		bzero(&f, sizeof(f));
+		f.bi = bi;
+		f.bm = bm;
+		f.b2 = b2;
+		f.two = two;
+		f.fno = ++s_isp_fno;
+		f.now = mach_absolute_time();
+		f.mean = -1;
+		f.si = sweet_surface_copy(bi.sid);
+		f.sm = sweet_surface_copy(bm.sid);
+		if (f.si != NULL) {
+			/* lavender (mk_ispdual.py): the video image, filled by the same conversion when it can be */
+			f.s2d = two ? sweet_surface_copy(b2.sid) : NULL;
+			s_twin = s_cam_dual ? f.s2d : NULL;
+			s_twin_done = false;
+			/* (mk_ispgpu.py) the GPU helper converts the frame when it is there; lv_isp_gpu=2: the frame goes out
+			 * with the next tick (the GPU's time overlaps the wait for the sensor's next frame) */
+			const bool gpu = s_isp_frames == 2 && s_gpu_on != 0;
+			if (gpu && s_gpu_on == 2 && isp_gpu_post(f.si, s_twin, &f.mean)) {
+				s_twin = NULL;
+				isp_out_stats(&f);
+				s_gpu_frame = f;
+				s_gpu_frame_on = true;
+				isp_arm();
+				return;
+			}
+			if (!(gpu && isp_gpu_convert(f.si, s_twin, &f.mean, &f.twin_done))) {
+				f.mean = s_isp_frames == 2 ? isp_fill_camera(f.si) : -1;
+				f.twin_done = s_twin_done;
+			}
+			s_twin = NULL;
+			isp_out_stats(&f);
+		}
+		isp_out_send(&f);
+	}
+''')
+
+sub(isp, '''/* lavender (mk_ispwait.py): lv_isp_wait = how long (ms) the first frame waits for the sensor's first one */''', '''/*
+ * lavender (mk_ispgpu.py): a frame for H10ISP - its buffers, the images, the statistics' mean - sent by
+ * isp_out_send: at once, or (lv_isp_gpu=2) with the next tick, when the GPU helper has written the images.
+ */
+struct isp_out {
+	struct isp_buf bi, bm, b2;
+	bool two, twin_done;
+	uint32_t fno;
+	int mean;
+	uint64_t now;
+	SweetSurface *si, *sm, *s2d;
+};
+static struct isp_out s_gpu_frame;
+static bool s_gpu_frame_on;
+
+/* what the statistics drive: the AE section's brightness, AF, the sensor's exposure */
+static void
+isp_out_stats(const struct isp_out *f)
+{
+	if (f->mean < 0) {
+		return;
+	}
+	s_isp_mean = (uint32_t)f->mean;         /* (mk_ispmeta.py) the AE section's scene brightness */
+	isp_af_frame((uint32_t)f->mean);        /* (mk_af.py) */
+	if (f->fno % 4 == 0) {
+		/* (mk_camfast2.py) the sensor's exposure and gain from the linear level; a quarter of the way
+		 * to the digital gain it leaves, x1..x64 */
+		uint64_t want = lv_cam_live_ae(s_cam_lin16);
+		want = (s_cam_dg * 3ull + want) / 4;
+		s_cam_dg = (uint32_t)(want < 256 ? 256 : want > 16384 ? 16384 : want);
+	}
+}
+
+static void
+isp_out_send(struct isp_out *f)
+{
+	const uint32_t fno = f->fno;
+	if (f->si != NULL) {
+		if (s_isp_stamp) {
+			f->now = mach_absolute_time();  /* lavender (mk_ispfast.py): the time the frame is ready */
+		}
+		if (f->two) {
+			SweetSurface *s2 = f->s2d;      /* (mk_ispvideo.py) the second output; (mk_ispdual.py) done already? */
+			if (s2 != NULL && !f->twin_done && (f->mean < 0 || isp_fill_camera(s2) < 0)) {
+				isp_fill_pattern(s2, fno);
+			}
+		}
+		if (f->mean < 0) {
+			isp_fill_pattern(f->si, fno);   /* (no camera frame yet: the pattern) */
+		}
+	}
+	OSSafeReleaseNULL(f->s2d);
+	SweetSurface *si = f->si, *sm = f->sm;
+	uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
+	if (m != NULL) {
+		memcpy(m + 4, &f->now, 8);
+		memcpy(m + 0xc, &fno, 4);
+		uint32_t mlen = isp_motion_fill(m, sm->allocSize, f->now, si != NULL ? si->width : 0,
+		    si != NULL ? si->height : 0);       /* (mk_ispmotion.py, mk_ispmeta.py) */
+		sweet_dcache_flush((vm_offset_t)m, mlen);
+		sweet_surface_touch(sm);
+	}
+	OSSafeReleaseNULL(f->si);
+	OSSafeReleaseNULL(f->sm);
+	OSAsyncReference64 ref;
+	bzero(ref, sizeof(ref));
+	memcpy(ref, f->bi.ref, sizeof(uint64_t) * (f->bi.nref < kOSAsyncRef64Count ? f->bi.nref : kOSAsyncRef64Count));
+	ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)f->bi.cb;
+	ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)f->bi.refcon;
+	io_user_reference_t a[5] = { fno, 0, f->bm.sid, f->bi.sid, f->two ? f->b2.sid : 0 };
+	IOReturn r = isp_send_async(ref, a, f->two ? 5 : 4);       /* (mk_ispvideo.py) */
+	if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
+		LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, f->bi.sid,
+		    f->bi.pool, f->bm.sid, r, s_isp_back, s_isp_nbuf);
+	}
+}
+
+/*
+ * (lv_isp_gpu=2) the frame the helper has: its answer, then out to H10ISP (send) - or, the camera stopped, only
+ * waited for (a GPU still writing into buffers H10ISP gave back would write into memory used again).
+ */
+static void
+isp_gpu_frame_finish(bool send)
+{
+	if (!s_gpu_frame_on) {
+		return;
+	}
+	struct isp_out f = s_gpu_frame;
+	s_gpu_frame_on = false;
+	bool twin = false;
+	if (isp_gpu_complete(send ? 0 : 500, &twin)) {
+		f.twin_done = twin;
+	} else if (send && f.si != NULL) {
+		s_twin = s_cam_dual ? f.s2d : NULL;     /* no answer in time: the CPU converts (the newest raw frame) */
+		s_twin_done = false;
+		int mean = isp_fill_camera(f.si);
+		f.twin_done = s_twin_done;
+		s_twin = NULL;
+		if (mean < 0) {
+			f.mean = -1;
+		}
+	}
+	if (send) {
+		isp_out_send(&f);
+	} else {
+		OSSafeReleaseNULL(f.s2d);
+		OSSafeReleaseNULL(f.si);
+		OSSafeReleaseNULL(f.sm);
+	}
+}
+
+/* lavender (mk_ispwait.py): lv_isp_wait = how long (ms) the first frame waits for the sensor's first one */''')
+
+sub(isp, '''isp_frame_tick(thread_call_param_t, thread_call_param_t)
+{
+	if (!s_isp_run) {
+		return;
+	}''', '''isp_frame_tick(thread_call_param_t, thread_call_param_t)
+{
+	if (!s_isp_run) {
+		isp_gpu_frame_finish(false);    /* lavender (mk_ispgpu.py) */
+		return;
+	}''')
+
+sub(isp, '''	struct isp_buf bi, bm;
+	/* (mk_ispstill.py) a still asked for (pools 2 + 3) goes first;''', '''	/* lavender (mk_ispgpu.py) the frame the GPU helper had since the last tick goes out first (before any look
+	 * at the raw frames: the one it reads stays held until then) */
+	isp_gpu_frame_finish(true);
+	struct isp_buf bi, bm;
+	/* (mk_ispstill.py) a still asked for (pools 2 + 3) goes first;''')
 
 sub(isp, '''	if (selector == 13 && args->structureOutput != NULL && args->structureOutputSize >= 16) {''',
     '''	if (selector == 90) {                   /* lavender (mk_ispgpu.py) */
@@ -398,6 +666,7 @@ sub(isp, '''		s_isp_run = 1;
 		(void)PE_parse_boot_argn("lv_isp_gpu", &s_gpu_on, sizeof(s_gpu_on));
 		(void)PE_parse_boot_argn("lv_isp_gpu_wait_ms", &s_gpu_wait_ms, sizeof(s_gpu_wait_ms));
 		s_gpu_miss = 0;
+		s_gpu_sess_n = 0;
 		isp_gpu_lock_make();''')
 
 for p in S:
