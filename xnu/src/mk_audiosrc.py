@@ -1,10 +1,15 @@
-r"""lavender: a data source change tells the HAL (patch 1435).
+r"""lavender: the Codec input data source is a multi-selector, as the HAL uses it (patch 1435).
 
-Every Camera start waited 2 s: the HAL sets the Codec device's input data source (control 2, 'dsrc') and then waits
-for the change to come back ("timed out waiting 2000 milliseconds for property data to be set for property
-[ssrc/inpt/0]"). The driver switched the microphone but sent nothing. Like a jack change (control 4), it now sends
-'cval' for control 2 with the new value (docs/IOAUDIO2-ABI.md section 4) and republishes the device, so a HAL that
-re-reads the registry sees the same value.
+Every Camera start waited 2 s: the HAL makes sub-ports 'smic' and 'fmic' active together on the Codec device ("Setting
+sub-ports active on device 33: { 'smic', 'fmic' }"), i.e. sets two items of the input data source control (control 2,
+'dsrc'), then waits for the change ("timed out waiting 2000 milliseconds for property data to be set for property
+[ssrc/inpt/0] (property was set = 0)"). The control was published as a single selector: the HAL could not set two
+items and never called the driver.
+
+Now control 2 is published with "multi-selector" (docs/IOAUDIO2-ABI.md section 1) and the driver takes
+SetMultiControlValue (selector 8: control ID, then the item IDs): the top microphone records if any chosen item is a
+top one ('smic' back, 'fmic' front), else the bottom one. Like a single set (selector 2) it republishes the device
+and sends 'cval' for control 2, which the HAL waits for.
 
 usage: python mk_audiosrc.py XNU_TREE
 """
@@ -21,8 +26,59 @@ def rep(old, new, count=1):
     s = s.replace(old, new)
 
 
+# the control: a multi-selector
+rep('''			a2num(v, "class", 0x64737263);              /* 'dsrc' */
+				a2num(v, "base class", 0x736c6374);         /* 'slct' */''', '''			a2num(v, "class", 0x64737263);              /* 'dsrc' */
+				a2num(v, "base class", 0x736c6374);         /* 'slct' */
+				v->setObject("multi-selector", kOSBooleanTrue);     /* lavender (mk_audiosrc.py) */''')
+
+# a single set tells the HAL too
 rep('''				LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");''',
     '''				LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
 				dev->publish(this);     /* lavender (mk_audiosrc.py): the registry's control value */
 				dev->notify(2, 0x6376616c /* 'cval' */, dev->source);   /* the HAL waits for it */''')
+
+# selector 8: SetMultiControlValue
+rep('''	case 5:
+	case 6:
+	case 12:
+		return kIOReturnSuccess;
+	default:
+		return kIOReturnUnsupported;''', '''	case 8:                                         /* lavender (mk_audiosrc.py): SetMultiControlValue */
+		if (dev->mic && a->structureInput != NULL && a->structureInputSize >= 8) {
+			uint32_t w[8] = { 0 }, n = a->structureInputSize / 4 > 8 ? 8 : a->structureInputSize / 4;
+			memcpy(w, a->structureInput, n * 4);
+			LOG("%s: multi control set, %u bytes: %#x %#x %#x %#x %#x %#x", dev->uid, a->structureInputSize, w[0], w[1],
+			    w[2], w[3], w[4], w[5]);
+			uint32_t first = 0, ch = 0;
+			for (uint32_t k = 1; k < n; k++) {
+				for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
+					if (w[k] == a2_src[i].id) {
+						first = first != 0 ? first : w[k];
+						ch |= a2_src[i].ch;
+					}
+				}
+			}
+			if (w[0] != 2 || first == 0) {
+				return kIOReturnBadArgument;
+			}
+			dev->source = first;
+			lv_mic_select(ch);
+			LOG("%s: data sources set (%s mic)", dev->uid, ch ? "top" : "bottom");
+			if (a->structureOutput != NULL && a->structureOutputSize != 0) {
+				uint32_t o = a->structureOutputSize < a->structureInputSize ? a->structureOutputSize : a->structureInputSize;
+				memcpy(a->structureOutput, a->structureInput, o);
+				a->structureOutputSize = o;
+			}
+			dev->publish(this);
+			dev->notify(2, 0x6376616c /* 'cval' */, first);
+			return kIOReturnSuccess;
+		}
+		return kIOReturnBadArgument;
+	case 5:
+	case 6:
+	case 12:
+		return kIOReturnSuccess;
+	default:
+		return kIOReturnUnsupported;''')
 open(path, 'w', newline='').write(s)
