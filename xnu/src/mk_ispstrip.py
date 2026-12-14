@@ -105,12 +105,18 @@ isp_strip(const char *who, IOExternalMethodArguments *args)
 		r = isp_send_async(ref, a, 3);
 	}
 	uint32_t k = ++s_strip_n;
-	if (k <= 10 || k % 300 == 0 || r != kIOReturnSuccess) {
+	static uint32_t s_strip_t30;
+	if (k <= 10 || k % 30 == 0 || r != kIOReturnSuccess) {
 		uint64_t ns;
 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-		LOG("t=%u strip %u by %s: seq %u input %u %ux%u -> %u outputs (first %ux%u '%c%c%c%c'), %s -> %#x in %llu us", isp_ms(),
+		uint32_t now = isp_ms(), per = k % 30 == 0 && s_strip_t30 != 0 ? (now - s_strip_t30) / 30 : 0;
+		if (k % 30 == 0) {
+			s_strip_t30 = now;
+		}
+		LOG("t=%u strip %u by %s: seq %u input %u %ux%u -> %u outputs (first %ux%u '%c%c%c%c'), %s -> %#x in %llu us"
+		    " (%u ms apart over the last 30)", now,
 		    k, who, seq, in_sid, iw, ih, n, ow0, oh0, (of0 >> 24) & 0xff, (of0 >> 16) & 0xff, (of0 >> 8) & 0xff, of0 & 0xff,
-		    args->asyncWakePort != MACH_PORT_NULL ? "async" : "no port", r, ns / 1000);
+		    args->asyncWakePort != MACH_PORT_NULL ? "async" : "no port", r, ns / 1000, per);
 	}
 	return kIOReturnSuccess;
 }

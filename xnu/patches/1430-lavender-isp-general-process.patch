@@ -1,19 +1,19 @@
-From 17a98f3797978c7b900e9c79066c18c2564061cb Mon Sep 17 00:00:00 2001
+From a8132665a57ebeef0d45cb8e357df8bf89fa7b34 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 13 Dec 2026 23:09:28 +0000
+Date: Mon, 14 Dec 2026 00:00:36 +0000
 Subject: [PATCH] lavender: the ISP's general processing (selector 41) - video
  stabilization frames come back
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderIsp.cpp | 86 ++++++++++++++++++++++++++++++++
- 1 file changed, 86 insertions(+)
+ iokit/Kernel/arm/LavenderIsp.cpp | 92 ++++++++++++++++++++++++++++++++
+ 1 file changed, 92 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index d019411..7f77783 100644
+index d019411..30ac98d 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -1587,6 +1587,89 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -1587,6 +1587,95 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  	return err == 0 ? kIOReturnSuccess : kIOReturnBadArgument;
  }
  
@@ -90,12 +90,18 @@ index d019411..7f77783 100644
 +		r = isp_send_async(ref, a, 3);
 +	}
 +	uint32_t k = ++s_strip_n;
-+	if (k <= 10 || k % 300 == 0 || r != kIOReturnSuccess) {
++	static uint32_t s_strip_t30;
++	if (k <= 10 || k % 30 == 0 || r != kIOReturnSuccess) {
 +		uint64_t ns;
 +		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-+		LOG("t=%u strip %u by %s: seq %u input %u %ux%u -> %u outputs (first %ux%u '%c%c%c%c'), %s -> %#x in %llu us", isp_ms(),
++		uint32_t now = isp_ms(), per = k % 30 == 0 && s_strip_t30 != 0 ? (now - s_strip_t30) / 30 : 0;
++		if (k % 30 == 0) {
++			s_strip_t30 = now;
++		}
++		LOG("t=%u strip %u by %s: seq %u input %u %ux%u -> %u outputs (first %ux%u '%c%c%c%c'), %s -> %#x in %llu us"
++		    " (%u ms apart over the last 30)", now,
 +		    k, who, seq, in_sid, iw, ih, n, ow0, oh0, (of0 >> 24) & 0xff, (of0 >> 16) & 0xff, (of0 >> 8) & 0xff, of0 & 0xff,
-+		    args->asyncWakePort != MACH_PORT_NULL ? "async" : "no port", r, ns / 1000);
++		    args->asyncWakePort != MACH_PORT_NULL ? "async" : "no port", r, ns / 1000, per);
 +	}
 +	return kIOReturnSuccess;
 +}
@@ -103,7 +109,7 @@ index d019411..7f77783 100644
  IOReturn
  AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
      __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
-@@ -1637,6 +1720,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -1637,6 +1726,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  	if (selector == 6 && args->asyncWakePort != MACH_PORT_NULL) {
  		isp_take_buffers(fWho, args);
  	}
