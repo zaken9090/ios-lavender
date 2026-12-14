@@ -1,0 +1,116 @@
+From aa8388cbbb166718f13523139bf28e1d8f296e7e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 13:10:28 +0000
+Subject: [PATCH] lavender: the ISP gives its queued buffers back on
+ ReturnAllUnusedBuffers
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 56 +++++++++++++++++++++++++++++++-
+ 1 file changed, 55 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index a2f9a06..dbe8a99 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -116,8 +116,10 @@ struct isp_buf {
+ 	uint32_t fmt;           /* the surface's pixel format (0: not a picture) */
+ 	uint64_t ref[kOSAsyncRef64Count];
+ 	uint32_t nref;
++	uint32_t gen;           /* lavender (mk_ispreturn.py): the session generation it was queued in */
+ };
+ #define ISP_NBUF 64
++static uint32_t s_isp_gen;      /* (mk_ispreturn.py) one more at every StopCamera */
+ static struct isp_buf s_isp_buf[ISP_NBUF];
+ static uint32_t s_isp_nbuf;
+ static IOLock *s_isp_lock;
+@@ -1203,6 +1205,7 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+ 		}
+ 		IOLockLock(s_isp_lock);
+ 		s_isp_back++;
++		b.gen = s_isp_gen;                      /* (mk_ispreturn.py) */
+ 		if (s_isp_nbuf < ISP_NBUF) {
+ 			s_isp_buf[s_isp_nbuf++] = b;
+ 		}
+@@ -1223,12 +1226,57 @@ isp_stop_frames(void)
+ 	}
+ 	s_isp_run = 0;
+ 	if (s_isp_lock != NULL) {
++		/* lavender (mk_ispreturn.py): the queued buffers stay for ReturnAllUnusedBuffers (0x104) */
+ 		IOLockLock(s_isp_lock);
+-		s_isp_nbuf = 0;
++		s_isp_gen++;
+ 		IOLockUnlock(s_isp_lock);
+ 	}
+ }
+ 
++/* lavender (mk_ispreturn.py): ReturnAllUnusedBuffers - every queued buffer back to H10ISP, one completion each */
++static uint32_t
++isp_return_all(void)
++{
++	static struct isp_buf back[ISP_NBUF];
++	uint32_t n;
++	if (s_isp_lock == NULL) {
++		return 0;
++	}
++	IOLockLock(s_isp_lock);
++	n = s_isp_nbuf;
++	memcpy(back, s_isp_buf, sizeof(back[0]) * n);
++	s_isp_nbuf = 0;
++	IOLockUnlock(s_isp_lock);
++	for (uint32_t i = 0; i < n; i++) {
++		OSAsyncReference64 ref;
++		bzero(ref, sizeof(ref));
++		memcpy(ref, back[i].ref, sizeof(uint64_t) * (back[i].nref < kOSAsyncRef64Count ? back[i].nref : kOSAsyncRef64Count));
++		ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)back[i].cb;
++		ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)back[i].refcon;
++		io_user_reference_t a[3] = { 0, 0, back[i].sid };
++		(void)isp_send_async(ref, a, 3);
++	}
++	return n;
++}
++
++/* lavender (mk_ispreturn.py): a new session: the buffers of a stopped one that nobody asked back are dropped */
++static void
++isp_drop_stale(void)
++{
++	if (s_isp_lock == NULL) {
++		return;
++	}
++	IOLockLock(s_isp_lock);
++	uint32_t k = 0;
++	for (uint32_t i = 0; i < s_isp_nbuf; i++) {
++		if (s_isp_buf[i].gen == s_isp_gen) {
++			s_isp_buf[k++] = s_isp_buf[i];
++		}
++	}
++	s_isp_nbuf = k;
++	IOLockUnlock(s_isp_lock);
++}
++
+ /* lavender (xnu/src/mk_isp2.py): firmware commands answered like an ISP with lv_isp_ch channels */
+ static uint32_t s_isp_ch = 3;   /* (mk_isp9.py: D22 channels 0 back, 1 telephoto (absent), 2 front) */
+ static uint32_t s_isp_drvlog = 0;       /* lavender (mk_isp4.py): driver logging flags, bit 4 = H10ISP verbose */
+@@ -1523,6 +1571,11 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 	}
+ 	const char *what = "unknown, zeros";
+ 	switch (op) {
++	case 0x104:
++		/* lavender (mk_ispreturn.py): ReturnAllUnusedBuffers, after StopCamera */
++		LOG("t=%u gave back %u buffers (ReturnAllUnusedBuffers)", isp_ms(), isp_return_all());
++		what = "return all unused buffers";
++		break;
+ 	case 0x21c:
+ 		/* lavender (mk_ispstillreq.py): StillImageCaptureNow's capture command: one still may go out */
+ 		s_isp_still_req++;
+@@ -1858,6 +1911,7 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 			lv_sns_isp_want(1, s_isp_gyro_hz);
+ 			lv_sns_isp_want(0, s_isp_gyro_hz);
+ 		}
++		isp_drop_stale();                       /* (mk_ispreturn.py) */
+ 		s_isp_seen = 0;                         /* (mk_ispwait.py) */
+ 		s_isp_waited = 0;
+ 		(void)PE_parse_boot_argn("lv_isp_wait", &s_isp_wait, sizeof(s_isp_wait));
+-- 
+2.53.0
+
