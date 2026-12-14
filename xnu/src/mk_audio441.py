@@ -100,6 +100,7 @@ rep('''	void notify(uint32_t object, uint32_t type, uint32_t value);
 	void micPull(int16_t *dst, uint32_t m);
 	void cdcPlay(const int16_t *in, uint32_t m);
 	IOReturn setRate(uint32_t hz);
+	void rateChanged(uint32_t hz);
 	const char *uid;''')
 rep('''	isInput = input;
 	uid = u;
@@ -178,7 +179,7 @@ IOAudio2Device::setRate(uint32_t hz)
 	bool was = running, same = rate == hz;
 	IOLockUnlock(lock);
 	if (same) {
-		notify(0, 0x6e737274 /* 'nsrt' */, hz);  /* the HAL waits for it even when the rate stays */
+		rateChanged(hz);                /* the HAL waits for it even when the rate stays */
 		return kIOReturnSuccess;
 	}
 	if (was) {
@@ -190,7 +191,15 @@ IOAudio2Device::setRate(uint32_t hz)
 	publish(this);
 	LOG("%s: sample rate %u Hz%s", uid, hz, was ? " (engine restarted)" : "");
 	IOReturn r = was ? startIO() : kIOReturnSuccess;
-	/* the HAL waits for these before it takes the new rate (it times out after 2 s otherwise) */
+	rateChanged(hz);
+	return r;
+}
+
+/* the HAL waits for these before it takes a rate (it times out after 2 s and fails the set otherwise): the stream
+ * format notifications make it read the device's properties again */
+void
+IOAudio2Device::rateChanged(uint32_t hz)
+{
 	notify(0, 0x6e737274 /* 'nsrt' */, hz);
 	notify(A2Stream, 0x70667420 /* 'pft ' */, hz);
 	notify(A2Stream, 0x73666d74 /* 'sfmt' */, hz);
@@ -198,7 +207,6 @@ IOAudio2Device::setRate(uint32_t hz)
 		notify(A2Stream + 1, 0x70667420, hz);
 		notify(A2Stream + 1, 0x73666d74, hz);
 	}
-	return r;
 }
 
 /* the microphone (48 kHz from the ADSP) at the device rate: linear, 160/147 source steps for 44.1 kHz */
