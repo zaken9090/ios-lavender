@@ -1,0 +1,260 @@
+From 0087dfac486e3ca0bf0d19f5d79ae5cbbcbeda9e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 08:04:14 +0000
+Subject: [PATCH] lavender: the Codec input has one channel per chosen data
+ source
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 66 ++++++++++++++++++++++-----
+ iokit/Kernel/arm/TopazAudio.cpp       | 30 +++++++++---
+ 2 files changed, 79 insertions(+), 17 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+index 83e3d5d..e2a366d 100644
+--- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
++++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+@@ -29,6 +29,7 @@ extern "C" void lv_snd_volume(uint32_t value);                         /* TopazA
+ extern "C" void lv_mic_running(bool on);                                /* TopazAudio.cpp (mk_mic.py) */
+ extern "C" void lv_mic_pull(int16_t *out, uint32_t n);
+ extern "C" void lv_mic_select(uint32_t ch);
++extern "C" void lv_mic_pull_ch(int16_t *out, uint32_t n, uint32_t nch, uint32_t map);       /* (mk_micchans.py) */
+ extern "C" void lv_cdc_route(uint32_t mode);                            /* TopazAudio.cpp (mk_codecplay.py) */
+ extern "C" void lv_cdc_gain(uint32_t q15);
+ extern "C" void lv_cdc_play(const int16_t *frames, uint32_t count);
+@@ -245,6 +246,8 @@ public:
+ 	bool mic;                       /* lavender (mk_codecin.py): "Codec", the stream is the microphone */
+ 	uint32_t source;                /* its data source (a2_src) */
+ 	uint32_t srcMask;               /* lavender (mk_audiosrc.py): the chosen items, a bit per a2_src entry */
++	uint32_t inCh, inMap;           /* lavender (mk_micchans.py): the Codec input's channels (one a chosen item) and their mics */
++	bool srcChannels();
+ 	bool duplex;                    /* lavender (mk_codecout.py): "Codec" also has an output stream (Receiver / headphones) */
+ 	IOBufferMemoryDescriptor *oring;
+ 	uint32_t rcvMute;
+@@ -254,7 +257,7 @@ public:
+ 	void notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi = 0);
+ 	uint32_t rate;                  /* lavender (mk_audio441.py): A2Rate, or 44100 on the Codec device */
+ 	uint64_t rsPh, rsPh2;           /* resampler phases (32.32): microphone 48k -> rate, output rate -> 48k */
+-	int16_t rsS0, rsO0[2];          /* the last source sample(s) */
++	int16_t rsS0[3], rsO0[2];       /* the last source sample(s) (microphone: one a channel, mk_micchans.py) */
+ 	void micPull(int16_t *dst, uint32_t m);
+ 	void cdcPlay(const int16_t *in, uint32_t m);
+ 	IOReturn setRate(uint32_t hz);
+@@ -268,7 +271,7 @@ public:
+ 	uint32_t volume;
+ 
+ 	bool initRole(bool input, const char *u);
+-	uint32_t channels() const { return isInput || haptic ? 1 : 2; }
++	uint32_t channels() const { return isInput ? (mic && inCh != 0 ? inCh : 1) : haptic ? 1 : 2; }
+ 	A2Status *status() { return (A2Status *)statusMem->getBytesNoCopy(); }
+ 	void publish(IORegistryEntry *e);
+ 	IOReturn apply(OSObject *props, IORegistryEntry *client);
+@@ -309,7 +312,8 @@ IOAudio2Device::initRole(bool input, const char *u)
+ 	lock = IOLockAlloc();
+ 	IOOptionBits o = kIODirectionInOut | kIOMemoryKernelUserShared;
+ 	statusMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, o, page_size, page_size);
+-	ring = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, o, A2Ring * 2 * channels(), page_size);
++	/* (mk_micchans.py) the microphone's ring holds the most channels it can get */
++	ring = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, o, A2Ring * 2 * (mic ? 3 : channels()), page_size);
+ 	rcvMute = 1;
+ 	for (unsigned i = 0; i < 4; i++) {
+ 		ovol[i] = 128;                  /* 0 dB */
+@@ -618,27 +622,58 @@ IOAudio2Device::rateChanged(uint32_t hz)
+ void
+ IOAudio2Device::micPull(int16_t *dst, uint32_t m)
+ {
++	const uint32_t nch = channels(), map = inCh != 0 ? inMap : (source != 0 && source != A2_IMIC);    /* (mk_micchans.py) */
+ 	if (rate == A2Rate) {
+-		lv_mic_pull(dst, m);
++		lv_mic_pull_ch(dst, m, nch, map);
+ 		return;
+ 	}
+ 	uint64_t step = (uint64_t)(((uint64_t)A2Rate << 32) / rate);
+-	int16_t src[(A2Period * 160) / 147 + 8];
++	int16_t src[((A2Period * 160) / 147 + 8) * 3];
+ 	uint64_t end = rsPh + m * step;
+ 	uint32_t need = (uint32_t)(end >> 32);
+ 	if (need > (A2Period * 160) / 147 + 6) {
+ 		need = (A2Period * 160) / 147 + 6;
+ 	}
+-	src[0] = rsS0;
+-	lv_mic_pull(src + 1, need);
++	for (uint32_t c = 0; c < nch; c++) {
++		src[c] = rsS0[c];
++	}
++	lv_mic_pull_ch(src + nch, need, nch, map);
+ 	for (uint32_t k = 0; k < m; k++) {
+ 		uint64_t t = rsPh + k * step;
+ 		uint32_t i = (uint32_t)(t >> 32);
+ 		int64_t f = (int64_t)(t & 0xffffffffULL);
+-		dst[k] = (int16_t)(src[i] + (((int64_t)(src[i + 1] - src[i]) * f) >> 32));
++		for (uint32_t c = 0; c < nch; c++) {
++			int16_t a = src[i * nch + c], b = src[(i + 1) * nch + c];
++			dst[k * nch + c] = (int16_t)(a + (((int64_t)(b - a) * f) >> 32));
++		}
+ 	}
+ 	rsPh = end & 0xffffffffULL;
+-	rsS0 = src[need];
++	for (uint32_t c = 0; c < nch; c++) {
++		rsS0[c] = src[need * nch + c];
++	}
++}
++
++/* lavender (mk_micchans.py): one input channel a chosen data source, from its mic; true when the count changed */
++bool
++IOAudio2Device::srcChannels()
++{
++	uint32_t n = 0, map = 0;
++	for (unsigned i = 0; i < sizeof(a2_src) / sizeof(a2_src[0]); i++) {
++		if ((srcMask >> i) & 1) {
++			map |= (a2_src[i].ch & 1) << n;
++			n++;
++		}
++	}
++	if (n == 0) {
++		return false;
++	}
++	uint32_t was = channels();
++	inMap = map;
++	inCh = n;
++	if (n != was) {
++		LOG("%s: the input has %u channel%s now (mics %#x)", uid, n, n == 1 ? "" : "s", map);
++	}
++	return n != was;
+ }
+ 
+ /* the Codec output (stereo) at 48 kHz from the device rate: linear, rate/48000 source frames a 48 kHz frame */
+@@ -690,7 +725,7 @@ IOAudio2Device::startIO()
+ 		}
+ 		startTime = mach_absolute_time();
+ 		rsPh = rsPh2 = 0;               /* (mk_audio441.py) */
+-		rsS0 = rsO0[0] = rsO0[1] = 0;
++		rsS0[0] = rsS0[1] = rsS0[2] = rsO0[0] = rsO0[1] = 0;
+ 		A2Status *s = status();
+ 		s->sampleTime = 0;
+ 		s->hostTime = startTime;
+@@ -752,7 +787,7 @@ IOAudio2Device::run()
+ {
+ 	retain();
+ 	int16_t *buf = (int16_t *)ring->getBytesNoCopy();
+-	const uint32_t ch = channels();
++	uint32_t ch = channels();
+ 	uint64_t done = 0, late = 0, lastlog = mach_absolute_time();
+ 	int32_t peak = 0, opeak = 0;
+ 	uint64_t loud_at = 0;
+@@ -771,6 +806,7 @@ IOAudio2Device::run()
+ 		}
+ 		uint32_t head = (uint32_t)(done % A2Ring);
+ 		uint32_t first = A2Period < A2Ring - head ? A2Period : A2Ring - head, rest = A2Period - first;
++		ch = channels();                /* (mk_micchans.py) the microphone's count follows the data sources */
+ 		int16_t *at = buf + head * ch;
+ 		if (!isInput) {
+ 			int16_t period[A2Period * 2];
+@@ -950,10 +986,14 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+ 					lv_mic_select(a2_src[i].ch);
+ 					LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
+ 				dev->srcMask = 1u << i;         /* lavender (mk_audiosrc.py) */
++				bool reconf = dev->srcChannels();       /* (mk_micchans.py) */
+ 				dev->publish(dev);      /* the registry's control value: a multi-selector is re-read from the device */
+ 				dev->publish(this);
+ 				dev->notify(2, 0x6376616c /* 'cval' */, dev->source);
+ 				dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);
++				if (reconf) {
++					dev->rateChanged(dev->rate);    /* 'conf': the HAL re-reads the stream's format */
++				}
+ 					if (a->scalarOutputCount >= 1) {
+ 						a->scalarOutput[0] = dev->source;
+ 						a->scalarOutputCount = 1;
+@@ -1018,10 +1058,14 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+ 				a->structureOutputDescriptor->writeBytes(0, vals, o);
+ 				a->structureOutputDescriptorSize = o;
+ 			}
++			bool reconf = dev->srcChannels();       /* (mk_micchans.py) */
+ 			dev->publish(dev);              /* the HAL re-reads a multi-selector's value from the device on 'cval' */
+ 			dev->publish(this);
+ 			dev->notify(2, 0x6376616c /* 'cval' */, first);
+ 			dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);
++			if (reconf) {
++				dev->rateChanged(dev->rate);    /* 'conf': the HAL re-reads the stream's format (SubPortPolicy waits for it) */
++			}
+ 			return kIOReturnSuccess;
+ 		}
+ 		return kIOReturnBadArgument;
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index 5160826..39ae649 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -2601,7 +2601,7 @@ static bool mic_ch_forced;                              /* lv_mic_ch given: iOS'
+ static volatile uint8_t *mic_lpi;
+ #define MIC_FIFO        9600                            /* frames, 200 ms, mono */
+ #define MIC_PRIME       2400                            /* frames held before iOS gets any (again after an underrun) */
+-static int16_t mic_fifo[MIC_FIFO];
++static int16_t mic_fifo[MIC_FIFO * 2];                 /* lavender (mk_micchans.py): both ADC channels of a frame */
+ static uint32_t mic_head, mic_tail, mic_under, mic_over, mic_pulled;
+ static bool mic_flowing;
+ static IOLock *mic_lock;
+@@ -2782,7 +2782,9 @@ lv_mic_read_done(const uint32_t *p, uint32_t n)
+ 					mic_head++;             /* full: drop the oldest */
+ 					mic_over++;
+ 				}
+-				mic_fifo[mic_tail++ % MIC_FIFO] = x[2 * f + (mic_ch & 1)];
++				uint32_t at = mic_tail++ % MIC_FIFO;
++				mic_fifo[2 * at] = x[2 * f];
++				mic_fifo[2 * at + 1] = x[2 * f + 1];
+ 			}
+ 			IOLockUnlock(mic_lock);
+ 		}
+@@ -2812,6 +2814,15 @@ lv_mic_running(bool on)
+ 	AUD_KICK();
+ }
+ 
++extern "C" void lv_mic_pull_ch(int16_t *out, uint32_t n, uint32_t nch, uint32_t map);
++
++/* the mono stream: the mic iOS chose last */
++extern "C" void
++lv_mic_pull(int16_t *out, uint32_t n)
++{
++	lv_mic_pull_ch(out, n, 1, mic_ch & 1);
++}
++
+ /* iOS's data source on "Codec": 0 the bottom mic, 1 the top one */
+ extern "C" void
+ lv_mic_select(uint32_t ch)
+@@ -2821,11 +2832,15 @@ lv_mic_select(uint32_t ch)
+ 	}
+ }
+ 
++/* lavender (mk_micchans.py): n frames of nch channels; channel c records the mic (map >> c) & 1 (0 bottom, 1 top) */
+ extern "C" void
+-lv_mic_pull(int16_t *out, uint32_t n)
++lv_mic_pull_ch(int16_t *out, uint32_t n, uint32_t nch, uint32_t map)
+ {
++	if (mic_ch_forced) {
++		map = (mic_ch & 1) ? 0xffu : 0;         /* lv_mic_ch: every channel records that mic */
++	}
+ 	if (mic_lock == NULL || !mic_live) {
+-		bzero(out, n * 2);
++		bzero(out, n * nch * 2);
+ 		return;
+ 	}
+ 	IOLockLock(mic_lock);
+@@ -2835,11 +2850,14 @@ lv_mic_pull(int16_t *out, uint32_t n)
+ 	}
+ 	if (mic_flowing && fill >= n) {
+ 		for (uint32_t i = 0; i < n; i++) {
+-			out[i] = mic_fifo[mic_head++ % MIC_FIFO];
++			uint32_t at = mic_head++ % MIC_FIFO;
++			for (uint32_t c = 0; c < nch; c++) {
++				out[i * nch + c] = mic_fifo[2 * at + ((map >> c) & 1)];
++			}
+ 		}
+ 		mic_pulled += n;
+ 	} else {
+-		bzero(out, n * 2);
++		bzero(out, n * nch * 2);
+ 		if (mic_flowing) {
+ 			mic_under++;
+ 			mic_flowing = false;
+-- 
+2.53.0
+
