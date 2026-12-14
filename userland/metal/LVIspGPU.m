@@ -112,15 +112,36 @@ lvisp_top(uint64_t wall_us)
 			mach_msg_type_number_t sc = ARM_THREAD_STATE64_COUNT;
 			if (thread_suspend(ht) == KERN_SUCCESS) {
 				kern_return_t kr = thread_get_state(ht, ARM_THREAD_STATE64, (thread_state_t)&st, &sc);
+				char ln[900];
+				ln[0] = 0;
+				if (kr == KERN_SUCCESS && smp % 8 == 0) {
+					/* pc, lr and 8 frames of the fp chain, as image+offset (the shared cache has no names here) */
+					uint64_t pcs[10];
+					unsigned np = 0;
+					pcs[np++] = arm_thread_state64_get_pc(st);
+					pcs[np++] = arm_thread_state64_get_lr(st);
+					uint64_t fp = arm_thread_state64_get_fp(st);
+					for (unsigned d = 0; d < 8 && fp != 0 && (fp & 7) == 0; d++) {
+						uint64_t fr[2];
+						vm_size_t got = 0;
+						if (vm_read_overwrite(mach_task_self(), fp, 16, (vm_address_t)fr, &got) != KERN_SUCCESS || got != 16) {
+							break;
+						}
+						pcs[np++] = fr[1] & 0x0000000fffffffffull;
+						fp = fr[0];
+					}
+					int l = snprintf(ln, sizeof(ln), "LVIsp: hot %llx:", hot);
+					for (unsigned q = 0; q < np && l < (int)sizeof(ln) - 60; q++) {
+						Dl_info a = { 0 };
+						dladdr((void *)pcs[q], &a);
+						const char *fn = a.dli_fname ? strrchr(a.dli_fname, '/') : NULL;
+						l += snprintf(ln + l, sizeof(ln) - l, " %s+%#llx", fn ? fn + 1 : "?",
+						    a.dli_fbase ? (unsigned long long)(pcs[q] - (uint64_t)a.dli_fbase) : (unsigned long long)pcs[q]);
+					}
+				}
 				thread_resume(ht);
-				if (kr == KERN_SUCCESS && smp % 4 == 0) {
-					uint64_t pc = arm_thread_state64_get_pc(st), lr = arm_thread_state64_get_lr(st);
-					Dl_info a = { 0 }, b = { 0 };
-					dladdr((void *)pc, &a);
-					dladdr((void *)lr, &b);
-					fprintf(stderr, "LVIsp: hot %llx: pc %s+%#lx lr %s+%#lx\n", hot, a.dli_sname ? a.dli_sname : "?",
-					    a.dli_saddr ? (unsigned long)(pc - (uint64_t)a.dli_saddr) : 0, b.dli_sname ? b.dli_sname : "?",
-					    b.dli_saddr ? (unsigned long)(lr - (uint64_t)b.dli_saddr) : 0);
+				if (ln[0]) {
+					fprintf(stderr, "%s\n", ln);
 				}
 			}
 			usleep(5000);
