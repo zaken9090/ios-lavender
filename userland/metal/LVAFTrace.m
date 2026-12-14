@@ -20,9 +20,42 @@
 #include <sys/sysctl.h>
 #include <string.h>
 #include <stdio.h>
+#include <dlfcn.h>
+#include <dispatch/dispatch.h>
 
 static IMP lvaf_orig_manual, lvaf_orig_internal, lvaf_orig_service, lvaf_orig_auto;
 static int lvaf_last_mfid = -1;
+
+/* the autofocus processor's state (CMBaseObjectGetDerivedStorage): fields FigImageControl_Focus works with */
+static void
+lvaf_dump(const char *when, void *proc)
+{
+	static void *(*storage)(void *);
+	if (storage == NULL) {
+		storage = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CMBaseObjectGetDerivedStorage");
+	}
+	if (proc == NULL || storage == NULL) {
+		return;
+	}
+	const uint8_t *s = (const uint8_t *)storage(proc);
+	if (s == NULL) {
+		return;
+	}
+	uint32_t w[8];
+	memcpy(&w[0], s + 0x1dbc, 4);   /* mode (4 manual) */
+	memcpy(&w[1], s + 0x1dc0, 4);
+	memcpy(&w[2], s + 0x1ddc, 4);   /* manual position */
+	memcpy(&w[3], s + 0x1de0, 4);
+	memcpy(&w[4], s + 0x1de4, 4);   /* request ID */
+	memcpy(&w[5], s + 0x157c, 4);   /* history ring index (moves per processed frame) */
+	memcpy(&w[6], s + 0x1da8, 4);   /* last AF status seen */
+	memcpy(&w[7], s + 0x28c, 4);
+	fprintf(stderr, "LVAF: %s: mode %u/%u pos %d/%d req %u ring %u afstatus %u f28c %u | b51 %u b58 %u done %u,%u,%u,%u,%u,%u "
+	    "caps 200-20a %u%u%u%u%u%u%u%u%u%u%u locked %u\n", when, w[0], w[1], (int)w[2], (int)w[3], w[4], w[5], w[6], w[7],
+	    s[0x51], s[0x58], s[0x1d9c], s[0x1d9d], s[0x1d9e], s[0x1d9f], s[0x1da0], s[0x1da1],
+	    s[0x200], s[0x201], s[0x202], s[0x203], s[0x204], s[0x205], s[0x206], s[0x207], s[0x208], s[0x209], s[0x20a],
+	    s[0x2061]);
+}
 
 static int
 lvaf_manual(id self, SEL cmd, float pos, int req)
@@ -30,8 +63,24 @@ lvaf_manual(id self, SEL cmd, float pos, int req)
 	fprintf(stderr, "LVAF: setFocusModeManualWithLensPosition %f requestID %d (af processor %p)\n", pos, req,
 	    [self respondsToSelector:@selector(_autofocusProcessor)] ?
 	    (__bridge void *)((id (*)(id, SEL))objc_msgSend)(self, @selector(_autofocusProcessor)) : NULL);
+	void *proc = [self respondsToSelector:@selector(_autofocusProcessor)] ?
+	    (__bridge void *)((id (*)(id, SEL))objc_msgSend)(self, @selector(_autofocusProcessor)) : NULL;
+	lvaf_dump("before", proc);
 	int r = ((int (*)(id, SEL, float, int))lvaf_orig_manual)(self, cmd, pos, req);
 	fprintf(stderr, "LVAF: setFocusModeManualWithLensPosition -> %d\n", r);
+	if (proc != NULL) {
+		CFRetain(proc);
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{
+			lvaf_dump("+0.5 s", proc);
+		});
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{
+			lvaf_dump("+2 s", proc);
+		});
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 6000 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{
+			lvaf_dump("+6 s", proc);
+			CFRelease(proc);
+		});
+	}
 	return r;
 }
 
