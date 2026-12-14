@@ -1,16 +1,16 @@
-From 80d03e375d0e82f93c2465db457220655cba6f80 Mon Sep 17 00:00:00 2001
+From 44b556c9b413c1fb7cf3f3027c159d0b17f19b93 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 01:41:27 +0000
+Date: Mon, 14 Dec 2026 01:52:59 +0000
 Subject: [PATCH] lavender: the Codec device also runs at 44.1 kHz, and zero
  time stamps are exact
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 161 ++++++++++++++++++++++----
- 1 file changed, 141 insertions(+), 20 deletions(-)
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 171 ++++++++++++++++++++++----
+ 1 file changed, 147 insertions(+), 24 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index 3970b0f..3917a2e 100644
+index 3970b0f..fccd76c 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
 @@ -155,11 +155,15 @@ a2fixed(uint32_t hz)
@@ -71,10 +71,12 @@ index 3970b0f..3917a2e 100644
  		a2num(rng, "min sample rate", (uint64_t)a2fixed(A2Rate), 64);
  		a2num(rng, "max sample rate", (uint64_t)a2fixed(A2Rate), 64);
  		av->setObject(rng);
-@@ -238,6 +251,13 @@ public:
+@@ -237,7 +250,14 @@ public:
+ 	uint32_t ovol[4];               /* output volume per element 0..3 (0..140 = -64 .. +6 dB) */
  	void cdcRoute();                /* mk_codecplay.py: tell TopazAudio where the output plays and how loud */
  	mach_port_t nport;              /* mk_jackhal.py: the HAL's notification port (send right, ours) */
- 	void notify(uint32_t object, uint32_t type, uint32_t value);
+-	void notify(uint32_t object, uint32_t type, uint32_t value);
++	void notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi = 0);
 +	uint32_t rate;                  /* lavender (mk_audio441.py): A2Rate, or 44100 on the Codec device */
 +	uint32_t rsPh, rsPh2;           /* resampler phases: microphone 48k -> rate, output rate -> 48k */
 +	int16_t rsS0, rsO0[2];          /* the last source sample(s) */
@@ -118,10 +120,28 @@ index 3970b0f..3917a2e 100644
  		if (o != NULL) {
  			e->setProperty("output streams", o);
  			o->release();
-@@ -535,6 +556,95 @@ IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
- 	    type & 0xFF, object, value, r);
- }
+@@ -506,7 +527,7 @@ IOAudio2Device::cdcRoute()
  
+ /* mk_jackhal.py: one IOAudio2Notification {object ID, type, payload[6]} to the HAL (value at +8) */
+ void
+-IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
++IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi)
+ {
+ 	struct {
+ 		mach_msg_header_t h;
+@@ -529,10 +550,101 @@ IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
+ 	m.object = object;
+ 	m.type = type;
+ 	m.payload[0] = value;
++	m.payload[1] = hi;              /* lavender (mk_audio441.py) */
+ 	mach_msg_return_t r = mach_msg_send_from_kernel_with_options(&m.h, sizeof(m), MACH_SEND_TIMEOUT, 0);
+ 	IOLockUnlock(lock);
+-	LOG("%s: notification %c%c%c%c object %u value %u -> %#x", uid, type >> 24, type >> 16 & 0xFF, type >> 8 & 0xFF,
+-	    type & 0xFF, object, value, r);
++	LOG("%s: notification %c%c%c%c object %u value %u (high word %u) -> %#x", uid, type >> 24, type >> 16 & 0xFF,
++	    type >> 8 & 0xFF, type & 0xFF, object, value, hi, r);
++}
++
 +/* lavender (mk_audio441.py): a new nominal rate; a running engine restarts at it */
 +IOReturn
 +IOAudio2Device::setRate(uint32_t hz)
@@ -151,12 +171,13 @@ index 3970b0f..3917a2e 100644
 +void
 +IOAudio2Device::rateChanged(uint32_t hz)
 +{
-+	notify(0, 0x6e737274 /* 'nsrt' */, hz);
-+	notify(A2Stream, 0x70667420 /* 'pft ' */, hz);
-+	notify(A2Stream, 0x73666d74 /* 'sfmt' */, hz);
++	/* the rate as the registry has it: 32.32 fixed point (payload words 0, 1) */
++	notify(0, 0x6e737274 /* 'nsrt' */, 0, hz);
++	notify(A2Stream, 0x70667420 /* 'pft ' */, 0, hz);
++	notify(A2Stream, 0x73666d74 /* 'sfmt' */, 0, hz);
 +	if (duplex) {
-+		notify(A2Stream + 1, 0x70667420, hz);
-+		notify(A2Stream + 1, 0x73666d74, hz);
++		notify(A2Stream + 1, 0x70667420, 0, hz);
++		notify(A2Stream + 1, 0x73666d74, 0, hz);
 +	}
 +}
 +
@@ -209,12 +230,10 @@ index 3970b0f..3917a2e 100644
 +	rsO0[0] = in[2 * (m - 1)];
 +	rsO0[1] = in[2 * (m - 1) + 1];
 +	lv_cdc_play(out, o);
-+}
-+
+ }
+ 
  IOReturn
- IOAudio2Device::startIO()
- {
-@@ -551,6 +661,8 @@ IOAudio2Device::startIO()
+@@ -551,6 +663,8 @@ IOAudio2Device::startIO()
  			lv_mic_running(true);
  		}
  		startTime = mach_absolute_time();
@@ -223,7 +242,7 @@ index 3970b0f..3917a2e 100644
  		A2Status *s = status();
  		s->sampleTime = 0;
  		s->hostTime = startTime;
-@@ -623,8 +735,8 @@ IOAudio2Device::run()
+@@ -623,8 +737,8 @@ IOAudio2Device::run()
  		if (!live) {
  			break;
  		}
@@ -234,7 +253,7 @@ index 3970b0f..3917a2e 100644
  			late++;
  		} else {
  			clock_delay_until(deadline);
-@@ -660,9 +772,9 @@ IOAudio2Device::run()
+@@ -660,9 +774,9 @@ IOAudio2Device::run()
  				bzero(buf, rest * 2 * ch);
  			}
  		} else if (mic) {
@@ -246,7 +265,7 @@ index 3970b0f..3917a2e 100644
  			}
  			for (uint32_t i = 0; i < first; i++) {
  				int32_t v = at[i] < 0 ? -at[i] : at[i];
-@@ -681,19 +793,19 @@ IOAudio2Device::run()
+@@ -681,19 +795,19 @@ IOAudio2Device::run()
  					int32_t v = operiod[i] < 0 ? -operiod[i] : operiod[i];
  					opeak = v > opeak ? v : opeak;
  				}
@@ -269,7 +288,7 @@ index 3970b0f..3917a2e 100644
  			lastlog = mach_absolute_time();
  			LOG("%s: peak %d in the last second, %llu frames, %llu late periods, HAL write end %llu%s", uid, peak, done, late,
  			    status()->writeEnd, haptic ? (hap_playing ? ", motor on" : ", motor off") : "");
-@@ -826,7 +938,16 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -826,7 +940,16 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  		if (a->structureInputSize == sizeof(r)) {
  			memcpy(&r, a->structureInput, sizeof(r));
  		}

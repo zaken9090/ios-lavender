@@ -91,9 +91,18 @@ a2streams(uint32_t ch, uint32_t terminal, uint32_t sid = A2Stream, uint32_t hz =
 		a2num(rng, "max sample rate", (uint64_t)a2fixed(A2Rate), 64);
 		av->setObject(rng);''')
 
+# notify: a second payload word (a 64-bit value, low word first)
+rep('''	void notify(uint32_t object, uint32_t type, uint32_t value);''', '''	void notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi = 0);''')
+rep('''IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)''', '''IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi)''')
+rep('''	m.payload[0] = value;''', '''	m.payload[0] = value;
+	m.payload[1] = hi;              /* lavender (mk_audio441.py) */''')
+rep('''	LOG("%s: notification %c%c%c%c object %u value %u -> %#x", uid, type >> 24, type >> 16 & 0xFF, type >> 8 & 0xFF,
+	    type & 0xFF, object, value, r);''', '''	LOG("%s: notification %c%c%c%c object %u value %u (high word %u) -> %#x", uid, type >> 24, type >> 16 & 0xFF,
+	    type >> 8 & 0xFF, type & 0xFF, object, value, hi, r);''')
+
 # device members
-rep('''	void notify(uint32_t object, uint32_t type, uint32_t value);
-	const char *uid;''', '''	void notify(uint32_t object, uint32_t type, uint32_t value);
+rep('''	void notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi = 0);
+	const char *uid;''', '''	void notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi = 0);
 	uint32_t rate;                  /* lavender (mk_audio441.py): A2Rate, or 44100 on the Codec device */
 	uint32_t rsPh, rsPh2;           /* resampler phases: microphone 48k -> rate, output rate -> 48k */
 	int16_t rsS0, rsO0[2];          /* the last source sample(s) */
@@ -200,12 +209,13 @@ IOAudio2Device::setRate(uint32_t hz)
 void
 IOAudio2Device::rateChanged(uint32_t hz)
 {
-	notify(0, 0x6e737274 /* 'nsrt' */, hz);
-	notify(A2Stream, 0x70667420 /* 'pft ' */, hz);
-	notify(A2Stream, 0x73666d74 /* 'sfmt' */, hz);
+	/* the rate as the registry has it: 32.32 fixed point (payload words 0, 1) */
+	notify(0, 0x6e737274 /* 'nsrt' */, 0, hz);
+	notify(A2Stream, 0x70667420 /* 'pft ' */, 0, hz);
+	notify(A2Stream, 0x73666d74 /* 'sfmt' */, 0, hz);
 	if (duplex) {
-		notify(A2Stream + 1, 0x70667420, hz);
-		notify(A2Stream + 1, 0x73666d74, hz);
+		notify(A2Stream + 1, 0x70667420, 0, hz);
+		notify(A2Stream + 1, 0x73666d74, 0, hz);
 	}
 }
 
