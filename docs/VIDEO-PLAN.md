@@ -353,8 +353,13 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   and took the kernel's CPU from ~120 % to ~50 % at 30 frames/s, but with the camera's UI on screen a job waits
   10-35 ms in the GPU's single ring behind backboardd's frames (7-12 ms of its own): at most ~30 frames/s through
   the GPU, waited for in the tick or one tick later, against ~95 on the CPU bands. The GPU has no room left next
-  to the UI; what is left is the VFE's pixel pipeline (not reverse-engineered) and the encoder (one input in
-  flight, 300 MHz).
+  to the UI; what is left is the VFE's pixel pipeline (not reverse-engineered) and the encoder. 1454
+  (mk_vencnin.py, lv_venc_nin, default 2) gives Venus two input buffers instead of the one it asks for, so the
+  next picture is copied while the last is encoded: Slo-mo at a 60 frames/s sensor (lv_cam_hfr=1
+  lv_cam_hfr_max=60) now encodes ~41 frames/s instead of ~28 (run vn1215a: 301 frames in ~7 s, 21-26 ms a frame
+  in Venus), 30 frames/s video unchanged (all frames). Beyond that the core clock decides: Linux's SDM660 load
+  table wants 269 MHz for 1080p30, 355 for 1080p60 and 518 for 1080p120 encoding; 300 MHz is the most at the
+  current CX vote.
 - **Photo mode: CMPhoto encodes preview frames to JPEG all the time (open).** In Photo mode (Live Photo on) the
   kernel's JPEG service gets ~18 encodes a second of the 1504x1128 preview frames, ~47 ms of CPU each (runs
   gp1215e/f, lv_jpeg_log=100000): mediaserverd 130-190 % CPU while the viewfinder is open, with or without the
