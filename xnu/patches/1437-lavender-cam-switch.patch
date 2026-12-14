@@ -1,0 +1,40 @@
+From 15b7360656613fba405f3218f0fa74bdefc9bb6b Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 08:20:53 +0000
+Subject: [PATCH] lavender: switching cameras takes the old camera's path down,
+ not the new one's
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 6d603fc..5d55cd5 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -750,7 +750,20 @@ cam_rdi_on(void)
+ 	memset((void *)cr_buf, 0xa5, RDI_BUF);
+ 	/* lavender (mk_camwarm.py): the same camera again: the write master's buffer and a clean status only */
+ 	if (cr_path_up && cr_path_front != cam_front) {
+-		(void)cam_rdi_off();
++		/* lavender (mk_camswitch.py): the other camera's path goes down as that camera (its PHY, its timer clock) */
++		unsigned now = cam_front, old = cr_path_front & 1;
++		if (phys[old] == 0) {
++			phys[old] = ml_io_map(CSIPHY1_PA + 0x1000u * old, 0x1000);
++		}
++		cam_front = old;
++		cr_phy = phys[old];
++		if (cr_phy != 0) {
++			printf("LV CAM: rdi: the %s camera's path goes down first\n", old ? "front" : "main");
++			(void)cam_rdi_off();
++		}
++		cam_front = now;
++		cr_phy = phys[now];
++		cr_path_up = 0;
+ 	}
+ 	if (cr_path_up) {
+ 		wr(cr_vfe, 0x064, 0xffffffffu);
+-- 
+2.53.0
+
