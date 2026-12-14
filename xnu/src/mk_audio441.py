@@ -178,6 +178,7 @@ IOAudio2Device::setRate(uint32_t hz)
 	bool was = running, same = rate == hz;
 	IOLockUnlock(lock);
 	if (same) {
+		notify(0, 0x6e737274 /* 'nsrt' */, hz);  /* the HAL waits for it even when the rate stays */
 		return kIOReturnSuccess;
 	}
 	if (was) {
