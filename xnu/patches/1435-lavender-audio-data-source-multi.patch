@@ -1,16 +1,16 @@
-From 760d31ef5b8d8b9a099ef4d0a8e264bb357e9066 Mon Sep 17 00:00:00 2001
+From 7315fa2db7c8616e5b57319b2b06eebd32146791 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 04:46:57 +0000
+Date: Mon, 14 Dec 2026 05:01:36 +0000
 Subject: [PATCH] lavender: the Codec input data source is a multi-selector, as
  the HAL uses it
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 63 ++++++++++++++++++++++++++-
- 1 file changed, 62 insertions(+), 1 deletion(-)
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 61 ++++++++++++++++++++++++++-
+ 1 file changed, 60 insertions(+), 1 deletion(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index b93c717..fa6f1eb 100644
+index b93c717..7bb5bb8 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
 @@ -244,6 +244,7 @@ public:
@@ -56,7 +56,7 @@ index b93c717..fa6f1eb 100644
  					if (a->scalarOutputCount >= 1) {
  						a->scalarOutput[0] = dev->source;
  						a->scalarOutputCount = 1;
-@@ -964,6 +982,49 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -964,6 +982,47 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  		}
  		return sr;
  	}
@@ -82,9 +82,7 @@ index b93c717..fa6f1eb 100644
 +			dev->source = first;
 +			dev->srcMask = mask;
 +			lv_mic_select(ch);
-+			LOG("%s: data sources set (%s mic); out struct %s, %u bytes room, out descriptor %s", dev->uid, ch ? "top" : "bottom",
-+			    a->structureOutput != NULL ? "inline" : "none", a->structureOutputSize,
-+			    a->structureOutputDescriptor != NULL ? "yes" : "no");
++			LOG("%s: data sources set (%s mic)", dev->uid, ch ? "top" : "bottom");
 +			/* out: the applied item IDs (the HAL's out values, compared with what it asked for), no control ID */
 +			const uint8_t *vals = (const uint8_t *)a->structureInput + 4;
 +			uint32_t o = a->structureInputSize - 4;

@@ -195,3 +195,13 @@ path exists, so each kernel piece has been proven before iOS touches it.
   traffic for 1 s the thread waits up to lv_audio_idle_ms (default 100; 2 = old) and iOS's start wakes it. Runs
   aiA2/aiB1/aiB2 (10 min screen off on battery): kernel_task 2.93 % -> 2.70-2.75 %, power within noise
   (843 vs 860/881 mW). Speaker, Codec/headphones and mics unchanged (run ai1).
+- **Camera audio at 44.1 kHz (xnu 1433, mk_audio441.py):** the Camera's audio session asks for 44100 Hz. With
+  only 48 kHz devices CMCapture's audio source converted, and its silence padding takes the gap to the predicted
+  next cycle as an unsigned host-time difference: an early cycle on our 19.2 MHz timebase (625/12) wrapped to
+  ~1.5e18 ns of silence (VM compressor 1 GB/s, the movie never finished). Now the Codec device offers 44100 and
+  48000 Hz, the engine resamples the 48 kHz microphones, zero time stamps are exact (128-bit ticks), and a rate
+  change sends 'conf' (the HAL re-reads the stream formats) and 'prop' for 'nsrt', 'pft ', 'sfmt'. Recording
+  saves the movie at 30 fps (runs cf1214zb-zd).
+- **Codec data source multi-selector (xnu 1435, mk_audiosrc.py):** the HAL sets two sub-ports ('smic' + 'fmic')
+  for video; control 2 is a multi-selector, selector 8 picks the top microphone for them. Open: the HAL still waits
+  2 s for [ssrc/inpt/0] at Camera start.

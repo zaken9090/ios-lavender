@@ -1,4 +1,4 @@
-From 19a370f65dd8bba90ef87726000475edca3a83c1 Mon Sep 17 00:00:00 2001
+From 8f77c33d2d9dd3066fc1070473cbb6c83b500f23 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
 Date: Mon, 14 Dec 2026 03:37:10 +0000
 Subject: [PATCH] lavender: the Codec device also runs at 44.1 kHz, and zero

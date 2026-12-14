@@ -66,7 +66,9 @@ Use the physical format the kernel plays: s16le interleaved stereo, flags `kAudi
   map is an array of `{start int value, integer steps, start db value, db per step}` (dB as Fixed64 [I]).
   `transfer function` is optional.
 - Selector (data source, class `'dsrc'`, base `'slct'`): `value` (current item ID) and `selectors`, an array
-  of `{value, name, kind}` items. `multi-selector` is optional.
+  of `{value, name, kind}` items. `multi-selector` is optional; with it `value` is an array of the chosen item
+  IDs (the HAL reads it with `CACFDictionary::GetArray`, logs "there is no selector value" and fails a set with
+  `'nope'` when it is a number) [R].
 - Others: `left value`/`center value`/`right value` (stereo pan), `property selectors`, `descriptor`.
 
 ## 2. IOAudio2DeviceUserClient
@@ -84,7 +86,7 @@ and corrects the "~34" in AUDIO-PLAN. All calls go through `IOConnectCallMethod`
 | 5 | SetStreamCurrentFormat | 1: streamID | 40 B ASBD | - | [R] |
 | 6 | SetStreamActive | 2: streamID, bool | - | - | sent for every stream after mapping [R] |
 | 7 | MoveDataExchangeBlockData | 3 | - | - | optional (data exchange blocks) [R] |
-| 8 | SetMultiControlValue | 0 | var: control ID + values | var | multi-selector [R] |
+| 8 | SetMultiControlValue | 0 | var: control ID + values | var: the applied values (no control ID) | multi-selector. The HAL updates its cached `value` only when the out values equal what it asked for [R] |
 | 9 | MoveBlockControlData | 3 | - | - | block controls (`lbko`/`seqb`), optional [R] |
 | 10 | StartIOWithFlags | 1: flags | - | 1 scalar | prewarm path; flags 1 = prewarm state [R] |
 | 11 | StopIOWithFlags | 1: flags | - | 1 scalar | [R] |

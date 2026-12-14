@@ -13,6 +13,9 @@ SetMultiControlValue (selector 8: in the control ID, then the item IDs; out the 
 top one ('smic' back, 'fmic' front), else the bottom one. Like a single set (selector 2) it republishes the device
 and sends 'cval' for control 2 and the device's 'prop' {'ssrc', 'inpt'}.
 
+Open: the HAL still waits its 2 s for [ssrc/inpt/0] although the set reaches the driver and the out values match
+what it asked for (HALS_IOA2Control::SetPropertyData compares them before it updates its cached "value").
+
 usage: python mk_audiosrc.py XNU_TREE
 """
 import sys
@@ -87,9 +90,7 @@ rep('''	case 5:
 			dev->source = first;
 			dev->srcMask = mask;
 			lv_mic_select(ch);
-			LOG("%s: data sources set (%s mic); out struct %s, %u bytes room, out descriptor %s", dev->uid, ch ? "top" : "bottom",
-			    a->structureOutput != NULL ? "inline" : "none", a->structureOutputSize,
-			    a->structureOutputDescriptor != NULL ? "yes" : "no");
+			LOG("%s: data sources set (%s mic)", dev->uid, ch ? "top" : "bottom");
 			/* out: the applied item IDs (the HAL's out values, compared with what it asked for), no control ID */
 			const uint8_t *vals = (const uint8_t *)a->structureInput + 4;
 			uint32_t o = a->structureInputSize - 4;

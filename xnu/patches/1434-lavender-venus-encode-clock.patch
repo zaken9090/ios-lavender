@@ -1,4 +1,4 @@
-From afb9cbc26ab43037cc27a119fb66d9310bfa3edd Mon Sep 17 00:00:00 2001
+From 708f90d3086b8fe872901cfec5d74a6be2f03bbd Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
 Date: Mon, 14 Dec 2026 03:37:11 +0000
 Subject: [PATCH] lavender: the Venus core clock follows the encode load

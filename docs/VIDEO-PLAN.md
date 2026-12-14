@@ -159,7 +159,9 @@ What it took (runs vd1-vd4):
   first core job ("VenusCoreCtrl: SID_1 = 0x0", then no EBD, no answer to STOP). Boot-arg `lv_venus_hwctl`,
   default now 0.
 - Core clock root GPLL0/4.5 = 133 MHz (`lv_venus_rcg`, default now 0x508; XO alone did not cure the hang but
-  the firmware boots 3x faster). All 20 Venus streams in the SMMU (`lv_venus_nsid`, default now 20).
+  the firmware boots 3x faster). Encoding: 1080p takes ~52 ms a frame at 133 MHz, ~23 ms at 300 MHz; xnu 1434
+  raises the clock to `lv_venus_rcg_hi` (0x503 = GPLL0/2 = 300 MHz) while the live encode sessions need more than
+  `lv_venus_enc_px` (24 Mpx/s), and back after. All 20 Venus streams in the SMMU (`lv_venus_nsid`, default now 20).
 - Output buffers in dynamic mode (BUFFER_ALLOC_MODE). Static SET_BUFFERS for OUTPUT is refused ("Invalid 2
   buffer"). FRAME_SIZE is for the input only.
 - The firmware raises SESSION_SEQUENCE_CHANGED (0x1000003, data sufficient 0x1000001) on the first IDR and holds

@@ -1,4 +1,4 @@
-From a8132665a57ebeef0d45cb8e357df8bf89fa7b34 Mon Sep 17 00:00:00 2001
+From d2c9953358e8e0365077c5d72aec76fbf1abe8ae Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
 Date: Mon, 14 Dec 2026 00:00:36 +0000
 Subject: [PATCH] lavender: the ISP's general processing (selector 41) - video
@@ -10,10 +10,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 92 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index d019411..30ac98d 100644
+index 30f792b..71121ad 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -1587,6 +1587,95 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -1555,6 +1555,95 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  	return err == 0 ? kIOReturnSuccess : kIOReturnBadArgument;
  }
  
@@ -109,7 +109,7 @@ index d019411..30ac98d 100644
  IOReturn
  AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
      __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
-@@ -1637,6 +1726,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -1605,6 +1694,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  	if (selector == 6 && args->asyncWakePort != MACH_PORT_NULL) {
  		isp_take_buffers(fWho, args);
  	}
