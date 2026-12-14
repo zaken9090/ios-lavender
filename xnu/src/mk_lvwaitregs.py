@@ -1,11 +1,11 @@
-r"""lavender DIAG: lv:wait also prints the user registers of running threads and the memory x19/x20 point at (patch 1432).
+r"""lavender DIAG: lv:wait also prints the user registers of running threads and the memory they point at (patch 1432).
 
 A thread spinning in user code (Camera recording: mediaserverd's audio source node bzero-ing ever larger silence
 buffers) shows only its pc and backtrace; the values that drive it sit in its callee-saved registers. For a thread
 that is not waiting, lv:wait now adds
 
   LV WAIT regs TID: x19..x28 sp
-  LV WAIT mem TID x19|x20 ADDR: 12 words (the first 0x60 bytes there, if readable)
+  LV WAIT mem TID xN ADDR: 12 words at x19, x20, x21 + lv_wait_off, x22 + lv_wait_off (if readable)
 
 The registers are the thread's user state saved at its last entry to the kernel (a page fault, an interrupt).
 
@@ -31,9 +31,15 @@ new = old + '''
 			printf("LV WAIT regs %llu: x19 %#llx x20 %#llx x21 %#llx x22 %#llx x23 %#llx x24 %#llx x25 %#llx x26 %#llx"
 			    " x27 %#llx x28 %#llx sp %#llx\\n", thread_tid(th), x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9],
 			    get_saved_state_sp(th->machine.upcb));
-			for (int r = 0; r < 2; r++) {
+			static uint32_t woff;           /* lv_wait_off: dump x19..x22 + this (an object's ivars) */
+			static bool wread;
+			if (!wread) {
+				wread = true;
+				PE_parse_boot_argn("lv_wait_off", &woff, sizeof(woff));
+			}
+			for (int r = 0; r < 4; r++) {
 				uint64_t m[12];
-				uint64_t a = x[r] & 0x0000007fffffffffULL;
+				uint64_t a = (x[r] & 0x0000007fffffffffULL) + (r >= 2 ? woff : 0);
 				if (a < 0x100000000ULL || vm_map_read_user(task->map, a, m, sizeof(m)) != KERN_SUCCESS) {
 					continue;
 				}

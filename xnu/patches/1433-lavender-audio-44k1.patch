@@ -1,6 +1,6 @@
-From 6cd16ed232b71f217a7726eef9d62d0104c7db58 Mon Sep 17 00:00:00 2001
+From da61c24e0fe5eb678d059c24626dd7aec3448242 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 02:21:50 +0000
+Date: Mon, 14 Dec 2026 02:36:39 +0000
 Subject: [PATCH] lavender: the Codec device also runs at 44.1 kHz, and zero
  time stamps are exact
 
