@@ -45,8 +45,14 @@ lv_crash_img(task_t task, uint64_t addr, char *path, int len, uint64_t *off)
 	if (vnode_getwithvid(vp, vnodeid) == 0) {
 		int count = len;
 		path[0] = 0;
-		if (vn_getpath(vp, path, &count) == 0 && strstr(path, "dyld_shared_cache") == NULL) {
+		bool dsc = false;
+		if (vn_getpath(vp, path, &count) == 0) {
 			path[len - 1] = 0;
+			for (const char *q = path; *q != 0 && !dsc; q++) {
+				dsc = strncmp(q, "dyld_shared_cache", 17) == 0;
+			}
+		}
+		if (path[0] != 0 && !dsc) {
 			*off = addr - ri.pri_address + ri.pri_offset;
 			found = 1;
 		}

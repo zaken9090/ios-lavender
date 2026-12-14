@@ -1,19 +1,19 @@
-From 3691603d523d45c575c490f7258a4b09fbd8b8c2 Mon Sep 17 00:00:00 2001
+From d6d2be96893bf8c1f7f06768b38c7cf2bf0f7f06 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 11:49:50 +0000
+Date: Mon, 14 Dec 2026 12:07:23 +0000
 Subject: [PATCH] lavender: a crash line names the file each code address is in
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- bsd/kern/proc_info.c   | 32 ++++++++++++++++++++++++++++++++
+ bsd/kern/proc_info.c   | 38 ++++++++++++++++++++++++++++++++++++++
  osfmk/kern/exception.c | 32 ++++++++++++++++++++++++++++++++
- 2 files changed, 64 insertions(+)
+ 2 files changed, 70 insertions(+)
 
 diff --git a/bsd/kern/proc_info.c b/bsd/kern/proc_info.c
-index 82607ee..7bfe046 100644
+index 82607ee..6cb787c 100644
 --- a/bsd/kern/proc_info.c
 +++ b/bsd/kern/proc_info.c
-@@ -1121,6 +1121,38 @@ proc_pidregionpathinfo(proc_t p, uint64_t arg, user_addr_t buffer, __unused uint
+@@ -1121,6 +1121,44 @@ proc_pidregionpathinfo(proc_t p, uint64_t arg, user_addr_t buffer, __unused uint
  	return error;
  }
  
@@ -39,8 +39,14 @@ index 82607ee..7bfe046 100644
 +	if (vnode_getwithvid(vp, vnodeid) == 0) {
 +		int count = len;
 +		path[0] = 0;
-+		if (vn_getpath(vp, path, &count) == 0 && strstr(path, "dyld_shared_cache") == NULL) {
++		bool dsc = false;
++		if (vn_getpath(vp, path, &count) == 0) {
 +			path[len - 1] = 0;
++			for (const char *q = path; *q != 0 && !dsc; q++) {
++				dsc = strncmp(q, "dyld_shared_cache", 17) == 0;
++			}
++		}
++		if (path[0] != 0 && !dsc) {
 +			*off = addr - ri.pri_address + ri.pri_offset;
 +			found = 1;
 +		}
