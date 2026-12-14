@@ -1,0 +1,35 @@
+From a975657f1983e6c2aa7c0bf42657586c41147f52 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 07:42:46 +0000
+Subject: [PATCH] lavender DIAG: data source notifications as a boot-arg
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+index 7bb5bb8..e595221 100644
+--- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
++++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+@@ -1018,8 +1018,15 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+ 				a->structureOutputDescriptorSize = o;
+ 			}
+ 			dev->publish(this);
+-			dev->notify(2, 0x6376616c /* 'cval' */, first);
+-			dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);
++			uint32_t note = 3;              /* lavender DIAG (mk_srcnotediag.py) */
++			PE_parse_boot_argn("lv_a2_srcnote", &note, sizeof(note));
++			LOG("%s: data source notifications %#x", dev->uid, note);
++			if (note & 1) {
++				dev->notify(2, 0x6376616c /* 'cval' */, first);
++			}
++			if (note & 2) {
++				dev->notify(0, 0x70726f70 /* 'prop' */, 0x73737263 /* 'ssrc' */, 0x696e7074 /* 'inpt' */);
++			}
+ 			return kIOReturnSuccess;
+ 		}
+ 		return kIOReturnBadArgument;
+-- 
+2.53.0
+
