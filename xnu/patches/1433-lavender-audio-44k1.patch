@@ -1,43 +1,39 @@
-From 5fe63e18ceb3f24ffb25f2ffe61ea1101cf290f5 Mon Sep 17 00:00:00 2001
+From 19a370f65dd8bba90ef87726000475edca3a83c1 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Mon, 14 Dec 2026 03:00:37 +0000
+Date: Mon, 14 Dec 2026 03:37:10 +0000
 Subject: [PATCH] lavender: the Codec device also runs at 44.1 kHz, and zero
  time stamps are exact
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderIOAudio2.cpp | 192 ++++++++++++++++++++++----
- 1 file changed, 168 insertions(+), 24 deletions(-)
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 184 ++++++++++++++++++++++----
+ 1 file changed, 160 insertions(+), 24 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-index 3970b0f..b34ef91 100644
+index 3970b0f..b93c717 100644
 --- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
 +++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
-@@ -155,13 +155,19 @@ a2fixed(uint32_t hz)
+@@ -155,11 +155,15 @@ a2fixed(uint32_t hz)
  }
  
  static uint64_t
 -a2abs(uint64_t frames)
-+a2abs(uint64_t frames, uint32_t hz = A2Rate, uint32_t slow = 0)
++a2abs(uint64_t frames, uint32_t hz = A2Rate)
  {
 -	uint64_t t;
 -	nanoseconds_to_absolutetime(frames * 1000000000ULL / A2Rate, &t);
 -	return t;
-+	/* lavender (mk_audio441.py): exact host ticks (frames x 1e9 / hz, slower by `slow` ppm), no truncated nanoseconds */
++	/* lavender (mk_audio441.py): exact host ticks (frames x 1e9 / hz), no truncated nanoseconds */
 +	static mach_timebase_info_data_t tb;
 +	if (tb.denom == 0) {
 +		clock_timebase_info(&tb);
 +	}
-+	unsigned __int128 v = (unsigned __int128)frames * 1000000000ULL * tb.denom * (1000000ULL + slow);
-+	return (uint64_t)(v / ((unsigned __int128)hz * tb.numer * 1000000ULL));
++	unsigned __int128 v = (unsigned __int128)frames * 1000000000ULL * tb.denom;
++	return (uint64_t)(v / ((unsigned __int128)hz * tb.numer));
  }
  
-+static uint32_t a2_slow_ppm = 20;       /* lv_a2_slow_ppm: the 44.1 kHz clock's margin (mk_audio441.py) */
-+
  static void
- a2num(OSDictionary *d, const char *k, uint64_t v, unsigned bits = 32)
- {
-@@ -183,11 +189,11 @@ a2num(IORegistryEntry *e, const char *k, uint64_t v, unsigned bits = 32)
+@@ -183,11 +187,11 @@ a2num(IORegistryEntry *e, const char *k, uint64_t v, unsigned bits = 32)
  }
  
  static OSDictionary *
@@ -51,7 +47,7 @@ index 3970b0f..b34ef91 100644
  		a2num(f, "format ID", A2LPCM);
  		a2num(f, "format flags", A2FlagsS16);
  		a2num(f, "bytes per packet", 2 * ch);
-@@ -200,11 +206,20 @@ a2format(uint32_t ch)
+@@ -200,11 +204,20 @@ a2format(uint32_t ch)
  }
  
  static OSArray *
@@ -75,14 +71,13 @@ index 3970b0f..b34ef91 100644
  		a2num(rng, "min sample rate", (uint64_t)a2fixed(A2Rate), 64);
  		a2num(rng, "max sample rate", (uint64_t)a2fixed(A2Rate), 64);
  		av->setObject(rng);
-@@ -237,7 +252,15 @@ public:
+@@ -237,7 +250,14 @@ public:
  	uint32_t ovol[4];               /* output volume per element 0..3 (0..140 = -64 .. +6 dB) */
  	void cdcRoute();                /* mk_codecplay.py: tell TopazAudio where the output plays and how loud */
  	mach_port_t nport;              /* mk_jackhal.py: the HAL's notification port (send right, ours) */
 -	void notify(uint32_t object, uint32_t type, uint32_t value);
 +	void notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi = 0);
 +	uint32_t rate;                  /* lavender (mk_audio441.py): A2Rate, or 44100 on the Codec device */
-+	uint32_t slow;                  /* ppm the device clock runs below nominal (44.1 kHz: a2_slow_ppm) */
 +	uint64_t rsPh, rsPh2;           /* resampler phases (32.32): microphone 48k -> rate, output rate -> 48k */
 +	int16_t rsS0, rsO0[2];          /* the last source sample(s) */
 +	void micPull(int16_t *dst, uint32_t m);
@@ -92,16 +87,15 @@ index 3970b0f..b34ef91 100644
  	const char *uid;
  	IOBufferMemoryDescriptor *statusMem, *ring;
  	IOLock *lock;
-@@ -284,6 +307,8 @@ IOAudio2Device::initRole(bool input, const char *u)
+@@ -284,6 +304,7 @@ IOAudio2Device::initRole(bool input, const char *u)
  	isInput = input;
  	uid = u;
  	hog = -1;
 +	rate = A2Rate;                  /* (mk_audio441.py) */
-+	slow = 0;
  	lock = IOLockAlloc();
  	IOOptionBits o = kIODirectionInOut | kIOMemoryKernelUserShared;
  	statusMem = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, o, page_size, page_size);
-@@ -321,7 +346,7 @@ IOAudio2Device::publish(IORegistryEntry *e)
+@@ -321,7 +342,7 @@ IOAudio2Device::publish(IORegistryEntry *e)
  	a2num(e, "output safety offset", A2Safety);
  	a2num(e, "input safety offset", A2Safety);
  	a2num(e, "io buffer frame size", A2Ring);
@@ -110,7 +104,7 @@ index 3970b0f..b34ef91 100644
  	a2num(e, "exclusive access owner", (uint32_t)hog);
  	e->setProperty("is running", running ? kOSBooleanTrue : kOSBooleanFalse);
  	e->setProperty("is private", kOSBooleanFalse);
-@@ -329,13 +354,13 @@ IOAudio2Device::publish(IORegistryEntry *e)
+@@ -329,13 +350,13 @@ IOAudio2Device::publish(IORegistryEntry *e)
  	e->setProperty("supports client description", kOSBooleanFalse);
  	e->setProperty("wants output trap", kOSBooleanFalse);
  	e->setProperty("wants input trap", kOSBooleanFalse);
@@ -126,7 +120,7 @@ index 3970b0f..b34ef91 100644
  		if (o != NULL) {
  			e->setProperty("output streams", o);
  			o->release();
-@@ -506,7 +531,7 @@ IOAudio2Device::cdcRoute()
+@@ -506,7 +527,7 @@ IOAudio2Device::cdcRoute()
  
  /* mk_jackhal.py: one IOAudio2Notification {object ID, type, payload[6]} to the HAL (value at +8) */
  void
@@ -135,7 +129,7 @@ index 3970b0f..b34ef91 100644
  {
  	struct {
  		mach_msg_header_t h;
-@@ -529,10 +554,117 @@ IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
+@@ -529,10 +550,113 @@ IOAudio2Device::notify(uint32_t object, uint32_t type, uint32_t value)
  	m.object = object;
  	m.type = type;
  	m.payload[0] = value;
@@ -152,7 +146,6 @@ index 3970b0f..b34ef91 100644
 +IOReturn
 +IOAudio2Device::setRate(uint32_t hz)
 +{
-+	PE_parse_boot_argn("lv_a2_slow_ppm", &a2_slow_ppm, sizeof(a2_slow_ppm));
 +	IOLockLock(lock);
 +	bool was = running, same = rate == hz;
 +	IOLockUnlock(lock);
@@ -165,10 +158,9 @@ index 3970b0f..b34ef91 100644
 +	}
 +	IOLockLock(lock);
 +	rate = hz;
-+	slow = hz == A2Rate ? 0 : a2_slow_ppm;
 +	IOLockUnlock(lock);
 +	publish(this);
-+	LOG("%s: sample rate %u Hz, clock %u ppm slow%s", uid, hz, slow, was ? " (engine restarted)" : "");
++	LOG("%s: sample rate %u Hz%s", uid, hz, was ? " (engine restarted)" : "");
 +	IOReturn r = was ? startIO() : kIOReturnSuccess;
 +	rateChanged(hz);
 +	return r;
@@ -193,8 +185,7 @@ index 3970b0f..b34ef91 100644
 +	(void)hz;
 +}
 +
-+/* the microphone (48 kHz from the ADSP) at the device rate: linear, 48000/rate source samples a frame (more by the
-+ * clock's slow ppm, so the ADSP FIFO stays level while the engine runs at the slowed clock) */
++/* the microphone (48 kHz from the ADSP) at the device rate: linear, 48000/rate source samples a frame */
 +void
 +IOAudio2Device::micPull(int16_t *dst, uint32_t m)
 +{
@@ -202,7 +193,7 @@ index 3970b0f..b34ef91 100644
 +		lv_mic_pull(dst, m);
 +		return;
 +	}
-+	uint64_t step = (uint64_t)(((unsigned __int128)A2Rate << 32) * (1000000ULL + slow) / ((unsigned __int128)rate * 1000000ULL));
++	uint64_t step = (uint64_t)(((uint64_t)A2Rate << 32) / rate);
 +	int16_t src[(A2Period * 160) / 147 + 8];
 +	uint64_t end = rsPh + m * step;
 +	uint32_t need = (uint32_t)(end >> 32);
@@ -221,8 +212,7 @@ index 3970b0f..b34ef91 100644
 +	rsS0 = src[need];
 +}
 +
-+/* the Codec output (stereo) at 48 kHz from the device rate: linear, rate/48000 source frames a 48 kHz frame (fewer by
-+ * the slow ppm: the engine hands frames at the slowed clock, the ADSP plays at the true one) */
++/* the Codec output (stereo) at 48 kHz from the device rate: linear, rate/48000 source frames a 48 kHz frame */
 +void
 +IOAudio2Device::cdcPlay(const int16_t *in, uint32_t m)
 +{
@@ -230,7 +220,7 @@ index 3970b0f..b34ef91 100644
 +		lv_cdc_play(in, m);
 +		return;
 +	}
-+	uint64_t step = (uint64_t)(((unsigned __int128)rate << 32) * 1000000ULL / ((unsigned __int128)A2Rate * (1000000ULL + slow)));
++	uint64_t step = (uint64_t)(((uint64_t)rate << 32) / A2Rate);
 +	int16_t out[((A2Period * 160) / 147 + 8) * 2];
 +	uint32_t o = 0;
 +	uint64_t t = rsPh2;
@@ -255,7 +245,7 @@ index 3970b0f..b34ef91 100644
  }
  
  IOReturn
-@@ -551,6 +683,8 @@ IOAudio2Device::startIO()
+@@ -551,6 +675,8 @@ IOAudio2Device::startIO()
  			lv_mic_running(true);
  		}
  		startTime = mach_absolute_time();
@@ -264,18 +254,18 @@ index 3970b0f..b34ef91 100644
  		A2Status *s = status();
  		s->sampleTime = 0;
  		s->hostTime = startTime;
-@@ -623,8 +757,8 @@ IOAudio2Device::run()
+@@ -623,8 +749,8 @@ IOAudio2Device::run()
  		if (!live) {
  			break;
  		}
 -		uint64_t deadline = startTime + a2abs(done + A2Period);
 -		if (mach_absolute_time() > deadline + a2abs(A2Period)) {
-+		uint64_t deadline = startTime + a2abs(done + A2Period, rate, slow);
-+		if (mach_absolute_time() > deadline + a2abs(A2Period, rate, slow)) {
++		uint64_t deadline = startTime + a2abs(done + A2Period, rate);
++		if (mach_absolute_time() > deadline + a2abs(A2Period, rate)) {
  			late++;
  		} else {
  			clock_delay_until(deadline);
-@@ -660,9 +794,9 @@ IOAudio2Device::run()
+@@ -660,9 +786,9 @@ IOAudio2Device::run()
  				bzero(buf, rest * 2 * ch);
  			}
  		} else if (mic) {
@@ -287,7 +277,7 @@ index 3970b0f..b34ef91 100644
  			}
  			for (uint32_t i = 0; i < first; i++) {
  				int32_t v = at[i] < 0 ? -at[i] : at[i];
-@@ -681,19 +815,19 @@ IOAudio2Device::run()
+@@ -681,19 +807,19 @@ IOAudio2Device::run()
  					int32_t v = operiod[i] < 0 ? -operiod[i] : operiod[i];
  					opeak = v > opeak ? v : opeak;
  				}
@@ -300,7 +290,7 @@ index 3970b0f..b34ef91 100644
  			uint64_t wrap = done - done % A2Ring;
  			A2Status *s = status();
 -			s->hostTime = startTime + a2abs(wrap);
-+			s->hostTime = startTime + a2abs(wrap, rate, slow);
++			s->hostTime = startTime + a2abs(wrap, rate);
  			__asm__ volatile ("dmb ish" ::: "memory");
  			s->sampleTime = wrap;
  			__asm__ volatile ("dmb ish" ::: "memory");
@@ -310,7 +300,7 @@ index 3970b0f..b34ef91 100644
  			lastlog = mach_absolute_time();
  			LOG("%s: peak %d in the last second, %llu frames, %llu late periods, HAL write end %llu%s", uid, peak, done, late,
  			    status()->writeEnd, haptic ? (hap_playing ? ", motor on" : ", motor off") : "");
-@@ -820,13 +954,23 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+@@ -820,13 +946,23 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
  		}
  		return kIOReturnBadArgument;
  	case 3:

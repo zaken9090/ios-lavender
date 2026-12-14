@@ -1,0 +1,110 @@
+From afb9cbc26ab43037cc27a119fb66d9310bfa3edd Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 03:37:11 +0000
+Subject: [PATCH] lavender: the Venus core clock follows the encode load
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderVenus.cpp | 58 ++++++++++++++++++++++++------
+ 1 file changed, 48 insertions(+), 10 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
+index 100f52a..47ceb4d 100644
+--- a/iokit/Kernel/arm/LavenderVenus.cpp
++++ b/iokit/Kernel/arm/LavenderVenus.cpp
+@@ -224,6 +224,26 @@ gdsc_on(uint32_t off, const char *name)
+ 	return false;
+ }
+ 
++/* lavender (mk_venusclk.py): the core clock root's configuration (source + divider); 0 = leave it */
++static uint32_t s_rcg_lo = 0x508;       /* lv_venus_rcg: GPLL0 / 4.5 = 133 MHz, Linux's lowest; 0 = the boot's (XO) */
++static uint32_t s_rcg_hi = 0x503;       /* lv_venus_rcg_hi: GPLL0 / 2 = 300 MHz for encoding; 0 = never raise */
++static uint32_t s_rcg_now;
++
++static void
++core_clock(uint32_t cfg, const char *why)
++{
++	if (cfg == 0 || cfg == s_rcg_now) {
++		return;
++	}
++	wr(mmcc, VIDEO_CORE_RCG + 4, cfg);
++	wr(mmcc, VIDEO_CORE_RCG, rd(mmcc, VIDEO_CORE_RCG) | 1u);           /* UPDATE */
++	for (int i = 0; i < 500 && (rd(mmcc, VIDEO_CORE_RCG) & 1u); i++) {
++		IODelay(1);
++	}
++	s_rcg_now = cfg;
++	LOG("core clock root cfg %#x (cmd %#x): %s", rd(mmcc, VIDEO_CORE_RCG + 4), rd(mmcc, VIDEO_CORE_RCG), why);
++}
++
+ static bool
+ power_on(void)
+ {
+@@ -239,16 +259,10 @@ power_on(void)
+ 		wr(mmcc, cxcs[i], rd(mmcc, cxcs[i]) | (1u << 14) | (1u << 13));        /* RETAIN_MEM | RETAIN_PERIPH */
+ 	}
+ 	IODelay(1);
+-	uint32_t cfg = 0x508;   /* GPLL0 / 4.5 = 133 MHz, Linux's lowest; 0 = leave the boot's (XO) */
+-	PE_parse_boot_argn("lv_venus_rcg", &cfg, sizeof(cfg));
+-	if (cfg != 0) {
+-		wr(mmcc, VIDEO_CORE_RCG + 4, cfg);
+-		wr(mmcc, VIDEO_CORE_RCG, rd(mmcc, VIDEO_CORE_RCG) | 1u);           /* UPDATE */
+-		for (int i = 0; i < 500 && (rd(mmcc, VIDEO_CORE_RCG) & 1u); i++) {
+-			IODelay(1);
+-		}
+-		LOG("core clock root cfg %#x (cmd %#x)", rd(mmcc, VIDEO_CORE_RCG + 4), rd(mmcc, VIDEO_CORE_RCG));
+-	}
++	PE_parse_boot_argn("lv_venus_rcg", &s_rcg_lo, sizeof(s_rcg_lo));
++	PE_parse_boot_argn("lv_venus_rcg_hi", &s_rcg_hi, sizeof(s_rcg_hi));
++	s_rcg_now = 0;
++	core_clock(s_rcg_lo, "power on");
+ 	ok &= branch_on(VIDEO_AHB_CBCR, "video_ahb", true);
+ 	ok &= branch_on(VIDEO_AXI_CBCR, "video_axi", true);
+ 	ok &= branch_on(THROTTLE_AXI_CBCR, "throttle_axi", true);
+@@ -2885,6 +2899,28 @@ struct vesess {
+ };
+ 
+ static struct vesess ves[VE_MAXS];
++
++/* lavender (mk_venusclk.py): the core clock from the live encode sessions' pixel rate (lock held) */
++static void
++ve_clock(void)
++{
++	static uint32_t lim = 24000000;         /* lv_venus_enc_px: pixels a second the low clock takes */
++	static bool read;
++	if (!read) {
++		read = true;
++		PE_parse_boot_argn("lv_venus_enc_px", &lim, sizeof(lim));
++	}
++	uint64_t px = 0;
++	for (unsigned k = 0; k < VE_MAXS; k++) {
++		if (ves[k].used && ves[k].live) {
++			px += (uint64_t)ves[k].w * ves[k].h * ves[k].fps;
++		}
++	}
++	bool hi = s_rcg_hi != 0 && px > lim;
++	char why[64];
++	snprintf(why, sizeof(why), "encode load %llu px/s", px);
++	core_clock(hi ? s_rcg_hi : s_rcg_lo, why);
++}
+ static bool s_ve_ready;                         /* the pump runs */
+ static uint32_t s_ve_qp = 26, s_ve_hdr, s_ve_out, s_ve_propms = 5, s_ve_log = 16;
+ 
+@@ -3226,6 +3262,7 @@ ve_teardown(struct vesess *e)
+ 		bool ended = ve_cmd(e, end, 0x20007, "SESSION_END");
+ 		e->live = false;
+ 		s_live--;
++		ve_clock();                     /* (mk_venusclk.py) */
+ 		LOG("t=%u ENC: session %s%s: %u frames in, %u out, %u EBDs, %u FBDs (%u parameter-set buffers, %u empty),"
+ 		    " %u errors, %u rejected settings, %u bytes, %u us per frame (longest %u)", ms(),
+ 		    clean ? "stopped" : "ABORTED", ended ? " and ended" : ", SESSION_END unanswered", e->frames, e->done, e->ebds,
+@@ -3287,6 +3324,7 @@ ve_bringup(struct vesess *e, uint32_t bitrate, uint32_t qp, uint32_t flags)
+ 		return false;
+ 	}
+ 	e->live = true;
++	ve_clock();                             /* (mk_venusclk.py) */
+ 	s_live++;
+ 	LOG("t=%u ENC SESSION_INIT done (session %#x)", ms(), e->sid);
+ 	if (s_ve_out == 3) {
+-- 
+2.53.0
+

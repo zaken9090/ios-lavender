@@ -15,14 +15,11 @@ Now, like the original:
 - zero time stamps are exact: host time = start + frames x 1e9 / rate in host ticks, computed in 128 bits from the
   timebase (48000 Hz = exactly 400 ticks a frame here), not truncated nanoseconds converted again. Engine deadlines
   use the same;
-- at 44.1 kHz a frame is 435.37 ticks, so the HAL's cycle times round to either side of CMCapture's prediction and
-  the same wrap happened on every early cycle (seen: 1024-frame buffers padded with 1,022,403,897 frames). The
-  44.1 kHz device clock runs lv_a2_slow_ppm (default 20) below nominal - every cycle ~9 ticks later than predicted;
-  the resamplers take 20 ppm more microphone samples a frame (and give the output 20 ppm more), so the ADSP FIFOs
-  stay level.
-A rate change (HAL selector 4) stops and restarts a running engine, republishes the device's properties and sends the HAL
-a 'conf' (it re-reads the stream formats, acks with selector 3) and 'prop' notifications (the device's 'nsrt', the
-streams' 'pft '/'sfmt'): it waits for them before it uses the rate.
+- a rate change (HAL selector 4) stops and restarts a running engine, republishes the device's properties and sends
+  the HAL a 'conf' and 'prop' notifications (the device's 'nsrt', the streams' 'pft '/'sfmt'). Without 'prop' the
+  HAL times out after 2 s and fails the set; without 'conf' it keeps the streams' old 48 kHz formats, CMCapture
+  still converts, and the wrap comes back on every early cycle (seen: 1024-frame buffers padded with 1,022,403,897
+  frames). With 'conf' it re-reads the stream formats and acks with selector 3.
 
 usage: python mk_audio441.py XNU_TREE
 """
@@ -47,18 +44,16 @@ a2abs(uint64_t frames)
 	nanoseconds_to_absolutetime(frames * 1000000000ULL / A2Rate, &t);
 	return t;
 }''', '''static uint64_t
-a2abs(uint64_t frames, uint32_t hz = A2Rate, uint32_t slow = 0)
+a2abs(uint64_t frames, uint32_t hz = A2Rate)
 {
-	/* lavender (mk_audio441.py): exact host ticks (frames x 1e9 / hz, slower by `slow` ppm), no truncated nanoseconds */
+	/* lavender (mk_audio441.py): exact host ticks (frames x 1e9 / hz), no truncated nanoseconds */
 	static mach_timebase_info_data_t tb;
 	if (tb.denom == 0) {
 		clock_timebase_info(&tb);
 	}
-	unsigned __int128 v = (unsigned __int128)frames * 1000000000ULL * tb.denom * (1000000ULL + slow);
-	return (uint64_t)(v / ((unsigned __int128)hz * tb.numer * 1000000ULL));
-}
-
-static uint32_t a2_slow_ppm = 20;       /* lv_a2_slow_ppm: the 44.1 kHz clock's margin (mk_audio441.py) */''')
+	unsigned __int128 v = (unsigned __int128)frames * 1000000000ULL * tb.denom;
+	return (uint64_t)(v / ((unsigned __int128)hz * tb.numer));
+}''')
 
 # formats with a rate; the Codec streams list 44100 too
 rep('''static OSDictionary *
@@ -112,7 +107,6 @@ rep('''	LOG("%s: notification %c%c%c%c object %u value %u -> %#x", uid, type >> 
 rep('''	void notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi = 0);
 	const char *uid;''', '''	void notify(uint32_t object, uint32_t type, uint32_t value, uint32_t hi = 0);
 	uint32_t rate;                  /* lavender (mk_audio441.py): A2Rate, or 44100 on the Codec device */
-	uint32_t slow;                  /* ppm the device clock runs below nominal (44.1 kHz: a2_slow_ppm) */
 	uint64_t rsPh, rsPh2;           /* resampler phases (32.32): microphone 48k -> rate, output rate -> 48k */
 	int16_t rsS0, rsO0[2];          /* the last source sample(s) */
 	void micPull(int16_t *dst, uint32_t m);
@@ -125,8 +119,7 @@ rep('''	isInput = input;
 	hog = -1;''', '''	isInput = input;
 	uid = u;
 	hog = -1;
-	rate = A2Rate;                  /* (mk_audio441.py) */
-	slow = 0;''')
+	rate = A2Rate;                  /* (mk_audio441.py) */''')
 
 # publish: current rate, Codec streams with 44.1k
 rep('''	a2num(e, "sample rate", (uint64_t)a2fixed(A2Rate), 64);
@@ -148,9 +141,9 @@ rep('''		startTime = mach_absolute_time();
 
 # engine: timing at the device rate
 rep('''		uint64_t deadline = startTime + a2abs(done + A2Period);
-		if (mach_absolute_time() > deadline + a2abs(A2Period)) {''', '''		uint64_t deadline = startTime + a2abs(done + A2Period, rate, slow);
-		if (mach_absolute_time() > deadline + a2abs(A2Period, rate, slow)) {''')
-rep('''			s->hostTime = startTime + a2abs(wrap);''', '''			s->hostTime = startTime + a2abs(wrap, rate, slow);''')
+		if (mach_absolute_time() > deadline + a2abs(A2Period)) {''', '''		uint64_t deadline = startTime + a2abs(done + A2Period, rate);
+		if (mach_absolute_time() > deadline + a2abs(A2Period, rate)) {''')
+rep('''			s->hostTime = startTime + a2abs(wrap);''', '''			s->hostTime = startTime + a2abs(wrap, rate);''')
 rep('''			lv_mic_pull(at, first);
 			if (rest != 0) {
 				lv_mic_pull(buf, rest);
@@ -202,7 +195,6 @@ IOAudio2Device::startIO()
 IOReturn
 IOAudio2Device::setRate(uint32_t hz)
 {
-	PE_parse_boot_argn("lv_a2_slow_ppm", &a2_slow_ppm, sizeof(a2_slow_ppm));
 	IOLockLock(lock);
 	bool was = running, same = rate == hz;
 	IOLockUnlock(lock);
@@ -215,10 +207,9 @@ IOAudio2Device::setRate(uint32_t hz)
 	}
 	IOLockLock(lock);
 	rate = hz;
-	slow = hz == A2Rate ? 0 : a2_slow_ppm;
 	IOLockUnlock(lock);
 	publish(this);
-	LOG("%s: sample rate %u Hz, clock %u ppm slow%s", uid, hz, slow, was ? " (engine restarted)" : "");
+	LOG("%s: sample rate %u Hz%s", uid, hz, was ? " (engine restarted)" : "");
 	IOReturn r = was ? startIO() : kIOReturnSuccess;
 	rateChanged(hz);
 	return r;
@@ -243,8 +234,7 @@ IOAudio2Device::rateChanged(uint32_t hz)
 	(void)hz;
 }
 
-/* the microphone (48 kHz from the ADSP) at the device rate: linear, 48000/rate source samples a frame (more by the
- * clock's slow ppm, so the ADSP FIFO stays level while the engine runs at the slowed clock) */
+/* the microphone (48 kHz from the ADSP) at the device rate: linear, 48000/rate source samples a frame */
 void
 IOAudio2Device::micPull(int16_t *dst, uint32_t m)
 {
@@ -252,7 +242,7 @@ IOAudio2Device::micPull(int16_t *dst, uint32_t m)
 		lv_mic_pull(dst, m);
 		return;
 	}
-	uint64_t step = (uint64_t)(((unsigned __int128)A2Rate << 32) * (1000000ULL + slow) / ((unsigned __int128)rate * 1000000ULL));
+	uint64_t step = (uint64_t)(((uint64_t)A2Rate << 32) / rate);
 	int16_t src[(A2Period * 160) / 147 + 8];
 	uint64_t end = rsPh + m * step;
 	uint32_t need = (uint32_t)(end >> 32);
@@ -271,8 +261,7 @@ IOAudio2Device::micPull(int16_t *dst, uint32_t m)
 	rsS0 = src[need];
 }
 
-/* the Codec output (stereo) at 48 kHz from the device rate: linear, rate/48000 source frames a 48 kHz frame (fewer by
- * the slow ppm: the engine hands frames at the slowed clock, the ADSP plays at the true one) */
+/* the Codec output (stereo) at 48 kHz from the device rate: linear, rate/48000 source frames a 48 kHz frame */
 void
 IOAudio2Device::cdcPlay(const int16_t *in, uint32_t m)
 {
@@ -280,7 +269,7 @@ IOAudio2Device::cdcPlay(const int16_t *in, uint32_t m)
 		lv_cdc_play(in, m);
 		return;
 	}
-	uint64_t step = (uint64_t)(((unsigned __int128)rate << 32) * 1000000ULL / ((unsigned __int128)A2Rate * (1000000ULL + slow)));
+	uint64_t step = (uint64_t)(((uint64_t)rate << 32) / A2Rate);
 	int16_t out[((A2Period * 160) / 147 + 8) * 2];
 	uint32_t o = 0;
 	uint64_t t = rsPh2;

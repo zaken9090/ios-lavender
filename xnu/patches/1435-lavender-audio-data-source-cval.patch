@@ -1,0 +1,26 @@
+From bf828a5101e3f93941dd590265481e8e1bd0b002 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 14 Dec 2026 03:37:11 +0000
+Subject: [PATCH] lavender: a data source change tells the HAL
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIOAudio2.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIOAudio2.cpp b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+index b93c717..ebc53ad 100644
+--- a/iokit/Kernel/arm/LavenderIOAudio2.cpp
++++ b/iokit/Kernel/arm/LavenderIOAudio2.cpp
+@@ -935,6 +935,8 @@ IOAudio2DeviceUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments
+ 					dev->source = a2_src[i].id;
+ 					lv_mic_select(a2_src[i].ch);
+ 					LOG("%s: data source %s (%s mic)", dev->uid, a2_src[i].name, a2_src[i].ch ? "top" : "bottom");
++				dev->publish(this);     /* lavender (mk_audiosrc.py): the registry's control value */
++				dev->notify(2, 0x6376616c /* 'cval' */, dev->source);   /* the HAL waits for it */
+ 					if (a->scalarOutputCount >= 1) {
+ 						a->scalarOutput[0] = dev->source;
+ 						a->scalarOutputCount = 1;
+-- 
+2.53.0
+
