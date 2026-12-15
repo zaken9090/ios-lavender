@@ -1,4 +1,4 @@
-"""lavender: movies keep iOS's QP range (patch 1468).
+"""lavender: movies keep iOS's QP range (patch 1467).
 
 iOS configures a movie's encoder with VBR at its bit rate and a "soft" QP range (18..41 for 1080p HEVC). Venus got
 the bit rate alone; its VBR rate control then swung between ~350 KB frames and ~3 KB ones (QP at its maximum) in a

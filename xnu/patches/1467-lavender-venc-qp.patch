@@ -1,6 +1,6 @@
-From d69f3b0c543d11f30e27b013e434590025f6635d Mon Sep 17 00:00:00 2001
+From 255e6fa4635cca3814ba6ad9b51b38c1b682e12b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 15 Dec 2026 18:50:05 +0000
+Date: Tue, 15 Dec 2026 19:19:35 +0000
 Subject: [PATCH] lavender: movies keep iOS's QP range (lv_venc_qpmin/qpmax)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -10,10 +10,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 13 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
-index 1266263..33d75cd 100644
+index 69b38db..39cdc4d 100644
 --- a/iokit/Kernel/arm/LavenderAve.cpp
 +++ b/iokit/Kernel/arm/LavenderAve.cpp
-@@ -687,7 +687,8 @@ AppleAVE2UserClient::sessionOpen(const struct ave_cfg *c, const uint8_t *hdr)
+@@ -626,7 +626,8 @@ AppleAVE2UserClient::sessionOpen(const struct ave_cfg *c, const uint8_t *hdr)
  		qsrc = "the initial-QP field";
  	}
  	fFlags = (fTile ? LV_VENC_ALLINTRA : 0u) | gop << 16;

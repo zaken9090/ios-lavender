@@ -381,7 +381,7 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   Autofocus on the way (1456, 1457): the AF looks at 30 frames a second whatever the sensor rate (lv_af settle
   counts stay ~33 ms), and the DW9800 actuator drops a code written while it still moves (status 0x05 bit 0, run
   af1215o: the chip held 16 codes short), so a code is written only when it stands (lv_act_wait). In Photo mode the
-  test's second tap on the location alert's «Cancel» lands on the preview: iOS's tap-to-focus there, not a fault.
+  test's second tap on the location alert's Â«CancelÂ» lands on the preview: iOS's tap-to-focus there, not a fault.
   1459 (mk_isp709.py, lv_isp_709): the ISP converted every stream with BT.601 while iOS tags the Video / Slo-mo
   '420v' frames BT.709 (Photo's '420f' BT.601); video range is now converted with the 709 matrix. Same scene
   (runs rg1215a/b): Video preview saturation 12.6 -> 12.2 (Photo 12.05), recordings unchanged (0 errors).
@@ -404,3 +404,21 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   Result (runs jp1215q/r, rg1215c): Photo preview 30-31 frames a second with 29-30 JPEGs a second; Live Photo taken;
   Video 188 frames / Slo-mo 305 frames recorded, 0 errors. One screenshot of five was torn in its lower half
   (lv:shot during a frame), the others clean.
+
+- **Camera report of 2026-12-15 (1462-1467).** The user saw: the lens heard at work all the time, a long black
+  screen at each mode switch, flashlight levels that did nothing, recorded movies full of artifacts, the front
+  camera upside down. 1462 (mk_aflocal.py, lv_af_local) refocuses from the locked lens position in a short climb
+  (8 positions / 0.8 s instead of a 23-position sweep). 1463 (mk_frontrot.py, lv_cam_front_rot) turns the front
+  camera's rows by 180 degrees. 1464 (mk_camlinger.py, lv_cam_linger_ms=4000) leaves the sensor in standby after a
+  session: the same camera at the same mode resumes without powering up or moving the lens (first frame 100 ms
+  instead of 870). 1465 (mk_ispgeneric.py): H10ISP's general process-frame receiver waited ~2 s at every session
+  stop for completions of selector 42 that our kernel never sent; now each request is completed at once (mode
+  switch: camera stop to start 2.6 s -> 0.13-0.5 s). 1466 (mk_torchlevel.py): PM660L takes the torch target
+  current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
+  sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
+  bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,
+  found by dumping the stream to the host); it now gets iOS's soft QP range (18..41) through SESSION_QP_RANGE
+  (0x2005008): steadier sizes, PSNR 26-27 dB on a noisy dark scene, no smearing. Open: some recorded frames
+  repeat the previous one (frame-to-frame difference 0 while the torch was lit), the Time-lapse movie writer
+  crashes in nebulad (AVOfflineVideoStabilizer teardown after its stabilization failed), the microphone level is
+  low (RMS 16-66 in a quiet room at the analog gain's maximum).
