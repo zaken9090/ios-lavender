@@ -1,23 +1,66 @@
-From d730bd59f14489d3cb62b33b4286775f48a510a0 Mon Sep 17 00:00:00 2001
+From 258b831256b624bb08798325b3a183777cff260a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 15 Dec 2026 01:08:59 +0000
-Subject: [PATCH] lavender: the AF moves the lens in small steps
+Date: Tue, 15 Dec 2026 01:32:56 +0000
+Subject: [PATCH] lavender: the AF's lens comes to its code from below and in
+ small steps
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- bsd/dev/sweet_cam.c | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ bsd/dev/sweet_cam.c | 29 ++++++++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 60a52b6..7a19998 100644
+index 60a52b6..ed00e8f 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1400,6 +1400,14 @@ cam_live_run(void)
+@@ -1192,6 +1192,7 @@ cam_act_move(uint32_t code)
+  * kicks the lens against its spring: a tick you hear)
+  */
+ static uint32_t cam_act_slew = 16, cam_act_slew_us = 1000;
++static uint32_t cam_act_hyst = 48;        /* lavender (mk_actstep.py) */
+ 
+ static int
+ cam_act_glide(uint32_t code)
+@@ -1229,6 +1230,7 @@ cam_act_on(void)
+ 	uint32_t code = cam_live_want_af != 0xffffffffu ? cam_live_want_af : 1u << (cam_act.bits - 1);
+ 	PE_parse_boot_argn("lv_act_slew", &cam_act_slew, sizeof(cam_act_slew));       /* (mk_actslew.py) */
+ 	PE_parse_boot_argn("lv_act_slew_us", &cam_act_slew_us, sizeof(cam_act_slew_us));
++	PE_parse_boot_argn("lv_act_hyst", &cam_act_hyst, sizeof(cam_act_hyst));       /* (mk_actstep.py) */
+ 	bad |= cam_act_move(0);                 /* (mk_actslew.py) from the rest, gliding */
+ 	bad |= cam_act_glide(code);
+ 	printf("LV CAM: actuator: on, lens at code %u (errors 0x%x)\n", code, bad);
+@@ -1359,6 +1361,7 @@ cam_live_run(void)
+ 	printf("LV CAM: live: %s camera streaming %ux%u (%d table errors)\n", cam_front ? "front" : "main", RDI_W, RDI_H, bad);
+ 	uint64_t t0 = mach_absolute_time();
+ 	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0;
++	uint32_t dip = 0xffffffffu, dipfor = 0xffffffffu;      /* (mk_actstep.py) */
+ 	int werr = 0;
+ 	cam_live_up = 1;
+ 	while (cam_live_on) {
+@@ -1399,7 +1402,31 @@ cam_live_run(void)
+ 		}
  		/* lavender (mk_af.py): the lens to the code the ISP's AF asks for */
  		uint32_t af = cam_live_want_af;
- 		if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af) {
-+			/* lavender (mk_actstep.py): at most lv_act_slew codes a pass, as cam_act_glide */
-+			const uint32_t was = cam_live_af;
+-		if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af) {
++		/*
++		 * lavender (mk_actstep.py): the lens comes to a code from below, as in the AF's scan (a voice coil stops
++		 * elsewhere coming down): first to lv_act_hyst codes under it (dip), then up; at most lv_act_slew codes a pass
++		 */
++		if (cam_act.ok && !cam_front && af != 0xffffffffu && (af != cam_live_af || dip != 0xffffffffu)) {
++			const uint32_t want = af, was = cam_live_af;
++			if (dipfor != want) {
++				dip = 0xffffffffu;
++			}
++			if (dip == 0xffffffffu && cam_act_hyst != 0 && was != 0xffffffffu && want < was) {
++				dip = want > cam_act_hyst ? want - cam_act_hyst : 0;
++				dipfor = want;
++			}
++			if (dip != 0xffffffffu && was == dip) {
++				dip = 0xffffffffu;              /* (dipfor stays: no new dip on the way up) */
++			}
++			if (dip != 0xffffffffu) {
++				af = dip;
++			}
 +			if (cam_act_slew != 0 && was != 0xffffffffu) {
 +				const uint32_t d = was > af ? was - af : af - was;
 +				if (d > cam_act_slew) {
