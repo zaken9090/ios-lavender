@@ -1,0 +1,91 @@
+From c602cd790611e9941b1c4f0339aab614f18d28e6 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 10:51:45 +0000
+Subject: [PATCH] lavender DIAG: who asks the JPEG service to encode
+ (lv_jpeg_bt)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderJpeg.cpp | 14 ++++++++++++
+ osfmk/kern/kern_stackshot.c       | 38 +++++++++++++++++++++++++++++++
+ 2 files changed, 52 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderJpeg.cpp b/iokit/Kernel/arm/LavenderJpeg.cpp
+index 7d4dafd..7ab3449 100644
+--- a/iokit/Kernel/arm/LavenderJpeg.cpp
++++ b/iokit/Kernel/arm/LavenderJpeg.cpp
+@@ -1322,11 +1322,25 @@ out:
+ 	return r;
+ }
+ 
++extern "C" void lv_user_bt(const char *tag);     /* lavender DIAG (mk_jpegbt.py) */
++
+ IOReturn
+ AppleJPEGDriverUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+     __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
+ {
+ 	uint32_t n = (uint32_t)OSIncrementAtomic(&s_jpeg_n);
++	if (selector == 4) {                    /* lavender DIAG (mk_jpegbt.py): who asks */
++		static uint32_t bt_max = 0xffffffffu, bt_every = 1, bt_n;
++		if (bt_max == 0xffffffffu) {
++			bt_max = 0;
++			PE_parse_boot_argn("lv_jpeg_bt", &bt_max, sizeof(bt_max));
++			PE_parse_boot_argn("lv_jpeg_bt_every", &bt_every, sizeof(bt_every));
++			bt_every = bt_every ? bt_every : 1;
++		}
++		if (bt_n < bt_max * bt_every && bt_n++ % bt_every == 0) {
++			lv_user_bt(fWho);
++		}
++	}
+ 	if (selector == 4) {
+ 		const uint8_t *rq = (const uint8_t *)args->structureInput;
+ 		uint8_t *out = (uint8_t *)args->structureOutput;
+diff --git a/osfmk/kern/kern_stackshot.c b/osfmk/kern/kern_stackshot.c
+index abbb4a6..1cc64fc 100644
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -3912,3 +3912,41 @@ lv_images_dump(task_t task, int pid, const char *name, const char *text)
+ 		printf("LV IMG #%u %s\n", i, path);
+ 	}
+ }
++
++/* lavender DIAG (mk_jpegbt.py): the current thread's user backtrace with the shared cache slide */
++void lv_user_bt(const char *tag);
++
++void
++lv_user_bt(const char *tag)
++{
++	thread_t th = current_thread();
++	task_t task = current_task();
++	uint64_t pc = 0, lr = 0, fp = 0, bt[12] = {};
++	unsigned nb = 0;
++	uint32_t slide = 0;
++	vm_shared_region_t sr = vm_shared_region_get(task);
++
++	if (sr != NULL) {
++		slide = sr->sr_slide;
++		vm_shared_region_deallocate(sr);
++	}
++	if (th->machine.upcb != NULL) {
++		pc = get_saved_state_pc(th->machine.upcb);
++		lr = get_saved_state_lr(th->machine.upcb);
++		fp = get_saved_state_fp(th->machine.upcb);
++	}
++	while (nb < 12 && fp != 0 && (fp & 7) == 0) {
++		uint64_t fr[2];
++		if (vm_map_read_user(task->map, fp, fr, sizeof(fr)) != KERN_SUCCESS) {
++			break;
++		}
++		bt[nb++] = fr[1] & 0x0000007fffffffffULL;
++		if (fr[0] <= fp) {
++			break;
++		}
++		fp = fr[0];
++	}
++	printf("LV UBT %s tid %llu slide %#x | pc %#llx lr %#llx | bt %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx "
++	    "%#llx %#llx %#llx\n", tag, thread_tid(th), slide, pc & 0x0000007fffffffffULL, lr & 0x0000007fffffffffULL,
++	    bt[0], bt[1], bt[2], bt[3], bt[4], bt[5], bt[6], bt[7], bt[8], bt[9], bt[10], bt[11]);
++}
+-- 
+2.53.0
+
