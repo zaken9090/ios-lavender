@@ -363,7 +363,7 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   1455 (mk_venustop.py) makes Slo-mo at 60 real frames a second the default (lv_cam_hfr=1, lv_cam_hfr_max=60)
   and gives Venus a third clock step for it, 400 MHz (GPLL0 / 1.5, lv_venus_rcg_top) above lv_venus_enc_px2:
   17-18 ms a frame, 352 frames in a 7 s recording (runs vc1215a/b). 600 MHz reset the phone (run vc1215c).
-- **Video / Slo-mo preview stood still (fixed, 1456-1458).** A few seconds after switching to Video or Slo-mo the
+- **Video / Slo-mo preview stood still (fixed, 1456-1459).** A few seconds after switching to Video or Slo-mo the
   viewfinder stopped (two screenshots seconds apart identical to the pixel, no display swaps, the ISP still
   sending frames); at Slo-mo with autofocus the frozen frame was often one from the middle of a focus scan, which
   looked like "Slo-mo is out of focus". Cause: D22's AVCaptureSession.plist sets
@@ -382,7 +382,9 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   counts stay ~33 ms), and the DW9800 actuator drops a code written while it still moves (status 0x05 bit 0, run
   af1215o: the chip held 16 codes short), so a code is written only when it stands (lv_act_wait). In Photo mode the
   test's second tap on the location alert's «Cancel» lands on the preview: iOS's tap-to-focus there, not a fault.
-  Still open: the ISP converts every stream with BT.601 while iOS tags the Video/Slo-mo '420v' frames BT.709.
+  1459 (mk_isp709.py, lv_isp_709): the ISP converted every stream with BT.601 while iOS tags the Video / Slo-mo
+  '420v' frames BT.709 (Photo's '420f' BT.601); video range is now converted with the 709 matrix. Same scene
+  (runs rg1215a/b): Video preview saturation 12.6 -> 12.2 (Photo 12.05), recordings unchanged (0 errors).
 - **Photo mode: CMPhoto encodes preview frames to JPEG all the time (open).** In Photo mode (Live Photo on) the
   kernel's JPEG service gets ~18 encodes a second of the 1504x1128 preview frames, ~47 ms of CPU each (runs
   gp1215e/f, lv_jpeg_log=100000): mediaserverd 130-190 % CPU while the viewfinder is open, with or without the
