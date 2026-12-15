@@ -1,0 +1,43 @@
+From c33bd2b5392d9938a98f4cfc32e45013a6ca4e2d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 07:34:15 +0000
+Subject: [PATCH] lavender DIAG: the M2S scaler names the surfaces it turns
+ down (lv_m2s_bad)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index ac8c583..55a031c 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -352,6 +352,24 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 	if (s.kind == M2_NONE || d.kind == M2_NONE || s.va == NULL || d.va == NULL || s.w == 0 || s.h == 0 ||
+ 	    (s.kind != M2_BGRA && s.s->planeCount < 2) || (d.kind != M2_BGRA && d.s->planeCount < 2)) {
+ 		r = kIOReturnUnsupported;
++		static uint32_t bad, badmax = 0xffffffffu;
++		if (badmax == 0xffffffffu) {
++			badmax = 8;
++			PE_parse_boot_argn("lv_m2s_bad", &badmax, sizeof(badmax));
++		}
++		if (bad++ < badmax) {
++			for (int k = 0; k < 2; k++) {
++				SweetSurface *q = k == 0 ? s.s : d.s;
++				LOG("refused (%s): %s surface %u %ux%u fmt 0x%08x bpe %u bpr %u alloc %u planes %u", who,
++				    k == 0 ? "source" : "destination", q->id, q->width, q->height, q->pixelFormat, q->bytesPerElement,
++				    q->bytesPerRow, q->allocSize, q->planeCount);
++				for (uint32_t p = 0; p < q->planeCount && p < 4; p++) {
++					const struct sweet_surface_plane *pl = &q->planes[p];
++					LOG("  plane %u: %ux%u bpr %u offset %u size %u bpe %u element %ux%u", p, pl->width, pl->height,
++					    pl->bytesPerRow, pl->offset, pl->size, pl->bytesPerElement, pl->elementWidth, pl->elementHeight);
++				}
++			}
++		}
+ 		goto out;
+ 	}
+ 	{
+-- 
+2.53.0
+
