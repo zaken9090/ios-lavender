@@ -1,0 +1,49 @@
+From 0de3a85ecb1d1f894df6f29f1417c0717d7c6951 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 17:58:14 +0000
+Subject: [PATCH] lavender: movies keep iOS's QP range (lv_venc_qpmin/qpmax)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderAve.cpp   |  3 ++-
+ iokit/Kernel/arm/LavenderVenus.cpp | 10 ++++++++++
+ 2 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
+index 1266263..33d75cd 100644
+--- a/iokit/Kernel/arm/LavenderAve.cpp
++++ b/iokit/Kernel/arm/LavenderAve.cpp
+@@ -687,7 +687,8 @@ AppleAVE2UserClient::sessionOpen(const struct ave_cfg *c, const uint8_t *hdr)
+ 		qsrc = "the initial-QP field";
+ 	}
+ 	fFlags = (fTile ? LV_VENC_ALLINTRA : 0u) | gop << 16;
+-	if (vbr) {
++	if (vbr) {                              /* (mk_vencqp.py) VBR: qp carries iOS's soft QP range */
++		fQp = c->softmin >= 1 && c->softmax <= 51 && c->softmin <= c->softmax ? (c->softmin | c->softmax << 8) : 0;
+ 		(void)snprintf(rc, sizeof(rc), "vbr %u bit/s", fBitrate);
+ 	} else {
+ 		(void)snprintf(rc, sizeof(rc), "rc off qp %u (%s)", fQp, qsrc);
+diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
+index deb8104..5728ce0 100644
+--- a/iokit/Kernel/arm/LavenderVenus.cpp
++++ b/iokit/Kernel/arm/LavenderVenus.cpp
+@@ -3350,6 +3350,16 @@ ve_bringup(struct vesess *e, uint32_t bitrate, uint32_t qp, uint32_t flags)
+ 	if (bitrate != 0) {
+ 		ve_prop(e, 0x2005004, 0x1000003, 0, 0, 0, 1);   /* VENC_RATE_CONTROL: VBR, constant frame rate */
+ 		ve_prop(e, 0x2006001, bitrate, 0, 0, 0, 2);     /* CONFIG_VENC_TARGET_BITRATE, layer 0 */
++		/* (mk_vencqp.py) the caller's QP range: qp = min | max << 8 */
++		uint32_t qmin = qp & 0xff, qmax = (qp >> 8) & 0xff, bmin = 0, bmax = 0;
++		(void)PE_parse_boot_argn("lv_venc_qpmin", &bmin, sizeof(bmin));
++		(void)PE_parse_boot_argn("lv_venc_qpmax", &bmax, sizeof(bmax));
++		qmin = bmin != 0 ? bmin : qmin;
++		qmax = bmax != 0 ? bmax : qmax;
++		if (qmin >= 1 && qmax <= 51 && qmin <= qmax) {
++			ve_prop(e, 0x2005009, qmin | qmin << 8 | qmin << 16, qmax | qmax << 8 | qmax << 16, 0, 0, 3);
++			LOG("ENC: QP range %u..%u", qmin, qmax);
++		}
+ 	} else {
+ 		ve_prop(e, 0x2005004, 0x1000001, 0, 0, 0, 1);   /* VENC_RATE_CONTROL: off */
+ 		ve_prop(e, 0x2005006, qp, qp, qp, 0, 4);        /* VENC_SESSION_QP: I, P, B, layer 0 */
+-- 
+2.53.0
+
