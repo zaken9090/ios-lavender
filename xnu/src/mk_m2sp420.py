@@ -63,6 +63,7 @@ clamp8(int v)
  */
 extern "C" uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);
 extern "C" void topaz_gpu_pool_free(uint64_t pa, uint64_t size);
+static uint64_t m2s_us(uint64_t t);
 static SweetSurface *s_ring[3];
 static uint32_t s_ring_next;
 static thread_call_t s_ring_tc;
@@ -186,6 +187,7 @@ m2s_p3_pack(SweetSurface *p, const struct m2pic *d, bool p3)
 	if (pv == NULL || p->planeCount < 2) {
 		return;
 	}
+	const uint64_t t0 = mach_absolute_time();
 	const bool full = p->pixelFormat == 0x70663230u;
 	const struct sweet_surface_plane *yp = &d->s->planes[0], *cp = &d->s->planes[1];
 	const struct sweet_surface_plane *pyp = &p->planes[0], *pcp = &p->planes[1];
@@ -221,6 +223,11 @@ m2s_p3_pack(SweetSurface *p, const struct m2pic *d, bool p3)
 	}
 	sweet_dcache_flush((vm_offset_t)pv, p->allocSize);
 	sweet_surface_touch(p);
+	static uint32_t told;
+	if (told++ < 6) {
+		IOLog("LV M2S: P3 + packing of %ux%u in %llu us (destination %s)\\n", d->w, d->h, m2s_us(mach_absolute_time() - t0),
+		    p->gpuPool && p->scanoutPhys != 0 ? "pool, cached view" : "kernel mapping");
+	}
 }
 ''')
 
@@ -269,6 +276,19 @@ sub('''	OSSafeReleaseNULL(s.s);
 	OSSafeReleaseNULL(d.s);
 	OSSafeReleaseNULL(pk);                  /* (mk_m2sp420.py) */
 	return r;''')
+
+# a 1:1 crop at an even whole-pixel offset (the Video stream's 2304x1296 frames with the 1920x1080 picture inside)
+# is moved like a whole surface rather than filtered (~145 ms -> a few ms)
+sub('''m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf)
+{''', '''m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf, uint32_t ox = 0, uint32_t oy = 0)
+{''')
+sub('''		const uint8_t *src = s->va + (pl ? sc->offset : sy->offset);''',
+    '''		const uint8_t *src = s->va + (pl ? sc->offset + (uint64_t)(oy / 2) * sbpr + ox : sy->offset + (uint64_t)oy * sbpr + ox);''')
+sub('''s.full == d.full && x0 == 0 && y0 == 0 &&
+		    w16 == (uint64_t)s.w << 16 && h16 == (uint64_t)s.h << 16 && uw == s.w && uh == s.h &&''',
+    '''s.full == d.full && (x0 & 0x1ffff) == 0 && (y0 & 0x1ffff) == 0 &&
+		    w16 == (uint64_t)uw << 16 && h16 == (uint64_t)uh << 16 && (x0 >> 16) + uw <= s.w && (y0 >> 16) + uh <= s.h &&''')
+sub('''			m2s_move420(&s, &d, rot, tf);''', '''			m2s_move420(&s, &d, rot, tf, x0 >> 16, y0 >> 16);''')
 
 open(path, 'w', newline='\n').write(s)
 print('mk_m2sp420: ok')

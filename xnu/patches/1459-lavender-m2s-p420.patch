@@ -1,16 +1,16 @@
-From 0aafc906a1f1f044f810c7191035a139fc2be193 Mon Sep 17 00:00:00 2001
+From a821a6e35632b437411de7b00a5ea34871d5e032 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 15 Dec 2026 09:17:42 +0000
+Date: Tue, 15 Dec 2026 09:32:54 +0000
 Subject: [PATCH] lavender: the M2S scaler writes 10-bit packed 4:2:0 with the
  709 -> P3 conversion (Video / Slo-mo preview)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 200 ++++++++++++++++++++++++++
- 1 file changed, 200 insertions(+)
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 217 +++++++++++++++++++++++++-
+ 1 file changed, 212 insertions(+), 5 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index ac8c583..b75215e 100644
+index ac8c583..966c725 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 @@ -13,6 +13,7 @@
@@ -35,7 +35,7 @@ index ac8c583..b75215e 100644
  		setProperty("IOSurfaceAcceleratorCapabilitiesDict", c);
  		c->release();
  	}
-@@ -202,6 +210,172 @@ clamp8(int v)
+@@ -202,6 +210,179 @@ clamp8(int v)
  	return v < 0 ? 0 : v > 255 ? 255 : v;
  }
  
@@ -45,6 +45,7 @@ index ac8c583..b75215e 100644
 + */
 +extern "C" uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);
 +extern "C" void topaz_gpu_pool_free(uint64_t pa, uint64_t size);
++static uint64_t m2s_us(uint64_t t);
 +static SweetSurface *s_ring[3];
 +static uint32_t s_ring_next;
 +static thread_call_t s_ring_tc;
@@ -168,6 +169,7 @@ index ac8c583..b75215e 100644
 +	if (pv == NULL || p->planeCount < 2) {
 +		return;
 +	}
++	const uint64_t t0 = mach_absolute_time();
 +	const bool full = p->pixelFormat == 0x70663230u;
 +	const struct sweet_surface_plane *yp = &d->s->planes[0], *cp = &d->s->planes[1];
 +	const struct sweet_surface_plane *pyp = &p->planes[0], *pcp = &p->planes[1];
@@ -203,12 +205,34 @@ index ac8c583..b75215e 100644
 +	}
 +	sweet_dcache_flush((vm_offset_t)pv, p->allocSize);
 +	sweet_surface_touch(p);
++	static uint32_t told;
++	if (told++ < 6) {
++		IOLog("LV M2S: P3 + packing of %ux%u in %llu us (destination %s)\n", d->w, d->h, m2s_us(mach_absolute_time() - t0),
++		    p->gpuPool && p->scanoutPhys != 0 ? "pool, cached view" : "kernel mapping");
++	}
 +}
 +
  /* one source sample at 16.16 (x, y) as Y Cb Cr (full range) */
  static inline void
  m2s_fetch(const struct m2pic *p, uint32_t fx, uint32_t fy, bool nearest, int *Y, int *U, int *V)
-@@ -335,6 +509,7 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+@@ -280,14 +461,14 @@ m2s_place(int rot, uint32_t tf, uint32_t dw, uint32_t dh, uint32_t i, uint32_t j
+ 
+ /* 4:2:0 to 4:2:0 of the same size and range: luma bytes and chroma pairs moved, in 32x32 tiles */
+ static void
+-m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf)
++m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf, uint32_t ox = 0, uint32_t oy = 0)
+ {
+ 	const struct sweet_surface_plane *sy = &s->s->planes[0], *sc = &s->s->planes[1];
+ 	const struct sweet_surface_plane *dyp = &d->s->planes[0], *dc = &d->s->planes[1];
+ 	for (int pl = 0; pl < 2; pl++) {
+ 		uint32_t w = pl ? d->w / 2 : d->w, h = pl ? d->h / 2 : d->h;
+ 		uint32_t sbpr = pl ? sc->bytesPerRow : sy->bytesPerRow, dbpr = pl ? dc->bytesPerRow : dyp->bytesPerRow;
+-		const uint8_t *src = s->va + (pl ? sc->offset : sy->offset);
++		const uint8_t *src = s->va + (pl ? sc->offset + (uint64_t)(oy / 2) * sbpr + ox : sy->offset + (uint64_t)oy * sbpr + ox);
+ 		uint8_t *dst = d->va + (pl ? dc->offset : dyp->offset);
+ 		for (uint32_t tj = 0; tj < h; tj += 32) {
+ 			for (uint32_t ti = 0; ti < w; ti += 32) {
+@@ -335,6 +516,7 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  	s.s = sweet_surface_copy(sid);
  	d.s = sweet_surface_copy(did);
  	IOReturn r = kIOReturnSuccess;
@@ -216,7 +240,7 @@ index ac8c583..b75215e 100644
  	uint64_t t0 = mach_absolute_time(), t_in = 0, t_work = 0;
  	const char *path = "-";
  	if (s.s == NULL || d.s == NULL) {
-@@ -343,6 +518,15 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+@@ -343,6 +525,15 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  	}
  	s.kind = m2s_kind(s.s->pixelFormat, &s.full);
  	d.kind = m2s_kind(d.s->pixelFormat, &d.full);
@@ -232,7 +256,7 @@ index ac8c583..b75215e 100644
  	s.va = (uint8_t *)s.s->kernelAddress();
  	d.va = (uint8_t *)d.s->kernelAddress();
  	s.w = s.s->width;
-@@ -382,6 +566,13 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+@@ -382,6 +573,13 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  		sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);         /* whoever wrote it, the CPU reads memory */
  		uint8_t *sb = m2s_scratch(0, s.s->allocSize), *db = m2s_scratch(1, d.s->allocSize);
  		uint8_t *dva = d.va, *cva = NULL;
@@ -246,7 +270,22 @@ index ac8c583..b75215e 100644
  		if (s.s->gpuPool && s.s->scanoutPhys != 0 && s.s->memory != NULL && s.s->memory->getLength() < (1ull << 31)) {
  			cva = (uint8_t *)topaz_gpu_pool_cached(s.s->scanoutPhys);    /* the GPU pool's cacheable view, invalidated */
  			if (cva != NULL) {
-@@ -461,6 +652,14 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+@@ -403,11 +601,11 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 		}
+ 		uint64_t t1 = mach_absolute_time();
+ 		/* the same size, same format, whole surfaces (the camera's rotation): bytes moved, no filter */
+-		bool plain = s.kind == M2_YUV420 && d.kind == M2_YUV420 && s.full == d.full && x0 == 0 && y0 == 0 &&
+-		    w16 == (uint64_t)s.w << 16 && h16 == (uint64_t)s.h << 16 && uw == s.w && uh == s.h &&
++		bool plain = s.kind == M2_YUV420 && d.kind == M2_YUV420 && s.full == d.full && (x0 & 0x1ffff) == 0 && (y0 & 0x1ffff) == 0 &&
++		    w16 == (uint64_t)uw << 16 && h16 == (uint64_t)uh << 16 && (x0 >> 16) + uw <= s.w && (y0 >> 16) + uh <= s.h &&
+ 		    dx == 0 && dy == 0 && dw == d.w && dh == d.h && (s.va == sb || s.va == cva);
+ 		if (plain) {
+-			m2s_move420(&s, &d, rot, tf);
++			m2s_move420(&s, &d, rot, tf, x0 >> 16, y0 >> 16);
+ 			dh = 0;                                 /* the loop below has nothing to do */
+ 		}
+ 		/* 64x64 tiles: a rotation walks the source down a column */
+@@ -461,6 +659,14 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  		}
  		}
  		}
@@ -261,7 +300,7 @@ index ac8c583..b75215e 100644
  		uint64_t t2 = mach_absolute_time();
  		if (d.va != dva) {
  			memcpy(dva, d.va, d.s->allocSize);
-@@ -502,6 +701,7 @@ out:
+@@ -502,6 +708,7 @@ out:
  	}
  	OSSafeReleaseNULL(s.s);
  	OSSafeReleaseNULL(d.s);
