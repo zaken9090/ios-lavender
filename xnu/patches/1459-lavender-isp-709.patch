@@ -1,0 +1,61 @@
+From f110e351b21a8e55d9d598e0e40c05f91c92ce0c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 10:10:06 +0000
+Subject: [PATCH] lavender: the ISP's video-range frames in BT.709, as iOS tags
+ them (lv_isp_709)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 9fae25f..d08a60c 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -514,6 +514,7 @@ static struct {
+ static SweetSurface *s_twin;            /* (mk_ispdual.py) the second image the next conversion may fill too */
+ static bool s_twin_done;
+ static uint32_t s_cam_dual = 1;
++static uint32_t s_isp_709 = 1;          /* lavender (mk_isp709.py): video range in BT.709 */
+ static struct {
+ 	uint64_t ysum, asum, asumY, an, gsum, gn;
+ 	uint64_t wr, wg, wb, wn, nr, ng, nb, nn;        /* (mk_camawb.py) all mid-tone cells / the near-grey ones */
+@@ -531,6 +532,10 @@ isp_band(unsigned k)
+ 	static uint8_t lines[ISP_NBAND][2][8192], yrow[ISP_NBAND][4096], crow[ISP_NBAND][4096];
+ 	const uint32_t W = s_job.W, H = s_job.H, rs = s_job.rs;
+ 	const bool front = s_job.front != 0, full = s_job.full != 0;
++	/* lavender (mk_isp709.py): video range ('420v') in BT.709 as iOS tags it, full range ('420f') in BT.601 */
++	const bool m709 = !full && s_isp_709 != 0;
++	const int kyr = m709 ? 54 : 77, kyg = m709 ? 183 : 150, kyb = m709 ? 19 : 29;
++	const int kbr = m709 ? -29 : -43, kbg = m709 ? -99 : -85, krg = m709 ? -116 : -107, krb = m709 ? -12 : -21;
+ 	uint32_t y0 = s_band_y[k], y1 = s_band_y[k + 1];      /* (mk_ispebands.py) */
+ 	const uint8_t *lr = s_lut[0], *lg = s_lut[1], *lb = s_lut[2];
+ 	const uint32_t n = rs < sizeof(lines[0][0]) ? rs : (uint32_t)sizeof(lines[0][0]);
+@@ -601,12 +606,12 @@ isp_band(unsigned k)
+ 			R = lr[R];                                 /* 10 bits, black 64, digital gain x white balance, gamma */
+ 			G = lg[G];
+ 			B = lb[B];
+-			Y = (77 * R + 150 * G + 29 * B) >> 8;
++			Y = (kyr * R + kyg * G + kyb * B) >> 8;
+ 			ysum += (uint32_t)Y;
+ 			yo[x] = (uint8_t)(full ? Y : 16 + ((Y * 219) >> 8));
+ 			/* (mk_ispreuse.py) chroma for every computed row (a copied even row needs it), once per cell */
+-			cb = 128 + ((-43 * R - 85 * G + 128 * B) >> 8);
+-			cr = 128 + ((128 * R - 107 * G - 21 * B) >> 8);
++			cb = 128 + ((kbr * R + kbg * G + 128 * B) >> 8);
++			cr = 128 + ((128 * R + krg * G + krb * B) >> 8);
+ 			if (!full) {
+ 				cb = 128 + (((cb - 128) * 224) >> 8);
+ 				cr = 128 + (((cr - 128) * 224) >> 8);
+@@ -687,6 +692,7 @@ static void
+ isp_bands_start(void)
+ {
+ 	PE_parse_boot_argn("lv_cam_bands", &s_cam_bands, sizeof(s_cam_bands));
++	PE_parse_boot_argn("lv_isp_709", &s_isp_709, sizeof(s_isp_709));        /* (mk_isp709.py) */
+ 	s_cam_bands = s_cam_bands < 1 ? 1 : s_cam_bands > ISP_NGOLD ? ISP_NGOLD : s_cam_bands;
+ 	/* lavender (mk_ispebands.py): Silver bands after the Gold ones (only with all four Gold bands) */
+ 	PE_parse_boot_argn("lv_cam_ebands", &s_cam_ebands, sizeof(s_cam_ebands));
+-- 
+2.53.0
+
