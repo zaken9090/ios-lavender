@@ -1,0 +1,114 @@
+From 5515c0dbc7eb801ce0273cb01a671161ab3dbdd8 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 15:47:12 +0000
+Subject: [PATCH] lavender: the sensor waits in standby after a live session,
+ the same camera resumes (lv_cam_linger_ms)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c | 60 +++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 58 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index f66c45b..6a92992 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1331,6 +1331,38 @@ cam_buf_next(unsigned cur)
+ 	return cur;
+ }
+ 
++/*
++ * lavender (mk_camlinger.py): after a live session the sensor waits in standby; lv_cam_live_start of the same camera
++ * and mode claims it (1 -> 2), so the session resumes. 0 not waiting, 1 waiting, 2 claimed.
++ */
++static volatile UInt32 cam_lingering;
++static volatile uint32_t cam_linger_abort;
++
++static bool
++cam_live_linger(uint32_t res, uint32_t front)
++{
++	uint32_t ms = 4000;
++	(void)PE_parse_boot_argn("lv_cam_linger_ms", &ms, sizeof(ms));
++	if (ms == 0) {
++		return false;
++	}
++	cam_linger_abort = 0;
++	OSMemoryBarrier();
++	cam_lingering = 1;
++	OSMemoryBarrier();
++	for (uint32_t t = 0; t < ms && cam_lingering == 1 && !cam_linger_abort; t += 5) {
++		IOSleep(5);
++	}
++	if (OSCompareAndSwap(1, 0, &cam_lingering)) {
++		return false;                   /* nobody came (or another camera / mode is asked for) */
++	}
++	for (unsigned w = 0; w < 200 && !cam_live_on; w++) {   /* claimed: the start sets cam_live_on next */
++		IOSleep(1);
++	}
++	cam_lingering = 0;
++	return cam_live_on && cam_res == res && cam_front == front;
++}
++
+ static void
+ cam_live_run(void)
+ {
+@@ -1358,6 +1390,9 @@ cam_live_run(void)
+ 	printf("LV CAM: live: the table's exposure 0x%x gain 0x%x; after ours (ae %u) 0x%x 0x%x; frame %u lines\n", e0, g0, ae, e1, g1,
+ 	    vts);
+ 	cam_act_on();                           /* lavender (mk_af.py) */
++	const uint32_t lres = cam_res, lfront = cam_front;     /* (mk_camlinger.py) */
++	uint32_t lsof = 0, ldone = 0, lovf = 0;
++	for (;;) {                              /* (mk_camlinger.py) a session, and the ones that resume it */
+ 	if (!cam_rdi_on()) {
+ 		printf("LV CAM: live: no RDI path\n");
+ 		cam_act_off();
+@@ -1432,8 +1467,17 @@ cam_live_run(void)
+ 		IOSleep(2);
+ 	}
+ 	cam_live_up = 0;
+-	cam_act_off();                          /* lavender (mk_af.py) */
++	lsof += sof;
++	ldone += done;
++	lovf += ovf;
+ 	(void)cam_write_table(&cam_stop, "stop");
++	if (cam_live_linger(lres, lfront)) {    /* (mk_camlinger.py) the same camera again: resume */
++		printf("LV CAM: live: resumed after standby (frames so far %u)\n", done);
++		continue;
++	}
++	break;
++	}
++	cam_act_off();                          /* lavender (mk_af.py) */
+ 	IOSleep(50);
+ 	uint32_t warm = 1;                      /* (mk_camwarm.py) the path stays set for the next session */
+ 	(void)PE_parse_boot_argn("lv_cam_warm", &warm, sizeof(warm));
+@@ -1443,7 +1487,7 @@ cam_live_run(void)
+ 	} else {
+ 		(void)cam_rdi_off();
+ 	}
+-	printf("LV CAM: live: stopped: start of frame %u, frames written %u, overflow %u\n", sof, done, ovf);
++	printf("LV CAM: live: stopped: start of frame %u, frames written %u, overflow %u\n", lsof, ldone, lovf);
+ }
+ 
+ /* mclk3 at 24 MHz: MMPLL10 at 576 MHz, divided by 24 */
+@@ -1711,6 +1755,18 @@ lv_cam_live_start(unsigned front)
+ 	uint32_t waitms = 1500, waited = 0;     /* (mk_livewait.py) */
+ 
+ 	(void)PE_parse_boot_argn("lv_cam_startwait_ms", &waitms, sizeof(waitms));
++	/* (mk_camlinger.py) the sensor waiting in standby: the same camera and mode resumes, another ends the wait */
++	if (cam_lingering == 1) {
++		unsigned lres = front ? 1 : cam_live_fps_next > 90 ? 5 : cam_live_fps_next > 60 ? 4 : cam_live_fps_next > 30 ? 3 : 2;
++		if (lres == cam_res && front == cam_front && OSCompareAndSwap(1, 2, &cam_lingering)) {
++			cam_live_seq = 0;
++			OSMemoryBarrier();
++			cam_live_on = 1;
++			printf("LV CAM: live: the %s camera resumes from standby\n", front ? "front" : "main");
++			return;
++		}
++		cam_linger_abort = 1;
++	}
+ 	while (!OSCompareAndSwap(0, 1, &cam_busy)) {
+ 		/* (mk_livewait.py) the last live session is still stopping (lens park, sensor off): wait for it */
+ 		if (cam_mode != 2 || cam_live_on || waited >= waitms) {
+-- 
+2.53.0
+
