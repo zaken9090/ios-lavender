@@ -385,7 +385,22 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   1459 (mk_isp709.py, lv_isp_709): the ISP converted every stream with BT.601 while iOS tags the Video / Slo-mo
   '420v' frames BT.709 (Photo's '420f' BT.601); video range is now converted with the 709 matrix. Same scene
   (runs rg1215a/b): Video preview saturation 12.6 -> 12.2 (Photo 12.05), recordings unchanged (0 errors).
-- **Photo mode: CMPhoto encodes preview frames to JPEG all the time (open).** In Photo mode (Live Photo on) the
-  kernel's JPEG service gets ~18 encodes a second of the 1504x1128 preview frames, ~47 ms of CPU each (runs
-  gp1215e/f, lv_jpeg_log=100000): mediaserverd 130-190 % CPU while the viewfinder is open, with or without the
-  GPU path. Not seen in Video mode. Why CMPhoto encodes them (Live Photo's still ring?) is not known yet.
+- **Photo mode: Live Photo's intermediate JPEGs, the preview at 30 (fixed, 1460, 1461, glplanes).** With Live
+  Photo on, BWIrisStagingNode sends every camera frame (up to 30 a second: AVCapturePhotoOutput's Live Photo movie
+  frame duration is 1/30) to the intermediate JPEG compressor, a ring of the last ~1.5 s for the Live Photo movie;
+  an iPhone does that on its JPEG block. Here one 1504x1128 encode took 45-63 ms of a Gold core, so the whole Photo
+  pipeline ran at 15-18 frames a second and the preview with it (runs gp1215e/f, jb1215b, user backtrace of the
+  encode requests). Three changes, each needed:
+  - xnu 1460 (mk_jpegpar.py, lv_jpeg_par=4, lv_jpeg_swt, lv_jpeg_pri): the encoder codes the frame in strips on
+    the caller and 4 Silver worker threads, with a restart interval of one MCU row (baseline JPEG, same tables);
+    24 ms a frame, 30 encodes a second.
+  - With the pipeline at 30 the Gold cores were full and the preview fell to 3 frames a second. Not CPU alone:
+    backboardd copied the preview's two planes (2.5 MB) with glTexImage2D for every frame, 40-90 ms under load
+    (glpace "tl: long f ... uploads 2 (2538 KB)"). userland patch_planeshare.py + mesa osmesa-planes.patch
+    (glplanes=0 off): the luma (GL_RED_EXT) and chroma (GL_RG_EXT) planes of '420f'/'420v' surfaces are the GPU's
+    textures in place (R8 / R8G8 at the plane's offset and rows), as on an iPhone.
+  - xnu 1461 (mk_m2sfast.py, lv_m2s_fast): M2S writes a GPU-pool destination through the pool's cacheable view and
+    no longer flushes the source's uncached mapping: preview rotation 18 -> 7 ms, inference scaling 16 -> 5 ms.
+  Result (runs jp1215q/r, rg1215c): Photo preview 30-31 frames a second with 29-30 JPEGs a second; Live Photo taken;
+  Video 188 frames / Slo-mo 305 frames recorded, 0 errors. One screenshot of five was torn in its lower half
+  (lv:shot during a frame), the others clean.

@@ -436,3 +436,6 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 | xnu mk_actdiag.py (1458 DIAG): a line for each lens move and the actuator's registers read back (lv_act_log), AF sharpness line | Camera | 2026-12-15: found the DW9800 dropping codes while busy. Removed. |
 | xnu mk_m2sfmt.py (1459 DIAG): M2S named the surfaces it refused (lv_m2s_bad) | Camera | 2026-12-15: nothing reached the scaler (VideoToolbox refused before). Removed. |
 | userland LVMetal.m (DIAG): the Preview Scaler's input colour tags (lv_camdiag=2) | Camera | 2026-12-15: Video frames tagged 709/709/709, Photo P3/709/601. Reverted; the per-node buffer counts (lv_camdiag=2) stay. |
+| xnu mk_jpegbt.py (1460 DIAG): the user backtrace of each JPEG encode request (lv_jpeg_bt) | Camera | 2026-12-15: the caller is BWIrisStagingNode (Live Photo intermediate JPEGs). Removed. |
+| xnu mk_waitpri.py (1462 DIAG): lv:wait printed each thread's priority and scheduling mode | Camera | 2026-12-15: camera threads 56-63, backboardd's render thread 54. Removed. |
+| xnu 1460 strip workers at the kernel's priority 81 (first try) | Camera | 2026-12-15: Photo preview 3 frames a second; ordinary priority (lv_jpeg_pri=31) did not fix that either: the cause was backboardd's plane copies (glplanes). |
