@@ -1,0 +1,84 @@
+--- a/src/gallium/frontends/osmesa/osmesa.c
++++ b/src/gallium/frontends/osmesa/osmesa.c
+@@ -89,6 +89,8 @@
+ 
+ extern struct pipe_resource *
+ osmesa_surface_resource(struct pipe_screen *screen, uint32_t surface);
++struct pipe_resource *
++osmesa_plane_resource(struct pipe_screen *screen, const void *plane);
+ 
+ 
+ 
+@@ -164,7 +166,10 @@
+ osmesa_st_get_egl_image(struct pipe_frontend_screen *fscreen, void *image,
+                         struct st_egl_image *out)
+ {
+-   out->texture = osmesa_surface_resource(fscreen->screen,
++   /* lavender (osmesa-planes.patch): past 32 bits, the image is a plane's description (eagl.c) */
++   out->texture = (uintptr_t)image >> 32 ?
++                  osmesa_plane_resource(fscreen->screen, image) :
++                  osmesa_surface_resource(fscreen->screen,
+                                           (uint32_t)(uintptr_t)image);
+    if (!out->texture)
+       return false;
+--- a/src/gallium/targets/osmesa/osmesa_target.c
++++ b/src/gallium/targets/osmesa/osmesa_target.c
+@@ -108,6 +108,58 @@
+ }
+ 
+ 
++/*
++ * lavender (osmesa-planes.patch): one plane of a two-plane 8-bit 4:2:0 IOSurface (a camera or video frame) as a
++ * texture to draw with: luma as R8, the chroma pairs as R8G8, in the surface's memory where the plane starts.
++ * CoreAnimation draws the camera's preview from these two textures; a copy of both (2.5 MB a frame at 1128x1504)
++ * cost backboardd 10-90 ms a frame. NULL: not such a plane, or not a layout the GPU can address (eagl.c copies).
++ */
++struct lv_plane_desc {
++   uint32_t magic;                      /* 'lvpl' */
++   uint32_t surface, plane, format;     /* format: 1 R8, 2 R8G8 */
++   uint32_t width, height;              /* the plane's, in texels */
++   uint32_t offset, row_bytes;          /* from the surface's base address, and its rows */
++};
++
++struct pipe_resource *
++osmesa_plane_resource(struct pipe_screen *screen, const void *plane);
++
++struct pipe_resource *
++osmesa_plane_resource(struct pipe_screen *screen, const void *plane)
++{
++#ifdef GALLIUM_FREEDRENO
++   const struct lv_plane_desc *d = plane;
++   struct redwood_drm_surface s;
++   struct pipe_resource templ = {
++      .target = PIPE_TEXTURE_2D,
++      .depth0 = 1,
++      .array_size = 1,
++      .bind = PIPE_BIND_SAMPLER_VIEW,
++   };
++   struct winsys_handle handle = { .type = WINSYS_HANDLE_TYPE_FD };
++
++   if (gpu_fd < 0 || d == NULL || d->magic != 0x6c76706c || (d->format != 1 && d->format != 2))
++      return NULL;
++   s = (struct redwood_drm_surface){ .surface = d->surface };
++   if (redwood_drm_surface(gpu_fd, &s) != 0)
++      return NULL;
++   if (s.pixel_format != 0x34323066 /* '420f' */ && s.pixel_format != 0x34323076 /* '420v' */)
++      return NULL;
++   if ((uint64_t)s.offset + d->offset + (uint64_t)d->row_bytes * d->height > s.size)
++      return NULL;
++   templ.format = d->format == 1 ? PIPE_FORMAT_R8_UNORM : PIPE_FORMAT_R8G8_UNORM;
++   templ.width0 = d->width;
++   templ.height0 = d->height;
++   handle.handle = d->surface;
++   handle.stride = d->row_bytes;
++   handle.offset = s.offset + d->offset;
++   handle.size = s.size;
++   return screen->resource_from_handle(screen, &templ, &handle, 0);
++#else
++   return NULL;
++#endif
++}
++
+ struct pipe_screen *
+ osmesa_create_screen(void);
+ 
