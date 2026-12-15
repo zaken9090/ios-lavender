@@ -428,7 +428,7 @@ lv_flow_install(void)
 						if (f != lastfmt && told < 6 && cpa != NULL) {
 							lastfmt = f;
 							told++;
-							CFDictionaryRef a = cpa(img(sb), 1);         /* kCVAttachmentMode_ShouldPropagate */
+							CFDictionaryRef a = cpa(img(sb), 0);
 							NSString *d = [[(__bridge NSDictionary *)a description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
 							fprintf(stderr, "LVMetal: ptn input '%c%c%c%c' attachments %s\n", f >> 24, (f >> 16) & 0xff, (f >> 8) & 0xff, f & 0xff,
 							    d.UTF8String);
