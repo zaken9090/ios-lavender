@@ -1,0 +1,106 @@
+From 94b74994fc2ff6d6cfc64001e7177b8db1ec2430 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 16:26:50 +0000
+Subject: [PATCH] lavender DIAG: the first recording's stream and one input
+ picture to the host (lv_venc_dump)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_usb.c              |  3 ++
+ iokit/Kernel/arm/LavenderAve.cpp | 54 ++++++++++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 35531ae..bca64ce 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1524,6 +1524,9 @@ ud_rx_done(void)
+ 	} else if (strncmp(cmd, "lv:torch ", 9) == 0) {
+ 		extern void lv_torch_cmd(const char *arg);      /* lavender (mk_torch.py): bsd/dev/sweet_torch.c */
+ 		lv_torch_cmd(cmd + 9);
++	} else if (strncmp(cmd, "lv:encdump", 10) == 0) {
++		extern void lv_venc_dump_cmd(const char *arg);  /* lavender DIAG (mk_vencdump.py) */
++		lv_venc_dump_cmd(cmd + 10);
+ 	} else if (strncmp(cmd, "lv:camraw", 9) == 0) {
+ 		extern void lv_cam_raw(const char *arg);        /* lavender (mk_camraw1.py): bsd/dev/sweet_cam.c */
+ 		lv_cam_raw(cmd + 9);
+diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
+index 69b38db..bf738eb 100644
+--- a/iokit/Kernel/arm/LavenderAve.cpp
++++ b/iokit/Kernel/arm/LavenderAve.cpp
+@@ -524,11 +524,40 @@ ave_pts_us(const uint8_t *s, uint64_t *us)
+ 	return true;
+ }
+ 
++/* lavender DIAG (mk_vencdump.py) */
++extern "C" void *topaz_pool_alloc(uint64_t size, uint64_t *pa);
++extern "C" void lv_usb_shot_raw(uint64_t pa, uint32_t w, uint32_t h, uint32_t stride);
++#define VD_BITS (12u << 20)
++#define VD_PIC  (4u << 20)
++static uint8_t *s_vd_bits, *s_vd_pic;
++static uint64_t s_vd_bits_pa, s_vd_pic_pa;
++static volatile uint32_t s_vd_len;
++static uint32_t s_vd_on, s_vd_frame = 30, s_vd_w, s_vd_h, s_vd_n, s_vd_au;
++static void *s_vd_uc;
++
++extern "C" void
++lv_venc_dump_cmd(const char *arg)
++{
++	bool pic = arg != NULL && strchr(arg, '1') != NULL;
++	printf("LV AVE DUMP: %s: stream %u bytes in %u access units, picture %ux%u\n", pic ? "picture" : "stream",
++	    s_vd_len, s_vd_au, s_vd_w, s_vd_h);
++	if (pic && s_vd_pic != NULL && s_vd_w != 0) {
++		lv_usb_shot_raw(s_vd_pic_pa, s_vd_w, s_vd_h * 3 / 2, s_vd_w);
++	} else if (!pic && s_vd_bits != NULL && s_vd_len != 0) {
++		lv_usb_shot_raw(s_vd_bits_pa, s_vd_len, 1, s_vd_len);
++	}
++}
++
+ /* Venus's completion: its pump thread, its lock held, no lv_venc_* call from here */
+ static void
+ ave_done(void *ctx, uint32_t kind, const uint8_t *bits, uint32_t len, __unused uint64_t pts)
+ {
+ 	struct ave_fly *f = (struct ave_fly *)ctx;
++	if (s_vd_uc != NULL && (void *)f->uc == s_vd_uc && bits != NULL && len != 0 && s_vd_len + len <= VD_BITS) {
++		memcpy(s_vd_bits + s_vd_len, bits, len);        /* (mk_vencdump.py) */
++		s_vd_len += len;
++		s_vd_au++;
++	}
+ 	f->uc->frameDone(f, kind, bits, len);
+ }
+ 
+@@ -937,6 +966,31 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
+ 	}
+ 	/* the copy into Venus's layout happens in here (after the wait for its input buffer): the surface is free after */
+ 	t1 = mach_absolute_time();
++	/* lavender DIAG (mk_vencdump.py) the first recording's stream and one picture */
++	if (s_vd_uc == NULL && fW >= 1280) {
++		(void)PE_parse_boot_argn("lv_venc_dump", &s_vd_on, sizeof(s_vd_on));
++		(void)PE_parse_boot_argn("lv_venc_dump_frame", &s_vd_frame, sizeof(s_vd_frame));
++		if (s_vd_on != 0 && s_vd_bits == NULL) {
++			s_vd_bits = (uint8_t *)topaz_pool_alloc(VD_BITS, &s_vd_bits_pa);
++			s_vd_pic = (uint8_t *)topaz_pool_alloc(VD_PIC, &s_vd_pic_pa);
++		}
++		if (s_vd_on != 0 && s_vd_bits != NULL && s_vd_pic != NULL) {
++			s_vd_uc = this;
++			s_vd_n = 0;
++			IOLog("LV AVE DUMP: client %u %ux%u is kept\n", fClient, fW, fH);
++		}
++	}
++	if (s_vd_uc == this && s_vd_n++ == s_vd_frame && (uint64_t)fW * fH * 3 / 2 <= VD_PIC) {
++		for (uint32_t r2 = 0; r2 < fH; r2++) {
++			memcpy(s_vd_pic + (size_t)r2 * fW, y + (size_t)r2 * ybpr, fW);
++		}
++		for (uint32_t r2 = 0; r2 < fH / 2; r2++) {
++			memcpy(s_vd_pic + (size_t)fW * fH + (size_t)r2 * fW, uv + (size_t)r2 * uvbpr, fW);
++		}
++		s_vd_w = fW;
++		s_vd_h = fH;
++		IOLog("LV AVE DUMP: picture %u kept\n", s_vd_frame);
++	}
+ 	r = lv_venc_frame(fEnc, y, ybpr, uv, uvbpr, pts, key, ave_done, fl);
+ 	callus = ave_us(t1);
+ 	if (r != kIOReturnSuccess) {
+-- 
+2.53.0
+

@@ -90,6 +90,26 @@ def main():
                 else:
                     rd.shot = None
                     print("steps: no screenshot from", step, file=sys.stderr)
+            elif w[0] == "blob":
+                # blob NAME CMD...: a command that sends memory like a screenshot (lv:encdump), into dump/blob_TAG_NAME.bin
+                rd.shot_done.clear()
+                rd.shot = bytearray()
+                bench.cmd(phone, " ".join(w[2:]), 0.5)
+                if rd.shot_done.wait(120):
+                    raw = rd.shot_raw[0]
+                    path = os.path.join(os.path.dirname(os.path.abspath(a.log)) if a.log else ".", f"blob_{a.tag}_{w[1]}.bin")
+                    with open(path, "wb") as f:
+                        f.write(raw)
+                    print("steps: blob %u bytes: %s" % (len(raw), path), file=sys.stderr)
+                else:
+                    held, rd.shot = rd.shot, None
+                    if held:
+                        with rd.lock:
+                            rd.buf += held
+                        if rd.log:
+                            rd.log.write(held)
+                            rd.log.flush()
+                    print("steps: no blob from", step, file=sys.stderr)
             elif w[0] == "camraw":
                 # camraw NAME [MODE]: lv:camraw, its raw frame (xnu 1392) into dump/cam_TAG_NAME.raw
                 rd.shot_done.clear()
