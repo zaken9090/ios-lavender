@@ -211,3 +211,8 @@ path exists, so each kernel piece has been proven before iOS touches it.
   item, each from its microphone (TopazAudio's FIFO keeps both ADC channels; 'smic' and 'fmic' are both the top
   microphone on this phone); a new count re-publishes the stream and sends 'conf'. No HAL waits left at boot or at
   Camera start (run cf1214zl); recording takes 2 channels, 0 underruns.
+
+- **2026-12-15, movie hiss report: the capture path is clean.** The frames iOS's mic stream gets (dumped to the host,
+  DIAG removed) have no gaps, zero runs or periodic jumps; quiet-room floor ~-73 dBFS (median 20 ms RMS 7-8),
+  spectrum falling above 6 kHz; mic bias 1.8 V (stock default) and 2.6 V give the same floor. Not yet known: whether
+  the hiss is in the movie (a gain iOS applies on top) or in the playback (speaker path).
