@@ -33,6 +33,9 @@ sub(f'{t}/iokit/Kernel/arm/LavenderVenus.cpp', '''		ve_prop(e, 0x2006001, bitrat
 			LOG("ENC: QP range %u..%u", qmin, qmax);
 		}''')
 
+sub(f'{t}/iokit/Kernel/arm/LavenderVenus.cpp', '''fps == 0 || fps > 240 || qp > 51) {''',
+    '''fps == 0 || fps > 240 || (bitrate == 0 && qp > 51)) {  /* (mk_vencqp.py) VBR: qp is the range */''')
+
 p = f'{t}/iokit/Kernel/arm/LavenderAve.cpp'
 sub(p, '''	fFlags = (fTile ? LV_VENC_ALLINTRA : 0u) | gop << 16;
 	if (vbr) {''', '''	fFlags = (fTile ? LV_VENC_ALLINTRA : 0u) | gop << 16;

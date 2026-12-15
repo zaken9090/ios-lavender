@@ -1,13 +1,13 @@
-From 0de3a85ecb1d1f894df6f29f1417c0717d7c6951 Mon Sep 17 00:00:00 2001
+From 0b6a2ebdfb36cb4ce73c9518dfb3580385f6cf51 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 15 Dec 2026 17:58:14 +0000
+Date: Tue, 15 Dec 2026 18:19:20 +0000
 Subject: [PATCH] lavender: movies keep iOS's QP range (lv_venc_qpmin/qpmax)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  iokit/Kernel/arm/LavenderAve.cpp   |  3 ++-
- iokit/Kernel/arm/LavenderVenus.cpp | 10 ++++++++++
- 2 files changed, 12 insertions(+), 1 deletion(-)
+ iokit/Kernel/arm/LavenderVenus.cpp | 12 +++++++++++-
+ 2 files changed, 13 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
 index 1266263..33d75cd 100644
@@ -24,7 +24,7 @@ index 1266263..33d75cd 100644
  	} else {
  		(void)snprintf(rc, sizeof(rc), "rc off qp %u (%s)", fQp, qsrc);
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
-index deb8104..5728ce0 100644
+index deb8104..5bde5a6 100644
 --- a/iokit/Kernel/arm/LavenderVenus.cpp
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
 @@ -3350,6 +3350,16 @@ ve_bringup(struct vesess *e, uint32_t bitrate, uint32_t qp, uint32_t flags)
@@ -44,6 +44,15 @@ index deb8104..5728ce0 100644
  	} else {
  		ve_prop(e, 0x2005004, 0x1000001, 0, 0, 0, 1);   /* VENC_RATE_CONTROL: off */
  		ve_prop(e, 0x2005006, qp, qp, qp, 0, 4);        /* VENC_SESSION_QP: I, P, B, layer 0 */
+@@ -3450,7 +3460,7 @@ ve_open(uint32_t codec, uint32_t w, uint32_t h, uint32_t fps, uint32_t bitrate,
+ {
+ 	struct vesess *e = NULL;
+ 	if ((codec != LV_VENC_H264 && codec != LV_VENC_HEVC) || w < 64 || h < 64 || w > 4096 || h > 4096 ||
+-	    ((w | h) & 1) != 0 || fps == 0 || fps > 240 || qp > 51) {
++	    ((w | h) & 1) != 0 || fps == 0 || fps > 240 || (bitrate == 0 && qp > 51)) {  /* (mk_vencqp.py) VBR: qp is the range */
+ 		LOG("ENC: open refused: codec %u, %ux%u, %u fps, QP %u", codec, w, h, fps, qp);
+ 		return NULL;
+ 	}
 -- 
 2.53.0
 
