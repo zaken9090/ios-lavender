@@ -1,6 +1,6 @@
-From 93b984005fdeebb87a28e0cf61d3cbc46cbc0147 Mon Sep 17 00:00:00 2001
+From 8dcc4959accf149ecc9e03e07096a68fe365aaeb Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 15 Dec 2026 02:21:50 +0000
+Date: Tue, 15 Dec 2026 02:36:05 +0000
 Subject: [PATCH] lavender DIAG: a line for each lens move (lv_act_log)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -10,10 +10,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 43 insertions(+), 1 deletion(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index ed00e8f..02712f9 100644
+index 1e1d8b3..c9cef0e 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1427,7 +1427,38 @@ cam_live_run(void)
+@@ -1443,7 +1443,38 @@ cam_live_run(void)
  					af = was > af ? was - cam_act_slew : was + cam_act_slew;
  				}
  			}
