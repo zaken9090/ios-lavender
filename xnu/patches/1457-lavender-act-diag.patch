@@ -1,0 +1,40 @@
+From 2bfb2289afe80747b39ed1b7186c859c966a3bbe Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 00:50:38 +0000
+Subject: [PATCH] lavender DIAG: a line for each lens move (lv_act_log)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 60a52b6..b710254 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1400,7 +1400,21 @@ cam_live_run(void)
+ 		/* lavender (mk_af.py): the lens to the code the ISP's AF asks for */
+ 		uint32_t af = cam_live_want_af;
+ 		if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af) {
+-			werr |= cam_act_move(af) << 8;
++			uint32_t was = cam_live_af;
++			int mr = cam_act_move(af);
++			werr |= mr << 8;
++			/* lavender DIAG (mk_actdiag.py) */
++			static uint32_t act_log = ~0u, act_n;
++			if (act_log == ~0u) {
++				act_log = 0;
++				PE_parse_boot_argn("lv_act_log", &act_log, sizeof(act_log));
++			}
++			if (act_n < act_log) {
++				act_n++;
++				uint64_t ms = 0;
++				absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ms);
++				printf("LV CAM: lens: t=%llu frame %u from %u move to %u -> %d\n", ms / 1000000, sof, was, af, mr);
++			}
+ 		}
+ 		uint64_t ns = 0;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+-- 
+2.53.0
+
