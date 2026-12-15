@@ -1,4 +1,4 @@
-"""lavender DIAG: lv:wait prints each thread's scheduling priority and mode (patch 1461, to be removed).
+"""lavender DIAG: lv:wait prints each thread's scheduling priority and mode (patch 1462, to be removed).
 
   LV WAIT tid T pri P base B mode M state ...      (mode: 1 realtime, 2 fixed, 3 timeshare)
 

@@ -1,0 +1,71 @@
+From f9c7b669ed6faf588df78b9ac8f2ee689c589f24 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 12:51:08 +0000
+Subject: [PATCH] lavender: M2S writes a GPU-pool destination through the
+ pool's cacheable view (lv_m2s_fast)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index 966c725..978b2e0 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -570,15 +570,32 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 		uint32_t uw = (rot & 1) ? dh : dw, uh = (rot & 1) ? dw : dh;      /* the picture before the rotation */
+ 		uint32_t stepx = (uint32_t)(w16 / uw), stepy = (uint32_t)(h16 / uh);
+ 		/* both surfaces through cached copies: pool surfaces are write-combined, a byte read there costs ~90 ns */
+-		sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);         /* whoever wrote it, the CPU reads memory */
++		static int fast = -1;                   /* (mk_m2sfast.py) */
++		if (fast < 0) {
++			fast = 1;
++			PE_parse_boot_argn("lv_m2s_fast", &fast, sizeof(fast));
++		}
++		if (fast == 0) {
++			sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);  /* whoever wrote it, the CPU reads memory */
++		}
+ 		uint8_t *sb = m2s_scratch(0, s.s->allocSize), *db = m2s_scratch(1, d.s->allocSize);
+ 		uint8_t *dva = d.va, *cva = NULL;
++		bool din = false;                       /* (mk_m2sfast.py) the destination written in place, cached */
+ 		if (pk != NULL && d.s->scanoutPhys != 0) {      /* (mk_m2sp420.py) the 8-bit picture written in place, cached */
+ 			uint8_t *tv = (uint8_t *)topaz_gpu_pool_cached(d.s->scanoutPhys);
+ 			if (tv != NULL) {
+ 				dva = tv;
+ 				db = tv;
+ 			}
++		} else if (fast != 0 && d.s->gpuPool && d.s->scanoutPhys != 0 && d.s->memory != NULL &&
++		    d.s->memory->getLength() < (1ull << 31)) {
++			uint8_t *tv = (uint8_t *)topaz_gpu_pool_cached(d.s->scanoutPhys);
++			if (tv != NULL) {
++				sweet_dcache_flush((vm_offset_t)tv, d.s->allocSize);    /* no stale lines over what is kept */
++				dva = tv;
++				db = tv;
++				din = true;
++			}
+ 		}
+ 		if (s.s->gpuPool && s.s->scanoutPhys != 0 && s.s->memory != NULL && s.s->memory->getLength() < (1ull << 31)) {
+ 			cva = (uint8_t *)topaz_gpu_pool_cached(s.s->scanoutPhys);    /* the GPU pool's cacheable view, invalidated */
+@@ -586,6 +603,9 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 				sweet_dcache_flush((vm_offset_t)cva, (unsigned)s.s->memory->getLength());
+ 			}
+ 		}
++		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
++			sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);
++		}
+ 		if (sb != NULL && db != NULL) {
+ 			if (cva != NULL) {
+ 				s.va = cva;                             /* (the camera's frames come from the pool) */
+@@ -593,7 +613,7 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 				memcpy(sb, s.va, s.s->allocSize);
+ 				s.va = sb;
+ 			}
+-			if (dx != 0 || dy != 0 || dw != d.w || dh != d.h) {
++			if (!din && (dx != 0 || dy != 0 || dw != d.w || dh != d.h)) {
+ 				sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
+ 				memcpy(db, d.va, d.s->allocSize);       /* what is outside the rectangle stays */
+ 			}
+-- 
+2.53.0
+

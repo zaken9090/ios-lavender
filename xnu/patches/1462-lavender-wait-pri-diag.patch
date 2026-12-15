@@ -1,6 +1,6 @@
-From 6ee97f466e7b86e051d90aba666463f596160e42 Mon Sep 17 00:00:00 2001
+From 0d3f9c438483406072c486227200a725d593eabf Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 15 Dec 2026 12:36:25 +0000
+Date: Tue, 15 Dec 2026 12:51:08 +0000
 Subject: [PATCH] lavender DIAG: lv:wait prints thread priorities
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
