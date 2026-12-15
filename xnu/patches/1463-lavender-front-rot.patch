@@ -1,0 +1,81 @@
+From da1a69453facd2b017f60200cef48638700f04ae Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 15:32:26 +0000
+Subject: [PATCH] lavender: the front camera's picture turned by 180 degrees in
+ the ISP (lv_cam_front_rot)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 41 +++++++++++++++++++++++++-------
+ 1 file changed, 33 insertions(+), 8 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 9ec045c..b890f0b 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -623,6 +623,33 @@ static IOLock *s_band_lock;
+ static uint8_t s_lut[3][1024];
+ static uint32_t s_colb[4096];
+ 
++/* lavender (mk_frontrot.py): the front camera's rows written turned by 180 degrees (lv_cam_front_rot) */
++static uint32_t s_front_rot = 1;
++
++static void
++isp_row_out(uint8_t *va, const struct sweet_surface_plane *yp, const struct sweet_surface_plane *cp, uint32_t y,
++    uint32_t W, uint32_t H, const uint8_t *yo, const uint8_t *co, bool rot)
++{
++	if (!rot) {
++		memcpy(va + yp->offset + (uint64_t)y * yp->bytesPerRow, yo, W);
++		if ((y & 1) == 0) {
++			memcpy(va + cp->offset + (uint64_t)(y / 2) * cp->bytesPerRow, co, W);
++		}
++		return;
++	}
++	uint8_t *yd = va + yp->offset + (uint64_t)(H - 1 - y) * yp->bytesPerRow;
++	for (uint32_t x = 0; x < W; x++) {
++		yd[x] = yo[W - 1 - x];
++	}
++	if ((y & 1) == 0) {                     /* rows y, y + 1 -> H - 2 - y, H - 1 - y: chroma row (H - 1 - y) / 2 */
++		uint8_t *cd = va + cp->offset + (uint64_t)((H - 1 - y) / 2) * cp->bytesPerRow;
++		for (uint32_t x = 0; x + 1 < W; x += 2) {
++			cd[W - 2 - x] = co[x];
++			cd[W - 1 - x] = co[x + 1];
++		}
++	}
++}
++
+ static void
+ isp_band(unsigned k)
+ {
+@@ -723,15 +750,12 @@ isp_band(unsigned k)
+ 		rowY = ysum - ys0;
+ 		rowG = gsum - gs0;
+ 		}
+-		memcpy(yout, yo, W);
+-		if (cout != NULL) {
+-			memcpy(cout, co, W);
+-		}
++		/* (mk_frontrot.py) the rows out, the front camera's turned by 180 degrees */
++		(void)yout;
++		(void)cout;
++		isp_row_out(s_job.va, s_job.yp, s_job.cp, y, W, H, yo, co, front && s_front_rot != 0);
+ 		if (s_job.va2 != NULL) {                /* (mk_ispdual.py) the same rows into the second image */
+-			memcpy(s_job.va2 + s_job.yp2->offset + (uint64_t)y * s_job.yp2->bytesPerRow, yo, W);
+-			if (cout != NULL) {
+-				memcpy(s_job.va2 + s_job.cp2->offset + (uint64_t)(y / 2) * s_job.cp2->bytesPerRow, co, W);
+-			}
++			isp_row_out(s_job.va2, s_job.yp2, s_job.cp2, y, W, H, yo, co, front && s_front_rot != 0);
+ 		}
+ 		if (y >= s_job.ay0 && y < s_job.ay1 && (y & 1) == 0) {  /* (mk_af.py, mk_afios.py) sharpness of the AF window */
+ 			for (uint32_t x = s_job.ax0; x < s_job.ax1; x++) {
+@@ -2150,6 +2174,7 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_af_settle", &s_af_settle, sizeof(s_af_settle));
+ 	PE_parse_boot_argn("lv_af_code", &s_af_code, sizeof(s_af_code));
+ 	PE_parse_boot_argn("lv_af_log", &s_af_log, sizeof(s_af_log));
++	PE_parse_boot_argn("lv_cam_front_rot", &s_front_rot, sizeof(s_front_rot));      /* (mk_frontrot.py) */
+ 	PE_parse_boot_argn("lv_af_local", &s_af_local, sizeof(s_af_local));     /* (mk_aflocal.py) */
+ 	if (s_af == 0) {
+ 		lv_cam_live_af(s_af_code);
+-- 
+2.53.0
+

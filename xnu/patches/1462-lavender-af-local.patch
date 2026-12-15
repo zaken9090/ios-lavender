@@ -1,0 +1,164 @@
+From ac65fbbc4be2465b8a7ece00689bcf3fb74a721f Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 15:22:46 +0000
+Subject: [PATCH] lavender: autofocus climbs from the locked code before it
+ sweeps (lv_af_local)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 104 ++++++++++++++++++++++++++++++-
+ 1 file changed, 101 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index d08a60c..9ec045c 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -298,7 +298,8 @@ extern "C" unsigned lv_cam_live_af_info(uint32_t *code);
+ static uint32_t s_af = 1, s_af_lo = 64, s_af_hi = 960, s_af_step = 64, s_af_settle = 2, s_af_code = 300;
+ static uint32_t s_af_sharp, s_af_front;
+ static struct {
+-	int phase;                      /* 0 idle (locked), 1 coarse scan, 2 fine scan */
++	int phase;                      /* 0 idle (locked), 1 coarse scan, 2 fine scan, 3 climb (mk_aflocal.py) */
++	int dir, turned;                /* (mk_aflocal.py) the climb's direction, and whether it turned already */
+ 	uint32_t code, wait, best, bestv, lo, hi, step, falls, positions, lockv, lockmean, drift, fno, still, lastmean;
+ 	uint64_t t0;
+ 	/* (mk_afios.py) iOS's side: a one-shot scan asked for, hold after it, manual position, continuous AF, the
+@@ -340,6 +341,98 @@ isp_af_scan(const char *why, uint32_t mean)
+ 	LOG("AF scan (%s): codes %u..%u step %u, mean luma %u", why, s_afs.lo, s_afs.hi, s_afs.step, mean);
+ }
+ 
++/* (mk_aflocal.py) a climb from the locked code; a whole sweep before the first lock or with lv_af_local=0 */
++static uint32_t s_af_local = 1;
++
++static void
++isp_af_rescan(const char *why, uint32_t mean)
++{
++	if (s_af_local == 0 || s_afs.lockv == 0) {
++		isp_af_scan(why, mean);
++		return;
++	}
++	uint32_t st = (s_af_step ? s_af_step : 64) / 2;
++	s_afs.phase = 3;
++	s_afs.step = st < 8 ? 8 : st;
++	s_afs.lo = s_af_lo;
++	s_afs.hi = s_af_hi;
++	s_afs.code = s_afs.best;                /* where the lens is locked: its sharpness now first */
++	s_afs.wait = s_af_settle + 1;
++	s_afs.bestv = 0;
++	s_afs.falls = 0;
++	s_afs.positions = 0;
++	s_afs.dir = 1;
++	s_afs.turned = 0;
++	s_afs.t0 = mach_absolute_time();
++	lv_cam_live_af(s_afs.code);
++	LOG("AF climb (%s): from code %u, step %u, mean luma %u", why, s_afs.code, s_afs.step, mean);
++}
++
++/* (mk_aflocal.py) one position of the climb; true: the climb goes on (the lens moved) */
++static bool
++isp_af_climb(uint32_t v, uint32_t mean, unsigned bits)
++{
++	uint32_t top = s_afs.hi < (1u << bits) - 1 ? s_afs.hi : (1u << bits) - 1;
++	s_afs.positions++;
++	bool first = s_afs.positions == 1;
++	if (first || v * 100 > s_afs.bestv * 104) {
++		s_afs.bestv = v;
++		s_afs.best = s_afs.code;
++		s_afs.falls = 0;
++	} else if (v * 100 < s_afs.bestv * 96) {
++		s_afs.falls++;
++	}
++	if (s_af_log_n++ < s_af_log) {
++		LOG("AF climb code %u: sharpness %u (best %u at %u)", s_afs.code, v, s_afs.bestv, s_afs.best);
++	}
++	int64_t next = (int64_t)s_afs.code + s_afs.dir * (int64_t)s_afs.step;
++	bool edge = next < (int64_t)s_afs.lo || next > (int64_t)top;
++	bool stop = s_afs.positions >= 12;
++	if (!first && s_afs.best != s_afs.code && (s_afs.falls >= 1 || edge)) {
++		/* past the peak (or at the end of the range) */
++		if (!s_afs.turned && s_afs.positions == 2) {
++			/* the first step went down: the other way from the start */
++			s_afs.turned = 1;
++			s_afs.dir = -s_afs.dir;
++			next = (int64_t)s_afs.best + s_afs.dir * (int64_t)s_afs.step;
++			edge = next < (int64_t)s_afs.lo || next > (int64_t)top;
++			s_afs.falls = 0;
++			if (!edge) {
++				s_afs.code = (uint32_t)next;
++				s_afs.wait = s_af_settle + 1;
++				lv_cam_live_af(s_afs.code);
++				return true;
++			}
++		}
++		stop = true;
++	} else if (!first && s_afs.best == s_afs.code && edge) {
++		stop = true;
++	}
++	if (stop) {
++		if (s_afs.bestv * 10 < s_afs.lockv * 3) {
++			/* far below what was locked before: the subject is elsewhere, the whole range */
++			isp_af_scan("climb found little", mean);
++			return true;
++		}
++		/* the fine pass around the best: +-half the step in quarters of it */
++		uint32_t st = s_afs.step;
++		s_afs.phase = 2;
++		s_afs.lo = s_afs.best > st / 2 ? s_afs.best - st / 2 : 0;
++		s_afs.hi = s_afs.best + st / 2;
++		s_afs.step = st / 4 ? st / 4 : 1;
++		s_afs.falls = 0;
++		s_afs.bestv = 0;
++		s_afs.code = s_afs.lo;
++		s_afs.wait = s_af_settle + 1;
++		lv_cam_live_af(s_afs.code);
++		return true;
++	}
++	s_afs.code = (uint32_t)next;
++	s_afs.wait = s_af_settle + 1;
++	lv_cam_live_af(s_afs.code);
++	return true;
++}
++
+ /* one preview frame: the scan's next step, or the watch for a changed scene */
+ static void
+ isp_af_frame(uint32_t mean)
+@@ -358,7 +451,7 @@ isp_af_frame(uint32_t mean)
+ 		return;
+ 	}
+ 	if (s_afs.phase == 0 && s_afs.oneshot) {
+-		isp_af_scan("asked by iOS", mean);      /* (mk_afios.py) */
++		isp_af_rescan("asked by iOS", mean);    /* (mk_afios.py; mk_aflocal.py: a climb once locked) */
+ 		return;
+ 	}
+ 	if (s_afs.phase == 0 && (s_afs.manual || s_afs.hold || !s_afs.cont)) {
+@@ -374,7 +467,7 @@ isp_af_frame(uint32_t mean)
+ 		s_afs.drift = changed ? s_afs.drift + 1 : 0;
+ 		if (s_afs.drift >= 8) {
+ 			s_afs.drift = 0;
+-			isp_af_scan(v * 10 < s_afs.lockv * 6 ? "sharpness fell" : "brightness changed", mean);
++			isp_af_rescan(v * 10 < s_afs.lockv * 6 ? "sharpness fell" : "brightness changed", mean);
+ 		}
+ 		return;
+ 	}
+@@ -384,6 +477,10 @@ isp_af_frame(uint32_t mean)
+ 	if (s_afs.wait > 0 && --s_afs.wait > 0) {
+ 		return;
+ 	}
++	if (s_afs.phase == 3) {                 /* (mk_aflocal.py) */
++		(void)isp_af_climb(v, mean, bits);
++		return;
++	}
+ 	s_afs.positions++;
+ 	if (v > s_afs.bestv) {
+ 		s_afs.bestv = v;
+@@ -2053,6 +2150,7 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_af_settle", &s_af_settle, sizeof(s_af_settle));
+ 	PE_parse_boot_argn("lv_af_code", &s_af_code, sizeof(s_af_code));
+ 	PE_parse_boot_argn("lv_af_log", &s_af_log, sizeof(s_af_log));
++	PE_parse_boot_argn("lv_af_local", &s_af_local, sizeof(s_af_local));     /* (mk_aflocal.py) */
+ 	if (s_af == 0) {
+ 		lv_cam_live_af(s_af_code);
+ 	}
+-- 
+2.53.0
+
