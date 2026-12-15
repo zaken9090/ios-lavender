@@ -175,7 +175,9 @@ m2s_709_to_p3(const struct m2pic *d)
 static void
 m2s_pack10(SweetSurface *p, const struct m2pic *d)
 {
-	uint8_t *pv = (uint8_t *)p->kernelAddress();
+	/* the GPU pool's cacheable view when it has one (its kernel mapping is uncached: ~90 ms a frame), cleaned after */
+	uint8_t *pv = p->gpuPool && p->scanoutPhys != 0 ? (uint8_t *)topaz_gpu_pool_cached(p->scanoutPhys) : NULL;
+	pv = pv != NULL ? pv : (uint8_t *)p->kernelAddress();
 	if (pv == NULL || p->planeCount < 2) {
 		return;
 	}
@@ -235,6 +237,12 @@ sub('''	IOReturn r = kIOReturnSuccess;
 	uint64_t t0 = mach_absolute_time(), t_in = 0, t_work = 0;''', '''	IOReturn r = kIOReturnSuccess;
 	SweetSurface *pk = NULL;                /* (mk_m2sp420.py) the packed 10-bit destination, d its 8-bit twin */
 	uint64_t t0 = mach_absolute_time(), t_in = 0, t_work = 0;''')
+
+sub('''		uint8_t *dva = d.va, *cva = NULL;''', '''		uint8_t *dva = d.va, *cva = NULL;
+		if (pk != NULL && d.s->scanoutPhys != 0) {      /* (mk_m2sp420.py) the twin through the pool's cacheable view */
+			uint8_t *tv = (uint8_t *)topaz_gpu_pool_cached(d.s->scanoutPhys);
+			dva = tv != NULL ? tv : dva;
+		}''')
 
 sub('''		uint64_t t2 = mach_absolute_time();
 		if (d.va != dva) {''', '''		if (pk != NULL) {                       /* (mk_m2sp420.py) */
