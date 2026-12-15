@@ -360,6 +360,29 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   in Venus), 30 frames/s video unchanged (all frames). Beyond that the core clock decides: Linux's SDM660 load
   table wants 269 MHz for 1080p30, 355 for 1080p60 and 518 for 1080p120 encoding; 300 MHz is the most at the
   current CX vote.
+  1455 (mk_venustop.py) makes Slo-mo at 60 real frames a second the default (lv_cam_hfr=1, lv_cam_hfr_max=60)
+  and gives Venus a third clock step for it, 400 MHz (GPLL0 / 1.5, lv_venus_rcg_top) above lv_venus_enc_px2:
+  17-18 ms a frame, 352 frames in a 7 s recording (runs vc1215a/b). 600 MHz reset the phone (run vc1215c).
+- **Video / Slo-mo preview stood still (fixed, 1456-1458).** A few seconds after switching to Video or Slo-mo the
+  viewfinder stopped (two screenshots seconds apart identical to the pixel, no display swaps, the ISP still
+  sending frames); at Slo-mo with autofocus the frozen frame was often one from the middle of a focus scan, which
+  looked like "Slo-mo is out of focus". Cause: D22's AVCaptureSession.plist sets
+  displayPipeRequiresPacked10BitPixelFormatForP3Input, so the Preview Scaler (a 90 degree VTPixelRotationSession)
+  turns the 709-tagged video frames into P3 'p420' (10-bit packed). VideoToolbox gives that to the M2S scaler only
+  when it advertises IOSurfaceAcceleratorFormatOut2PlanesPacked42010 and, because the colour changes,
+  kSurfaceAcceleratorCapabilitiesColorManager; else its software rotator fails every frame with -12219 (it cannot
+  convert colour). The earlier p420 tries (1431, 1445) advertised the format only. 1458 (mk_m2sp420.py) advertises
+  both and writes p420 / pf20: the rotation into an 8-bit picture from a ring of three in the GPU pool, then the
+  709 -> P3 conversion on Y'CbCr and the 10-bit packing in one pass; the p420 surface names the 8-bit picture as
+  the one the display shows ("lv-show"), so VIG1 scans it as before. A 1:1 crop at an even offset (Video's
+  2304x1296 frames with the 1920x1080 picture inside) is now moved, not filtered (145 ms -> a few ms a frame).
+  Result (run p4d): Video preview 30 frames/s, Slo-mo 22-28, P3 + packing 10-12 ms a frame. Found with
+  lv_camdiag=2 (LVMetal: each capture node's buffers a second; the Preview Scaler took frames and sent none).
+  Autofocus on the way (1456, 1457): the AF looks at 30 frames a second whatever the sensor rate (lv_af settle
+  counts stay ~33 ms), and the DW9800 actuator drops a code written while it still moves (status 0x05 bit 0, run
+  af1215o: the chip held 16 codes short), so a code is written only when it stands (lv_act_wait). In Photo mode the
+  test's second tap on the location alert's «Cancel» lands on the preview: iOS's tap-to-focus there, not a fault.
+  Still open: the ISP converts every stream with BT.601 while iOS tags the Video/Slo-mo '420v' frames BT.709.
 - **Photo mode: CMPhoto encodes preview frames to JPEG all the time (open).** In Photo mode (Live Photo on) the
   kernel's JPEG service gets ~18 encodes a second of the 1504x1128 preview frames, ~47 ms of CPU each (runs
   gp1215e/f, lv_jpeg_log=100000): mediaserverd 130-190 % CPU while the viewfinder is open, with or without the

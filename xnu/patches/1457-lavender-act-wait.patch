@@ -1,0 +1,64 @@
+From cdc3d038f56ef58c032d7df25cdf8025d51160bc Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 09:47:42 +0000
+Subject: [PATCH] lavender: a lens code goes to the DW9800 only when it stands
+ (lv_act_wait)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 60a52b6..f66c45b 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1192,6 +1192,18 @@ cam_act_move(uint32_t code)
+  * kicks the lens against its spring: a tick you hear)
+  */
+ static uint32_t cam_act_slew = 16, cam_act_slew_us = 1000;
++static uint32_t cam_act_wait = 1;                        /* lavender (mk_actwait.py) */
++
++/*
++ * lavender (mk_actwait.py): a DW98xx (the code at 0x03) is still moving: bit 0 of its status at 0x05. It runs its
++ * own ringing control and drops a code written while it moves. lv_act_wait=0: write regardless.
++ */
++static bool
++cam_act_busy(void)
++{
++	uint32_t st = 0;
++	return cam_act_wait != 0 && cam_act.reg == 0x03 && cam_reg(1, cam_act.addr, 0x05, 1, 1, &st) == 0 && (st & 1) != 0;
++}
+ 
+ static int
+ cam_act_glide(uint32_t code)
+@@ -1205,6 +1217,9 @@ cam_act_glide(uint32_t code)
+ 		uint32_t d = at > code ? at - code : code - at;
+ 		uint32_t st = d < cam_act_slew ? d : cam_act_slew;
+ 		at = at > code ? at - st : at + st;
++		for (unsigned w = 0; w < 20 && cam_act_busy(); w++) {
++			delay(1000);                    /* (mk_actwait.py) */
++		}
+ 		bad = cam_act_move(at);
+ 		if (at != code && cam_act_slew_us != 0) {
+ 			delay((int)cam_act_slew_us);
+@@ -1229,6 +1244,7 @@ cam_act_on(void)
+ 	uint32_t code = cam_live_want_af != 0xffffffffu ? cam_live_want_af : 1u << (cam_act.bits - 1);
+ 	PE_parse_boot_argn("lv_act_slew", &cam_act_slew, sizeof(cam_act_slew));       /* (mk_actslew.py) */
+ 	PE_parse_boot_argn("lv_act_slew_us", &cam_act_slew_us, sizeof(cam_act_slew_us));
++	PE_parse_boot_argn("lv_act_wait", &cam_act_wait, sizeof(cam_act_wait));        /* (mk_actwait.py) */
+ 	bad |= cam_act_move(0);                 /* (mk_actslew.py) from the rest, gliding */
+ 	bad |= cam_act_glide(code);
+ 	printf("LV CAM: actuator: on, lens at code %u (errors 0x%x)\n", code, bad);
+@@ -1399,7 +1415,7 @@ cam_live_run(void)
+ 		}
+ 		/* lavender (mk_af.py): the lens to the code the ISP's AF asks for */
+ 		uint32_t af = cam_live_want_af;
+-		if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af) {
++		if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af && !cam_act_busy()) {   /* (mk_actwait.py) */
+ 			werr |= cam_act_move(af) << 8;
+ 		}
+ 		uint64_t ns = 0;
+-- 
+2.53.0
+

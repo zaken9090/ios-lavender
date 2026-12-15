@@ -1,6 +1,6 @@
-From a821a6e35632b437411de7b00a5ea34871d5e032 Mon Sep 17 00:00:00 2001
+From 8f57d0136459300b70d92994972813ab7f1725ca Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 15 Dec 2026 09:32:54 +0000
+Date: Tue, 15 Dec 2026 09:47:42 +0000
 Subject: [PATCH] lavender: the M2S scaler writes 10-bit packed 4:2:0 with the
  709 -> P3 conversion (Video / Slo-mo preview)
 

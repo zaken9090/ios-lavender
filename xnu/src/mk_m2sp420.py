@@ -1,4 +1,4 @@
-r"""lavender: the M2S scaler writes 10-bit packed 4:2:0 ('p420' / 'pf20') with the 709 -> P3 conversion (patch 1459).
+r"""lavender: the M2S scaler writes 10-bit packed 4:2:0 ('p420' / 'pf20') with the 709 -> P3 conversion (patch 1458).
 
 D22's AVCaptureSession.plist sets displayPipeRequiresPacked10BitPixelFormatForP3Input for the back and front cameras:
 the camera's Video and Slo-mo frames (BT.709 primaries) are turned into P3 for the display, and the preview's
