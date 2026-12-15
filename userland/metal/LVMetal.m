@@ -28,6 +28,7 @@
 #include <mach-o/nlist.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
+#include <os/lock.h>
 
 static char lv_procs[256];
 
@@ -298,6 +299,53 @@ lv_fse_image(const struct mach_header *mh, intptr_t slide)
  * input, PTS and whether the buffer carries an image, the first 300 per node: where the Live Photo frames go.
  */
 static volatile int lv_flow_on;
+/*
+ * (DIAG, lv_camdiag=2) from the start, once a second: how many sample buffers each BW* node took (in) and sent on
+ * (out) - the node where the preview stops is the first with 0.
+ */
+static int lv_flow_sum;
+static struct { const char *n; unsigned in, out; } lv_ft[96];
+static os_unfair_lock lv_ft_lock = OS_UNFAIR_LOCK_INIT;
+static void
+lv_flow_tally(const char *n, int out)
+{
+	static uint64_t t0;
+	static mach_timebase_info_data_t tb;
+	char line[3072];
+	line[0] = 0;
+	os_unfair_lock_lock(&lv_ft_lock);
+	unsigned i;
+	for (i = 0; i < 96 && lv_ft[i].n != NULL && strcmp(lv_ft[i].n, n) != 0; i++) {
+	}
+	if (i < 96) {
+		lv_ft[i].n = n;
+		if (out) {
+			lv_ft[i].out++;
+		} else {
+			lv_ft[i].in++;
+		}
+	}
+	if (tb.denom == 0) {
+		mach_timebase_info(&tb);
+	}
+	uint64_t now = mach_absolute_time();
+	if (t0 == 0) {
+		t0 = now;
+	} else if ((now - t0) * tb.numer / tb.denom >= 1000000000ull) {
+		size_t at = (size_t)snprintf(line, sizeof(line), "LVMetal: flow 1s:");
+		for (unsigned k = 0; k < 96 && lv_ft[k].n != NULL; k++) {
+			if (at < sizeof(line) - 80 && (lv_ft[k].in != 0 || lv_ft[k].out != 0)) {
+				at += (size_t)snprintf(line + at, sizeof(line) - at, " %s %u/%u", lv_ft[k].n + 2, lv_ft[k].in, lv_ft[k].out);
+			}
+			lv_ft[k].in = lv_ft[k].out = 0;
+		}
+		t0 = now;
+	}
+	os_unfair_lock_unlock(&lv_ft_lock);
+	if (line[0] != 0) {
+		fprintf(stderr, "%s\n", line);
+	}
+}
 /* (DIAG) the motion attachments processor's output callback: the status each frame leaves it with */
 static void (*lv_ma_orig)(void *, int, void *);
 static void
@@ -319,6 +367,7 @@ lv_flow_install(void)
 		return;
 	}
 	done = 1;
+	lv_flow_sum = lv_bootarg("lv_camdiag", 0) >= 2;
 	lv_cmtime (*pts)(void *) = (lv_cmtime (*)(void *))dlsym(RTLD_DEFAULT, "CMSampleBufferGetPresentationTimeStamp");
 	void *(*img)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CMSampleBufferGetImageBuffer");
 	const void *(*att)(void *, CFStringRef, void *) = (const void *(*)(void *, CFStringRef, void *))dlsym(RTLD_DEFAULT, "CMGetAttachment");
@@ -331,6 +380,11 @@ lv_flow_install(void)
 		IMP eo = method_getImplementation(em);
 		method_setImplementation(em, imp_implementationWithBlock(^(id me, void *sb) {
 			static unsigned said;
+			if (lv_flow_sum) {
+				id nd = [me respondsToSelector:sel_registerName("node")]
+				    ? ((id (*)(id, SEL))objc_msgSend)(me, sel_registerName("node")) : nil;
+				lv_flow_tally(nd != nil ? object_getClassName(nd) : "??", 1);
+			}
 			if (lv_flow_on && said < 1500) {
 				id node = [me respondsToSelector:sel_registerName("node")]
 				    ? ((id (*)(id, SEL))objc_msgSend)(me, sel_registerName("node")) : nil;
@@ -361,6 +415,9 @@ lv_flow_install(void)
 			IMP orig = method_getImplementation(ms[k]);
 			unsigned *cnt = calloc(1, sizeof(unsigned));
 			method_setImplementation(ms[k], imp_implementationWithBlock(^(id me, void *sb, id input) {
+				if (lv_flow_sum) {
+					lv_flow_tally(cn, 0);
+				}
 				if (lv_flow_on && *cnt < 300) {
 					(*cnt)++;
 					lv_cmtime t = sb != NULL && pts != NULL ? pts(sb) : (lv_cmtime){ 0, 1, 0, 0 };
