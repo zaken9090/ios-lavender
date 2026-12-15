@@ -29,7 +29,7 @@ sub(f'{t}/iokit/Kernel/arm/LavenderVenus.cpp', '''		ve_prop(e, 0x2006001, bitrat
 		qmin = bmin != 0 ? bmin : qmin;
 		qmax = bmax != 0 ? bmax : qmax;
 		if (qmin >= 1 && qmax <= 51 && qmin <= qmax) {
-			ve_prop(e, 0x2005009, qmin | qmin << 8 | qmin << 16, qmax | qmax << 8 | qmax << 16, 0, 0, 3);
+			ve_prop(e, 0x2005008, qmin | qmin << 8 | qmin << 16, qmax | qmax << 8 | qmax << 16, 0, 0, 3);
 			LOG("ENC: QP range %u..%u", qmin, qmax);
 		}''')
 

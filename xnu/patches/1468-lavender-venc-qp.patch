@@ -1,6 +1,6 @@
-From 0b6a2ebdfb36cb4ce73c9518dfb3580385f6cf51 Mon Sep 17 00:00:00 2001
+From d69f3b0c543d11f30e27b013e434590025f6635d Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 15 Dec 2026 18:19:20 +0000
+Date: Tue, 15 Dec 2026 18:50:05 +0000
 Subject: [PATCH] lavender: movies keep iOS's QP range (lv_venc_qpmin/qpmax)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -24,7 +24,7 @@ index 1266263..33d75cd 100644
  	} else {
  		(void)snprintf(rc, sizeof(rc), "rc off qp %u (%s)", fQp, qsrc);
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
-index deb8104..5bde5a6 100644
+index deb8104..556a2a4 100644
 --- a/iokit/Kernel/arm/LavenderVenus.cpp
 +++ b/iokit/Kernel/arm/LavenderVenus.cpp
 @@ -3350,6 +3350,16 @@ ve_bringup(struct vesess *e, uint32_t bitrate, uint32_t qp, uint32_t flags)
@@ -38,7 +38,7 @@ index deb8104..5bde5a6 100644
 +		qmin = bmin != 0 ? bmin : qmin;
 +		qmax = bmax != 0 ? bmax : qmax;
 +		if (qmin >= 1 && qmax <= 51 && qmin <= qmax) {
-+			ve_prop(e, 0x2005009, qmin | qmin << 8 | qmin << 16, qmax | qmax << 8 | qmax << 16, 0, 0, 3);
++			ve_prop(e, 0x2005008, qmin | qmin << 8 | qmin << 16, qmax | qmax << 8 | qmax << 16, 0, 0, 3);
 +			LOG("ENC: QP range %u..%u", qmin, qmax);
 +		}
  	} else {
