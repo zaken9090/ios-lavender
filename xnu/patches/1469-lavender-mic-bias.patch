@@ -1,0 +1,39 @@
+From 4bcecf248a5a1a36ef52d7f8f3bc919fbe0b4c2e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 20:11:41 +0000
+Subject: [PATCH] lavender: the microphone bias at the stock 1.8 V
+ (lv_mic_bias_mv)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/TopazAudio.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/TopazAudio.cpp b/iokit/Kernel/arm/TopazAudio.cpp
+index 39ae649..4f68c4a 100644
+--- a/iokit/Kernel/arm/TopazAudio.cpp
++++ b/iokit/Kernel/arm/TopazAudio.cpp
+@@ -2948,7 +2948,10 @@ mic_start(bool verbose)
+ 	}
+ 	/* PM660L L7 (mic bias supply) is left alone: it is also the USB PHY's vdda33 and is on (switching it off dropped USB) */
+ 	/* the peripheral reset clears master bias (F146) and the codec top clock (F048): reset first, clocks after */
+-	LOG("LVMIC: codec reset pulse + defaults + mic bias 2.6 V");
++	uint32_t bias_mv = 1800;                /* (mk_micbias.py) the stock kernel's default */
++	(void)PE_parse_boot_argn("lv_mic_bias_mv", &bias_mv, sizeof(bias_mv));
++	bias_mv = bias_mv < 1600 ? 1600 : bias_mv > 2850 ? 2850 : bias_mv;
++	LOG("LVMIC: codec reset pulse + defaults + mic bias %u mV", bias_mv);
+ 	if (!cdc_on) {                                  /* mk_codecplay.py: not under a playing codec */
+ 		(void)(mic_pw(0xF0D0, 0xA5) | mic_pw(0xF0DB, 0x01) | mic_pw(0xF1D0, 0xA5) | mic_pw(0xF1DB, 0x01));
+ 		(void)(mic_pw(0xF0D0, 0xA5) | mic_pw(0xF0DB, 0x00) | mic_pw(0xF1D0, 0xA5) | mic_pw(0xF1DB, 0x00));
+@@ -2965,7 +2968,7 @@ mic_start(bool verbose)
+ 	if (!mic_pm(0xF046, 0x80, 0x80) || !mic_pm(0xF048, 0x0C, 0x0C)) {
+ 		return false;
+ 	}
+-	(void)mic_pw(0xF141, 0xA0);
++	(void)mic_pw(0xF141, (uint8_t)(((bias_mv - 1600) / 50) << 3));     /* (mk_micbias.py) MICB_1_VAL */
+ 	(void)mic_pm(0xF140, 0x40, 0x00);
+ 	LOG("LVMIC: INT3 bit clock, I2S config, port start");
+ 	if (!(mic_bclk = mic_clock("LVMIC INT3 IBIT on", 0x112, 1536000, true)) || !mic_i2s() || !(mic_portup = mic_port(true))) {
+-- 
+2.53.0
+
