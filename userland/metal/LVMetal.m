@@ -417,6 +417,42 @@ lv_flow_install(void)
 			method_setImplementation(ms[k], imp_implementationWithBlock(^(id me, void *sb, id input) {
 				if (lv_flow_sum) {
 					lv_flow_tally(cn, 0);
+					if (strcmp(cn, "BWPixelTransferNode") == 0 && sb != NULL && img != NULL && img(sb) != NULL) {
+						/* (DIAG) the transfer's input colour tags and the node's dictionaries, once per input format */
+						static uint32_t lastfmt;
+						static unsigned told;
+						uint32_t (*fmtf)(void *) = (uint32_t (*)(void *))dlsym(RTLD_DEFAULT, "CVPixelBufferGetPixelFormatType");
+						CFDictionaryRef (*cpa)(void *, uint32_t) = (CFDictionaryRef (*)(void *, uint32_t))dlsym(RTLD_DEFAULT,
+						    "CVBufferCopyAttachments");
+						uint32_t f = fmtf != NULL ? fmtf(img(sb)) : 0;
+						if (f != lastfmt && told < 6 && cpa != NULL) {
+							lastfmt = f;
+							told++;
+							CFDictionaryRef a = cpa(img(sb), 0);
+							NSString *d = [[(__bridge NSDictionary *)a description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+							fprintf(stderr, "LVMetal: ptn input '%c%c%c%c' attachments %s\n", f >> 24, (f >> 16) & 0xff, (f >> 8) & 0xff, f & 0xff,
+							    d.UTF8String);
+							if (a != NULL) {
+								CFRelease(a);
+							}
+							for (Class k = object_getClass(me); k != Nil && strncmp(class_getName(k), "BW", 2) == 0; k = class_getSuperclass(k)) {
+								unsigned ni = 0;
+								Ivar *iv = class_copyIvarList(k, &ni);
+								for (unsigned q = 0; q < ni; q++) {
+									const char *ty = ivar_getTypeEncoding(iv[q]);
+									if (ty == NULL || ty[0] != '@') {
+										continue;
+									}
+									id o = object_getIvar(me, iv[q]);
+									if ([o isKindOfClass:[NSDictionary class]] || [o isKindOfClass:[NSString class]] || [o isKindOfClass:[NSNumber class]]) {
+										NSString *od = [[o description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+										fprintf(stderr, "LVMetal: ptn   %s.%s = %.900s\n", class_getName(k), ivar_getName(iv[q]), od.UTF8String);
+									}
+								}
+								free(iv);
+							}
+						}
+					}
 				}
 				if (lv_flow_on && *cnt < 300) {
 					(*cnt)++;
