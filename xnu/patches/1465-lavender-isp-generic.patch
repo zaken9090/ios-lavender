@@ -1,0 +1,51 @@
+From 814a9e641bb71ff7446516e587100598a670b73e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 16:23:39 +0000
+Subject: [PATCH] lavender: ISP general processing requests (selector 42) are
+ answered at once
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index b890f0b..1bba5f0 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -2107,6 +2107,32 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 	if (selector == 41 && args->structureInput != NULL && args->structureInputSize >= 0x3b8) {
+ 		return isp_strip(fWho, args);           /* (mk_ispstrip.py) */
+ 	}
++	/* (mk_ispgeneric.py) a general processing request: complete it, or the session's stop waits ~2 s for it */
++	if (selector == 42 && args->structureInput != NULL && args->structureInputSize >= 0x478) {
++		const uint8_t *A = (const uint8_t *)args->structureInput;
++		uint64_t cb, refcon;
++		uint32_t seq;
++		memcpy(&cb, A + 0x460, 8);
++		memcpy(&refcon, A + 0x468, 8);
++		memcpy(&seq, A + 0x470, 4);
++		static uint32_t s_gen_n;
++		IOReturn r = kIOReturnSuccess;
++		if (args->asyncWakePort != MACH_PORT_NULL && cb != 0) {
++			OSAsyncReference64 ref;
++			bzero(ref, sizeof(ref));
++			memcpy(ref, args->asyncReference, sizeof(uint64_t) * (args->asyncReferenceCount < kOSAsyncRef64Count ?
++			    args->asyncReferenceCount : kOSAsyncRef64Count));
++			ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)cb;
++			ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)refcon;
++			io_user_reference_t a[3] = { 0, 0, seq };
++			r = isp_send_async(ref, a, 3);
++		}
++		if (++s_gen_n <= 8 || s_gen_n % 300 == 0) {
++			LOG("t=%u general request %u by %s: seq %u, %s -> %#x", isp_ms(), s_gen_n, fWho, seq,
++			    args->asyncWakePort != MACH_PORT_NULL ? "completed" : "no port", r);
++		}
++		return kIOReturnSuccess;
++	}
+ 	if (selector == 58 && s_isp_frames != 0 && s_isp_tc != NULL) {
+ 		if (s_isp_motion) {
+ 			if (s_mot_lock == NULL) {
+-- 
+2.53.0
+

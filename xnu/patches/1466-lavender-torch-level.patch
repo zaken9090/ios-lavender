@@ -1,0 +1,32 @@
+From cc0923fdd8f0269fd884e11718cd54b303506e38 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 16:23:39 +0000
+Subject: [PATCH] lavender: a new flashlight level reaches the LEDs
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_torch.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/bsd/dev/sweet_torch.c b/bsd/dev/sweet_torch.c
+index 4a3c3da..31369c9 100644
+--- a/bsd/dev/sweet_torch.c
++++ b/bsd/dev/sweet_torch.c
+@@ -90,10 +90,14 @@ torch_thread(void *arg, wait_result_t wr)
+ 			torch_new_ma = 0;
+ 			if (ma != torch_ma) {
+ 				torch_ma = ma;
++				v = (uint8_t)(old[12] & ~3u);   /* (mk_torchlevel.py) off: the target is taken at enable */
++				bad |= treg(1, 0x4c, &v);
+ 				v = (uint8_t)(torch_ma / 5 - 1);
+ 				for (unsigned ch = 0; ch < 2; ch++) {
+ 					bad |= treg(1, 0x43 + ch, &v);
+ 				}
++				v = (uint8_t)(old[12] | 3);
++				bad |= treg(1, 0x4c, &v);
+ 				printf("LV TORCH: now %u mA a LED (writes %s)\n", torch_ma, bad ? "FAILED" : "ok");
+ 			}
+ 		}
+-- 
+2.53.0
+
