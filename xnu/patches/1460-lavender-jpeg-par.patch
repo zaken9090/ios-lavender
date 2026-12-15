@@ -1,16 +1,16 @@
-From 16ac181278def59deb47f193b81a3a79c287597b Mon Sep 17 00:00:00 2001
+From 864b1f764ed4523f5c77aca5af0ffb6db521937d Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 15 Dec 2026 11:18:11 +0000
+Date: Tue, 15 Dec 2026 11:32:13 +0000
 Subject: [PATCH] lavender: the JPEG encoder in strips on several cores, with
  restart markers (lv_jpeg_par)
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderJpeg.cpp | 262 ++++++++++++++++++++++++------
- 1 file changed, 211 insertions(+), 51 deletions(-)
+ iokit/Kernel/arm/LavenderJpeg.cpp | 265 ++++++++++++++++++++++++------
+ 1 file changed, 214 insertions(+), 51 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderJpeg.cpp b/iokit/Kernel/arm/LavenderJpeg.cpp
-index 7d4dafd..4804b9c 100644
+index 7d4dafd..de3cecc 100644
 --- a/iokit/Kernel/arm/LavenderJpeg.cpp
 +++ b/iokit/Kernel/arm/LavenderJpeg.cpp
 @@ -448,9 +448,27 @@ lvj_wide(int v, int video, int chroma)
@@ -209,14 +209,15 @@ index 7d4dafd..4804b9c 100644
  	return o->n;
  }
  /* ---- end of the encoder ---- */
-@@ -1136,6 +1178,103 @@ AppleJPEGDriverUserClient::clientClose(void)
+@@ -1136,6 +1178,104 @@ AppleJPEGDriverUserClient::clientClose(void)
  	return kIOReturnSuccess;
  }
  
 +extern "C" void thread_bind_cluster_type(thread_t, char, bool);
 +/* lavender (mk_jpegpar.py): strips of the frame on worker threads (Silver cores) */
 +#define LVJ_NPAR 6
-+static uint32_t s_jpar = 4, s_jpar_wt = 40, s_jpar_threads;
++static uint32_t s_jpar = 4, s_jpar_wt = 40, s_jpar_threads, s_jpar_pri = 31;
++extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
 +static IOLock *s_jpar_lock;
 +static uint32_t s_jpar_gen, s_jpar_done;
 +static struct {
@@ -313,7 +314,7 @@ index 7d4dafd..4804b9c 100644
  static IOReturn
  lvj_request(const uint8_t *rq, uint32_t *len, const char *who, uint32_t n)
  {
-@@ -1196,7 +1335,11 @@ lvj_request(const uint8_t *rq, uint32_t *len, const char *who, uint32_t n)
+@@ -1196,7 +1336,11 @@ lvj_request(const uint8_t *rq, uint32_t *len, const char *who, uint32_t n)
  			if (cx >= src.w || cy >= src.h) {
  				cx = cy = 0;
  			}
@@ -326,13 +327,15 @@ index 7d4dafd..4804b9c 100644
  			if (o.over) {
  				r = kIOReturnOverrun;           /* CMPhoto grows the destination and asks again */
  			} else {
-@@ -1370,6 +1513,23 @@ lv_jpeg_start(void)
+@@ -1370,6 +1514,25 @@ lv_jpeg_start(void)
  	}
  	PE_parse_boot_argn("lv_jpeg_log", &s_jpeg_log, sizeof(s_jpeg_log));
  	s_jpeg_lock = IOLockAlloc();
 +	/* (mk_jpegpar.py) the strip workers, a buffer each */
 +	PE_parse_boot_argn("lv_jpeg_par", &s_jpar, sizeof(s_jpar));
 +	PE_parse_boot_argn("lv_jpeg_swt", &s_jpar_wt, sizeof(s_jpar_wt));
++	PE_parse_boot_argn("lv_jpeg_pri", &s_jpar_pri, sizeof(s_jpar_pri));
++	s_jpar_pri = s_jpar_pri < 4 ? 4 : s_jpar_pri > 95 ? 95 : s_jpar_pri;
 +	s_jpar = s_jpar > LVJ_NPAR ? LVJ_NPAR : s_jpar;
 +	s_jpar_wt = s_jpar_wt < 5 ? 5 : s_jpar_wt > 200 ? 200 : s_jpar_wt;
 +	s_jpar_lock = s_jpar != 0 ? IOLockAlloc() : NULL;
@@ -341,7 +344,7 @@ index 7d4dafd..4804b9c 100644
 +		s_jpar_part[k].buf = (uint8_t *)IOMallocData(s_jpar_part[k].cap);
 +		thread_t t;
 +		if (s_jpar_part[k].buf == NULL ||
-+		    kernel_thread_start((thread_continue_t)lvj_par_worker, (void *)(uintptr_t)k, &t) != KERN_SUCCESS) {
++		    kernel_thread_start_priority((thread_continue_t)lvj_par_worker, (void *)(uintptr_t)k, (integer_t)s_jpar_pri, &t) != KERN_SUCCESS) {
 +			break;
 +		}
 +		thread_deallocate(t);

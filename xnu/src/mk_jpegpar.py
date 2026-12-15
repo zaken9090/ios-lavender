@@ -8,7 +8,9 @@ held the Photo preview at ~18 frames a second and mediaserverd at 130-220 % CPU 
 
 Now the frame is coded in strips of whole MCU rows at the same time: the caller's thread takes the first strip,
 lv_jpeg_par worker threads on the Silver cores (default 4; 0 = one thread as before) the others, sized by the
-cores' speed (lv_jpeg_swt: a Silver core's share against a Gold one's 100, default 40). The file has a restart
+cores' speed (lv_jpeg_swt: a Silver core's share against a Gold one's 100, default 40), at an ordinary
+priority (lv_jpeg_pri, default 31): at the kernel's 81 they took the CPU from the preview chain (3-5 frames a
+second, run jp1215a). The file has a restart
 interval of one MCU row (DRI), so every row ends byte-aligned with an RST marker and its DC predictions start
 again: each strip is coded alone and the strips are put one after the other. Baseline JPEG as before, same tables
 and quality; restart markers are part of baseline (CMPhoto's and our decoder read them). A strip that does not fit
@@ -200,7 +202,8 @@ lvj_request(const uint8_t *rq, uint32_t *len, const char *who, uint32_t n)
 {''', '''extern "C" void thread_bind_cluster_type(thread_t, char, bool);
 /* lavender (mk_jpegpar.py): strips of the frame on worker threads (Silver cores) */
 #define LVJ_NPAR 6
-static uint32_t s_jpar = 4, s_jpar_wt = 40, s_jpar_threads;
+static uint32_t s_jpar = 4, s_jpar_wt = 40, s_jpar_threads, s_jpar_pri = 31;
+extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
 static IOLock *s_jpar_lock;
 static uint32_t s_jpar_gen, s_jpar_done;
 static struct {
@@ -312,6 +315,8 @@ sub('''	PE_parse_boot_argn("lv_jpeg_log", &s_jpeg_log, sizeof(s_jpeg_log));
 	/* (mk_jpegpar.py) the strip workers, a buffer each */
 	PE_parse_boot_argn("lv_jpeg_par", &s_jpar, sizeof(s_jpar));
 	PE_parse_boot_argn("lv_jpeg_swt", &s_jpar_wt, sizeof(s_jpar_wt));
+	PE_parse_boot_argn("lv_jpeg_pri", &s_jpar_pri, sizeof(s_jpar_pri));
+	s_jpar_pri = s_jpar_pri < 4 ? 4 : s_jpar_pri > 95 ? 95 : s_jpar_pri;
 	s_jpar = s_jpar > LVJ_NPAR ? LVJ_NPAR : s_jpar;
 	s_jpar_wt = s_jpar_wt < 5 ? 5 : s_jpar_wt > 200 ? 200 : s_jpar_wt;
 	s_jpar_lock = s_jpar != 0 ? IOLockAlloc() : NULL;
@@ -320,7 +325,7 @@ sub('''	PE_parse_boot_argn("lv_jpeg_log", &s_jpeg_log, sizeof(s_jpeg_log));
 		s_jpar_part[k].buf = (uint8_t *)IOMallocData(s_jpar_part[k].cap);
 		thread_t t;
 		if (s_jpar_part[k].buf == NULL ||
-		    kernel_thread_start((thread_continue_t)lvj_par_worker, (void *)(uintptr_t)k, &t) != KERN_SUCCESS) {
+		    kernel_thread_start_priority((thread_continue_t)lvj_par_worker, (void *)(uintptr_t)k, (integer_t)s_jpar_pri, &t) != KERN_SUCCESS) {
 			break;
 		}
 		thread_deallocate(t);
