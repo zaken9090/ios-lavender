@@ -1,0 +1,31 @@
+From 03f9139fe4c3836d7e510b7a3017e3db7172a376 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 00:23:25 +0000
+Subject: [PATCH] lavender: the contrast AF at 30 looks a second whatever the
+ frame rate
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 9a35453..9fae25f 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1183,7 +1183,11 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 				now = mach_absolute_time();    /* lavender (mk_ispfast.py): the time the frame is ready */
+ 			}
+ 			if (mean >= 0) {
+-				isp_af_frame((uint32_t)mean);   /* (mk_af.py) */
++				/* (mk_af.py); lavender (mk_afrate.py): at 30 looks a second whatever the frame rate */
++				const uint32_t afdiv = s_isp_fps > 30 ? s_isp_fps / 30 : 1;
++				if (fno % afdiv == 0) {
++					isp_af_frame((uint32_t)mean);
++				}
+ 			}
+ 			if (two) {
+ 				SweetSurface *s2 = s2d;         /* (mk_ispvideo.py) the second output; (mk_ispdual.py) done already? */
+-- 
+2.53.0
+
