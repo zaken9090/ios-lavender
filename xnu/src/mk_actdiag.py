@@ -1,4 +1,4 @@
-r"""lavender DIAG (patch 1457, to be removed): a line for each lens move of the camera thread.
+r"""lavender DIAG (patch 1458, to be removed): a line for each lens move of the camera thread.
 
 Slo-mo at 60 frames/s is out of focus although the AF locks at the code that is sharp with a fixed lens (runs
 af1215b-d). boot-arg lv_act_log=N: the first N moves of the live loop as "LV CAM: lens: t=MS frame F want W move
@@ -19,13 +19,8 @@ def sub(old, new):
     s = s.replace(old, new)
 
 
-sub('''		uint32_t af = cam_live_want_af;
-		if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af) {
-			werr |= cam_act_move(af) << 8;
-		}''', '''		uint32_t af = cam_live_want_af;
-		if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af) {
-			uint32_t was = cam_live_af;
-			int mr = cam_act_move(af);
+sub('''			werr |= cam_act_move(af) << 8;
+		}''', '''			int mr = cam_act_move(af);
 			werr |= mr << 8;
 			/* lavender DIAG (mk_actdiag.py) */
 			static uint32_t act_log = ~0u, act_n;

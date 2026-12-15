@@ -1,0 +1,32 @@
+From d730bd59f14489d3cb62b33b4286775f48a510a0 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 15 Dec 2026 01:08:59 +0000
+Subject: [PATCH] lavender: the AF moves the lens in small steps
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 60a52b6..7a19998 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1400,6 +1400,14 @@ cam_live_run(void)
+ 		/* lavender (mk_af.py): the lens to the code the ISP's AF asks for */
+ 		uint32_t af = cam_live_want_af;
+ 		if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af) {
++			/* lavender (mk_actstep.py): at most lv_act_slew codes a pass, as cam_act_glide */
++			const uint32_t was = cam_live_af;
++			if (cam_act_slew != 0 && was != 0xffffffffu) {
++				const uint32_t d = was > af ? was - af : af - was;
++				if (d > cam_act_slew) {
++					af = was > af ? was - cam_act_slew : was + cam_act_slew;
++				}
++			}
+ 			werr |= cam_act_move(af) << 8;
+ 		}
+ 		uint64_t ns = 0;
+-- 
+2.53.0
+
