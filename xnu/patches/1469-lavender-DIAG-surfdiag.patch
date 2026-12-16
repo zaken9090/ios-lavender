@@ -1,13 +1,50 @@
-From d6097d90a8365dcc79a0751c200fe7e1a0d9f4df Mon Sep 17 00:00:00 2001
+From 97233053e8b429926edcd50834d550fd8911f80a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 03:36:40 +0000
+Date: Wed, 16 Dec 2026 03:48:11 +0000
 Subject: [PATCH] lavender DIAG: who makes and CPU-locks big two-plane surfaces
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/SweetSurface.cpp | 17 +++++++++++++++++
- 1 file changed, 17 insertions(+)
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 25 +++++++++++++++++++++++++
+ iokit/Kernel/arm/SweetSurface.cpp     | 17 +++++++++++++++++
+ 2 files changed, 42 insertions(+)
 
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index 978b2e0..eaeaf75 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -693,6 +693,31 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 			d.va = dva;
+ 		}
+ 		sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
++		{
++			static uint32_t lv_sd_pics;             /* lavender DIAG (mk_surfdiag.py) */
++			char nm[32];
++			proc_selfname(nm, sizeof(nm));
++			if ((tf & 0x1c) != 0 && d.s->planeCount == 2 && d.w >= 1000 && lv_sd_pics < 6 && strcmp(nm, "backboardd") == 0) {
++				lv_sd_pics++;
++				const struct m2pic *pp[2] = { &s, &d };
++				for (int q = 0; q < 2; q++) {
++					const struct m2pic *mq = pp[q];
++					const struct sweet_surface_plane *yp = &mq->s->planes[0];
++					IOLog("SWEET SURF DIAG: m2s %s surface %u %ux%u bpr %u off %u\n", q ? "to" : "from", mq->s->id, mq->w, mq->h,
++					    yp->bytesPerRow, yp->offset);
++					for (uint32_t rr = 0; rr < 24; rr++) {
++						char line[40];
++						for (uint32_t c = 0; c < 36; c++) {
++							uint32_t yy = rr * mq->h / 24, xx = c * mq->w / 36;
++							uint8_t v = mq->va[yp->offset + (uint64_t)yy * yp->bytesPerRow + xx];
++							line[c] = " .:-=+*#%@"[v * 10 / 256];
++						}
++						line[36] = 0;
++						IOLog("SWEET SURF DIAG: m2s |%s|\n", line);
++					}
++				}
++			}
++		}
+ 		t_in = t1 - t0;
+ 		t_work = t2 - t1;
+ 		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (s.va == cva ? "filtered, pool view" : "filtered");
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
 index db9fa80..387f479 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp

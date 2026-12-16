@@ -38,3 +38,39 @@ sub('''	lv_surface_fresh(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);
 	}''')
 open(p, 'w', newline='\n').write(s)
 print('mk_surfdiag: ok')
+
+# M2S: an ASCII picture (luma, 36 x 24) of the source and the result of backboardd's rotations
+p2 = f'{t}/iokit/Kernel/arm/LavenderM2Scaler.cpp'
+s2 = open(p2, newline='').read()
+old = '''		sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
+		t_in = t1 - t0;'''
+assert s2.count(old) == 1
+s2 = s2.replace(old, '''		sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
+		{
+			static uint32_t lv_sd_pics;             /* lavender DIAG (mk_surfdiag.py) */
+			char nm[32];
+			proc_selfname(nm, sizeof(nm));
+			if ((tf & 0x1c) != 0 && d.s->planeCount == 2 && d.w >= 1000 && lv_sd_pics < 6 && strcmp(nm, "backboardd") == 0) {
+				lv_sd_pics++;
+				const struct m2pic *pp[2] = { &s, &d };
+				for (int q = 0; q < 2; q++) {
+					const struct m2pic *mq = pp[q];
+					const struct sweet_surface_plane *yp = &mq->s->planes[0];
+					IOLog("SWEET SURF DIAG: m2s %s surface %u %ux%u bpr %u off %u\\n", q ? "to" : "from", mq->s->id, mq->w, mq->h,
+					    yp->bytesPerRow, yp->offset);
+					for (uint32_t rr = 0; rr < 24; rr++) {
+						char line[40];
+						for (uint32_t c = 0; c < 36; c++) {
+							uint32_t yy = rr * mq->h / 24, xx = c * mq->w / 36;
+							uint8_t v = mq->va[yp->offset + (uint64_t)yy * yp->bytesPerRow + xx];
+							line[c] = " .:-=+*#%@"[v * 10 / 256];
+						}
+						line[36] = 0;
+						IOLog("SWEET SURF DIAG: m2s |%s|\\n", line);
+					}
+				}
+			}
+		}
+		t_in = t1 - t0;''')
+open(p2, 'w', newline='\n').write(s2)
+print('mk_surfdiag m2s: ok')
