@@ -127,14 +127,14 @@ lv_surf_dump_cmd(const char *arg)
 			for (SweetSurface *b = a->allNext; b != NULL; b = b->allNext) {
 				uint64_t b1 = b->scanoutPhys + (b->poolSize ? b->poolSize : b->allocSize);
 				if (b->gpuPool && b->scanoutPhys != 0 && b->scanoutPhys < a1 && a->scanoutPhys < b1 && bad++ < 20) {
-					printf("LV SURF DUMP: overlap: %u %ux%u 0x%x by %s %#llx+%#llx and %u %ux%u 0x%x by %s %#llx+%#llx\n",
+					printf("LV SURF DUMP: overlap: %u %ux%u 0x%x by %s %#llx+%#llx and %u %ux%u 0x%x by %s %#llx+%#llx\\n",
 					    a->id, a->width, a->height, a->pixelFormat, a->creator, a->scanoutPhys, a1 - a->scanoutPhys,
 					    b->id, b->width, b->height, b->pixelFormat, b->creator, b->scanoutPhys, b1 - b->scanoutPhys);
 				}
 			}
 		}
 		IOLockUnlock(sweet_surface_lock);
-		printf("LV SURF DUMP: %u pool surfaces, %u overlaps\n", n, bad);
+		printf("LV SURF DUMP: %u pool surfaces, %u overlaps\\n", n, bad);
 		return;
 	}
 	SweetSurface *s = NULL;

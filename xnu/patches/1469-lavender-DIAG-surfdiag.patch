@@ -1,15 +1,15 @@
-From 1414c0efa4fdaacb491c4bc97c137325ba8736a4 Mon Sep 17 00:00:00 2001
+From ca6d8799c6059727e62d9f8684121c4f1ed71ac2 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 06:49:43 +0000
+Date: Wed, 16 Dec 2026 06:50:19 +0000
 Subject: [PATCH] lavender DIAG: who makes and CPU-locks big two-plane surfaces
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  bsd/dev/sweet_usb.c                   |   3 +
- iokit/Kernel/arm/LavenderM2Scaler.cpp |  25 +++++
+ iokit/Kernel/arm/LavenderM2Scaler.cpp |  25 ++++++
  iokit/Kernel/arm/SweetFramebuffer.cpp |  12 +++
- iokit/Kernel/arm/SweetSurface.cpp     | 126 ++++++++++++++++++++++++++
- 4 files changed, 166 insertions(+)
+ iokit/Kernel/arm/SweetSurface.cpp     | 124 ++++++++++++++++++++++++++
+ 4 files changed, 164 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 35531ae..c6cdddf 100644
@@ -85,7 +85,7 @@ index 2a8a1fc..6c9f678 100644
  			    yp->bytesPerRow, (const uint8_t *)(base + cp->offset), cp->bytesPerRow, yp->width, yp->height, full,
  			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index db9fa80..8b67dc9 100644
+index db9fa80..83f7cf8 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
 @@ -529,6 +529,13 @@ sweet_surface_report(void)
@@ -135,7 +135,7 @@ index db9fa80..8b67dc9 100644
  	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
  	s->release();
  	return ret;
-@@ -2319,3 +2345,103 @@ IOSurfaceRootUserClient::getTargetAndTrapForIndex(IOService **targetP, UInt32 in
+@@ -2319,3 +2345,101 @@ IOSurfaceRootUserClient::getTargetAndTrapForIndex(IOService **targetP, UInt32 in
  	return &sweet_surface_traps[index];
  }
  #endif /* SWEET */
@@ -185,16 +185,14 @@ index db9fa80..8b67dc9 100644
 +			for (SweetSurface *b = a->allNext; b != NULL; b = b->allNext) {
 +				uint64_t b1 = b->scanoutPhys + (b->poolSize ? b->poolSize : b->allocSize);
 +				if (b->gpuPool && b->scanoutPhys != 0 && b->scanoutPhys < a1 && a->scanoutPhys < b1 && bad++ < 20) {
-+					printf("LV SURF DUMP: overlap: %u %ux%u 0x%x by %s %#llx+%#llx and %u %ux%u 0x%x by %s %#llx+%#llx
-+",
++					printf("LV SURF DUMP: overlap: %u %ux%u 0x%x by %s %#llx+%#llx and %u %ux%u 0x%x by %s %#llx+%#llx\n",
 +					    a->id, a->width, a->height, a->pixelFormat, a->creator, a->scanoutPhys, a1 - a->scanoutPhys,
 +					    b->id, b->width, b->height, b->pixelFormat, b->creator, b->scanoutPhys, b1 - b->scanoutPhys);
 +				}
 +			}
 +		}
 +		IOLockUnlock(sweet_surface_lock);
-+		printf("LV SURF DUMP: %u pool surfaces, %u overlaps
-+", n, bad);
++		printf("LV SURF DUMP: %u pool surfaces, %u overlaps\n", n, bad);
 +		return;
 +	}
 +	SweetSurface *s = NULL;
