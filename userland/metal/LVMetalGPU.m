@@ -251,6 +251,11 @@ lv_gpu(void)
 			if (setatomic != NULL) {
 				setatomic(lv_bootarg("lv_metal_atomic", 0));
 			}
+			/* dispatchThreads: no threads past the grid (lvmtl cs_wrap_bounds); lv_metal_exact=0 runs whole groups */
+			void (*setexact)(int) = dlsym(h, "lvmtl_set_exact");
+			if (setexact != NULL) {
+				setexact((int)lv_bootarg("lv_metal_exact", 1));
+			}
 			void (*cstest)(void) = dlsym(h, "lvmtl_cstest");
 			if (lv_bootarg("lv_metal_cstest", 0) && cstest != NULL) {
 				cstest();

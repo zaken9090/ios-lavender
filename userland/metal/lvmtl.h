@@ -129,6 +129,7 @@ struct lvmtl_dispatch {
 	lvmtl_res *ssbo[LVMTL_MAX_BUF];
 	unsigned nssbo;
 	unsigned grid[3], block[3];             /* threadgroups, threads per threadgroup */
+	unsigned threads[3];                    /* dispatchThreads' grid in threads (0: whole threadgroups) */
 };
 void lvmtl_dispatch(const struct lvmtl_dispatch *d);
 void lvmtl_shader_destroy(void *shader, int stage);

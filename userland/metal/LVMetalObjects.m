@@ -1726,6 +1726,10 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	const struct lvmc_rec *rec = _pipe->_rec;
 	struct lvmtl_dispatch d;
 	memset(&d, 0, sizeof(d));
+	d.threads[0] = (unsigned)_lvThreads.width;
+	d.threads[1] = (unsigned)_lvThreads.height;
+	d.threads[2] = (unsigned)_lvThreads.depth;
+	_lvThreads = MTLSizeMake(0, 0, 0);
 	d.cs.shader = [_pipe lv_shaderForBlock:block];
 	if (d.cs.shader == NULL) {
 		return;
@@ -1864,13 +1868,14 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 }
 - (void)dispatchThreads:(MTLSize)n threadsPerThreadgroup:(MTLSize)t
 {
-	/* (non-uniform: whole threadgroups, the kernel's own bounds checks keep the extra threads out) */
+	/* (non-uniform: whole threadgroups; the threads past the grid skip the kernel, lvmtl cs_wrap_bounds) */
 	if (lv_tt_left > 0 && lv_tt_on(_pipe)) {
 		fprintf(stderr, "LVMetal: trace %s: dispatch threads %lux%lu in %lux%lu\n", _pipe != nil ? _pipe->_name.UTF8String : "-",
 		    (unsigned long)n.width, (unsigned long)n.height, (unsigned long)t.width, (unsigned long)t.height);
 	}
 	MTLSize g = MTLSizeMake((n.width + t.width - 1) / MAX(t.width, 1u), (n.height + t.height - 1) / MAX(t.height, 1u),
 	    (n.depth + t.depth - 1) / MAX(t.depth, 1u));
+	_lvThreads = n;
 	if (_pipe != nil && [_pipe->_name hasPrefix:@"pyramid"]) {
 		lv_diag_note(self, _tex[4], @"pyramid_downsample tex 4");
 	}

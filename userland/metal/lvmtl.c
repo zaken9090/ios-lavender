@@ -232,10 +232,59 @@ vs_find(void *cso)
    return NULL;
 }
 
+/*
+ * Metal's dispatchThreads runs exactly the threads of its grid: the threadgroups at the far edges are partial, the
+ * threads past the grid do not exist. Kernels rely on that and leave out their own bounds checks (the stabiliser's
+ * kernelDuplicateBottomRows copies the last row over the rows below and wrote over the frame). Gallium runs whole
+ * threadgroups, so the kernel's body goes into "if (global id < the grid)", the grid in threads from the pointer UBO
+ * (slot 1) after its LVMTL_MAX_BUF pointers. Not for kernels with barriers: a thread that leaves would hang them.
+ */
+static int cs_exact = 1;
+
+LVMTL_EXPORT void
+lvmtl_set_exact(int on)
+{
+   cs_exact = on;
+}
+
+static void
+cs_wrap_bounds(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   if (!impl)
+      return;
+   nir_foreach_block(blk, impl) {
+      nir_foreach_instr(in, blk) {
+         if (in->type == nir_instr_type_intrinsic &&
+             nir_instr_as_intrinsic(in)->intrinsic == nir_intrinsic_barrier &&
+             nir_intrinsic_execution_scope(nir_instr_as_intrinsic(in)) != SCOPE_NONE)
+            return;
+      }
+   }
+   NIR_PASS_V(nir, nir_lower_returns);
+   impl = nir_shader_get_entrypoint(nir);
+   nir_cf_list body;
+   nir_cf_extract(&body, nir_before_impl(impl), nir_after_impl(impl));
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   nir_def *size = nir->info.workgroup_size_variable ? nir_load_workgroup_size(&b)
+      : nir_imm_ivec3(&b, nir->info.workgroup_size[0], nir->info.workgroup_size[1], nir->info.workgroup_size[2]);
+   nir_def *gid = nir_iadd(&b, nir_imul(&b, nir_load_workgroup_id(&b), size), nir_load_local_invocation_id(&b));
+   nir_def *lim = nir_load_ubo(&b, 3, 32, nir_imm_int(&b, 1), nir_imm_int(&b, LVMTL_MAX_BUF * 8),
+                               .align_mul = 16, .align_offset = 0, .range_base = 0, .range = ~0);
+   nir_push_if(&b, nir_ball(&b, nir_ult(&b, gid, lim)));
+   nir_cf_reinsert(&body, b.cursor);
+   nir_pop_if(&b, NULL);
+   nir_metadata_preserve(impl, nir_metadata_none);
+   if (nir->info.num_ubos < 2)
+      nir->info.num_ubos = 2;
+}
+
 /* finalized NIR -> the driver's CSO for the stage */
 static void *
 make_cso(int stage, nir_shader *nir)
 {
+   if (stage == 2 && cs_exact)
+      cs_wrap_bounds(nir);
    char *err = screen->finalize_nir(screen, nir);
    if (err) {
       fprintf(stderr, "lvmtl: finalize: %s\n", err);
@@ -1146,13 +1195,24 @@ dispatch_locked(const struct lvmtl_dispatch *d)
    for (unsigned i = 0; i < cs.nsamp; i++)
       cs.samp[i] = cs_sampler(cs.samp[i]);
    bind_stage(PIPE_SHADER_COMPUTE, &cs);
-   u_upload_unmap(pctx->const_uploader);
    struct pipe_grid_info g = { 0 };
    g.work_dim = 3;
    for (int i = 0; i < 3; i++) {
       g.block[i] = d->block[i] ? d->block[i] : 1;
       g.grid[i] = d->grid[i];
    }
+   {
+      /* the pointers, then the grid in threads (cs_wrap_bounds) */
+      uint32_t u[LVMTL_MAX_BUF * 2 + 4] = { 0 };
+      memcpy(u, cs.ptr, MIN2(cs.nbuf, LVMTL_MAX_BUF) * 8);
+      for (int i = 0; i < 3; i++)
+         u[LVMTL_MAX_BUF * 2 + i] = d->threads[i] ? d->threads[i] : g.grid[i] * g.block[i];
+      struct pipe_constant_buffer cb = { 0 };
+      u_upload_data(pctx->const_uploader, 0, sizeof(u), 16, u, &cb.buffer_offset, &cb.buffer);
+      cb.buffer_size = sizeof(u);
+      pctx->set_constant_buffer(pctx, PIPE_SHADER_COMPUTE, 1, true, &cb);
+   }
+   u_upload_unmap(pctx->const_uploader);
    if (lv_dbg) {
       static int said;
       if (said++ < 24) {
