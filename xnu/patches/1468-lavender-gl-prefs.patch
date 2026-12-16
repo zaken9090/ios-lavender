@@ -1,0 +1,26 @@
+From 9d06d32c76d70da6cfcdb5c375c38de1bb00cc27 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 16 Dec 2026 00:01:10 +0000
+Subject: [PATCH] lavender: the GL loader also into Settings (Preferences)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/kern/kern_exec.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 124a520..8590682 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5654,7 +5654,7 @@ exec_inject_env(struct image_params *imgp, char *env, size_t size)
+ 			strlcpy(exec_inject_conf, arg, sizeof(exec_inject_conf));
+ 		} else if (exec_inject_conf[0] == 0) {
+ 			/* lavender (xnu/src/mk_glsoft.py): the GL loader for CoreImage in mediaserverd (softpipe) */
+-			strlcpy(exec_inject_conf, "/usr/lib/libtopaz-inject.dylib mediaserverd", sizeof(exec_inject_conf));
++			strlcpy(exec_inject_conf, "/usr/lib/libtopaz-inject.dylib mediaserverd Preferences", sizeof(exec_inject_conf));     /* (mk_glprefs.py) */
+ 		}
+ 		exec_inject_loaded = 1;
+ 	}
+-- 
+2.53.0
+

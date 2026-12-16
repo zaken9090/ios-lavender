@@ -8,13 +8,17 @@ and calls glDisable through an empty function table (pc 0): mediaserverd dies wh
 the lock screen asks for the flashlight.
 
 The loader (topaz_inject.c) now also gives our EAGLContext (libtopaz-gl) to the programs named in the
-boot-arg lv_gl_soft (comma list, default none), with OSMESA_SOFTWARE=1: Mesa draws with softpipe on the CPU.
+boot-arg lv_gl_soft (comma list, default Preferences), with OSMESA_SOFTWARE=1: Mesa draws with softpipe on the CPU.
 The kernel inserts the loader into mediaserverd (xnu 1383, topaz_inject default). backboardd is unchanged.
 
 mediaserverd used to be in the default list. It has a Metal device now (LVMetal's default lv_metal_procs), and
 CoreImage takes Metal: the photo's noise reduction (NRF) runs on the GPU through it. With OSMESA_SOFTWARE set in
 the process, LVMetal's GPU path came up on softpipe and failed (lvmtl_init), NRF's functions were "not in the
 cache" and every photo was green. lv_gl_soft=mediaserverd gives the old softpipe context back.
+
+Settings (Preferences) has the same crash: Notifications draws app icons through IconServices' CoreImage
+compositor (+[CIContext _MI_sharedIconCompositorContext]) and Settings closed (2026-12-16 tour). Preferences is
+the default now (the kernel inserts the loader into it, mk_glprefs.py); lv_gl_soft=x leaves it out.
 
 usage: patch_glsoft.py work/gpu/topaz_inject.c
 """
@@ -33,12 +37,12 @@ def sub(old, new):
 sub('''__attribute__((constructor))
 static void
 topaz_inject(void)
-{''', '''/* lavender (userland/gpu/patch_glsoft.py): is this program in lv_gl_soft (default none)? */
+{''', '''/* lavender (userland/gpu/patch_glsoft.py): is this program in lv_gl_soft (default Preferences)? */
 static int
 lv_gl_soft(const char *name, const char *args)
 {
 	const char *list = strstr(args, "lv_gl_soft=");
-	char want[256] = "";
+	char want[256] = "Preferences";        /* Settings: IconServices' CoreImage icon compositor */
 
 	if (list != NULL) {
 		size_t n = strcspn(list + 11, " ");
