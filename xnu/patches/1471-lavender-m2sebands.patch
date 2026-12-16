@@ -1,6 +1,6 @@
-From 149ba801dee518c52e14f103dee851d35c8c3cdf Mon Sep 17 00:00:00 2001
+From eb7c6a451267e596d7f613b14fe549977be8d6fd Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 10:42:38 +0000
+Date: Wed, 16 Dec 2026 10:56:10 +0000
 Subject: [PATCH] lavender: M2S 4:2:0 rotations in bands on the Silver cores
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -9,7 +9,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 145 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 978b2e0..db2613d 100644
+index 978b2e0..8969d29 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 @@ -459,10 +459,153 @@ m2s_place(int rot, uint32_t tf, uint32_t dw, uint32_t dh, uint32_t i, uint32_t j
@@ -74,7 +74,7 @@ index 978b2e0..db2613d 100644
 +	const uint32_t k = (uint32_t)(uintptr_t)arg;
 +	thread_bind_cluster_type(current_thread(), 'E', false);
 +	IOLockLock(s_m2s_block);
-+	uint32_t seen = s_m2s_gen;
++	uint32_t seen = 0;                      /* jobs count from 1: a thread started late still sees the first */
 +	for (;;) {
 +		while (s_m2s_gen == seen) {
 +			IOLockSleep(s_m2s_block, (void *)&s_m2s_gen, THREAD_UNINT);

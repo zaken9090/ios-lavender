@@ -85,7 +85,7 @@ m2s_band_worker(void *arg, wait_result_t)
 	const uint32_t k = (uint32_t)(uintptr_t)arg;
 	thread_bind_cluster_type(current_thread(), 'E', false);
 	IOLockLock(s_m2s_block);
-	uint32_t seen = s_m2s_gen;
+	uint32_t seen = 0;                      /* jobs count from 1: a thread started late still sees the first */
 	for (;;) {
 		while (s_m2s_gen == seen) {
 			IOLockSleep(s_m2s_block, (void *)&s_m2s_gen, THREAD_UNINT);
