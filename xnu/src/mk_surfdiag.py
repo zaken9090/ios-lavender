@@ -84,6 +84,7 @@ s = s.rstrip('\n') + '''
 
 /* lavender DIAG (mk_surfdiag.py) */
 extern "C" void lv_usb_shot_raw(uint64_t pa, uint32_t w, uint32_t h, uint32_t stride);
+extern "C" void *topaz_gpu_pool_cached(uint64_t pa);
 #define LV_SD_CH        (1u << 20)
 static uint8_t *lv_sd_va[4];
 static uint64_t lv_sd_pa[4];
@@ -114,15 +115,40 @@ lv_surf_dump_cmd(const char *arg)
 		lv_sd_va[lv_sd_n] = (uint8_t *)b->getBytesNoCopy();
 		lv_sd_pa[lv_sd_n] = b->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
 	}
+	if (*arg == 'O') {                      /* O: live GPU pool surfaces whose memory overlaps */
+		uint32_t n = 0, bad = 0;
+		IOLockLock(sweet_surface_lock);
+		for (SweetSurface *a = sweet_surface_all; a != NULL; a = a->allNext) {
+			if (!a->gpuPool || a->scanoutPhys == 0) {
+				continue;
+			}
+			n++;
+			uint64_t a1 = a->scanoutPhys + (a->poolSize ? a->poolSize : a->allocSize);
+			for (SweetSurface *b = a->allNext; b != NULL; b = b->allNext) {
+				uint64_t b1 = b->scanoutPhys + (b->poolSize ? b->poolSize : b->allocSize);
+				if (b->gpuPool && b->scanoutPhys != 0 && b->scanoutPhys < a1 && a->scanoutPhys < b1 && bad++ < 20) {
+					printf("LV SURF DUMP: overlap: %u %ux%u 0x%x by %s %#llx+%#llx and %u %ux%u 0x%x by %s %#llx+%#llx\n",
+					    a->id, a->width, a->height, a->pixelFormat, a->creator, a->scanoutPhys, a1 - a->scanoutPhys,
+					    b->id, b->width, b->height, b->pixelFormat, b->creator, b->scanoutPhys, b1 - b->scanoutPhys);
+				}
+			}
+		}
+		IOLockUnlock(sweet_surface_lock);
+		printf("LV SURF DUMP: %u pool surfaces, %u overlaps\n", n, bad);
+		return;
+	}
 	SweetSurface *s = NULL;
 	uint32_t skip = (arg[0] == 'S' || arg[0] == 'V' || arg[0] == 'B') && arg[1] == ' ' ? (uint32_t)(arg[2] - '0') : 0;
-	bool vid = arg[0] == 'V';               /* V: mediaserverd's 1920x1080 frames (the video layer's) */
+	bool vid = arg[0] == 'V', ui = arg[0] == 'U';  /* U: backboardd's newest screen-sized BGRA (the UI layer), from row 200 */               /* V: mediaserverd's 1920x1080 frames (the video layer's) */
 	const char *who = arg[0] == 'B' ? "backboardd" : "Camera";     /* B: backboardd's rotated ones (the display layer) */
 	IOLockLock(sweet_surface_lock);
 	for (SweetSurface *t = sweet_surface_all; t != NULL; t = t->allNext) {
 		bool want = vid ? t->width == 1920 && t->height == 1080 && strcmp(t->creator, "mediaserverd") == 0 :
 		    t->width == 1080 && t->height == 1920 && strcmp(t->creator, who) == 0;
-		if (want && t->planeCount == 2 && skip-- == 0) {
+		if (ui) {
+			want = t->width >= 1000 && t->height >= 2000 && t->bytesPerElement == 4 && strcmp(t->creator, "backboardd") == 0;
+		}
+		if (want && (ui || t->planeCount == 2) && skip-- == 0) {
 			s = t;
 			s->retain();
 			break;
@@ -134,16 +160,22 @@ lv_surf_dump_cmd(const char *arg)
 		return;
 	}
 	uint8_t *va = (uint8_t *)s->kernelAddress();
-	uint32_t len = MIN(s->allocSize, lv_sd_n * LV_SD_CH);
+	uint32_t from = ui ? 200 * s->bytesPerRow : 0;
+	uint32_t len = MIN(s->allocSize - MIN(from, s->allocSize), lv_sd_n * LV_SD_CH);
+	if (ui && s->gpuPool && s->scanoutPhys != 0) {
+		uint8_t *cv = (uint8_t *)topaz_gpu_pool_cached(s->scanoutPhys);
+		va = cv != NULL ? cv : va;
+	}
 	if (va != NULL) {
 		sweet_dcache_flush((vm_offset_t)va, s->allocSize);
+		va += from;
 		for (uint32_t o = 0; o < len; o += LV_SD_CH) {
 			memcpy(lv_sd_va[o / LV_SD_CH], va + o, MIN(LV_SD_CH, len - o));
 		}
 		lv_sd_len = len;
 	}
-	printf("LV SURF DUMP: surface %u %ux%u fmt 0x%x by %s: planes bpr %u/%u off %u/%u alloc %u, %u bytes kept\\n", s->id,
-	    s->width, s->height, s->pixelFormat, s->creator, s->planes[0].bytesPerRow, s->planes[1].bytesPerRow,
+	printf("LV SURF DUMP: surface %u %ux%u fmt 0x%x bpr %u pool %d pa %#llx by %s: planes bpr %u/%u off %u/%u alloc %u, %u bytes kept\\n", s->id,
+	    s->width, s->height, s->pixelFormat, s->bytesPerRow, s->gpuPool, s->scanoutPhys, s->creator, s->planes[0].bytesPerRow, s->planes[1].bytesPerRow,
 	    s->planes[0].offset, s->planes[1].offset, s->allocSize, va != NULL ? len : 0);
 	s->release();
 }
