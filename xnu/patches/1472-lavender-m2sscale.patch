@@ -1,6 +1,6 @@
-From c864af958b3d14f1f4bd04baae623fe20ea05e3d Mon Sep 17 00:00:00 2001
+From 7320da37ba897076bea9f0a9527ff1dd60360188 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 16:09:07 +0000
+Date: Wed, 16 Dec 2026 16:38:49 +0000
 Subject: [PATCH] lavender: M2S 4:2:0 scaling (zoom) without a call per pixel
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

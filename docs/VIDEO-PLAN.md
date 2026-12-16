@@ -431,6 +431,13 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   + 4 Silver the default (lv_cam_bands=1 lv_cam_ebands=4; conversion 14-20 ms a frame): 93 frames in 3.1 s, 91 of
   92 gaps 33 ms (run df1216a); 2 Gold + 4 Silver ~28 a second, 1 Gold alone ~26. lv_cam_bands=4 lv_cam_ebands=0:
   as before. Tools: lv_m2s_log=3000 (every transfer), sweetprof=mediaserverd during a recording.
+- **Zoom in the Camera's Video mode (2026-12-16, xnu 1472, open).** User test: the preview lags and shakes while
+  zooming and after going back to 1x. Each zoomed preview frame is a scaled M2S rotation (2304x1296 window ->
+  1080x1920), which took the per-pixel loop: ~152 ms a frame (run zm1216b). 1472 (mk_m2sscale.py) walks each
+  destination row with a fixed source step, bit-exact with the old loop: 67 ms (run zm1216c). Still above a frame
+  (33 ms); next: the scaled rows split between threads. Other points of the same user test (2026-12-16): Time-lapse
+  preview jerky with doubled images, Slo-mo tears, Portrait preview lags, the lens (AF actuator) audible and the
+  phone warm after 10 minutes of camera use.
 - **Time-lapse movie plays (2026-12-16).** nebulad crashed after a stabiliser error (no Metal device in nebulad):
   fixed by a device for nebulad and the stabiliser's NIR made again (METAL-PLAN 2026-12-16). Open: in the played
   movie view a band showed the scene four times, squeezed, with a yellow tint, and a teal block of stripes - every

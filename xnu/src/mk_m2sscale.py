@@ -5,7 +5,8 @@ one, which went through the per-pixel loop (m2s_place and m2s_fetch for every pi
 ~152 ms a frame, so the preview lagged and shook while zooming (run zm1216b, lv_m2s_log=5000). Now 4:2:0 to 4:2:0
 with a scale and any rotation walks each destination row with a fixed source step: luma bilinear and chroma
 nearest exactly as m2s_fetch (bit-exact on the host for all 8 orientations, scales up and down, sub-rectangles),
-the range converted only when source and destination differ. Boot-arg lv_m2s_scale=0: the per-pixel loop.
+the range converted only when source and destination differ: 152 -> 67 ms a zoomed preview frame on the phone
+(run zm1216c; preview correct at 1.4x). Boot-arg lv_m2s_scale=0: the per-pixel loop.
 
 usage: python mk_m2sscale.py XNU_TREE
 """
