@@ -380,3 +380,12 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
     draws' textures and geometry, NRF's chroma targets read back through the GPU per encoder), lv_mtt=PREFIX
     (kernel dispatch trace), xnu lv_ave_chk=1 (impossible-chroma blocks in what AVE hands Venus). Photos decodes HEIC
     in software (the D5500 tile session does not open).
+- 2026-12-16, time-lapse (nebulad): nebulad had no Metal device, so VideoStabilizationV2 failed (AVFoundation
+  -11801) and AVOfflineVideoStabilizer's error path released its processor twice (nebulad crashed, the movie stayed a
+  still poster). lv_metal_procs default now has nebulad. Its movie then had stripes of one colour: the cache's NIR of
+  the stabiliser's fragment functions (all without function constants, so taken as cached) was made before the
+  lvlower fix of 2026-12-13 evening (fragment inputs interpolated) and read the texture coordinates flat, one value a
+  triangle; the luma function has a constant and was made at run time, so luma was right and chroma constant along
+  each row. tools/metalcache.py --renir LIBS makes a cache's NIR again with the current spv2ir3 (local cache all13:
+  all12 with library 5, the stabiliser, made again). A whole-cache --renir also changes Aegir, NRF (still denoise),
+  Siri and particle fragment functions: the photos got smoother and green, so it stays for its own work.

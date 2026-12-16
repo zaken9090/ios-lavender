@@ -149,7 +149,6 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	NSUInteger _off[31];
 	id _tex[31], _samp[16];
 	LVComputePipeline *_pipe;
-	MTLSize _lvThreads;               /* dispatchThreads' grid for the next record */
 }
 @property (nonatomic) NSUInteger dispatches;
 @end

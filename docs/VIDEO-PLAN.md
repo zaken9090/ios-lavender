@@ -422,3 +422,7 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   repeat the previous one (frame-to-frame difference 0 while the torch was lit), the Time-lapse movie writer
   crashes in nebulad (AVOfflineVideoStabilizer teardown after its stabilization failed), the microphone level is
   low (RMS 16-66 in a quiet room at the analog gain's maximum).
+- **Time-lapse movie plays (2026-12-16).** nebulad crashed after a stabiliser error (no Metal device in nebulad):
+  fixed by a device for nebulad and the stabiliser's NIR made again (METAL-PLAN 2026-12-16). Open: in the played
+  movie a band of the frame shows the scene four times, squeezed, with a yellow tint (the camera preview is clean;
+  it comes after the capture: the 4224x2376 -> 2240x1260 scaling, the stabiliser or the encoder).

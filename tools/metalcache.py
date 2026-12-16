@@ -10,6 +10,8 @@ goes into the payload as LVMetal.cache (mkpayload.py --userland folder), never i
 usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH [--base OLD.cache] lib1.metallib [lib2.metallib[:fn1,fn2,...] ...]
   --base OLD.cache keeps an existing cache's functions and libraries and adds the new libraries' behind them (a
   name the old cache has stays the old one's)
+  --renir [5,7] (with --base) makes the base's NIR again from its libraries' SPIR-V with the given spv2ir3 (a lowering
+  fix: NIR made before it keeps the old code, for example fragment inputs read flat before 2026-12-13 evening)
   lib:fn1,fn2 translates only those functions of a library (big ones such as MPSImage have functions Iridium cannot
   take, and a whole-library translation stops at the first; IRIDIUM_ONLY, a local Iridium patch)
 
@@ -91,7 +93,8 @@ def main():
     ap.add_argument("--mtl2spv", required=True)
     ap.add_argument("--spv2ir3", required=True)
     ap.add_argument("--base")
-    ap.add_argument("libs", nargs="+")
+    ap.add_argument("--renir", nargs="?", const="all", help="all, or library indexes: 5,7")
+    ap.add_argument("libs", nargs="*")
     a = ap.parse_args()
     funcs, fails, spvs = [], [], []
     old = []        # (record bytes, NIR blob) of the base cache, as they are
@@ -108,6 +111,26 @@ def main():
             _, _, o, n = struct.unpack_from("<64sIII", r, 0)
             old.append((r, d[o:o + n]))
     with tempfile.TemporaryDirectory() as tmp:
+        if a.renir:
+            redone, kept = 0, []
+            for i, (r, nir) in enumerate(old):
+                name = r[:64].split(b"\0")[0].decode()
+                stage, lib = struct.unpack_from("<I", r, 64)[0], struct.unpack_from("<I", r, RECORD - 4)[0]
+                if a.renir != "all" and str(lib) not in a.renir.split(","):
+                    continue
+                spv = os.path.join(tmp, f"b{lib}.spv")
+                if not os.path.exists(spv):
+                    open(spv, "wb").write(spvs[lib])
+                out = os.path.join(tmp, "re.nir")
+                if os.path.exists(out):
+                    os.remove(out)
+                q = subprocess.run([a.spv2ir3, spv, name, "vfk"[stage], "-o", out], capture_output=True, text=True)
+                if q.returncode or not os.path.exists(out):
+                    kept.append(name)
+                    continue
+                old[i] = (r, open(out, "rb").read())
+                redone += 1
+            print(f"renir {a.renir}: {redone} made again, {len(kept)} failed (kept as they were): {kept[:20]}")
         for li, lib in enumerate(a.libs):
             spv = os.path.join(tmp, f"l{li}.spv")
             env = dict(os.environ)

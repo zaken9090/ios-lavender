@@ -572,15 +572,6 @@ lv_stage_note(const char *what, LVTexture *t, const uint8_t *base, unsigned bpr)
 		}
 		snprintf(chk, sizeof(chk), ", blocks %u magenta %u green (first at texel %u,%u)", mag, grn, fx, fy);
 	}
-	if (t->_iosurfacePlane == 1) {      /* DIAG: the middle row and column, first byte, 24 points each */
-		char rw[24 * 3 + 1] = "", cl[24 * 3 + 1] = "";
-		for (unsigned k = 0; k < 24; k++) {
-			size_t x = (size_t)t->_width * k / 24, y = (size_t)t->_height * k / 24;
-			snprintf(rw + k * 3, 4, "%02x ", base[(size_t)(t->_height / 2) * bpr + x * bpp]);
-			snprintf(cl + k * 3, 4, "%02x ", base[y * bpr + (size_t)(t->_width / 2) * bpp]);
-		}
-		fprintf(stderr, "LVMetal: staged %s: IOSurface %u row %s| col %s\n", what, IOSurfaceGetID(t->_iosurface), rw, cl);
-	}
 	fprintf(stderr, "LVMetal: staged %s: IOSurface %u plane %lu view %lux%lu fmt %lu, mid %02x %02x %02x %02x, sum of 256 %lu, grid %s%s\n",
 	    what, IOSurfaceGetID(t->_iosurface), (unsigned long)t->_iosurfacePlane, (unsigned long)t->_width,
 	    (unsigned long)t->_height, (unsigned long)t->_pixelFormat, m[0], m[1], m[2], m[3], sum, grid, chk);
@@ -1201,34 +1192,6 @@ lv_default_depth(void)
 	if (_pipe == nil || ![_pipe lv_drawable] || count == 0 || n == 0) {
 		return;
 	}
-	static int visdbg = -1;          /* DIAG lv_visdbg=N: the first N stabiliser draws' arguments */
-	if (visdbg < 0) {
-		visdbg = (int)lv_bootarg("lv_visdbg", 0);
-	}
-	if (visdbg > 0 && [_pipe->_names containsString:@"Transform"]) {
-		visdbg--;
-		const float *m = _buf[0][1] != nil ? (const float *)((const uint8_t *)[_buf[0][1] contents] + _off[0][1]) : NULL;
-		const float *w = _buf[0][2] != nil ? (const float *)((const uint8_t *)[_buf[0][2] contents] + _off[0][2]) : NULL;
-		const float *a = _buf[0][0] != nil ? (const float *)((const uint8_t *)[_buf[0][0] contents] + _off[0][0]) : NULL;
-		const uint8_t *f = _buf[1][0] != nil ? (const uint8_t *)[_buf[1][0] contents] + _off[1][0] : NULL;
-		fprintf(stderr, "LVMetal: vis draw %s prim %lu start %lu count %lu inst %lu idx %d | m0 %s | w %s | attr %s | fs %s\n",
-		    _pipe->_names.UTF8String, (unsigned long)t, (unsigned long)start, (unsigned long)count, (unsigned long)n, ib != nil,
-		    m ? [NSString stringWithFormat:@"%g %g %g / %g %g %g / %g %g %g (len %lu)", m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9],
-		        m[10], (unsigned long)[_buf[0][1] length]].UTF8String : "-",
-		    w ? [NSString stringWithFormat:@"%g", w[0]].UTF8String : "-",
-		    a ? [NSString stringWithFormat:@"%g %g %g %g %g %g", a[0], a[1], a[2], a[3], a[4], a[5]].UTF8String : "-",
-		    f ? [NSString stringWithFormat:@"%u | %g %g %g %g", f[0], ((const float *)(f + 16))[0], ((const float *)(f + 16))[1],
-		        ((const float *)(f + 16))[2], ((const float *)(f + 16))[3]].UTF8String : "-");
-		id<MTLTexture> t0 = _tex[1][0], rt0 = self.pass.colorAttachments[0].texture;
-		fprintf(stderr, "LVMetal: vis draw tex %lux%lu fmt %lu surf %u plane %lu -> rt %lux%lu fmt %lu surf %u plane %lu | vp %d %g %g %g %g | "
-		    "ntex %u slot %u samp %p\n",
-		    (unsigned long)t0.width, (unsigned long)t0.height, (unsigned long)t0.pixelFormat,
-		    t0.iosurface ? IOSurfaceGetID(t0.iosurface) : 0, (unsigned long)t0.iosurfacePlane, (unsigned long)rt0.width,
-		    (unsigned long)rt0.height, (unsigned long)rt0.pixelFormat, rt0.iosurface ? IOSurfaceGetID(rt0.iosurface) : 0,
-		    (unsigned long)rt0.iosurfacePlane, _hasViewport, _viewport.originX, _viewport.originY, _viewport.width,
-		    _viewport.height, _pipe->_rec[1]->ntex, _pipe->_rec[1]->ntex ? (unsigned)_pipe->_rec[1]->tex[0].slot : 0,
-		    (__bridge void *)_samp[1][0]);
-	}
 	static int ccwflip = -1;
 	if (ccwflip < 0) {
 		ccwflip = lv_bootarg("lv_metal_ccwflip", 0) != 0;
@@ -1744,10 +1707,6 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	const struct lvmc_rec *rec = _pipe->_rec;
 	struct lvmtl_dispatch d;
 	memset(&d, 0, sizeof(d));
-	d.threads[0] = (unsigned)_lvThreads.width;
-	d.threads[1] = (unsigned)_lvThreads.height;
-	d.threads[2] = (unsigned)_lvThreads.depth;
-	_lvThreads = MTLSizeMake(0, 0, 0);
 	d.cs.shader = [_pipe lv_shaderForBlock:block];
 	if (d.cs.shader == NULL) {
 		return;
@@ -1886,14 +1845,13 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 }
 - (void)dispatchThreads:(MTLSize)n threadsPerThreadgroup:(MTLSize)t
 {
-	/* (non-uniform: whole threadgroups; the threads past the grid skip the kernel, lvmtl cs_wrap_bounds) */
+	/* (non-uniform: whole threadgroups, the kernel's own bounds checks keep the extra threads out) */
 	if (lv_tt_left > 0 && lv_tt_on(_pipe)) {
 		fprintf(stderr, "LVMetal: trace %s: dispatch threads %lux%lu in %lux%lu\n", _pipe != nil ? _pipe->_name.UTF8String : "-",
 		    (unsigned long)n.width, (unsigned long)n.height, (unsigned long)t.width, (unsigned long)t.height);
 	}
 	MTLSize g = MTLSizeMake((n.width + t.width - 1) / MAX(t.width, 1u), (n.height + t.height - 1) / MAX(t.height, 1u),
 	    (n.depth + t.depth - 1) / MAX(t.depth, 1u));
-	_lvThreads = n;
 	if (_pipe != nil && [_pipe->_name hasPrefix:@"pyramid"]) {
 		lv_diag_note(self, _tex[4], @"pyramid_downsample tex 4");
 	}

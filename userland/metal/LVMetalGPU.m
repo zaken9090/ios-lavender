@@ -251,11 +251,6 @@ lv_gpu(void)
 			if (setatomic != NULL) {
 				setatomic(lv_bootarg("lv_metal_atomic", 0));
 			}
-			/* dispatchThreads: no threads past the grid (lvmtl cs_wrap_bounds); lv_metal_exact=0 runs whole groups */
-			void (*setexact)(int) = dlsym(h, "lvmtl_set_exact");
-			if (setexact != NULL) {
-				setexact((int)lv_bootarg("lv_metal_exact", 1));
-			}
 			void (*cstest)(void) = dlsym(h, "lvmtl_cstest");
 			if (lv_bootarg("lv_metal_cstest", 0) && cstest != NULL) {
 				cstest();
@@ -528,11 +523,7 @@ lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
 	if (v == nil) {
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
 		unsigned n = (unsigned)(specs.length / sizeof(struct lvmtl_spec));
-		static int fresh = -1;      /* DIAG lv_metal_spv=1: functions without constants from the SPIR-V too */
-		if (fresh < 0) {
-			fresh = (int)lv_bootarg("lv_metal_spv", 0);
-		}
-		if (n == 0 && !(fresh && rec->lib < nlibs && lib_size[rec->lib] != 0 && api.shader_spirv2 != NULL)) {
+		if (n == 0) {
 			s = api.shader_create((int)rec->stage, cache + rec->nir_off, rec->nir_size);
 		} else if (rec->lib < nlibs && lib_size[rec->lib] != 0) {
 			char name[65];
