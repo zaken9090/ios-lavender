@@ -1,0 +1,109 @@
+From 653b81be914f7a8358b91fc48277baaf60ffacb0 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 16 Dec 2026 20:44:34 +0000
+Subject: [PATCH] lavender: the profiler walks user stacks
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ osfmk/kern/exception.c | 64 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 64 insertions(+)
+
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 0732a58..4a9ccac 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1239,6 +1239,26 @@ void lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs);
+ #define LVP_N 16384
+ static uint64_t lvp_pc[LVP_N], lvp_lr[LVP_N];
+ static uint64_t lvp_lr2[LVP_N];                 /* lavender (mk_profkcaller.py): kernel samples, one frame up */
++#define LVP_UD 12                               /* lavender (mk_profustack.py): user return addresses a sample */
++static uint64_t lvp_ustk[LVP_N][LVP_UD];
++static uint32_t lvp_ud;                         /* sweetprof_ustk */
++
++/* a user word through the interrupted thread's translation; false if not mapped */
++static bool
++lvp_uread(uint64_t va, uint64_t *out)
++{
++	uint64_t par;
++	__asm__ volatile ("at s1e0r, %1\n\tisb\n\tmrs %0, par_el1" : "=r"(par) : "r"(va));
++	if (par & 1) {
++		return false;
++	}
++	pmap_paddr_t pa = (par & 0x0000fffffffff000ull) | (va & 0xfffull);
++	if (!pa_valid(pa)) {
++		return false;
++	}
++	*out = *(volatile const uint64_t *)phystokv(pa);
++	return true;
++}
+ static uint64_t lvp_tid[LVP_N];                 /* lavender: each sample's thread (mk_profthreads.py) */
+ static uint8_t lvp_user[LVP_N];
+ static volatile uint32_t lvp_n, lvp_looks;
+@@ -1263,6 +1283,24 @@ lvp_handler(void *arg __unused)
+ 	lvp_lr[i] = get_saved_state_lr(is);
+ 	lvp_tid[i] = thread_tid(th);
+ 	lvp_lr2[i] = 0;
++	if (lvp_user[i] && lvp_ud != 0) {      /* (mk_profustack.py) */
++		uint64_t fp = get_saved_state_fp(is), next, ret;
++		uint32_t d = 0;
++		for (; d < lvp_ud && fp != 0 && (fp & 7) == 0 && fp < (1ull << 47); d++) {
++			if (!lvp_uread(fp + 8, &ret) || !lvp_uread(fp, &next)) {
++				break;
++			}
++			lvp_ustk[i][d] = ret & 0x0000fffffffffffcull;
++			if (next <= fp || next - fp > (1u << 20)) {
++				d++;
++				break;
++			}
++			fp = next;
++		}
++		for (; d < LVP_UD; d++) {
++			lvp_ustk[i][d] = 0;
++		}
++	}
+ 	if (!lvp_user[i]) {
+ 		uint64_t fp = get_saved_state_fp(is), lo = th->kernel_stack, hi = lo + kernel_stack_size;
+ 		if (fp >= lo && fp + 16 <= hi && (fp & 7) == 0) {
+@@ -1557,6 +1595,10 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
+ 	int dummy = 0;
+ 
+ 	lvp_n = lvp_looks = 0;
++	lvp_ud = 0;
++	if (PE_parse_boot_argn("sweetprof_ustk", &lvp_ud, sizeof(lvp_ud)) && lvp_ud > LVP_UD) {
++		lvp_ud = LVP_UD;
++	}
+ 	lvp_task = task;
+ 	clock_interval_to_deadline(secs, NSEC_PER_SEC, &end);
+ 	printf("SPF %s: sampling every %u us for %u s\n", name, us, secs);
+@@ -1673,6 +1715,28 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
+ 		}
+ 	}
+ 	lvp_top(name, "k lr2", kbuf, nk, 30, NULL);
++	if (lvp_ud != 0) {                      /* (mk_profustack.py) each return address once a sample */
++		uint32_t cap = n * LVP_UD, m = 0;
++		uint64_t *all = (uint64_t *)kalloc_data(cap * sizeof(uint64_t), Z_WAITOK);
++		if (all != NULL) {
++			for (uint32_t i = 0; i < n; i++) {
++				if (!lvp_user[i]) {
++					continue;
++				}
++				for (uint32_t d = 0; d < LVP_UD && lvp_ustk[i][d] != 0; d++) {
++					bool seen = false;
++					for (uint32_t e = 0; e < d; e++) {
++						seen |= lvp_ustk[i][e] == lvp_ustk[i][d];
++					}
++					if (!seen) {
++						all[m++] = lvp_ustk[i][d];
++					}
++				}
++			}
++			lvp_top(name, "u stk", all, m, 60, map);
++			kfree_data(all, cap * sizeof(uint64_t));
++		}
++	}
+ 	printf("SPF %s: done\n", name);
+ }
+ 
+-- 
+2.53.0
+
