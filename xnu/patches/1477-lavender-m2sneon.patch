@@ -1,15 +1,18 @@
-From 9b0b7008417e38b084fb65ed2de8ba346fab0bae Mon Sep 17 00:00:00 2001
+From bc6813ac583eb3d95484faf42f2773fed832efa9 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 23:34:06 +0000
+Date: Wed, 16 Dec 2026 23:59:37 +0000
 Subject: [PATCH] lavender: M2S's P3 conversion and 10-bit packing with NEON
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
  iokit/Kernel/arm/LavenderM2Neon.h     | 74 +++++++++++++++++++++++++++
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 10 +++-
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 12 ++++-
+ iokit/Kernel/arm/LavenderNeon.cpp     | 22 ++++++++
  iokit/conf/Makefile.arm64             |  2 +
- 3 files changed, 85 insertions(+), 1 deletion(-)
+ iokit/conf/files.arm64                |  1 +
+ 5 files changed, 110 insertions(+), 1 deletion(-)
  create mode 100644 iokit/Kernel/arm/LavenderM2Neon.h
+ create mode 100644 iokit/Kernel/arm/LavenderNeon.cpp
 
 diff --git a/iokit/Kernel/arm/LavenderM2Neon.h b/iokit/Kernel/arm/LavenderM2Neon.h
 new file mode 100644
@@ -92,14 +95,16 @@ index 0000000..7611ec0
 +}
 +#endif
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 621c8b3..71dd37a 100644
+index 621c8b3..618399b 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-@@ -304,11 +304,18 @@ m2s_twin(SweetSurface *p)
+@@ -304,11 +304,20 @@ m2s_twin(SweetSurface *p)
  	return t;
  }
  
-+#include "LavenderM2Neon.h"     /* lavender (mk_m2sneon.py) */
++/* lavender (mk_m2sneon.py), LavenderNeon.cpp: each returns the samples done from the row's start */
++extern "C" uint32_t lv_neon_row_pack10(uint32_t *dst, const uint8_t *src, uint32_t n, bool full);
++extern "C" uint32_t lv_neon_row_p3(uint8_t *y0, uint8_t *y1, uint8_t *c, uint32_t w, int ka, int kb, int lo, int hi);
 +static uint32_t s_m2s_neon = 1;         /* lv_m2s_neon=0: the scalar loops */
 +
  /* one row of 8-bit samples as 10-bit, three a word, low bits first */
@@ -108,22 +113,22 @@ index 621c8b3..71dd37a 100644
  {
  	uint32_t x = 0;
 +	if (s_m2s_neon) {
-+		x = lv_neon_pack10(dst, src, n, full);
++		x = lv_neon_row_pack10(dst, src, n, full);
 +		dst += x / 3;
 +	}
  	if (full) {
  		for (; x + 2 < n; x += 3) {
  			uint32_t a = src[x], b = src[x + 1], c = src[x + 2];
-@@ -356,7 +363,7 @@ m2s_p3_pack(SweetSurface *p, const struct m2pic *d, bool p3)
+@@ -356,7 +365,7 @@ m2s_p3_pack(SweetSurface *p, const struct m2pic *d, bool p3)
  		uint8_t *c = d->va + cp->offset + (uint64_t)cy * cp->bytesPerRow;
  		uint8_t *y0 = d->va + yp->offset + (uint64_t)(2 * cy) * yp->bytesPerRow, *y1 = y0 + yp->bytesPerRow;
  		if (p3) {
 -			for (uint32_t cx = 0; cx < d->w / 2; cx++) {
-+			for (uint32_t cx = s_m2s_neon ? lv_neon_p3(y0, y1, c, d->w, ka, kb, lo, hi) / 2 : 0; cx < d->w / 2; cx++) {
++			for (uint32_t cx = s_m2s_neon ? lv_neon_row_p3(y0, y1, c, d->w, ka, kb, lo, hi) / 2 : 0; cx < d->w / 2; cx++) {
  				int cb = (int)c[2 * cx] - 128, cr = (int)c[2 * cx + 1] - 128;
  				int dl = (ka * cb + kb * cr) >> 12;
  				if (dl != 0) {
-@@ -956,6 +963,7 @@ lv_m2s_start(void)
+@@ -956,6 +965,7 @@ lv_m2s_start(void)
  		return;
  	}
  	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));
@@ -131,8 +136,36 @@ index 621c8b3..71dd37a 100644
  	PE_parse_boot_argn("lv_m2s_shown", &s_m2s_shown, sizeof(s_m2s_shown));     /* (mk_m2sshown.py) */
  	PE_parse_boot_argn("lv_m2s_scale", &s_m2s_scale, sizeof(s_m2s_scale));     /* (mk_m2sscale.py) */
  	PE_parse_boot_argn("lv_m2s_sbands", &s_m2s_sbands, sizeof(s_m2s_sbands));
+diff --git a/iokit/Kernel/arm/LavenderNeon.cpp b/iokit/Kernel/arm/LavenderNeon.cpp
+new file mode 100644
+index 0000000..868d3e2
+--- /dev/null
++++ b/iokit/Kernel/arm/LavenderNeon.cpp
+@@ -0,0 +1,22 @@
++/*
++ * lavender (mk_m2sneon.py): the camera path's NEON loops, apart from the kernel's headers (their uint32x4_t is not
++ * arm_neon.h's). Called a row at a time.
++ */
++#include "LavenderM2Neon.h"
++
++extern "C" {
++uint32_t lv_neon_row_pack10(uint32_t *dst, const uint8_t *src, uint32_t n, bool full);
++uint32_t lv_neon_row_p3(uint8_t *y0, uint8_t *y1, uint8_t *c, uint32_t w, int ka, int kb, int lo, int hi);
++
++uint32_t
++lv_neon_row_pack10(uint32_t *dst, const uint8_t *src, uint32_t n, bool full)
++{
++	return lv_neon_pack10(dst, src, n, full);
++}
++
++uint32_t
++lv_neon_row_p3(uint8_t *y0, uint8_t *y1, uint8_t *c, uint32_t w, int ka, int kb, int lo, int hi)
++{
++	return lv_neon_p3(y0, y1, c, w, ka, kb, lo, hi);
++}
++}
 diff --git a/iokit/conf/Makefile.arm64 b/iokit/conf/Makefile.arm64
-index 83af9ef..7380ef8 100644
+index 83af9ef..fef68f9 100644
 --- a/iokit/conf/Makefile.arm64
 +++ b/iokit/conf/Makefile.arm64
 @@ -21,6 +21,8 @@ IOHibernateRestoreKernel.o_CFLAGS_ADD += $(CFLAGS_NOLTO_FLAG) -fno-sanitize=addr
@@ -140,10 +173,22 @@ index 83af9ef..7380ef8 100644
  
  IOHibernateIO.cpo_INCFLAGS += -I$(SRCROOT)/osfmk
 +# lavender (mk_m2sneon.py): arm_neon.h, the compiler's own headers after the kernel's
-+LavenderM2Scaler.cpo_INCFLAGS += -idirafter $(shell $(CC) -print-resource-dir)/include
++LavenderNeon.cpo_INCFLAGS += -idirafter $(shell $(CC) -print-resource-dir)/include
  IOHibernateRestoreKernel.o_INCFLAGS += -I$(SRCROOT)/osfmk
  
  ######################################################################
+diff --git a/iokit/conf/files.arm64 b/iokit/conf/files.arm64
+index a51f86d..e28d4af 100644
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -25,6 +25,7 @@ iokit/Kernel/arm/LavenderAudio.cpp                               optional iokitc
+ iokit/Kernel/arm/LavenderThermal.cpp                             optional iokitcpp
+ iokit/Kernel/arm/LavenderVenus.cpp                               optional iokitcpp
+ iokit/Kernel/arm/LavenderIsp.cpp                                 optional iokitcpp
++iokit/Kernel/arm/LavenderNeon.cpp                                optional iokitcpp
+ iokit/Kernel/arm/LavenderM2Scaler.cpp                            optional iokitcpp
+ iokit/Kernel/arm/LavenderJpeg.cpp                                optional iokitcpp
+ iokit/Kernel/arm/LavenderAve.cpp                                 optional iokitcpp
 -- 
 2.53.0
 
