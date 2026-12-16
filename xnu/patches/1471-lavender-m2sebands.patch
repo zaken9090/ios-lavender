@@ -1,6 +1,6 @@
-From eff21db492ffcf42b96467da274e8d7bfaa80c0f Mon Sep 17 00:00:00 2001
+From 7a5cd964ad1440a18cb772edbe1ad9d63722eb79 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 11:15:28 +0000
+Date: Wed, 16 Dec 2026 11:45:00 +0000
 Subject: [PATCH] lavender: M2S 4:2:0 rotations in bands on the Silver cores
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
