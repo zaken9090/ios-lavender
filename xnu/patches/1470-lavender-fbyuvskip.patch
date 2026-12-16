@@ -1,0 +1,31 @@
+From f4d61629bb8ef8c7da03ba5d611abc570785cded Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 16 Dec 2026 07:22:51 +0000
+Subject: [PATCH] lavender: a 4:2:0 display layer is not drawn again as a
+ 32-bit one
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 2a8a1fc..807efaa 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -3575,6 +3575,12 @@ AppleCLCD::present(const uint8_t *rec)
+ 			OSSafeReleaseNULL(s);
+ 			continue;
+ 		}
++		/* lavender (mk_fbyuvskip.py): a 4:2:0 layer was drawn above already (its bytes per element can say 4) */
++		if (sweet_fb_fit_on() && s->planeCount == 2 &&
++		    (s->pixelFormat == 0x34323066u || s->pixelFormat == 0x34323076u)) {
++			s->release();
++			continue;
++		}
+ 		(void)topaz_surface_drawn(s, 100);
+ 		uintptr_t src = s->kernelAddress();
+ 		uint32_t bpe = s->bytesPerElement ? s->bytesPerElement : 4;
+-- 
+2.53.0
+
