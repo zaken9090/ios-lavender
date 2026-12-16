@@ -572,6 +572,15 @@ lv_stage_note(const char *what, LVTexture *t, const uint8_t *base, unsigned bpr)
 		}
 		snprintf(chk, sizeof(chk), ", blocks %u magenta %u green (first at texel %u,%u)", mag, grn, fx, fy);
 	}
+	if (t->_iosurfacePlane == 1) {      /* DIAG: the middle row and column, first byte, 24 points each */
+		char rw[24 * 3 + 1] = "", cl[24 * 3 + 1] = "";
+		for (unsigned k = 0; k < 24; k++) {
+			size_t x = (size_t)t->_width * k / 24, y = (size_t)t->_height * k / 24;
+			snprintf(rw + k * 3, 4, "%02x ", base[(size_t)(t->_height / 2) * bpr + x * bpp]);
+			snprintf(cl + k * 3, 4, "%02x ", base[y * bpr + (size_t)(t->_width / 2) * bpp]);
+		}
+		fprintf(stderr, "LVMetal: staged %s: IOSurface %u row %s| col %s\n", what, IOSurfaceGetID(t->_iosurface), rw, cl);
+	}
 	fprintf(stderr, "LVMetal: staged %s: IOSurface %u plane %lu view %lux%lu fmt %lu, mid %02x %02x %02x %02x, sum of 256 %lu, grid %s%s\n",
 	    what, IOSurfaceGetID(t->_iosurface), (unsigned long)t->_iosurfacePlane, (unsigned long)t->_width,
 	    (unsigned long)t->_height, (unsigned long)t->_pixelFormat, m[0], m[1], m[2], m[3], sum, grid, chk);
