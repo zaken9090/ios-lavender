@@ -424,5 +424,8 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   low (RMS 16-66 in a quiet room at the analog gain's maximum).
 - **Time-lapse movie plays (2026-12-16).** nebulad crashed after a stabiliser error (no Metal device in nebulad):
   fixed by a device for nebulad and the stabiliser's NIR made again (METAL-PLAN 2026-12-16). Open: in the played
-  movie a band of the frame shows the scene four times, squeezed, with a yellow tint (the camera preview is clean;
-  it comes after the capture: the 4224x2376 -> 2240x1260 scaling, the stabiliser or the encoder).
+  movie view a band shows the scene four times, squeezed, with a yellow tint, and sometimes a teal block of stripes.
+  Not the time-lapse's own: every recorded video shows it in Photos (user report "gallery artifacts"). The encoder's
+  input and its stream are clean (host ffmpeg), software decoding shows it too, and the poster backboardd rotates
+  with M2S (1920x1080 420v -> its own 1080x1920 420f, bpr 1088, plane offsets 0) looks right in ASCII luma pictures.
+  Next: backboardd's composition of that poster (gltrace_pixel on the band, the draws after the poster's own).
