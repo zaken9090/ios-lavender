@@ -54,4 +54,16 @@ s = s.replace(old, '''		{       /* DIAG mk_m2sonpanel.py */
 		}
 ''' + old)
 open(m2, 'w', newline='\n').write(s)
+
+s = open(fb, newline='').read()
+old = '''	OSAddAtomic64(on ? 1 : -1, (volatile SInt64 *)((uint8_t *)s->state->getBytesNoCopy() + 0x18));'''
+assert s.count(old) == 1
+s = s.replace(old, '''	static int cat = -1;            /* DIAG lv_fb_holdcat: 1 category 0 (as before), 2 category 1, 3 both */
+	if (cat < 0) {
+		cat = 1;
+		PE_parse_boot_argn("lv_fb_holdcat", &cat, sizeof(cat));
+	}
+	SInt64 one = (cat & 1 ? 1 : 0) + (cat & 2 ? (SInt64)1 << 32 : 0);
+	OSAddAtomic64(on ? one : -one, (volatile SInt64 *)((uint8_t *)s->state->getBytesNoCopy() + 0x18));''')
+open(fb, 'w', newline='\n').write(s)
 print('mk_m2sonpanel: ok')
