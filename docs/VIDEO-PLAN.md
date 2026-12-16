@@ -422,6 +422,16 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   repeat the previous one (frame-to-frame difference 0 while the torch was lit), the Time-lapse movie writer
   crashes in nebulad (AVOfflineVideoStabilizer teardown after its stabilization failed), the microphone level is
   low (RMS 16-66 in a quiet room at the analog gain's maximum).
+- **Recorded video at ~22 frames a second (2026-12-16, open).** The encoder's pts are 33 or 66 ms apart, about
+  half and half (75-83 frames in a 3.6 s recording, runs fx1216a, mr1216a/b); the ISP delivers all 30 (frame
+  counter = raw counter during recording), so frames are dropped in mediaserverd. With lv_m2s_log=3000 every
+  preview rotation shows: 2304x1296 '420v' window -> 1080x1920 '420v', 32-40 ms of wall time a frame, longer than
+  the frame. The sampling profiler (sweetprof=mediaserverd, run pf1216a/b) puts only ~17 ms of CPU a call in it
+  (rotation loop ~half, cache flushes ~half), and the four Gold cores are ~90 % busy (mediaserverd ~160 %,
+  kernel_task ~140 %, SpringBoard ~45 %): the thread waits for a core. A rotation in 8x8 blocks (40 % less on the
+  host) and source prefetch did not change the wall time (runs mb1216a, mp1216a), nor did ISP bands on Silver
+  (lv_cam_ebands=4, run eb1216a) or no daemons on Silver (lv_mix_e=0). Next: less Gold load in the recording
+  path (the rotation on kernel threads on Silver, fewer source flushes when the ISP already flushed).
 - **Time-lapse movie plays (2026-12-16).** nebulad crashed after a stabiliser error (no Metal device in nebulad):
   fixed by a device for nebulad and the stabiliser's NIR made again (METAL-PLAN 2026-12-16). Open: in the played
   movie view a band showed the scene four times, squeezed, with a yellow tint, and a teal block of stripes - every
