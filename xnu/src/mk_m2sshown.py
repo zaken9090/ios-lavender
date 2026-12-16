@@ -50,10 +50,16 @@ s = sub(s, '''extern "C" void *topaz_gpu_pool_cached(uint64_t pa);      /* Topaz
         '''extern "C" void *topaz_gpu_pool_cached(uint64_t pa);      /* TopazAdreno.cpp (mk_fbyuv.py) */
 extern "C" int lv_fb_holds(SweetSurface *s);    /* SweetFramebuffer.cpp (mk_m2sshown.py) */
 static uint32_t s_m2s_shown = 1, s_m2s_shown_n;''')
-s = sub(s, '''		} else if (fast != 0 && d.s->gpuPool && d.s->scanoutPhys != 0 && d.s->memory != NULL &&
-		    d.s->memory->getLength() < (1ull << 31)) {''', '''		} else if (fast != 0 && d.s->gpuPool && d.s->scanoutPhys != 0 && d.s->memory != NULL &&
-		    d.s->memory->getLength() < (1ull << 31) && !(s_m2s_shown && (lv_fb_holds(d.s) & 7) != 0 &&
-		    ++s_m2s_shown_n != 0)) {   /* (mk_m2sshown.py) on the panel: drawn aside, copied in at the end */''')
+s = sub(s, '''				sweet_dcache_flush((vm_offset_t)tv, d.s->allocSize);    /* no stale lines over what is kept */
+				dva = tv;
+				db = tv;
+				din = true;''', '''				sweet_dcache_flush((vm_offset_t)tv, d.s->allocSize);    /* no stale lines over what is kept */
+				dva = tv;
+				/* (mk_m2sshown.py) on the panel: drawn in M2S's buffer, copied in at the end */
+				if (!(s_m2s_shown && (lv_fb_holds(d.s) & 7) != 0 && ++s_m2s_shown_n != 0)) {
+					db = tv;
+					din = true;
+				}''')
 s = sub(s, '''	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));''', '''	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));
 	PE_parse_boot_argn("lv_m2s_shown", &s_m2s_shown, sizeof(s_m2s_shown));     /* (mk_m2sshown.py) */''')
 open(m2, 'w', newline='\n').write(s)

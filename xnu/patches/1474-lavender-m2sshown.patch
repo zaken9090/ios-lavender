@@ -1,17 +1,17 @@
-From df3b74b8f54d1046baf49be4632f012174aa6bdd Mon Sep 17 00:00:00 2001
+From 758638eaf2877a971db1e29bd459e86b5c0282a9 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 19:28:42 +0000
+Date: Wed, 16 Dec 2026 19:56:19 +0000
 Subject: [PATCH] lavender: M2S does not draw for 30 ms into a picture the
  panel is scanning
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp |  6 +++++-
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 10 ++++++++--
  iokit/Kernel/arm/SweetFramebuffer.cpp | 18 ++++++++++++++++++
- 2 files changed, 23 insertions(+), 1 deletion(-)
+ 2 files changed, 26 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 27bb3d0..3510270 100644
+index 27bb3d0..621c8b3 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 @@ -20,6 +20,8 @@ extern "C" void lv_m2s_start(void);
@@ -23,17 +23,21 @@ index 27bb3d0..3510270 100644
  
  #define LOG(fmt, ...)       IOLog("LV M2S: " fmt "\n", ##__VA_ARGS__)
  
-@@ -748,7 +750,8 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
- 				db = tv;
- 			}
- 		} else if (fast != 0 && d.s->gpuPool && d.s->scanoutPhys != 0 && d.s->memory != NULL &&
--		    d.s->memory->getLength() < (1ull << 31)) {
-+		    d.s->memory->getLength() < (1ull << 31) && !(s_m2s_shown && (lv_fb_holds(d.s) & 7) != 0 &&
-+		    ++s_m2s_shown_n != 0)) {   /* (mk_m2sshown.py) on the panel: drawn aside, copied in at the end */
- 			uint8_t *tv = (uint8_t *)topaz_gpu_pool_cached(d.s->scanoutPhys);
+@@ -753,8 +755,11 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  			if (tv != NULL) {
  				sweet_dcache_flush((vm_offset_t)tv, d.s->allocSize);    /* no stale lines over what is kept */
-@@ -951,6 +954,7 @@ lv_m2s_start(void)
+ 				dva = tv;
+-				db = tv;
+-				din = true;
++				/* (mk_m2sshown.py) on the panel: drawn in M2S's buffer, copied in at the end */
++				if (!(s_m2s_shown && (lv_fb_holds(d.s) & 7) != 0 && ++s_m2s_shown_n != 0)) {
++					db = tv;
++					din = true;
++				}
+ 			}
+ 		}
+ 		if (s.s->gpuPool && s.s->scanoutPhys != 0 && s.s->memory != NULL && s.s->memory->getLength() < (1ull << 31)) {
+@@ -951,6 +956,7 @@ lv_m2s_start(void)
  		return;
  	}
  	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));
