@@ -1,21 +1,33 @@
-From 751c685f5fcfd6509c960a91d15d01ad7b08472c Mon Sep 17 00:00:00 2001
+From c853e45e6e20e264277dc27ed512e3138a018d31 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 11:45:01 +0000
-Subject: [PATCH] lavender: Silver conversion bands with fewer Gold ones
+Date: Wed, 16 Dec 2026 12:15:12 +0000
+Subject: [PATCH] lavender: camera conversion on 1 Gold + 4 Silver bands by
+ default
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderIsp.cpp | 10 ++++++----
- 1 file changed, 6 insertions(+), 4 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 14 ++++++++------
+ 1 file changed, 8 insertions(+), 6 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 1bba5f0..5251325 100644
+index 1bba5f0..e082a74 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -617,6 +617,7 @@ static struct {
+@@ -596,7 +596,7 @@ isp_send_async(OSAsyncReference64 ref, io_user_reference_t *a, UInt32 n)
+ #define ISP_NBAND 8                     /* lavender (mk_ispebands.py): 4 Gold + up to 4 Silver */
+ #define ISP_NGOLD 4
+ extern "C" void thread_bind_cluster_type(thread_t, char, bool);
+-static uint32_t s_cam_ebands, s_cam_ewt = 40;
++static uint32_t s_cam_ebands = 4, s_cam_ewt = 40;     /* (mk_ispgoldsilver.py) default: 4 Silver bands */
+ static uint32_t s_band_y[ISP_NBAND + 1];        /* (mk_ispebands.py) band k: rows s_band_y[k] .. s_band_y[k + 1] */
+ static struct {
+ 	const uint8_t *raw;
+@@ -616,7 +616,8 @@ static struct {
+ 	uint64_t ysum, asum, asumY, an, gsum, gn;
  	uint64_t wr, wg, wb, wn, nr, ng, nb, nn;        /* (mk_camawb.py) all mid-tone cells / the near-grey ones */
  } s_band_out[ISP_NBAND];
- static uint32_t s_cam_bands = ISP_NGOLD, s_band_threads;
+-static uint32_t s_cam_bands = ISP_NGOLD, s_band_threads;
++static uint32_t s_cam_bands = 1, s_band_threads;       /* (mk_ispgoldsilver.py) default: 1 Gold band */
 +static uint32_t s_cam_gold = ISP_NGOLD;         /* lavender (mk_ispgoldsilver.py): bands 0 .. s_cam_gold - 1 on Gold */
  static volatile uint32_t s_job_gen;
  static volatile SInt32 s_job_done;
