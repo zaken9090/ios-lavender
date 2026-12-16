@@ -115,9 +115,11 @@ lv_surf_dump_cmd(const char *arg)
 		lv_sd_pa[lv_sd_n] = b->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
 	}
 	SweetSurface *s = NULL;
+	uint32_t skip = arg[0] == 'S' && arg[1] == ' ' ? (uint32_t)(arg[2] - '0') : 0;
 	IOLockLock(sweet_surface_lock);
 	for (SweetSurface *t = sweet_surface_all; t != NULL; t = t->allNext) {
-		if (t->width == 1080 && t->height == 1920 && t->planeCount == 2 && strcmp(t->creator, "Camera") == 0) {
+		if (t->width == 1080 && t->height == 1920 && t->planeCount == 2 && strcmp(t->creator, "Camera") == 0 &&
+		    skip-- == 0) {
 			s = t;
 			s->retain();
 			break;
