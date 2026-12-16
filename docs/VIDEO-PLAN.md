@@ -424,8 +424,10 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   low (RMS 16-66 in a quiet room at the analog gain's maximum).
 - **Time-lapse movie plays (2026-12-16).** nebulad crashed after a stabiliser error (no Metal device in nebulad):
   fixed by a device for nebulad and the stabiliser's NIR made again (METAL-PLAN 2026-12-16). Open: in the played
-  movie view a band shows the scene four times, squeezed, with a yellow tint, and sometimes a teal block of stripes.
-  Not the time-lapse's own: every recorded video shows it in Photos (user report "gallery artifacts"). The encoder's
-  input and its stream are clean (host ffmpeg), software decoding shows it too, and the poster backboardd rotates
-  with M2S (1920x1080 420v -> its own 1080x1920 420f, bpr 1088, plane offsets 0) looks right in ASCII luma pictures.
-  Next: backboardd's composition of that poster (gltrace_pixel on the band, the draws after the poster's own).
+  movie view a band showed the scene four times, squeezed, with a yellow tint, and a teal block of stripes - every
+  recorded video, playing or paused. Fixed by xnu 1470 (2026-12-16): backboardd gives the video to the display as
+  its own layer (a 1080x1920 '420f' surface it rotates with M2S, made with 4 bytes an element, 4352 bytes a row);
+  SweetFramebuffer's fit path drew it right under the UI and then its 32-bit pass drew it again over everything,
+  planes read as BGRA. Found with screenshots of both kinds: the panel's (1080x2340) had the band, backboardd's own
+  composition (1125x2436, e.g. with gltrace) never; the layer's memory was clean (DIAG lv:surfdump). Runs fx1216a,
+  tl1216n, rg1216d clean.
