@@ -76,3 +76,82 @@ s2 = s2.replace(old, '''		sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
 		t_in = t1 - t0;''')
 open(p2, 'w', newline='\n').write(s2)
 print('mk_surfdiag m2s: ok')
+
+# lv:surfdump S: the newest 1080x1920 two-plane surface Camera made, copied (4 MB at most) into 1 MB chunks;
+# lv:surfdump K k: chunk k over USB (tools/steps.py "blob")
+s = open(p, newline='').read()
+s = s.rstrip('\n') + '''
+
+/* lavender DIAG (mk_surfdiag.py) */
+extern "C" void lv_usb_shot_raw(uint64_t pa, uint32_t w, uint32_t h, uint32_t stride);
+#define LV_SD_CH        (1u << 20)
+static uint8_t *lv_sd_va[4];
+static uint64_t lv_sd_pa[4];
+static uint32_t lv_sd_n, lv_sd_len;
+
+extern "C" void
+lv_surf_dump_cmd(const char *arg)
+{
+	while (*arg == ' ') {
+		arg++;
+	}
+	if (*arg == 'K') {
+		uint32_t k = arg[1] == ' ' ? (uint32_t)(arg[2] - '0') : 0;
+		uint32_t len = k < lv_sd_n && lv_sd_len > k * LV_SD_CH ? MIN(lv_sd_len - k * LV_SD_CH, LV_SD_CH) : 0;
+		printf("LV SURF DUMP: chunk %u: %u bytes\\n", k, len);
+		if (len != 0) {
+			sweet_dcache_flush((vm_offset_t)lv_sd_va[k], LV_SD_CH);
+			lv_usb_shot_raw(lv_sd_pa[k], len, 1, len);
+		}
+		return;
+	}
+	for (; lv_sd_n < 4; lv_sd_n++) {
+		IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, LV_SD_CH, 4096);
+		if (b == NULL) {
+			break;
+		}
+		lv_sd_va[lv_sd_n] = (uint8_t *)b->getBytesNoCopy();
+		lv_sd_pa[lv_sd_n] = b->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
+	}
+	SweetSurface *s = NULL;
+	IOLockLock(sweet_surface_lock);
+	for (SweetSurface *t = sweet_surface_all; t != NULL; t = t->allNext) {
+		if (t->width == 1080 && t->height == 1920 && t->planeCount == 2 && strcmp(t->creator, "Camera") == 0) {
+			s = t;
+			s->retain();
+			break;
+		}
+	}
+	IOLockUnlock(sweet_surface_lock);
+	if (s == NULL) {
+		printf("LV SURF DUMP: no surface\\n");
+		return;
+	}
+	uint8_t *va = (uint8_t *)s->kernelAddress();
+	uint32_t len = MIN(s->allocSize, lv_sd_n * LV_SD_CH);
+	if (va != NULL) {
+		sweet_dcache_flush((vm_offset_t)va, s->allocSize);
+		for (uint32_t o = 0; o < len; o += LV_SD_CH) {
+			memcpy(lv_sd_va[o / LV_SD_CH], va + o, MIN(LV_SD_CH, len - o));
+		}
+		lv_sd_len = len;
+	}
+	printf("LV SURF DUMP: surface %u %ux%u fmt 0x%x by %s: planes bpr %u/%u off %u/%u alloc %u, %u bytes kept\\n", s->id,
+	    s->width, s->height, s->pixelFormat, s->creator, s->planes[0].bytesPerRow, s->planes[1].bytesPerRow,
+	    s->planes[0].offset, s->planes[1].offset, s->allocSize, va != NULL ? len : 0);
+	s->release();
+}
+'''
+open(p, 'w', newline='\n').write(s)
+
+p3 = f'{t}/bsd/dev/sweet_usb.c'
+s3 = open(p3, newline='').read()
+old = '''	} else if (strncmp(cmd, "lv:camraw", 9) == 0) {'''
+assert s3.count(old) == 1
+s3 = s3.replace(old, '''	} else if (strncmp(cmd, "lv:surfdump", 11) == 0) {
+		extern void lv_surf_dump_cmd(const char *arg);  /* lavender DIAG (mk_surfdiag.py) */
+		lv_surf_dump_cmd(cmd + 11);
+''' + old)
+open(p3, 'w', newline='\n').write(s3)
+print('mk_surfdiag dump: ok')

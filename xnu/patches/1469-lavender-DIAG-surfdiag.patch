@@ -1,14 +1,29 @@
-From dbce888e1c5374962d8068ddad32b2a50e097592 Mon Sep 17 00:00:00 2001
+From 1f66682b5be3d2c439abdd10ec3ecb6905a79e8c Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 04:15:57 +0000
+Date: Wed, 16 Dec 2026 04:32:00 +0000
 Subject: [PATCH] lavender DIAG: who makes and CPU-locks big two-plane surfaces
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 25 +++++++++++++++++++++++++
- iokit/Kernel/arm/SweetSurface.cpp     | 19 +++++++++++++++++++
- 2 files changed, 44 insertions(+)
+ bsd/dev/sweet_usb.c                   |  3 +
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 25 +++++++++
+ iokit/Kernel/arm/SweetSurface.cpp     | 80 +++++++++++++++++++++++++++
+ 3 files changed, 108 insertions(+)
 
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 35531ae..c6cdddf 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1524,6 +1524,9 @@ ud_rx_done(void)
+ 	} else if (strncmp(cmd, "lv:torch ", 9) == 0) {
+ 		extern void lv_torch_cmd(const char *arg);      /* lavender (mk_torch.py): bsd/dev/sweet_torch.c */
+ 		lv_torch_cmd(cmd + 9);
++	} else if (strncmp(cmd, "lv:surfdump", 11) == 0) {
++		extern void lv_surf_dump_cmd(const char *arg);  /* lavender DIAG (mk_surfdiag.py) */
++		lv_surf_dump_cmd(cmd + 11);
+ 	} else if (strncmp(cmd, "lv:camraw", 9) == 0) {
+ 		extern void lv_cam_raw(const char *arg);        /* lavender (mk_camraw1.py): bsd/dev/sweet_cam.c */
+ 		lv_cam_raw(cmd + 9);
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 index 978b2e0..40db7f5 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
@@ -46,7 +61,7 @@ index 978b2e0..40db7f5 100644
  		t_work = t2 - t1;
  		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (s.va == cva ? "filtered, pool view" : "filtered");
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index db9fa80..6e0ccf6 100644
+index db9fa80..2b28aac 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
 @@ -1502,6 +1502,15 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
@@ -82,6 +97,71 @@ index db9fa80..6e0ccf6 100644
  	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
  	s->release();
  	return ret;
+@@ -2319,3 +2338,64 @@ IOSurfaceRootUserClient::getTargetAndTrapForIndex(IOService **targetP, UInt32 in
+ 	return &sweet_surface_traps[index];
+ }
+ #endif /* SWEET */
++
++/* lavender DIAG (mk_surfdiag.py) */
++extern "C" void lv_usb_shot_raw(uint64_t pa, uint32_t w, uint32_t h, uint32_t stride);
++#define LV_SD_CH        (1u << 20)
++static uint8_t *lv_sd_va[4];
++static uint64_t lv_sd_pa[4];
++static uint32_t lv_sd_n, lv_sd_len;
++
++extern "C" void
++lv_surf_dump_cmd(const char *arg)
++{
++	while (*arg == ' ') {
++		arg++;
++	}
++	if (*arg == 'K') {
++		uint32_t k = arg[1] == ' ' ? (uint32_t)(arg[2] - '0') : 0;
++		uint32_t len = k < lv_sd_n && lv_sd_len > k * LV_SD_CH ? MIN(lv_sd_len - k * LV_SD_CH, LV_SD_CH) : 0;
++		printf("LV SURF DUMP: chunk %u: %u bytes\n", k, len);
++		if (len != 0) {
++			sweet_dcache_flush((vm_offset_t)lv_sd_va[k], LV_SD_CH);
++			lv_usb_shot_raw(lv_sd_pa[k], len, 1, len);
++		}
++		return;
++	}
++	for (; lv_sd_n < 4; lv_sd_n++) {
++		IOBufferMemoryDescriptor *b = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
++		    kIODirectionInOut | kIOMemoryPhysicallyContiguous, LV_SD_CH, 4096);
++		if (b == NULL) {
++			break;
++		}
++		lv_sd_va[lv_sd_n] = (uint8_t *)b->getBytesNoCopy();
++		lv_sd_pa[lv_sd_n] = b->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
++	}
++	SweetSurface *s = NULL;
++	IOLockLock(sweet_surface_lock);
++	for (SweetSurface *t = sweet_surface_all; t != NULL; t = t->allNext) {
++		if (t->width == 1080 && t->height == 1920 && t->planeCount == 2 && strcmp(t->creator, "Camera") == 0) {
++			s = t;
++			s->retain();
++			break;
++		}
++	}
++	IOLockUnlock(sweet_surface_lock);
++	if (s == NULL) {
++		printf("LV SURF DUMP: no surface\n");
++		return;
++	}
++	uint8_t *va = (uint8_t *)s->kernelAddress();
++	uint32_t len = MIN(s->allocSize, lv_sd_n * LV_SD_CH);
++	if (va != NULL) {
++		sweet_dcache_flush((vm_offset_t)va, s->allocSize);
++		for (uint32_t o = 0; o < len; o += LV_SD_CH) {
++			memcpy(lv_sd_va[o / LV_SD_CH], va + o, MIN(LV_SD_CH, len - o));
++		}
++		lv_sd_len = len;
++	}
++	printf("LV SURF DUMP: surface %u %ux%u fmt 0x%x by %s: planes bpr %u/%u off %u/%u alloc %u, %u bytes kept\n", s->id,
++	    s->width, s->height, s->pixelFormat, s->creator, s->planes[0].bytesPerRow, s->planes[1].bytesPerRow,
++	    s->planes[0].offset, s->planes[1].offset, s->allocSize, va != NULL ? len : 0);
++	s->release();
++}
 -- 
 2.53.0
 
