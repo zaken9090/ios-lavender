@@ -387,5 +387,7 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   lvlower fix of 2026-12-13 evening (fragment inputs interpolated) and read the texture coordinates flat, one value a
   triangle; the luma function has a constant and was made at run time, so luma was right and chroma constant along
   each row. tools/metalcache.py --renir LIBS makes a cache's NIR again with the current spv2ir3 (local cache all13:
-  all12 with library 5, the stabiliser, made again). A whole-cache --renir also changes Aegir, NRF (still denoise),
-  Siri and particle fragment functions: the photos got smoother and green, so it stays for its own work.
+  all12 with library 5, the stabiliser, made again). Then the whole cache (all14: --renir, 87 functions, Aegir, NRF,
+  Siri and particle fragment functions included): camera previews and photos as before (a green photo in one run was
+  that boot's white balance, the preview was as green; the NRF halves on their own gave neutral photos, runs
+  nr1216a-c). Aegir's and Siri's pictures with the new NIR are not looked at yet (no setting changed to see them).

@@ -93,7 +93,7 @@ def main():
     ap.add_argument("--mtl2spv", required=True)
     ap.add_argument("--spv2ir3", required=True)
     ap.add_argument("--base")
-    ap.add_argument("--renir", nargs="?", const="all", help="all, or library indexes: 5,7")
+    ap.add_argument("--renir", nargs="?", const="all", help="all, or library indexes and function names: 5,DenoiseChroma_frag")
     ap.add_argument("libs", nargs="*")
     a = ap.parse_args()
     funcs, fails, spvs = [], [], []
@@ -116,7 +116,7 @@ def main():
             for i, (r, nir) in enumerate(old):
                 name = r[:64].split(b"\0")[0].decode()
                 stage, lib = struct.unpack_from("<I", r, 64)[0], struct.unpack_from("<I", r, RECORD - 4)[0]
-                if a.renir != "all" and str(lib) not in a.renir.split(","):
+                if a.renir != "all" and str(lib) not in a.renir.split(",") and name not in a.renir.split(","):
                     continue
                 spv = os.path.join(tmp, f"b{lib}.spv")
                 if not os.path.exists(spv):
