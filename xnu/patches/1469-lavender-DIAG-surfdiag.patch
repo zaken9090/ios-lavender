@@ -1,14 +1,15 @@
-From 8743d12d9e51e222c2b054655165f7aae02ee527 Mon Sep 17 00:00:00 2001
+From 088060859cb455acbaf0dc3c6dab651d143a9701 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 05:51:30 +0000
+Date: Wed, 16 Dec 2026 06:22:05 +0000
 Subject: [PATCH] lavender DIAG: who makes and CPU-locks big two-plane surfaces
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  bsd/dev/sweet_usb.c                   |  3 +
  iokit/Kernel/arm/LavenderM2Scaler.cpp | 25 ++++++++
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 12 ++++
  iokit/Kernel/arm/SweetSurface.cpp     | 91 +++++++++++++++++++++++++++
- 3 files changed, 119 insertions(+)
+ 4 files changed, 131 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 35531ae..c6cdddf 100644
@@ -60,6 +61,29 @@ index 978b2e0..40db7f5 100644
  		t_in = t1 - t0;
  		t_work = t2 - t1;
  		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (s.va == cva ? "filtered, pool view" : "filtered");
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 2a8a1fc..6c9f678 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -3506,6 +3506,18 @@ AppleCLCD::present(const uint8_t *rec)
+ 		    (uint64_t)cp->offset + (uint64_t)cp->bytesPerRow * cp->height <= len && cp->height * 2 >= yp->height) {
+ 			const uint8_t *a = rec + 0x64 + 16 * layer, *b = rec + 0xc4 + 16 * layer;
+ 			(void)topaz_surface_drawn(s, 100);
++			{
++				static uint32_t lv_sd_layers, lv_sd_last;      /* lavender DIAG (mk_surfdiag.py) */
++				if (s->id != lv_sd_last && lv_sd_layers < 40) {
++					lv_sd_layers++;
++					lv_sd_last = s->id;
++					IOLog("SWEET SURF DIAG: fb layer %u: surface %u %ux%u fmt 0x%x by %s bpr %u/%u off %u/%u h %u/%u pool %d "
++					    "a %d,%d %dx%d b %d,%d %dx%d\n", layer, s->id, s->width, s->height, s->pixelFormat, s->creator,
++					    yp->bytesPerRow, cp->bytesPerRow, yp->offset, cp->offset, yp->height, cp->height, s->gpuPool,
++					    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
++					    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12));
++				}
++			}
+ 			sweet_fit_yuv(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH, (const uint8_t *)(base + yp->offset),
+ 			    yp->bytesPerRow, (const uint8_t *)(base + cp->offset), cp->bytesPerRow, yp->width, yp->height, full,
+ 			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
 index db9fa80..e1d3c88 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp

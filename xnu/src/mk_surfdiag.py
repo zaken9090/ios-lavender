@@ -177,3 +177,26 @@ s = s.replace(old, old + '''	{
 ''')
 open(p, 'w', newline='\n').write(s)
 print('mk_surfdiag free: ok')
+
+# the display's 4:2:0 layers: which surface, which rectangles
+p4 = f'{t}/iokit/Kernel/arm/SweetFramebuffer.cpp'
+s4 = open(p4, newline='').read()
+old = '''			(void)topaz_surface_drawn(s, 100);
+			sweet_fit_yuv(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH, (const uint8_t *)(base + yp->offset),'''
+assert s4.count(old) == 1
+s4 = s4.replace(old, '''			(void)topaz_surface_drawn(s, 100);
+			{
+				static uint32_t lv_sd_layers, lv_sd_last;      /* lavender DIAG (mk_surfdiag.py) */
+				if (s->id != lv_sd_last && lv_sd_layers < 40) {
+					lv_sd_layers++;
+					lv_sd_last = s->id;
+					IOLog("SWEET SURF DIAG: fb layer %u: surface %u %ux%u fmt 0x%x by %s bpr %u/%u off %u/%u h %u/%u pool %d "
+					    "a %d,%d %dx%d b %d,%d %dx%d\\n", layer, s->id, s->width, s->height, s->pixelFormat, s->creator,
+					    yp->bytesPerRow, cp->bytesPerRow, yp->offset, cp->offset, yp->height, cp->height, s->gpuPool,
+					    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
+					    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12));
+				}
+			}
+			sweet_fit_yuv(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH, (const uint8_t *)(base + yp->offset),''')
+open(p4, 'w', newline='\n').write(s4)
+print('mk_surfdiag fb: ok')
