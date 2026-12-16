@@ -233,3 +233,32 @@ s4 = s4.replace(old, '''			(void)topaz_surface_drawn(s, 100);
 			sweet_fit_yuv(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH, (const uint8_t *)(base + yp->offset),''')
 open(p4, 'w', newline='\n').write(s4)
 print('mk_surfdiag fb: ok')
+
+# every layer of a fit swap
+s4 = open(p4, newline='').read()
+old = '''		SweetSurface *s = sweet_surface_copy(id);
+		if (s == NULL) {
+			continue;
+		}
+		bool full = s->pixelFormat == 0x34323066u, video = s->pixelFormat == 0x34323076u;        /* '420f', '420v' */'''
+assert s4.count(old) == 1
+s4 = s4.replace(old, '''		SweetSurface *s = sweet_surface_copy(id);
+		if (s == NULL) {
+			continue;
+		}
+		{
+			static uint32_t lv_sd_all, lv_sd_seen[8];     /* lavender DIAG (mk_surfdiag.py) */
+			if (layer < 8 && lv_sd_seen[layer] != id && lv_sd_all < 60) {
+				const uint8_t *qa = rec + 0x64 + 16 * layer, *qb = rec + 0xc4 + 16 * layer;
+				lv_sd_all++;
+				lv_sd_seen[layer] = id;
+				IOLog("SWEET SURF DIAG: fb any layer %u of mask %#x: surface %u %ux%u fmt 0x%x by %s bpr %u alloc %u pool %d "
+				    "a %d,%d %dx%d b %d,%d %dx%d\\n", layer, mask, s->id, s->width, s->height, s->pixelFormat, s->creator,
+				    s->bytesPerRow, s->allocSize, s->gpuPool, (int32_t)get32(qa, 0), (int32_t)get32(qa, 4),
+				    (int32_t)get32(qa, 8), (int32_t)get32(qa, 12), (int32_t)get32(qb, 0), (int32_t)get32(qb, 4),
+				    (int32_t)get32(qb, 8), (int32_t)get32(qb, 12));
+			}
+		}
+		bool full = s->pixelFormat == 0x34323066u, video = s->pixelFormat == 0x34323076u;        /* '420f', '420v' */''')
+open(p4, 'w', newline='\n').write(s4)
+print('mk_surfdiag fb all: ok')

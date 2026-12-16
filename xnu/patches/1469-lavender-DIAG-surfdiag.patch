@@ -1,15 +1,15 @@
-From ca6d8799c6059727e62d9f8684121c4f1ed71ac2 Mon Sep 17 00:00:00 2001
+From b2a399cf5fc742fe0a00b751845b4553706c82ec Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 06:50:19 +0000
+Date: Wed, 16 Dec 2026 07:09:19 +0000
 Subject: [PATCH] lavender DIAG: who makes and CPU-locks big two-plane surfaces
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  bsd/dev/sweet_usb.c                   |   3 +
  iokit/Kernel/arm/LavenderM2Scaler.cpp |  25 ++++++
- iokit/Kernel/arm/SweetFramebuffer.cpp |  12 +++
+ iokit/Kernel/arm/SweetFramebuffer.cpp |  25 ++++++
  iokit/Kernel/arm/SweetSurface.cpp     | 124 ++++++++++++++++++++++++++
- 4 files changed, 164 insertions(+)
+ 4 files changed, 177 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 35531ae..c6cdddf 100644
@@ -62,10 +62,30 @@ index 978b2e0..40db7f5 100644
  		t_work = t2 - t1;
  		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (s.va == cva ? "filtered, pool view" : "filtered");
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 2a8a1fc..6c9f678 100644
+index 2a8a1fc..906cbc4 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -3506,6 +3506,18 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3490,6 +3490,19 @@ AppleCLCD::present(const uint8_t *rec)
+ 		if (s == NULL) {
+ 			continue;
+ 		}
++		{
++			static uint32_t lv_sd_all, lv_sd_seen[8];     /* lavender DIAG (mk_surfdiag.py) */
++			if (layer < 8 && lv_sd_seen[layer] != id && lv_sd_all < 60) {
++				const uint8_t *qa = rec + 0x64 + 16 * layer, *qb = rec + 0xc4 + 16 * layer;
++				lv_sd_all++;
++				lv_sd_seen[layer] = id;
++				IOLog("SWEET SURF DIAG: fb any layer %u of mask %#x: surface %u %ux%u fmt 0x%x by %s bpr %u alloc %u pool %d "
++				    "a %d,%d %dx%d b %d,%d %dx%d\n", layer, mask, s->id, s->width, s->height, s->pixelFormat, s->creator,
++				    s->bytesPerRow, s->allocSize, s->gpuPool, (int32_t)get32(qa, 0), (int32_t)get32(qa, 4),
++				    (int32_t)get32(qa, 8), (int32_t)get32(qa, 12), (int32_t)get32(qb, 0), (int32_t)get32(qb, 4),
++				    (int32_t)get32(qb, 8), (int32_t)get32(qb, 12));
++			}
++		}
+ 		bool full = s->pixelFormat == 0x34323066u, video = s->pixelFormat == 0x34323076u;        /* '420f', '420v' */
+ 		uintptr_t base = (full || video) && s->planeCount == 2 && s->memory != NULL ? s->kernelAddress() : 0;
+ 		if (base != 0 && s->gpuPool && s->scanoutPhys != 0 && s->memory->getLength() < (1ull << 31)) {
+@@ -3506,6 +3519,18 @@ AppleCLCD::present(const uint8_t *rec)
  		    (uint64_t)cp->offset + (uint64_t)cp->bytesPerRow * cp->height <= len && cp->height * 2 >= yp->height) {
  			const uint8_t *a = rec + 0x64 + 16 * layer, *b = rec + 0xc4 + 16 * layer;
  			(void)topaz_surface_drawn(s, 100);
