@@ -4,7 +4,7 @@ Video recording ran at ~22 frames a second (encoder pts 33 and 66 ms apart, half
 each frame's preview went through M2S (the 2304x1296 ISP picture's 1920x1080 window rotated into a 1080x1920 '420v'
 surface), 31-35 ms of work a frame for one byte at a time (runs mr1216a/b; lv_m2s_log=3000). m2s_move420 now moves
 8x8 luma bytes and 4x4 chroma pairs a block: eight 64-bit loads, a transpose in registers when the rotation turns
-rows into columns, eight 64-bit stores, in 64x64 tiles; edge blocks pixel by pixel as before. Same bytes for every
+rows into columns, eight 64-bit stores, in 64x64 tiles, the source rows of the block after next prefetched; edge blocks pixel by pixel as before. Same bytes for every
 rotation and flip (host test against the old loop, all 8 orientations, odd sizes). Boot-arg lv_m2s_block=0: the
 old loop.
 
@@ -102,6 +102,15 @@ m2s_move_plane(const uint8_t *src, uint32_t sbpr, uint8_t *dst, uint32_t dbpr, u
 			int xu = (int)(u1 - u0), xv = (int)(v1 - v0), yu = (int)(u2 - u0), yv = (int)(v2 - v0);
 			int64_t uf = (int64_t)u0 + (int64_t)(B - 1) * (xu + yu), vf = (int64_t)v0 + (int64_t)(B - 1) * (xv + yv);
 			uint32_t umin = (uint32_t)(uf < (int64_t)u0 ? uf : u0), vmin = (uint32_t)(vf < (int64_t)v0 ? vf : v0);
+			if (ti + 3 * B <= w) {          /* the source rows of the block after next, ahead of time */
+				uint32_t pu0, pv0, pu1, pv1;
+				m2s_place(rot, tf, w, h, ti + 2 * B, tj, &pu0, &pv0);
+				m2s_place(rot, tf, w, h, ti + 3 * B - 1, tj + B - 1, &pu1, &pv1);
+				uint32_t pu = pu0 < pu1 ? pu0 : pu1, pv = pv0 < pv1 ? pv0 : pv1;
+				for (uint32_t r = 0; r < B; r++) {
+					__builtin_prefetch(src + (uint64_t)(pv + r) * sbpr + es * pu);
+				}
+			}
 			uint64_t b[8];
 			for (uint32_t r = 0; r < B; r++) {
 				b[r] = m2s_ld64(src + (uint64_t)(vmin + r) * sbpr + es * umin);

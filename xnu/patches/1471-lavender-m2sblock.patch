@@ -1,18 +1,18 @@
-From f1a91038e37887f5ce9aa849c88a47ab14cd892c Mon Sep 17 00:00:00 2001
+From 446e4fd44e5591101b847d3cb2c37226d6f1a6fc Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 09:42:31 +0000
+Date: Wed, 16 Dec 2026 10:17:51 +0000
 Subject: [PATCH] lavender: M2S rotations of 4:2:0 pictures in 8x8 blocks
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 117 ++++++++++++++++++++++++++
- 1 file changed, 117 insertions(+)
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 126 ++++++++++++++++++++++++++
+ 1 file changed, 126 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 978b2e0..224cc05 100644
+index 978b2e0..9f061ff 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-@@ -459,6 +459,118 @@ m2s_place(int rot, uint32_t tf, uint32_t dw, uint32_t dh, uint32_t i, uint32_t j
+@@ -459,6 +459,127 @@ m2s_place(int rot, uint32_t tf, uint32_t dw, uint32_t dh, uint32_t i, uint32_t j
  	}
  }
  
@@ -95,6 +95,15 @@ index 978b2e0..224cc05 100644
 +			int xu = (int)(u1 - u0), xv = (int)(v1 - v0), yu = (int)(u2 - u0), yv = (int)(v2 - v0);
 +			int64_t uf = (int64_t)u0 + (int64_t)(B - 1) * (xu + yu), vf = (int64_t)v0 + (int64_t)(B - 1) * (xv + yv);
 +			uint32_t umin = (uint32_t)(uf < (int64_t)u0 ? uf : u0), vmin = (uint32_t)(vf < (int64_t)v0 ? vf : v0);
++			if (ti + 3 * B <= w) {          /* the source rows of the block after next, ahead of time */
++				uint32_t pu0, pv0, pu1, pv1;
++				m2s_place(rot, tf, w, h, ti + 2 * B, tj, &pu0, &pv0);
++				m2s_place(rot, tf, w, h, ti + 3 * B - 1, tj + B - 1, &pu1, &pv1);
++				uint32_t pu = pu0 < pu1 ? pu0 : pu1, pv = pv0 < pv1 ? pv0 : pv1;
++				for (uint32_t r = 0; r < B; r++) {
++					__builtin_prefetch(src + (uint64_t)(pv + r) * sbpr + es * pu);
++				}
++			}
 +			uint64_t b[8];
 +			for (uint32_t r = 0; r < B; r++) {
 +				b[r] = m2s_ld64(src + (uint64_t)(vmin + r) * sbpr + es * umin);
@@ -131,7 +140,7 @@ index 978b2e0..224cc05 100644
  /* 4:2:0 to 4:2:0 of the same size and range: luma bytes and chroma pairs moved, in 32x32 tiles */
  static void
  m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf, uint32_t ox = 0, uint32_t oy = 0)
-@@ -470,6 +582,10 @@ m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf,
+@@ -470,6 +591,10 @@ m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf,
  		uint32_t sbpr = pl ? sc->bytesPerRow : sy->bytesPerRow, dbpr = pl ? dc->bytesPerRow : dyp->bytesPerRow;
  		const uint8_t *src = s->va + (pl ? sc->offset + (uint64_t)(oy / 2) * sbpr + ox : sy->offset + (uint64_t)oy * sbpr + ox);
  		uint8_t *dst = d->va + (pl ? dc->offset : dyp->offset);
@@ -142,7 +151,7 @@ index 978b2e0..224cc05 100644
  		for (uint32_t tj = 0; tj < h; tj += 32) {
  			for (uint32_t ti = 0; ti < w; ti += 32) {
  				for (uint32_t j = tj; j < h && j < tj + 32; j++) {
-@@ -787,6 +903,7 @@ lv_m2s_start(void)
+@@ -787,6 +912,7 @@ lv_m2s_start(void)
  		return;
  	}
  	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));
