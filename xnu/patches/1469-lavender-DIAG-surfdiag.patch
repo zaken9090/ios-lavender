@@ -1,0 +1,48 @@
+From d6097d90a8365dcc79a0751c200fe7e1a0d9f4df Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 16 Dec 2026 03:36:40 +0000
+Subject: [PATCH] lavender DIAG: who makes and CPU-locks big two-plane surfaces
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/SweetSurface.cpp | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index db9fa80..387f479 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -1502,6 +1502,13 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
+ 		}
+ 	}
+ 	proc_selfname(s->creator, sizeof(s->creator));      /* lavender: for the SMS lines */
++	static uint32_t lv_sd_creates;          /* lavender DIAG (mk_surfdiag.py) */
++	if (ret == kIOReturnSuccess && s->planeCount == 2 && s->width >= 1000 && s->height >= 1000 && lv_sd_creates < 80) {
++		lv_sd_creates++;
++		IOLog("SWEET SURF DIAG: %s create id %u %ux%u fmt 0x%x planes bpr %u/%u off %u/%u h %u/%u\n", s->creator, s->id,
++		    s->width, s->height, s->pixelFormat, s->planes[0].bytesPerRow, s->planes[1].bytesPerRow, s->planes[0].offset,
++		    s->planes[1].offset, s->planes[0].height, s->planes[1].height);
++	}
+ 	if (ret != kIOReturnSuccess || sweet_surface_creates_logged < 64) {
+ 		char name[32];
+ 		proc_selfname(name, sizeof(name));
+@@ -2173,6 +2180,16 @@ IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
+ 		return kIOReturnNotFound;
+ 	}
+ 	lv_surface_fresh(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);       /* lavender: mk_gpuwinval.py */
++	{
++		static uint32_t lv_sd_locks;            /* lavender DIAG (mk_surfdiag.py) */
++		if (s->planeCount == 2 && s->width >= 1000 && s->height >= 1000 && lv_sd_locks < 120) {
++			char nm[32];
++			proc_selfname(nm, sizeof(nm));
++			lv_sd_locks++;
++			IOLog("SWEET SURF DIAG: %s locks id %u %ux%u (%s)\n", nm, s->id, s->width, s->height,
++			    ((uintptr_t)options & kIOSurfaceLockReadOnly) ? "read" : "write");
++		}
++	}
+ 	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
+ 	s->release();
+ 	return ret;
+-- 
+2.53.0
+
