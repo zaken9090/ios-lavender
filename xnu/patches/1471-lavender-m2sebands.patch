@@ -1,18 +1,18 @@
-From eb7c6a451267e596d7f613b14fe549977be8d6fd Mon Sep 17 00:00:00 2001
+From eff21db492ffcf42b96467da274e8d7bfaa80c0f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 10:56:10 +0000
+Date: Wed, 16 Dec 2026 11:15:28 +0000
 Subject: [PATCH] lavender: M2S 4:2:0 rotations in bands on the Silver cores
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 145 ++++++++++++++++++++++++++
- 1 file changed, 145 insertions(+)
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 150 ++++++++++++++++++++++++++
+ 1 file changed, 150 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 978b2e0..8969d29 100644
+index 978b2e0..3254623 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-@@ -459,10 +459,153 @@ m2s_place(int rot, uint32_t tf, uint32_t dw, uint32_t dh, uint32_t i, uint32_t j
+@@ -459,10 +459,157 @@ m2s_place(int rot, uint32_t tf, uint32_t dw, uint32_t dh, uint32_t i, uint32_t j
  	}
  }
  
@@ -47,6 +47,7 @@ index 978b2e0..8969d29 100644
 +#define M2S_NEBAND 4
 +static uint32_t s_m2s_ebands;           /* lv_m2s_ebands: Silver band threads (0 = off) */
 +static uint32_t s_m2s_bthreads;
++static uint32_t s_m2s_skip;             /* DIAG lv_m2s_skip */
 +static IOLock *s_m2s_block;
 +static volatile uint32_t s_m2s_gen;
 +static volatile uint32_t s_m2s_bdone;
@@ -142,6 +143,9 @@ index 978b2e0..8969d29 100644
  static void
  m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf, uint32_t ox = 0, uint32_t oy = 0)
  {
++	if (s_m2s_skip) {                       /* DIAG */
++		return;
++	}
 +	if (s_m2s_ebands != 0) {                /* (mk_m2sebands.py) */
 +		const struct sweet_surface_plane *ey = &s->s->planes[0], *ec = &s->s->planes[1];
 +		const struct sweet_surface_plane *fy = &d->s->planes[0], *fc = &d->s->planes[1];
@@ -166,12 +170,13 @@ index 978b2e0..8969d29 100644
  	const struct sweet_surface_plane *sy = &s->s->planes[0], *sc = &s->s->planes[1];
  	const struct sweet_surface_plane *dyp = &d->s->planes[0], *dc = &d->s->planes[1];
  	for (int pl = 0; pl < 2; pl++) {
-@@ -787,6 +930,8 @@ lv_m2s_start(void)
+@@ -787,6 +934,9 @@ lv_m2s_start(void)
  		return;
  	}
  	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));
 +	PE_parse_boot_argn("lv_m2s_ebands", &s_m2s_ebands, sizeof(s_m2s_ebands));   /* (mk_m2sebands.py) */
 +	s_m2s_ebands = s_m2s_ebands > M2S_NEBAND ? M2S_NEBAND : s_m2s_ebands;
++	PE_parse_boot_argn("lv_m2s_skip", &s_m2s_skip, sizeof(s_m2s_skip));
  	PE_parse_boot_argn("lv_m2s_cw", &s_m2s_cw, sizeof(s_m2s_cw));
  	s_m2s_lock = IOLockAlloc();
  	AppleM2ScalerCSCDriver *svc = OSTypeAlloc(AppleM2ScalerCSCDriver);

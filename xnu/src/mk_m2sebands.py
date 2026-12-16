@@ -58,6 +58,7 @@ extern "C" void thread_bind_cluster_type(thread_t, char, bool);
 #define M2S_NEBAND 4
 static uint32_t s_m2s_ebands;           /* lv_m2s_ebands: Silver band threads (0 = off) */
 static uint32_t s_m2s_bthreads;
+static uint32_t s_m2s_skip;             /* DIAG lv_m2s_skip */
 static IOLock *s_m2s_block;
 static volatile uint32_t s_m2s_gen;
 static volatile uint32_t s_m2s_bdone;
@@ -153,6 +154,9 @@ m2s_ebands_run(void)
 static void
 m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf, uint32_t ox = 0, uint32_t oy = 0)
 {
+	if (s_m2s_skip) {                       /* DIAG */
+		return;
+	}
 	if (s_m2s_ebands != 0) {                /* (mk_m2sebands.py) */
 		const struct sweet_surface_plane *ey = &s->s->planes[0], *ec = &s->s->planes[1];
 		const struct sweet_surface_plane *fy = &d->s->planes[0], *fc = &d->s->planes[1];
@@ -178,6 +182,7 @@ m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf, 
 sub('''	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));''',
     '''	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));
 	PE_parse_boot_argn("lv_m2s_ebands", &s_m2s_ebands, sizeof(s_m2s_ebands));   /* (mk_m2sebands.py) */
-	s_m2s_ebands = s_m2s_ebands > M2S_NEBAND ? M2S_NEBAND : s_m2s_ebands;''')
+	s_m2s_ebands = s_m2s_ebands > M2S_NEBAND ? M2S_NEBAND : s_m2s_ebands;
+	PE_parse_boot_argn("lv_m2s_skip", &s_m2s_skip, sizeof(s_m2s_skip));''')
 open(path, 'w', newline='\n').write(s)
 print('mk_m2sebands: ok')
