@@ -422,16 +422,15 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   repeat the previous one (frame-to-frame difference 0 while the torch was lit), the Time-lapse movie writer
   crashes in nebulad (AVOfflineVideoStabilizer teardown after its stabilization failed), the microphone level is
   low (RMS 16-66 in a quiet room at the analog gain's maximum).
-- **Recorded video at ~22 frames a second (2026-12-16, open).** The encoder's pts are 33 or 66 ms apart, about
-  half and half (75-83 frames in a 3.6 s recording, runs fx1216a, mr1216a/b); the ISP delivers all 30 (frame
-  counter = raw counter during recording), so frames are dropped in mediaserverd. With lv_m2s_log=3000 every
-  preview rotation shows: 2304x1296 '420v' window -> 1080x1920 '420v', 32-40 ms of wall time a frame, longer than
-  the frame. The sampling profiler (sweetprof=mediaserverd, run pf1216a/b) puts only ~17 ms of CPU a call in it
-  (rotation loop ~half, cache flushes ~half), and the four Gold cores are ~90 % busy (mediaserverd ~160 %,
-  kernel_task ~140 %, SpringBoard ~45 %): the thread waits for a core. A rotation in 8x8 blocks (40 % less on the
-  host) and source prefetch did not change the wall time (runs mb1216a, mp1216a), nor did ISP bands on Silver
-  (lv_cam_ebands=4, run eb1216a) or no daemons on Silver (lv_mix_e=0). Next: less Gold load in the recording
-  path (the rotation on kernel threads on Silver, fewer source flushes when the ISP already flushed).
+- **Recorded video at 30 frames a second (2026-12-16, xnu 1471).** It ran at ~22 (encoder pts 33 or 66 ms apart);
+  the ISP delivered all 30, mediaserverd dropped frames: its preview rotation (M2S, 2304x1296 window -> 1080x1920
+  '420v') took 30-40 ms of wall time a frame. With the rotation skipped (DIAG, removed) the encoder got 30. Even an
+  empty M2S call took ~12 ms: the four Gold conversion bands held every Gold core at kernel priority for ~12 ms of
+  each frame, exactly when mediaserverd rotated the frame before. A faster rotation loop and M2S bands on Silver did
+  not help (LEFTOVERS). 1471 (mk_ispgoldsilver.py) lets Silver bands follow any number of Gold ones and makes 1 Gold
+  + 4 Silver the default (lv_cam_bands=1 lv_cam_ebands=4; conversion 14-20 ms a frame): 93 frames in 3.1 s, 91 of
+  92 gaps 33 ms (run df1216a); 2 Gold + 4 Silver ~28 a second, 1 Gold alone ~26. lv_cam_bands=4 lv_cam_ebands=0:
+  as before. Tools: lv_m2s_log=3000 (every transfer), sweetprof=mediaserverd during a recording.
 - **Time-lapse movie plays (2026-12-16).** nebulad crashed after a stabiliser error (no Metal device in nebulad):
   fixed by a device for nebulad and the stabiliser's NIR made again (METAL-PLAN 2026-12-16). Open: in the played
   movie view a band showed the scene four times, squeezed, with a yellow tint, and a teal block of stripes - every
