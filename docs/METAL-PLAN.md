@@ -401,3 +401,11 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   compiled; siriChipVert/Frag, shadowFrag, compositeSphere, blitNearest differed): no assert, SpringBoard ~25 % in the
   camera regression, unlock to the home screen (runs c15a-c). Open: why --renir broke those functions (Local Iridium
   output re-lowered by the current spv2ir3).
+
+- **mediaserverd abort at boot in nir_deserialize (2026-12-16, userland 49910639997).** In about one boot of five
+  since the night of 2026-12-15 mediaserverd died with SIGABRT in libOSMesa's nir_deserialize, called by LVMetal
+  (runs nr1216c, hc1216a, sb1216a, zm1216c-d, af1216a). The path is the VideoToolbox NIR kept on disk
+  (NSTemporaryDirectory()/lvmtl-HASH.nir, written by the background specialization so the next boot loads it at
+  once): its name hashed only the function and constants, so a file written by an older libOSMesa was read by a
+  newer one in another serialization. The name now also hashes libOSMesa's LC_UUID (LVMetalGPU.m): a new Mesa
+  build specializes once and keeps its own file. Three boots with camera use clean (mu1216a-c).
