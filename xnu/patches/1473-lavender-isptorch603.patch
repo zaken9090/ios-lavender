@@ -1,0 +1,28 @@
+From 06a0b1b22e8f8f80f15448b03d324f7062cffb11 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 16 Dec 2026 18:47:41 +0000
+Subject: [PATCH] lavender: the torch for H10ISP command 0x603
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index e082a74..b5298fd 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1869,6 +1869,10 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 		what = l0 || l1 ? "torch LED levels: on" : "torch LED levels: off";
+ 		break;
+ 	}
++	case 0x603:             /* lavender (mk_isptorch603.py): the torch on, level 0..255 at +12 */
++		isp_torch(a1 > 255 ? 100 : a1 * 100 / 255);
++		what = a1 != 0 ? "torch on (level)" : "torch on, level 0";
++		break;
+ 	case 0x605:
+ 	case 0x607:             /* SetTorchManualLevel: level at +12 (0 = keep what 0x612 set) */
+ 		if (a1 != 0) {
+-- 
+2.53.0
+
