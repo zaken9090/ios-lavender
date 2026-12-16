@@ -391,3 +391,13 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   Siri and particle fragment functions included): camera previews and photos as before (a green photo in one run was
   that boot's white balance, the preview was as green; the NRF halves on their own gave neutral photos, runs
   nr1216a-c). Aegir's and Siri's pictures with the new NIR are not looked at yet (no setting changed to see them).
+- 2026-12-16 evening, the all14 cache hung SpringBoard: from the first run with all14 every boot logged "failed assert:
+  nir_src_is_const(offset_src)" from SpringBoard's ir3 compile thread (ir3q0), and ir3_context_error ends in
+  unreachable(), so that thread then spun on a core (SpringBoard 100-190 %, the kernel time in IPC message signing):
+  black home screen after unlock in some boots, a warm phone and slower camera previews in the others (runs dr1216b-f,
+  sb1216a: sweetprof=SpringBoard, the hot pc libOSMesa ir3_context_error+0xf0 with the mesa-symbols artifact). The
+  shader is one of SiriUICore's orb functions SpringBoard preloads: the --renir NIR stored an undefined value to
+  FRAG_RESULT_DEPTH. Local cache all15 = all14 with the NIR of SiriUICore's functions taken back from all13 (where they
+  compiled; siriChipVert/Frag, shadowFrag, compositeSphere, blitNearest differed): no assert, SpringBoard ~25 % in the
+  camera regression, unlock to the home screen (runs c15a-c). Open: why --renir broke those functions (Local Iridium
+  output re-lowered by the current spv2ir3).
