@@ -451,6 +451,12 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   tear (sm1216f-h), recording 30 frames a second (df1216f). lv_m2s_shown=0: in place as before. Seen meanwhile: the
   camera regression script (run18) often finds a black home screen because the display turns off right after the
   unlock swipe (iOS dims to level 3 at the wake), and mediaserverd crashed once (sig 11, also on older kernels).
+- **Portrait preview lag (2026-12-16, open).** In Portrait the display keeps ~30 frames a second, but the Camera
+  app itself takes ~98 % of a Gold core (runs pt1216a-c, sweetprof=Camera): CoreGraphics drawing in its own process
+  (A8_image_mark/A8_sample masks, W8_shade_radial, aa_render, argb32_image_mark; addresses past QuartzCore's __TEXT
+  belong to CoreGraphics, `ipsw dyld a2s`), i.e. a layer redrawn on the CPU continuously. kernel_task ~260 % there is
+  mostly the Silver conversion bands and the frame tick (SPT lines). Next: find which layer the Camera redraws each
+  frame and why (a state we report that keeps changing, such as the depth/subject status).
 - **Time-lapse movie plays (2026-12-16).** nebulad crashed after a stabiliser error (no Metal device in nebulad):
   fixed by a device for nebulad and the stabiliser's NIR made again (METAL-PLAN 2026-12-16). Open: in the played
   movie view a band showed the scene four times, squeezed, with a yellow tint, and a teal block of stripes - every
