@@ -29,17 +29,17 @@ static uint32_t s_m2s_scale = 1;        /* lv_m2s_scale=0: the per-pixel loop */
 
 static void
 m2s_scale420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf, uint32_t x0, uint32_t y0, uint32_t stepx,
-    uint32_t stepy, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, bool nearest)
+    uint32_t stepy, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, bool nearest, uint32_t jlo, uint32_t jhi)
 {
 	const struct sweet_surface_plane *sy = &s->s->planes[0], *sc = &s->s->planes[1];
 	const struct sweet_surface_plane *ty = &d->s->planes[0], *tc = &d->s->planes[1];
 	const uint8_t *sY = s->va + sy->offset, *sC = s->va + sc->offset;
 	const uint32_t sbpr = sy->bytesPerRow, cbpr = sc->bytesPerRow, sw = s->w, sh = s->h, sch = sc->height;
 	const int conv = s->full == d->full ? 0 : (s->full ? 1 : 2);   /* 1: full to video, 2: video to full */
-	for (uint32_t tj = 0; tj < dh; tj += 64) {
+	for (uint32_t tj = jlo; tj < jhi; tj += 64) {
 		for (uint32_t ti = 0; ti < dw; ti += 64) {
 			uint32_t end = ti + 64 < dw ? ti + 64 : dw;
-			for (uint32_t j = tj; j < dh && j < tj + 64; j++) {
+			for (uint32_t j = tj; j < jhi && j < tj + 64; j++) {
 				uint32_t y = dy + j, cy = y / 2;
 				uint8_t *yrow = d->va + ty->offset + (uint64_t)y * ty->bytesPerRow;
 				uint8_t *crow = ((y & 1) == 0 && cy < tc->height) ? d->va + tc->offset + (uint64_t)cy * tc->bytesPerRow : NULL;
@@ -90,6 +90,98 @@ m2s_scale420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf,
 		}
 	}
 }
+
+/* (mk_m2sscale.py) the scaled rows split: the calling thread and lv_m2s_sbands threads on the Silver cores */
+extern "C" void thread_bind_cluster_type(thread_t, char, bool);
+#define M2S_NSB 4
+static uint32_t s_m2s_sbands, s_m2s_swt = 40, s_m2s_sthreads;
+static IOLock *s_m2s_slock;
+static volatile uint32_t s_m2s_sgen, s_m2s_sdone;
+static struct {
+	const struct m2pic *s, *d;
+	int rot;
+	uint32_t tf, x0, y0, stepx, stepy, dx, dy, dw, dh, n;
+	bool nearest;
+	uint32_t j[M2S_NSB + 2];
+} s_sj;
+
+static void
+m2s_sband_worker(void *arg, wait_result_t)
+{
+	const uint32_t k = (uint32_t)(uintptr_t)arg;  /* band k + 1 (band 0: the caller) */
+	thread_bind_cluster_type(current_thread(), 'E', false);
+	IOLockLock(s_m2s_slock);
+	uint32_t seen = 0;                      /* jobs count from 1 */
+	for (;;) {
+		while (s_m2s_sgen == seen) {
+			IOLockSleep(s_m2s_slock, (void *)&s_m2s_sgen, THREAD_UNINT);
+		}
+		seen = s_m2s_sgen;
+		IOLockUnlock(s_m2s_slock);
+		OSMemoryBarrier();
+		m2s_scale420(s_sj.s, s_sj.d, s_sj.rot, s_sj.tf, s_sj.x0, s_sj.y0, s_sj.stepx, s_sj.stepy, s_sj.dx, s_sj.dy, s_sj.dw, s_sj.dh,
+		    s_sj.nearest, s_sj.j[k + 1], s_sj.j[k + 2]);
+		OSMemoryBarrier();
+		IOLockLock(s_m2s_slock);
+		if (++s_m2s_sdone == s_sj.n) {
+			IOLockWakeup(s_m2s_slock, (void *)&s_m2s_sdone, false);
+		}
+	}
+}
+
+static void
+m2s_scale420_split(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf, uint32_t x0, uint32_t y0, uint32_t stepx,
+    uint32_t stepy, uint32_t dx, uint32_t dy, uint32_t dw, uint32_t dh, bool nearest)
+{
+	if (s_m2s_sbands != 0 && s_m2s_slock == NULL) {
+		s_m2s_slock = IOLockAlloc();
+		for (uint32_t k = 0; s_m2s_slock != NULL && k < s_m2s_sbands; k++) {
+			thread_t t;
+			if (kernel_thread_start((thread_continue_t)m2s_sband_worker, (void *)(uintptr_t)k, &t) != KERN_SUCCESS) {
+				break;
+			}
+			thread_deallocate(t);
+			s_m2s_sthreads++;
+		}
+	}
+	uint32_t n = s_m2s_slock != NULL ? s_m2s_sthreads : 0;
+	if (n == 0 || dh < 128) {
+		m2s_scale420(s, d, rot, tf, x0, y0, stepx, stepy, dx, dy, dw, dh, nearest, 0, dh);
+		return;
+	}
+	/* rows by weight: the caller (Gold) 100, a Silver band s_m2s_swt; bands of whole 64-row tiles, even */
+	uint32_t tw = 100 + n * s_m2s_swt, acc = 100;
+	s_sj.j[0] = 0;
+	for (uint32_t k = 0; k <= n; k++) {
+		s_sj.j[k + 1] = k == n ? dh : (uint32_t)((uint64_t)dh * acc / tw) & ~63u;
+		acc += s_m2s_swt;
+	}
+	s_sj.s = s; s_sj.d = d; s_sj.rot = rot; s_sj.tf = tf; s_sj.x0 = x0; s_sj.y0 = y0; s_sj.stepx = stepx; s_sj.stepy = stepy;
+	s_sj.dx = dx; s_sj.dy = dy; s_sj.dw = dw; s_sj.dh = dh; s_sj.nearest = nearest; s_sj.n = n;
+	OSMemoryBarrier();
+	IOLockLock(s_m2s_slock);
+	s_m2s_sdone = 0;
+	s_m2s_sgen++;
+	IOLockWakeup(s_m2s_slock, (void *)&s_m2s_sgen, false);
+	IOLockUnlock(s_m2s_slock);
+	m2s_scale420(s, d, rot, tf, x0, y0, stepx, stepy, dx, dy, dw, dh, nearest, 0, s_sj.j[1]);
+	IOLockLock(s_m2s_slock);
+	uint64_t dl;
+	clock_interval_to_deadline(200, kMillisecondScale, &dl);
+	while (s_m2s_sdone < n) {
+		if (IOLockSleepDeadline(s_m2s_slock, (void *)&s_m2s_sdone, *(AbsoluteTime *)&dl, THREAD_UNINT) == THREAD_TIMED_OUT) {
+			break;
+		}
+	}
+	bool ok = s_m2s_sdone >= n;
+	IOLockUnlock(s_m2s_slock);
+	OSMemoryBarrier();
+	if (!ok) {              /* stuck bands: the whole picture here, the bands off from now on */
+		LOG("scaled rows: the Silver bands did not finish in 200 ms; off from now on");
+		s_m2s_sthreads = 0;
+		m2s_scale420(s, d, rot, tf, x0, y0, stepx, stepy, dx, dy, dw, dh, nearest, 0, dh);
+	}
+}
 '''
 
 sub('''/* 4:2:0 to 4:2:0 of the same size and range: luma bytes and chroma pairs moved, in 32x32 tiles */''',
@@ -97,12 +189,16 @@ sub('''/* 4:2:0 to 4:2:0 of the same size and range: luma bytes and chroma pairs
 /* 4:2:0 to 4:2:0 of the same size and range: luma bytes and chroma pairs moved, in 32x32 tiles */''')
 sub('''		/* 64x64 tiles: a rotation walks the source down a column */''',
     '''		if (!plain && s_m2s_scale && s.kind == M2_YUV420 && d.kind == M2_YUV420) {    /* (mk_m2sscale.py) */
-			m2s_scale420(&s, &d, rot, tf, x0, y0, stepx, stepy, dx, dy, dw, dh, nearest);
+			m2s_scale420_split(&s, &d, rot, tf, x0, y0, stepx, stepy, dx, dy, dw, dh, nearest);
 			dh = 0;
 		}
 		/* 64x64 tiles: a rotation walks the source down a column */''')
 sub('''	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));''',
     '''	PE_parse_boot_argn("lv_m2s_log", &s_m2s_log, sizeof(s_m2s_log));
-	PE_parse_boot_argn("lv_m2s_scale", &s_m2s_scale, sizeof(s_m2s_scale));     /* (mk_m2sscale.py) */''')
+	PE_parse_boot_argn("lv_m2s_scale", &s_m2s_scale, sizeof(s_m2s_scale));     /* (mk_m2sscale.py) */
+	PE_parse_boot_argn("lv_m2s_sbands", &s_m2s_sbands, sizeof(s_m2s_sbands));
+	PE_parse_boot_argn("lv_m2s_swt", &s_m2s_swt, sizeof(s_m2s_swt));
+	s_m2s_sbands = s_m2s_sbands > M2S_NSB ? M2S_NSB : s_m2s_sbands;
+	s_m2s_swt = s_m2s_swt < 5 ? 5 : s_m2s_swt > 200 ? 200 : s_m2s_swt;''')
 open(path, 'w', newline='\n').write(s)
 print('mk_m2sscale: ok')
