@@ -1210,6 +1210,15 @@ lv_default_depth(void)
 		    a ? [NSString stringWithFormat:@"%g %g %g %g %g %g", a[0], a[1], a[2], a[3], a[4], a[5]].UTF8String : "-",
 		    f ? [NSString stringWithFormat:@"%u | %g %g %g %g", f[0], ((const float *)(f + 16))[0], ((const float *)(f + 16))[1],
 		        ((const float *)(f + 16))[2], ((const float *)(f + 16))[3]].UTF8String : "-");
+		id<MTLTexture> t0 = _tex[1][0], rt0 = self.pass.colorAttachments[0].texture;
+		fprintf(stderr, "LVMetal: vis draw tex %lux%lu fmt %lu surf %u plane %lu -> rt %lux%lu fmt %lu surf %u plane %lu | vp %d %g %g %g %g | "
+		    "ntex %u slot %u samp %p\n",
+		    (unsigned long)t0.width, (unsigned long)t0.height, (unsigned long)t0.pixelFormat,
+		    t0.iosurface ? IOSurfaceGetID(t0.iosurface) : 0, (unsigned long)t0.iosurfacePlane, (unsigned long)rt0.width,
+		    (unsigned long)rt0.height, (unsigned long)rt0.pixelFormat, rt0.iosurface ? IOSurfaceGetID(rt0.iosurface) : 0,
+		    (unsigned long)rt0.iosurfacePlane, _hasViewport, _viewport.originX, _viewport.originY, _viewport.width,
+		    _viewport.height, _pipe->_rec[1]->ntex, _pipe->_rec[1]->ntex ? (unsigned)_pipe->_rec[1]->tex[0].slot : 0,
+		    (__bridge void *)_samp[1][0]);
 	}
 	static int ccwflip = -1;
 	if (ccwflip < 0) {
