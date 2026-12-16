@@ -528,7 +528,11 @@ lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
 	if (v == nil) {
 		CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
 		unsigned n = (unsigned)(specs.length / sizeof(struct lvmtl_spec));
-		if (n == 0) {
+		static int fresh = -1;      /* DIAG lv_metal_spv=1: functions without constants from the SPIR-V too */
+		if (fresh < 0) {
+			fresh = (int)lv_bootarg("lv_metal_spv", 0);
+		}
+		if (n == 0 && !(fresh && rec->lib < nlibs && lib_size[rec->lib] != 0 && api.shader_spirv2 != NULL)) {
 			s = api.shader_create((int)rec->stage, cache + rec->nir_off, rec->nir_size);
 		} else if (rec->lib < nlibs && lib_size[rec->lib] != 0) {
 			char name[65];
