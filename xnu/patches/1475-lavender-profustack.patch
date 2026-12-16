@@ -1,24 +1,25 @@
-From 653b81be914f7a8358b91fc48277baaf60ffacb0 Mon Sep 17 00:00:00 2001
+From ce0a72f1b6527925a3d92aea120f07e2a8063d83 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 20:44:34 +0000
+Date: Wed, 16 Dec 2026 20:55:59 +0000
 Subject: [PATCH] lavender: the profiler walks user stacks
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- osfmk/kern/exception.c | 64 ++++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 64 insertions(+)
+ osfmk/kern/exception.c | 65 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 65 insertions(+)
 
 diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
-index 0732a58..4a9ccac 100644
+index 0732a58..5d1eabc 100644
 --- a/osfmk/kern/exception.c
 +++ b/osfmk/kern/exception.c
-@@ -1239,6 +1239,26 @@ void lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs);
+@@ -1239,6 +1239,27 @@ void lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs);
  #define LVP_N 16384
  static uint64_t lvp_pc[LVP_N], lvp_lr[LVP_N];
  static uint64_t lvp_lr2[LVP_N];                 /* lavender (mk_profkcaller.py): kernel samples, one frame up */
 +#define LVP_UD 12                               /* lavender (mk_profustack.py): user return addresses a sample */
 +static uint64_t lvp_ustk[LVP_N][LVP_UD];
 +static uint32_t lvp_ud;                         /* sweetprof_ustk */
++extern pmap_paddr_t vm_first_phys, vm_last_phys;
 +
 +/* a user word through the interrupted thread's translation; false if not mapped */
 +static bool
@@ -30,7 +31,7 @@ index 0732a58..4a9ccac 100644
 +		return false;
 +	}
 +	pmap_paddr_t pa = (par & 0x0000fffffffff000ull) | (va & 0xfffull);
-+	if (!pa_valid(pa)) {
++	if (pa < vm_first_phys || pa + 8 > vm_last_phys) {     /* managed DRAM only */
 +		return false;
 +	}
 +	*out = *(volatile const uint64_t *)phystokv(pa);
@@ -39,7 +40,7 @@ index 0732a58..4a9ccac 100644
  static uint64_t lvp_tid[LVP_N];                 /* lavender: each sample's thread (mk_profthreads.py) */
  static uint8_t lvp_user[LVP_N];
  static volatile uint32_t lvp_n, lvp_looks;
-@@ -1263,6 +1283,24 @@ lvp_handler(void *arg __unused)
+@@ -1263,6 +1284,24 @@ lvp_handler(void *arg __unused)
  	lvp_lr[i] = get_saved_state_lr(is);
  	lvp_tid[i] = thread_tid(th);
  	lvp_lr2[i] = 0;
@@ -64,7 +65,7 @@ index 0732a58..4a9ccac 100644
  	if (!lvp_user[i]) {
  		uint64_t fp = get_saved_state_fp(is), lo = th->kernel_stack, hi = lo + kernel_stack_size;
  		if (fp >= lo && fp + 16 <= hi && (fp & 7) == 0) {
-@@ -1557,6 +1595,10 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
+@@ -1557,6 +1596,10 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
  	int dummy = 0;
  
  	lvp_n = lvp_looks = 0;
@@ -75,7 +76,7 @@ index 0732a58..4a9ccac 100644
  	lvp_task = task;
  	clock_interval_to_deadline(secs, NSEC_PER_SEC, &end);
  	printf("SPF %s: sampling every %u us for %u s\n", name, us, secs);
-@@ -1673,6 +1715,28 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
+@@ -1673,6 +1716,28 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
  		}
  	}
  	lvp_top(name, "k lr2", kbuf, nk, 30, NULL);

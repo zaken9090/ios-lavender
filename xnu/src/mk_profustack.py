@@ -25,6 +25,7 @@ sub('''static uint64_t lvp_lr2[LVP_N];                 /* lavender (mk_profkcall
 #define LVP_UD 12                               /* lavender (mk_profustack.py): user return addresses a sample */
 static uint64_t lvp_ustk[LVP_N][LVP_UD];
 static uint32_t lvp_ud;                         /* sweetprof_ustk */
+extern pmap_paddr_t vm_first_phys, vm_last_phys;
 
 /* a user word through the interrupted thread's translation; false if not mapped */
 static bool
@@ -36,7 +37,7 @@ lvp_uread(uint64_t va, uint64_t *out)
 		return false;
 	}
 	pmap_paddr_t pa = (par & 0x0000fffffffff000ull) | (va & 0xfffull);
-	if (!pa_valid(pa)) {
+	if (pa < vm_first_phys || pa + 8 > vm_last_phys) {     /* managed DRAM only */
 		return false;
 	}
 	*out = *(volatile const uint64_t *)phystokv(pa);
