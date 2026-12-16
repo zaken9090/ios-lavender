@@ -1,0 +1,42 @@
+From 4d5a36cff6c327f91760cc0395a8063177e15de2 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 16 Dec 2026 21:16:46 +0000
+Subject: [PATCH] lavender: no AF sweep on black frames
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index b5298fd..a731a94 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -343,6 +343,7 @@ isp_af_scan(const char *why, uint32_t mean)
+ 
+ /* (mk_aflocal.py) a climb from the locked code; a whole sweep before the first lock or with lv_af_local=0 */
+ static uint32_t s_af_local = 1;
++static uint32_t s_af_minluma = 10;      /* (mk_afdark.py) lv_af_minluma */
+ 
+ static void
+ isp_af_rescan(const char *why, uint32_t mean)
+@@ -447,7 +448,7 @@ isp_af_frame(uint32_t mean)
+ 	int dl = (int)mean - (int)s_afs.lastmean;
+ 	s_afs.still = dl > -4 && dl < 4 ? s_afs.still + 1 : 0;
+ 	s_afs.lastmean = mean;
+-	if (s_afs.phase == 0 && s_afs.still < 6) {
++	if (s_afs.phase == 0 && (s_afs.still < 6 || mean < s_af_minluma)) {    /* (mk_afdark.py) not on black frames */
+ 		return;
+ 	}
+ 	if (s_afs.phase == 0 && s_afs.oneshot) {
+@@ -2208,6 +2209,7 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_af_log", &s_af_log, sizeof(s_af_log));
+ 	PE_parse_boot_argn("lv_cam_front_rot", &s_front_rot, sizeof(s_front_rot));      /* (mk_frontrot.py) */
+ 	PE_parse_boot_argn("lv_af_local", &s_af_local, sizeof(s_af_local));     /* (mk_aflocal.py) */
++	PE_parse_boot_argn("lv_af_minluma", &s_af_minluma, sizeof(s_af_minluma));       /* (mk_afdark.py) */
+ 	if (s_af == 0) {
+ 		lv_cam_live_af(s_af_code);
+ 	}
+-- 
+2.53.0
+
