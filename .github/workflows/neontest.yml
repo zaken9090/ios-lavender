@@ -1,0 +1,19 @@
+name: neontest
+# The NEON loops against the scalar ones, natively on arm64 (tests/*.c).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "tests/**"
+      - "xnu/src/Lavender*Neon.h"
+      - ".github/workflows/neontest.yml"
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for t in tests/*.c; do
+            cc -O2 -fno-vectorize -fno-slp-vectorize -Wall -o /tmp/t "$t" && /tmp/t || exit 1
+          done
