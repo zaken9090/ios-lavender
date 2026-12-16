@@ -1319,3 +1319,15 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
 - Seen on the way and fixed (xnu 1359, METAL-PLAN 2026-12-10): the two 846 x 1827 ASTC textures the switcher
   uploads were one flat b34db3 (0.7 0.3 0.7) - the cards behind tinted pink - because no boot since 2026-12-03
   had named the Metal driver. Known-good now: kernel run-48477920785 + userland 48477921153.
+
+- **Settings tour 2026-12-16 (xnu 1468, userland patch_glsoft default).** Every row of Settings opened by script
+  (kill Settings, home, open, tap, screenshot). Settings closed on Notifications: IconServices draws the app icons
+  through CoreImage, which without a Metal device takes OpenGL ES; iOS's own EAGLContext has no driver here and
+  CoreImage called glDisable through an empty table (pc 0 in CI::GLContext::init), as mediaserverd did before 1383.
+  The kernel now inserts the GL loader into Preferences too (mk_glprefs.py) and the loader gives it our EAGLContext
+  on softpipe (lv_gl_soft default Preferences): Notifications opens with its icons. Still waiting, all on the known
+  FairPlay block (lockdownd / passd -> locationd -> fairplayd.H2): Passwords, Contacts, Reminders, Health,
+  App Store, Privacy & Security, Cellular (empty page). Opening: Wi-Fi, Bluetooth, Notifications, Sounds, Focus,
+  Screen Time, General, Control Centre, Display, Home Screen, Accessibility, Wallpaper (previews grey, the known
+  snapshot path), Siri, Passcode, SOS, Exposure Notifications, Battery, Calendar, Phone, Messages, FaceTime, Safari,
+  Translate, Photos, Game Center, Developer.
