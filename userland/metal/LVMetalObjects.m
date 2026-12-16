@@ -1192,6 +1192,25 @@ lv_default_depth(void)
 	if (_pipe == nil || ![_pipe lv_drawable] || count == 0 || n == 0) {
 		return;
 	}
+	static int visdbg = -1;          /* DIAG lv_visdbg=N: the first N stabiliser draws' arguments */
+	if (visdbg < 0) {
+		visdbg = (int)lv_bootarg("lv_visdbg", 0);
+	}
+	if (visdbg > 0 && [_pipe->_names containsString:@"Transform"]) {
+		visdbg--;
+		const float *m = _buf[0][1] != nil ? (const float *)((const uint8_t *)[_buf[0][1] contents] + _off[0][1]) : NULL;
+		const float *w = _buf[0][2] != nil ? (const float *)((const uint8_t *)[_buf[0][2] contents] + _off[0][2]) : NULL;
+		const float *a = _buf[0][0] != nil ? (const float *)((const uint8_t *)[_buf[0][0] contents] + _off[0][0]) : NULL;
+		const uint8_t *f = _buf[1][0] != nil ? (const uint8_t *)[_buf[1][0] contents] + _off[1][0] : NULL;
+		fprintf(stderr, "LVMetal: vis draw %s prim %lu start %lu count %lu inst %lu idx %d | m0 %s | w %s | attr %s | fs %s\n",
+		    _pipe->_names.UTF8String, (unsigned long)t, (unsigned long)start, (unsigned long)count, (unsigned long)n, ib != nil,
+		    m ? [NSString stringWithFormat:@"%g %g %g / %g %g %g / %g %g %g (len %lu)", m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9],
+		        m[10], (unsigned long)[_buf[0][1] length]].UTF8String : "-",
+		    w ? [NSString stringWithFormat:@"%g", w[0]].UTF8String : "-",
+		    a ? [NSString stringWithFormat:@"%g %g %g %g %g %g", a[0], a[1], a[2], a[3], a[4], a[5]].UTF8String : "-",
+		    f ? [NSString stringWithFormat:@"%u | %g %g %g %g", f[0], ((const float *)(f + 16))[0], ((const float *)(f + 16))[1],
+		        ((const float *)(f + 16))[2], ((const float *)(f + 16))[3]].UTF8String : "-");
+	}
 	static int ccwflip = -1;
 	if (ccwflip < 0) {
 		ccwflip = lv_bootarg("lv_metal_ccwflip", 0) != 0;
