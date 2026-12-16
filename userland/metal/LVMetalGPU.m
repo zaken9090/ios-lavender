@@ -22,6 +22,8 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 #include <mach/mach.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
 
 /* private: a specialized _MTLFunctionInternal keeps the MTLFunctionConstantValues it was made with */
 @interface NSObject (LVMetalPrivate)
@@ -449,8 +451,33 @@ lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
 	 * only the next start can use it - from the file, at once (runs vtg-vti).
 	 */
 	NSString *file = nil;
+	/*
+	 * The kept NIR is Mesa's serialization of this very build: a file from an older libOSMesa read by a newer one
+	 * aborted mediaserverd in nir_deserialize at boot (runs nr1216c-af1216a). Its name carries libOSMesa's LC_UUID.
+	 */
+	static uint64_t mesa_id;
+	if (mesa_id == 0) {
+		Dl_info di;
+		mesa_id = 1;
+		if (api.shader_create != NULL && dladdr((const void *)api.shader_create, &di) != 0 && di.dli_fbase != NULL) {
+			const struct mach_header_64 *mh = (const struct mach_header_64 *)di.dli_fbase;
+			const uint8_t *lc = (const uint8_t *)(mh + 1);
+			for (uint32_t c = 0; c < mh->ncmds; c++) {
+				const struct load_command *l = (const struct load_command *)lc;
+				if (l->cmd == LC_UUID) {
+					const uint8_t *u = ((const struct uuid_command *)l)->uuid;
+					for (int k = 0; k < 16; k++) {
+						mesa_id = (mesa_id ^ u[k]) * 1099511628211ull;
+					}
+					break;
+				}
+				lc += l->cmdsize;
+			}
+		}
+	}
 	if (v == nil && nspecs != 0 && rec->lib < nlibs && lib_size[rec->lib] > (1u << 20) && api.spirv_nir != NULL) {
 		uint64_t h = 1469598103934665603ull ^ 2;     /* (2: since all constants are passed, not the first 256) */
+		h = (h ^ mesa_id) * 1099511628211ull;        /* (the Mesa build that wrote it) */
 		const uint8_t *kb = key.bytes;
 		for (NSUInteger k = 0; k < key.length; k++) {
 			h = (h ^ kb[k]) * 1099511628211ull;
