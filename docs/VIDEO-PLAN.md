@@ -439,6 +439,18 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   a second while zoomed instead of ~6. Other points of the same user test (2026-12-16): Time-lapse
   preview jerky with doubled images, Slo-mo tears, Portrait preview lags, the lens (AF actuator) audible and the
   phone warm after 10 minutes of camera use.
+- **Slo-mo tears and the Video/Slo-mo torch (2026-12-16, xnu 1473-1474).** The flash button's "on" in Video and
+  Slo-mo sends H10ISP op 0x603 (level 0..255 at +12), which the kernel did not know: the torch stayed dark (run
+  sm1216b). 1473 (mk_isptorch603.py) lights it at that level (run sm1216c). With the torch switched during the
+  Slo-mo preview, frames showed the old picture below the new one along M2S's tile rows. A DIAG (removed) counted
+  ~20 % of the preview rotations writing a surface the framebuffer had on the panel (scanned directly by the MDP):
+  mediaserverd's preview pool takes a buffer again once CoreAnimation lets it go, whatever its use count (holds in
+  category 0, 1 or both changed nothing; runs op1216a-c). 1474 (mk_m2sshown.py): a destination the framebuffer
+  holds (pending, shown or just replaced; lv_fb_holds) is drawn in M2S's own buffer and copied into the pool's
+  cached view at the end (~1-2 ms instead of ~30 ms of writing under the scan). 30 shots over three runs without a
+  tear (sm1216f-h), recording 30 frames a second (df1216f). lv_m2s_shown=0: in place as before. Seen meanwhile: the
+  camera regression script (run18) often finds a black home screen because the display turns off right after the
+  unlock swipe (iOS dims to level 3 at the wake), and mediaserverd crashed once (sig 11, also on older kernels).
 - **Time-lapse movie plays (2026-12-16).** nebulad crashed after a stabiliser error (no Metal device in nebulad):
   fixed by a device for nebulad and the stabiliser's NIR made again (METAL-PLAN 2026-12-16). Open: in the played
   movie view a band showed the scene four times, squeezed, with a yellow tint, and a teal block of stripes - every
