@@ -451,6 +451,12 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   tear (sm1216f-h), recording 30 frames a second (df1216f). lv_m2s_shown=0: in place as before. Seen meanwhile: the
   camera regression script (run18) often finds a black home screen because the display turns off right after the
   unlock swipe (iOS dims to level 3 at the wake), and mediaserverd crashed once (sig 11, also on older kernels).
+- **Lens noise and AF (2026-12-16, xnu 1476).** On a still scene the AF does not hunt: over 90 s in Photo and
+  Portrait it moved 6 times, each a short climb (8 positions, 0.8 s) when iOS asked on a mode switch (run pt1216e).
+  The one long buzz was the first sweep of a camera start (23 positions, 2.3 s), and it ran on the sensor's first,
+  still black frames (mean luma 3: steady, so the settled-exposure gate passed it), locking an arbitrary code.
+  1476 (mk_afdark.py): no AF while the mean luma is below lv_af_minluma (default 10). The sweep now starts on a real
+  picture (luma 100) and locks where the climbs later stay (672-688; run af1216a); recording 30 fps (df1216g).
 - **Portrait preview (2026-12-16).** The Camera app's core-long burst on entering Portrait is
   CameraEditKit's lighting dial building its frame cache: -[CEKLightingFrameCache preloadBackgroundFrames] renders
   the lighting cube (CEKLightingCubeRenderer, DrawPlaneGlow: radial/linear gradients and A8 masks in CoreGraphics)
