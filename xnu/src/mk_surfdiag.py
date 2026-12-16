@@ -115,11 +115,13 @@ lv_surf_dump_cmd(const char *arg)
 		lv_sd_pa[lv_sd_n] = b->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
 	}
 	SweetSurface *s = NULL;
-	uint32_t skip = arg[0] == 'S' && arg[1] == ' ' ? (uint32_t)(arg[2] - '0') : 0;
+	uint32_t skip = (arg[0] == 'S' || arg[0] == 'V') && arg[1] == ' ' ? (uint32_t)(arg[2] - '0') : 0;
+	bool vid = arg[0] == 'V';               /* V: mediaserverd's 1920x1080 frames (the video layer's) */
 	IOLockLock(sweet_surface_lock);
 	for (SweetSurface *t = sweet_surface_all; t != NULL; t = t->allNext) {
-		if (t->width == 1080 && t->height == 1920 && t->planeCount == 2 && strcmp(t->creator, "Camera") == 0 &&
-		    skip-- == 0) {
+		bool want = vid ? t->width == 1920 && t->height == 1080 && strcmp(t->creator, "mediaserverd") == 0 :
+		    t->width == 1080 && t->height == 1920 && strcmp(t->creator, "Camera") == 0;
+		if (want && t->planeCount == 2 && skip-- == 0) {
 			s = t;
 			s->retain();
 			break;
