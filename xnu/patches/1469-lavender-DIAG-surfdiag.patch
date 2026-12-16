@@ -1,6 +1,6 @@
-From 088060859cb455acbaf0dc3c6dab651d143a9701 Mon Sep 17 00:00:00 2001
+From f3c2844e7a5236e624caff6d35aa5d09ec3c8d5b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 06:22:05 +0000
+Date: Wed, 16 Dec 2026 06:35:28 +0000
 Subject: [PATCH] lavender DIAG: who makes and CPU-locks big two-plane surfaces
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -8,8 +8,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  bsd/dev/sweet_usb.c                   |  3 +
  iokit/Kernel/arm/LavenderM2Scaler.cpp | 25 ++++++++
  iokit/Kernel/arm/SweetFramebuffer.cpp | 12 ++++
- iokit/Kernel/arm/SweetSurface.cpp     | 91 +++++++++++++++++++++++++++
- 4 files changed, 131 insertions(+)
+ iokit/Kernel/arm/SweetSurface.cpp     | 92 +++++++++++++++++++++++++++
+ 4 files changed, 132 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 35531ae..c6cdddf 100644
@@ -85,7 +85,7 @@ index 2a8a1fc..6c9f678 100644
  			    yp->bytesPerRow, (const uint8_t *)(base + cp->offset), cp->bytesPerRow, yp->width, yp->height, full,
  			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index db9fa80..e1d3c88 100644
+index db9fa80..e71bfd2 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
 @@ -529,6 +529,13 @@ sweet_surface_report(void)
@@ -135,7 +135,7 @@ index db9fa80..e1d3c88 100644
  	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
  	s->release();
  	return ret;
-@@ -2319,3 +2345,68 @@ IOSurfaceRootUserClient::getTargetAndTrapForIndex(IOService **targetP, UInt32 in
+@@ -2319,3 +2345,69 @@ IOSurfaceRootUserClient::getTargetAndTrapForIndex(IOService **targetP, UInt32 in
  	return &sweet_surface_traps[index];
  }
  #endif /* SWEET */
@@ -173,12 +173,13 @@ index db9fa80..e1d3c88 100644
 +		lv_sd_pa[lv_sd_n] = b->getPhysicalSegment(0, NULL, kIOMemoryMapperNone);
 +	}
 +	SweetSurface *s = NULL;
-+	uint32_t skip = (arg[0] == 'S' || arg[0] == 'V') && arg[1] == ' ' ? (uint32_t)(arg[2] - '0') : 0;
++	uint32_t skip = (arg[0] == 'S' || arg[0] == 'V' || arg[0] == 'B') && arg[1] == ' ' ? (uint32_t)(arg[2] - '0') : 0;
 +	bool vid = arg[0] == 'V';               /* V: mediaserverd's 1920x1080 frames (the video layer's) */
++	const char *who = arg[0] == 'B' ? "backboardd" : "Camera";     /* B: backboardd's rotated ones (the display layer) */
 +	IOLockLock(sweet_surface_lock);
 +	for (SweetSurface *t = sweet_surface_all; t != NULL; t = t->allNext) {
 +		bool want = vid ? t->width == 1920 && t->height == 1080 && strcmp(t->creator, "mediaserverd") == 0 :
-+		    t->width == 1080 && t->height == 1920 && strcmp(t->creator, "Camera") == 0;
++		    t->width == 1080 && t->height == 1920 && strcmp(t->creator, who) == 0;
 +		if (want && t->planeCount == 2 && skip-- == 0) {
 +			s = t;
 +			s->retain();
