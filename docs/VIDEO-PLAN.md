@@ -434,8 +434,9 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
 - **Zoom in the Camera's Video mode (2026-12-16, xnu 1472, open).** User test: the preview lags and shakes while
   zooming and after going back to 1x. Each zoomed preview frame is a scaled M2S rotation (2304x1296 window ->
   1080x1920), which took the per-pixel loop: ~152 ms a frame (run zm1216b). 1472 (mk_m2sscale.py) walks each
-  destination row with a fixed source step, bit-exact with the old loop: 67 ms (run zm1216c). Still above a frame
-  (33 ms); next: the scaled rows split between threads. Other points of the same user test (2026-12-16): Time-lapse
+  destination row with a fixed source step, bit-exact with the old loop: 67 ms (run zm1216c); the rows split with
+  four Silver kernel threads (lv_m2s_sbands=4, lv_m2s_swt=100 default): ~40 ms (runs zm1216d-g), ~25 preview frames
+  a second while zoomed instead of ~6. Other points of the same user test (2026-12-16): Time-lapse
   preview jerky with doubled images, Slo-mo tears, Portrait preview lags, the lens (AF actuator) audible and the
   phone warm after 10 minutes of camera use.
 - **Time-lapse movie plays (2026-12-16).** nebulad crashed after a stabiliser error (no Metal device in nebulad):

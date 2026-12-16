@@ -6,7 +6,9 @@ one, which went through the per-pixel loop (m2s_place and m2s_fetch for every pi
 with a scale and any rotation walks each destination row with a fixed source step: luma bilinear and chroma
 nearest exactly as m2s_fetch (bit-exact on the host for all 8 orientations, scales up and down, sub-rectangles),
 the range converted only when source and destination differ: 152 -> 67 ms a zoomed preview frame on the phone
-(run zm1216c; preview correct at 1.4x). Boot-arg lv_m2s_scale=0: the per-pixel loop.
+(run zm1216c; preview correct at 1.4x). The rows are split between the calling thread and lv_m2s_sbands (default 4)
+kernel threads on the Silver cores, weighted 100 : lv_m2s_swt (default 100) each: ~40 ms (runs zm1216d-g; swt 40 44 ms,
+60 41, 150 42). Boot-args lv_m2s_scale=0: the per-pixel loop; lv_m2s_sbands=0: one thread.
 
 usage: python mk_m2sscale.py XNU_TREE
 """
@@ -94,7 +96,7 @@ m2s_scale420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf,
 /* (mk_m2sscale.py) the scaled rows split: the calling thread and lv_m2s_sbands threads on the Silver cores */
 extern "C" void thread_bind_cluster_type(thread_t, char, bool);
 #define M2S_NSB 4
-static uint32_t s_m2s_sbands, s_m2s_swt = 40, s_m2s_sthreads;
+static uint32_t s_m2s_sbands = 4, s_m2s_swt = 100, s_m2s_sthreads;    /* default: 4 Silver bands, weight 100 */
 static IOLock *s_m2s_slock;
 static volatile uint32_t s_m2s_sgen, s_m2s_sdone;
 static struct {

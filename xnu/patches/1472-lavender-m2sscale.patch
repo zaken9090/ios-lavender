@@ -1,6 +1,6 @@
-From 2721396701bf7c5470cc2402407e3a32bfbe1359 Mon Sep 17 00:00:00 2001
+From deb94098a5cbfa79053cf6db9a8bdb3820932f16 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 16:39:29 +0000
+Date: Wed, 16 Dec 2026 17:05:21 +0000
 Subject: [PATCH] lavender: M2S 4:2:0 scaling (zoom) without a call per pixel
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -9,7 +9,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 169 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 978b2e0..90483a0 100644
+index 978b2e0..27bb3d0 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 @@ -459,6 +459,166 @@ m2s_place(int rot, uint32_t tf, uint32_t dw, uint32_t dh, uint32_t i, uint32_t j
@@ -87,7 +87,7 @@ index 978b2e0..90483a0 100644
 +/* (mk_m2sscale.py) the scaled rows split: the calling thread and lv_m2s_sbands threads on the Silver cores */
 +extern "C" void thread_bind_cluster_type(thread_t, char, bool);
 +#define M2S_NSB 4
-+static uint32_t s_m2s_sbands, s_m2s_swt = 40, s_m2s_sthreads;
++static uint32_t s_m2s_sbands = 4, s_m2s_swt = 100, s_m2s_sthreads;    /* default: 4 Silver bands, weight 100 */
 +static IOLock *s_m2s_slock;
 +static volatile uint32_t s_m2s_sgen, s_m2s_sdone;
 +static struct {
