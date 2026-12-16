@@ -755,6 +755,10 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
     _mesa_use_program, fd_submit_append_bo, state validation), kernel 18 %, libtopaz-gl 8 %, malloc ~5 %.
     backboardd 108-143 % of a core, Preferences 38-49 %, biomed / wifid / chronod 12-17 % each.
     xnu 1180: sweetprof_full=1 prints every sampled piece of the 4 busiest images (tools/mesasym.py).
+    xnu 1475: sweetprof_ustk=N (1..12) walks each user sample's frame-pointer chain (AT S1E0R in the interrupt,
+    an unmapped page ends the walk) and prints "u stk" lines, the return addresses found in most samples. The img
+    names on those lines can be wrong inside the shared cache: take the slide from a known image (its run-time base
+    minus its __TEXT address in `ipsw dyld macho`) and name the addresses with `ipsw dyld a2s CACHE ADDR-slide`.
   - pg3 (kernel 1181 = 1179 + profiler threads): the GPU hung at start-up with the gating signature
     (RBBM_STATUS 800001c1, IB1 rem 231) and again after each of 20 recoveries: 14 fps. Temperature (44 C)
     and battery as in the 12 clean boots with mask 0x7fd (cr1 .. pg2: no hang). xnu 1182 (mk_gpusafe.py):
