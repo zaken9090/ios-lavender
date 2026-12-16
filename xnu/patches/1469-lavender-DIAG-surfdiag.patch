@@ -1,14 +1,14 @@
-From c89eea932544b259ff11d0749097186aeb19e769 Mon Sep 17 00:00:00 2001
+From 8743d12d9e51e222c2b054655165f7aae02ee527 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Wed, 16 Dec 2026 05:31:32 +0000
+Date: Wed, 16 Dec 2026 05:51:30 +0000
 Subject: [PATCH] lavender DIAG: who makes and CPU-locks big two-plane surfaces
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  bsd/dev/sweet_usb.c                   |  3 +
  iokit/Kernel/arm/LavenderM2Scaler.cpp | 25 ++++++++
- iokit/Kernel/arm/SweetSurface.cpp     | 84 +++++++++++++++++++++++++++
- 3 files changed, 112 insertions(+)
+ iokit/Kernel/arm/SweetSurface.cpp     | 91 +++++++++++++++++++++++++++
+ 3 files changed, 119 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 35531ae..c6cdddf 100644
@@ -61,10 +61,24 @@ index 978b2e0..40db7f5 100644
  		t_work = t2 - t1;
  		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (s.va == cva ? "filtered, pool view" : "filtered");
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index db9fa80..6e7d94f 100644
+index db9fa80..e1d3c88 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
-@@ -1502,6 +1502,15 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
+@@ -529,6 +529,13 @@ sweet_surface_report(void)
+ void
+ SweetSurface::free()
+ {
++	{
++		static uint32_t lv_sd_frees;            /* lavender DIAG (mk_surfdiag.py) */
++		if (planeCount == 2 && width >= 1000 && height >= 1000 && lv_sd_frees < 200) {
++			lv_sd_frees++;
++			IOLog("SWEET SURF DIAG: free id %u %ux%u by %s\n", id, width, height, creator);
++		}
++	}
+ 	if (sweet_surface_lock != NULL) {       /* lavender: off the list of live surfaces */
+ 		IOLockLock(sweet_surface_lock);
+ 		if (allPrev != NULL) {
+@@ -1502,6 +1509,15 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
  		}
  	}
  	proc_selfname(s->creator, sizeof(s->creator));      /* lavender: for the SMS lines */
@@ -80,7 +94,7 @@ index db9fa80..6e7d94f 100644
  	if (ret != kIOReturnSuccess || sweet_surface_creates_logged < 64) {
  		char name[32];
  		proc_selfname(name, sizeof(name));
-@@ -2173,6 +2182,16 @@ IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
+@@ -2173,6 +2189,16 @@ IOSurfaceRootUserClient::trapLock(void *id, void *options, void *seedOut,
  		return kIOReturnNotFound;
  	}
  	lv_surface_fresh(s, ((uintptr_t)options & kIOSurfaceLockReadOnly) != 0);       /* lavender: mk_gpuwinval.py */
@@ -97,7 +111,7 @@ index db9fa80..6e7d94f 100644
  	IOReturn ret = sweet_surface_seed_out(s, seedOut, false);
  	s->release();
  	return ret;
-@@ -2319,3 +2338,68 @@ IOSurfaceRootUserClient::getTargetAndTrapForIndex(IOService **targetP, UInt32 in
+@@ -2319,3 +2345,68 @@ IOSurfaceRootUserClient::getTargetAndTrapForIndex(IOService **targetP, UInt32 in
  	return &sweet_surface_traps[index];
  }
  #endif /* SWEET */

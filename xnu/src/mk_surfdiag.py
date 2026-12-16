@@ -159,3 +159,21 @@ s3 = s3.replace(old, '''	} else if (strncmp(cmd, "lv:surfdump", 11) == 0) {
 ''' + old)
 open(p3, 'w', newline='\n').write(s3)
 print('mk_surfdiag dump: ok')
+
+# frees of the big two-plane surfaces
+s = open(p, newline='').read()
+old = '''void
+SweetSurface::free()
+{
+'''
+assert s.count(old) == 1
+s = s.replace(old, old + '''	{
+		static uint32_t lv_sd_frees;            /* lavender DIAG (mk_surfdiag.py) */
+		if (planeCount == 2 && width >= 1000 && height >= 1000 && lv_sd_frees < 200) {
+			lv_sd_frees++;
+			IOLog("SWEET SURF DIAG: free id %u %ux%u by %s\\n", id, width, height, creator);
+		}
+	}
+''')
+open(p, 'w', newline='\n').write(s)
+print('mk_surfdiag free: ok')
