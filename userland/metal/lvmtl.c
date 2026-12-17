@@ -714,6 +714,48 @@ lvmtl_texture_create(unsigned format, unsigned type, unsigned w, unsigned h, uns
    return r;
 }
 
+/*
+ * lavender: one plane of a two-plane 8-bit 4:2:0 IOSurface ('420f', '420v') as a texture in the surface's own memory:
+ * luma R8, chroma pairs RG8, from offset (bytes from the surface's base) with rows of row_bytes. Without it every such
+ * plane a Metal client used (the camera's video stabilisation in mediaserverd) was copied in by the CPU before and out
+ * after each command buffer: mediaserverd at 130-280 % CPU after a photo, and the capture graph's stop timed out
+ * (mediaserverd SIGTRAP in -[BWGraph stop:]). NULL: not such a plane, or rows the GPU cannot take (the caller copies).
+ */
+LVMTL_EXPORT lvmtl_res *
+lvmtl_texture_iosurface_plane(uint32_t surface_id, unsigned format, unsigned w, unsigned h, uint32_t offset, uint32_t row_bytes)
+{
+   struct redwood_drm_surface s = { .surface = surface_id };
+   if (query_fd < 0 || redwood_drm_surface(query_fd, &s) != 0 || s.planes != 2)
+      return NULL;
+   if (s.pixel_format != 0x34323066 /* '420f' */ && s.pixel_format != 0x34323076 /* '420v' */)
+      return NULL;
+   if ((row_bytes & 63) != 0 || (offset & 63) != 0 || (uint64_t)s.offset + offset + (uint64_t)row_bytes * h > s.size)
+      return NULL;
+   struct pipe_resource t = { 0 };
+   t.target = PIPE_TEXTURE_2D;
+   t.format = mtl_format(format);
+   if (t.format != PIPE_FORMAT_R8_UNORM && t.format != PIPE_FORMAT_R8G8_UNORM)
+      return NULL;
+   t.width0 = w;
+   t.height0 = h;
+   t.depth0 = t.array_size = 1;
+   t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET | PIPE_BIND_SHADER_IMAGE;
+   struct winsys_handle hd = { .type = WINSYS_HANDLE_TYPE_FD };
+   hd.handle = surface_id;
+   hd.stride = row_bytes;
+   hd.offset = s.offset + offset;
+   hd.size = s.size;
+   lvmtl_res *r = calloc(1, sizeof(*r));
+   LOCK;
+   r->pr = screen->resource_from_handle(screen, &t, &hd, 0);
+   UNLOCK;
+   if (!r->pr) {
+      free(r);
+      return NULL;
+   }
+   return r;
+}
+
 LVMTL_EXPORT lvmtl_res *
 lvmtl_texture_iosurface(uint32_t surface_id, unsigned format)
 {

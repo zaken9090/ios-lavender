@@ -439,6 +439,22 @@ typedef struct {
 					fprintf(stderr, "LVMetal: IOSurface %u (%lux%lu, two planes) as a YCbCr texture: %s\n",
 					    IOSurfaceGetID(_iosurface), (unsigned long)_width, (unsigned long)_height, _staged ? "staged" : "no");
 				}
+				if (_gpu == NULL && _textureType == MTLTextureType2D && g->texture_iosurface_plane != NULL &&
+				    IOSurfaceGetPlaneCount(_iosurface) == 2 && _iosurfacePlane < 2 && lv_bootarg("lv_mtl_planes", 1) > 0) {
+					/* lavender: the plane in place (R8 luma, RG8 chroma; rows of a multiple of 64 bytes) */
+					const uint8_t *b0 = IOSurfaceGetBaseAddress(_iosurface);
+					const uint8_t *bp = IOSurfaceGetBaseAddressOfPlane(_iosurface, _iosurfacePlane);
+					if (b0 != NULL && bp != NULL && bp >= b0) {
+						_gpu = g->texture_iosurface_plane(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat, (unsigned)_width,
+						    (unsigned)_height, (uint32_t)(bp - b0), (uint32_t)IOSurfaceGetBytesPerRowOfPlane(_iosurface, _iosurfacePlane));
+					}
+					static unsigned said_in, said_staged;
+					if (_gpu != NULL ? said_in++ < 8 : said_staged++ < 8) {
+						fprintf(stderr, "LVMetal: IOSurface %u plane %lu (%lux%lu fmt %lu, %zu bytes a row): %s\n", IOSurfaceGetID(_iosurface),
+						    (unsigned long)_iosurfacePlane, (unsigned long)_width, (unsigned long)_height, (unsigned long)_pixelFormat,
+						    IOSurfaceGetBytesPerRowOfPlane(_iosurface, _iosurfacePlane), _gpu != NULL ? "in place" : "copied");
+					}
+				}
 				if (_gpu == NULL && _textureType == MTLTextureType2D) {
 					/* (a plane of a two-plane surface too: the camera's rotated preview planes, R32Uint views) */
 					/*
