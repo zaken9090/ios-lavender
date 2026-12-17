@@ -1,6 +1,6 @@
-"""lavender: who deletes a file (patch 1487).
+"""lavender: who deletes a file (patch 1486).
 
-Screen Time's store was created and its whole folder deleted under it half a second later (run sc1217b); iOS's logs do not
+Screen Time's store was deleted with its whole folder half a second after it was opened (run sc1217b); iOS's logs do not
 say by whom. Boot-arg lv_rmlog=TEXT: every removal and rename whose path contains TEXT is printed with the process:
   LV RM: PROC[pid] unlink|rmdir|rename PATH
 At most 300 lines a boot. Without the boot-arg: one test of a flag a removal.
