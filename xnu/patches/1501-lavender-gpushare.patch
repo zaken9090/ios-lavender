@@ -1,6 +1,6 @@
-From 7f50d4322a8c67ca41f383f8c119de40d7db425e Mon Sep 17 00:00:00 2001
+From 71592bf2663f42810132cecf4ac95a03af5c7ea5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 19:47:56 +0000
+Date: Thu, 17 Dec 2026 20:02:40 +0000
 Subject: [PATCH] lavender: the GPU busy share against the cycles it had
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
