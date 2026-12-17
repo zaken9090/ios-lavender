@@ -402,17 +402,21 @@ ispn_make(const struct ispn_job *j, struct ispn_scratch *t, uint32_t r, bool chr
 			ispn_awb(j, t->aw[0], t->aw[1], st);
 		}
 		uint8_t *d = t->hy[r % 2];
-		for (uint32_t i = 0; i < j->W / 8; i++) {
-			vst1_u8(d + 8 * i, ispn_h8(y, &j->hy[i]));
+		const uint32_t n8 = j->W / 8;   /* (in a register: the stores could be j's, as far as the compiler knows) */
+		const struct ispn_h8 *ht = j->hy;
+		for (uint32_t i = 0; i < n8; i++) {
+			vst1_u8(d + 8 * i, ispn_h8(y, &ht[i]));
 		}
 		t->yr[r % 2] = r;
 	}
 	if (needc) {
 		uint8_t *d = t->hc[r % 3];
-		for (uint32_t i = 0; i < j->W / 16; i++) {
+		const uint32_t n16 = j->W / 16;
+		const struct ispn_h8 *ht = j->hc;
+		for (uint32_t i = 0; i < n16; i++) {
 			uint8x8x2_t v;
-			v.val[0] = ispn_h8(cb, &j->hc[i]);
-			v.val[1] = ispn_h8(cr, &j->hc[i]);
+			v.val[0] = ispn_h8(cb, &ht[i]);
+			v.val[1] = ispn_h8(cr, &ht[i]);
 			vst2_u8(d + 16 * i, v);
 		}
 		t->cr_r[r % 3] = r;
@@ -462,14 +466,22 @@ ispn_cnr(const struct ispn_job *j, struct ispn_scratch *t, const uint8_t *c, boo
 		const uint8x16_t v = vld1q_u8(u + x);
 		const int8x16_t s = vreinterpretq_s8_u8(veorq_u8(v, mid));
 		int16x8_t a = vdupq_n_s16(0), b = a;
-		for (int k = -8; k <= 8; k += 2) {
-			if (k != 0) {
-				const int8x16_t q = vreinterpretq_s8_u8(veorq_u8(vld1q_u8(u + x + k), mid));
-				const int8x16_t d = vminq_s8(vmaxq_s8(vqsubq_s8(q, s), lo), hi);
-				a = vaddw_s8(a, vget_low_s8(d));
-				b = vaddw_high_s8(b, d);
-			}
-		}
+		/* the four neighbours of the same kind on each side, written out (a loop with k != 0 stayed a loop) */
+#define ISPN_CNR_K(k) do { \
+			const int8x16_t q = vreinterpretq_s8_u8(veorq_u8(vld1q_u8(u + x + (k)), mid)); \
+			const int8x16_t d = vminq_s8(vmaxq_s8(vqsubq_s8(q, s), lo), hi); \
+			a = vaddw_s8(a, vget_low_s8(d)); \
+			b = vaddw_high_s8(b, d); \
+		} while (0)
+		ISPN_CNR_K(-8);
+		ISPN_CNR_K(-6);
+		ISPN_CNR_K(-4);
+		ISPN_CNR_K(-2);
+		ISPN_CNR_K(2);
+		ISPN_CNR_K(4);
+		ISPN_CNR_K(6);
+		ISPN_CNR_K(8);
+#undef ISPN_CNR_K
 		a = vaddq_s16(vqrdmulhq_n_s16(a, 3641), vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(v))));         /* a ninth */
 		b = vaddq_s16(vqrdmulhq_n_s16(b, 3641), vreinterpretq_s16_u16(vmovl_high_u8(v)));
 		vst1q_u8(t->no + x, vqmovun_high_s16(vqmovun_s16(a), b));
