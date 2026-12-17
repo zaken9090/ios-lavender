@@ -194,3 +194,13 @@ regenerate the whole xnu patch chain from xnu/src so that no patch carries notes
 (xnu/patches 1003, 1016, 1020, 1021, 1028, 1029, 1030, 1120 and mk_thermal1.py's emitted TSENS comment
 still do), rewrite the docs as the description of the finished port, and - only with the user's yes, it
 rewrites published history (force push) - drop the earlier history from GitHub.
+
+# PosterBoard emptied Application Support at every boot (2026-12-17, xnu 1487)
+
+Found from ScreenTimeAgent's abort (half of the boots it was started in): its store was deleted while open. lv_rmlog
+(xnu 1486, prints who deletes paths with a given text) named PosterBoard. On an iPhone its home is a data container and
+it clears ~/Library/Application Support of what it does not know; without the Sandbox its home is /var/mobile, so it
+deleted everybody's folders there, about 100 files a boot: FileProvider, UsageTrackingAgent, ProtectedCloudStorage,
+adprivacyd, promotedcontentd, remotemanagementd. mk_posterkeep.py refuses it what the sandbox would (EPERM outside its
+own PRB/PBF names). Runs pk12171-3: nothing foreign deleted, no ScreenTimeAgent abort, wallpaper and lock screen as
+before. Other programs that should live in a container share /var/mobile too; no other one was seen deleting.

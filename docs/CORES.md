@@ -153,5 +153,6 @@ crashes in 33 processes: SpringBoard 11, geod 10, donotdisturbd 5, liveactivitie
 
 mk_objctear.py puts it right in the kernel where the process would get its signal: the entry (x13 + 16, the ldp steps
 back) is read again, whole by then, and the thread goes on at the right imp. Nothing on the normal path.
+Seen on the phone in run pk12172: a process met such an entry and went on.
 "LV OBJC: ... read half written" says it happened; lv_objctear=0: off. Other lock-free 16-byte pairs in iOS would have the
 same weakness; none is known.
