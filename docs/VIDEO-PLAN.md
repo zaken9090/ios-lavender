@@ -474,6 +474,14 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   clock moves between runs, so the band times are the firmer numbers). About 3 ms a frame outside the bands is cache
   maintenance of the raw frame and the images. The gain in fine detail is not measured: there is no sharp, finely
   detailed test scene. lv_cam_neon=0: the scalar conversion.
+- **An upright video in Photos is composed by the display (2026-12-17, xnu 1489-1490).** backboardd turns each decoded frame
+  into a 1080x1920 '420f' surface and gives it to the display under the UI. That surface was not in the GPU pool, so
+  the CPU composed the two layers: 45 ms a frame, 12-14 frames a second, and first the video, then the UI, straight into
+  the buffer on the panel: the bar under the video could be seen half drawn (screenshots of runs rg1217r, rc1217a).
+  mk_vidpool.py takes backboardd's 4:2:0 surfaces from the pool, and the MDP composes them as it does the camera's.
+  mk_m2sfull.py does the turn with its video-to-full range conversion in NEON: 16.4 -> 4.2 ms of work, on one core
+  instead of five. Runs vp1217a-b: no frame composed by the CPU, 58-61 frames/s while a movie plays, 12 of 12 screenshots
+  clean. Videos smaller than 1000 pixels that are not turned (mediaserverd's own surfaces) still go the CPU's way.
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
