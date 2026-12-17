@@ -303,7 +303,9 @@ lvmtl_shader_create(int stage, const void *data, size_t size)
    struct blob_reader r;
    blob_reader_init(&r, data, size);
    nir_shader *nir = nir_deserialize(NULL, o, &r);
-   if (nir && nir->info.stage == st) {
+   if (r.overrun)
+      fprintf(stderr, "lvmtl: a shader of %zu bytes is cut short: not used\n", size);
+   if (nir && !r.overrun && nir->info.stage == st) {
       cso = make_cso(stage, nir);
    } else if (nir) {
       ralloc_free(nir);

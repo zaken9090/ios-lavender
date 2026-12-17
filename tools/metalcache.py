@@ -168,7 +168,8 @@ def main():
     off = HEAD.size + 8 * LIBS + RECORD * (len(old) + len(funcs))
     recs, blobs = b"", b""
     for r, nir in old:
-        recs += r[:68] + struct.pack("<I", off + len(blobs)) + r[72:]
+        # (the size too: --renir makes a blob of another length; a cut one made Mesa write past its index table)
+        recs += r[:68] + struct.pack("<II", off + len(blobs), len(nir)) + r[76:]
         blobs += nir + b"\0" * (-len(nir) % 4)
     for name, stage, nir, info, lib in funcs:
         recs += record(name, stage, off + len(blobs), len(nir), info, lib)
