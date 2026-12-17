@@ -1,6 +1,6 @@
-From 0a6a7c32076501f344f8c9dd9d001f8094403ffa Mon Sep 17 00:00:00 2001
+From 61525f555b28b2490bd4bcd1cad97c9b2c2e2b7f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 12:22:24 +0000
+Date: Thu, 17 Dec 2026 12:35:49 +0000
 Subject: [PATCH] lavender: every video under the UI is composed by the display
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
@@ -10,7 +10,7 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
  2 files changed, 175 insertions(+), 23 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 255b75f..c30c353 100644
+index b5e8350..1177444 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 @@ -240,6 +240,39 @@ m2s_ring_idle(thread_call_param_t, thread_call_param_t)
@@ -87,10 +87,10 @@ index 255b75f..c30c353 100644
  		static uint32_t told;
  		if (told++ < 3) {
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 48e84e6..f30bc96 100644
+index 310a254..1d818ef 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -1993,6 +1993,11 @@ lv_cam_program(volatile uint32_t *ctl0, SweetSurface *s, const uint8_t *a, const
+@@ -1994,6 +1994,11 @@ lv_cam_program(volatile uint32_t *ctl0, SweetSurface *s, const uint8_t *a, const
  		return false;
  	}
  	const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
@@ -102,7 +102,7 @@ index 48e84e6..f30bc96 100644
  	int32_t sx = (int32_t)get32(a, 0) & ~1, sy = (int32_t)get32(a, 4) & ~1, sw = (int32_t)get32(a, 8) & ~1, sh = (int32_t)get32(a, 12) & ~1;
  	int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4), dw = (int32_t)get32(b, 8), dh = (int32_t)get32(b, 12);
  	if (sx < 0 || sy < 0 || sw <= 0 || sh <= 0 || sx + sw > (int32_t)yp->width || sy + sh > (int32_t)yp->height || dw <= 0 ||
-@@ -2161,9 +2166,139 @@ sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride)
+@@ -2165,9 +2170,139 @@ sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride)
  	return lv_shot_pa;
  }
  
@@ -242,7 +242,7 @@ index 48e84e6..f30bc96 100644
  	/*
  	 * lavender (mk_fbyuv.py): the +0x104 mask names the layers this swap changes (a surface id of 0 turns one off); a
  	 * layer it does not name keeps what it showed. The camera preview layer comes in a few swaps a second, the UI
-@@ -2233,6 +2368,8 @@ AppleCLCD::swap(const uint8_t *rec)
+@@ -2237,6 +2372,8 @@ AppleCLCD::swap(const uint8_t *rec)
  			rec = shownRec;
  		}
  	}
@@ -251,7 +251,7 @@ index 48e84e6..f30bc96 100644
  	sweet_fps_count();
  	/* lavender: lv_swaplog=N (xnu/src/mk_swaplog.py) */
  	static int swaplog = -1;
-@@ -3143,7 +3280,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
+@@ -3147,7 +3284,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
  	uint64_t lv_t0 = mach_absolute_time();
  	(void)topaz_surface_drawn(s, 100);
  	lv_fps_gpu_abs += mach_absolute_time() - lv_t0;
@@ -260,7 +260,7 @@ index 48e84e6..f30bc96 100644
  	    s->width >= fWidth && s->height >= fHeight) {
  		/* full-screen surface: panel window at the logical offset */
  		uint32_t ox = (s->width - fWidth) / 2, oy = (s->height - fHeight) / 2;
-@@ -3457,6 +3594,9 @@ AppleCLCD::present(const uint8_t *rec)
+@@ -3461,6 +3598,9 @@ AppleCLCD::present(const uint8_t *rec)
  		}
  		return;
  	}
