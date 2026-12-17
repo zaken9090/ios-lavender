@@ -1,0 +1,213 @@
+/*
+ * lavender: the NEON camera conversion (xnu/src/LavenderIspNeon.h) against a plain scalar model of the same
+ * arithmetic, on random and smooth raw frames. Run natively on arm64 (.github/workflows/neontest.yml).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include "../xnu/src/LavenderIspNeon.h"
+
+static struct ispn_job J;
+static struct ispn_scratch T;
+static uint8_t *outY, *outC, *refY, *refC, *raw;
+static uint16_t *v;
+
+static void
+put(void *, uint32_t y, const uint8_t *yo, const uint8_t *co)
+{
+	memcpy(outY + (size_t)y * J.W, yo, J.W);
+	if (co != NULL) {
+		memcpy(outC + (size_t)(y / 2) * J.W, co, J.W);
+	}
+}
+
+static int at(int r, int x)
+{
+	const int H = (int)J.rh, W = (int)J.rw;
+	r = r < 0 ? 1 : r >= H ? H - 2 : r;
+	x = x < 0 ? 1 : x >= W ? W - 2 : x;
+	return v[r * W + x];
+}
+
+static int gamma10(int o)
+{
+	o = o > 1023 ? 1023 : o;
+	if (o < 64) {
+		return J.glow[o];
+	}
+	return J.gbase[o >> 4] + ((J.gstep[o >> 4] * (o & 15) + 8) >> 4);
+}
+
+static int lin(int v12, int c)
+{
+	int b = v12 > 256 ? v12 - 256 : 0;
+	int64_t q = ((int64_t)(b * 8) * J.gm[c] * 2) >> 16;
+	q <<= J.gk[c];
+	return (int)(q > 32767 ? 32767 : q);
+}
+
+static void rgb(int r, int x, int *o)
+{
+	const bool gfirst = J.front ? r & 1 : !(r & 1), xr = J.front ? r & 1 : !(r & 1);
+	const int C = at(r, x), h = at(r, x - 1) + at(r, x + 1), V = at(r - 1, x) + at(r + 1, x);
+	const int d = at(r - 1, x - 1) + at(r - 1, x + 1) + at(r + 1, x - 1) + at(r + 1, x + 1);
+	const bool green = ((x & 1) == 0) == gfirst;
+	const int G = green ? 4 * C : h + V, X = green ? 2 * h : 4 * C, O = green ? 2 * V : d;
+	o[0] = gamma10(lin(xr ? X : O, 0));
+	o[1] = gamma10(lin(G, 1));
+	o[2] = gamma10(lin(xr ? O : X, 2));
+}
+
+static int clamp8(int a) { return a < 0 ? 0 : a > 255 ? 255 : a; }
+
+static int hpos(int i, int n, int x0, int used, int last, int *w)
+{
+	int64_t p = ((int64_t)(2 * i + 1) * used * 64) / n - 64 + (int64_t)x0 * 128;
+	p = p < 0 ? 0 : p > (int64_t)last * 128 ? (int64_t)last * 128 : p;
+	*w = (int)(p & 127);
+	return (int)(p >> 7);
+}
+
+static void model(void)
+{
+	const int W = (int)J.W, H = (int)J.H, rw = (int)J.rw, rh = (int)J.rh;
+	uint8_t *fy = (uint8_t *)malloc((size_t)rw * rh), *fb = (uint8_t *)malloc((size_t)rw * rh), *fr = (uint8_t *)malloc((size_t)rw * rh);
+	for (int r = 0; r < rh; r++) {
+		for (int x = 0; x < rw; x += 2) {
+			int a[3], b[3], m[3];
+			rgb(r, x, a);
+			rgb(r, x + 1, b);
+			for (int k = 0; k < 3; k++) {
+				m[k] = (a[k] + b[k] + 1) >> 1;
+			}
+			int cb, cr;
+			if (J.full) {
+				fy[r * rw + x] = (uint8_t)((77 * a[0] + 150 * a[1] + 29 * a[2]) >> 8);
+				fy[r * rw + x + 1] = (uint8_t)((77 * b[0] + 150 * b[1] + 29 * b[2]) >> 8);
+				cb = (-43 * m[0] - 85 * m[1] + 128 * m[2]) >> 8;
+				cr = (128 * m[0] - 107 * m[1] - 21 * m[2]) >> 8;
+			} else if (J.m709) {
+				fy[r * rw + x] = (uint8_t)(16 + ((47 * a[0] + 157 * a[1] + 16 * a[2]) >> 8));
+				fy[r * rw + x + 1] = (uint8_t)(16 + ((47 * b[0] + 157 * b[1] + 16 * b[2]) >> 8));
+				cb = (-25 * m[0] - 87 * m[1] + 112 * m[2]) >> 8;
+				cr = (112 * m[0] - 102 * m[1] - 10 * m[2]) >> 8;
+			} else {
+				fy[r * rw + x] = (uint8_t)(16 + ((66 * a[0] + 129 * a[1] + 25 * a[2]) >> 8));
+				fy[r * rw + x + 1] = (uint8_t)(16 + ((66 * b[0] + 129 * b[1] + 25 * b[2]) >> 8));
+				cb = (-38 * m[0] - 74 * m[1] + 112 * m[2]) >> 8;
+				cr = (112 * m[0] - 94 * m[1] - 18 * m[2]) >> 8;
+			}
+			fb[r * rw + x / 2] = (uint8_t)clamp8(128 + cb);
+			fr[r * rw + x / 2] = (uint8_t)clamp8(128 + cr);
+		}
+	}
+	for (int y = 0; y < H; y++) {
+		int wv, r = hpos(y, H, (int)J.ry0, (int)J.rhu, rh - 1, &wv);
+		for (int i = 0; i < W; i++) {
+			int w, x = hpos(i, W, (int)J.rx0, (int)J.rwu, rw - 1, &w);
+			const uint8_t *p = fy + r * rw + x, *q = p + (wv ? rw : 0);
+			const int a = (p[0] * (128 - w) + (w ? p[1] * w : 0) + 64) >> 7, b = (q[0] * (128 - w) + (w ? q[1] * w : 0) + 64) >> 7;
+			refY[y * W + i] = (uint8_t)(wv ? (a * (128 - wv) + b * wv + 64) >> 7 : a);
+		}
+		if (y & 1) {
+			continue;
+		}
+		int64_t p = ((int64_t)(2 * y + 2) * J.rhu * 64) / H - 64 + (int64_t)J.ry0 * 128;
+		p = p < 0 ? 0 : p > (int64_t)(rh - 1) * 128 ? (int64_t)(rh - 1) * 128 : p;
+		int rc = (int)((p + 64) >> 7);
+		rc = rc >= rh ? rh - 1 : rc;
+		for (int i = 0; i < W / 2; i++) {
+			int w, x = hpos(i, W / 2, (int)J.rx0 / 2, (int)J.rwu / 2, rw / 2 - 1, &w);
+			const uint8_t *b = fb + rc * rw + x, *c = fr + rc * rw + x;
+			refC[y / 2 * W + 2 * i] = (uint8_t)((b[0] * (128 - w) + (w ? b[1] * w : 0) + 64) >> 7);
+			refC[y / 2 * W + 2 * i + 1] = (uint8_t)((c[0] * (128 - w) + (w ? c[1] * w : 0) + 64) >> 7);
+		}
+	}
+	free(fy);
+	free(fb);
+	free(fr);
+}
+
+static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+
+int
+main(void)
+{
+	static const uint32_t g[][4] = { { 2000, 1500, 1920, 1080 }, { 2000, 1500, 1504, 1128 }, { 2000, 1500, 2304, 1296 },
+		{ 2112, 1568, 1920, 1080 }, { 2000, 1500, 4032, 3024 }, { 2112, 1568, 1440, 1080 }, { 2000, 1500, 1280, 720 } };
+	static const uint32_t gains[][3] = { { 65536, 65536, 65536 }, { 2400 * 420, 2400 * 256, 2400 * 600 }, { 900 * 300, 900 * 256, 900 * 500 },
+		{ 65535 * 256, 4096 * 256, 8000 * 1200 } };
+	int bad = 0, n = 0;
+	raw = (uint8_t *)malloc(2640 * 1568);
+	v = (uint16_t *)malloc(2112 * 1568 * 2);
+	outY = (uint8_t *)malloc(4032 * 3024); outC = (uint8_t *)malloc(4032 * 1512);
+	refY = (uint8_t *)malloc(4032 * 3024); refC = (uint8_t *)malloc(4032 * 1512);
+	for (unsigned k = 0; k < sizeof(g) / sizeof(g[0]); k++) {
+		const uint32_t rw = g[k][0], rh = g[k][1], W = g[k][2], H = g[k][3], rs = (rw * 5 / 4 + 7) & ~7u;
+		for (int t = 0; t < 4; t++, n++) {
+			for (uint32_t r = 0; r < rh; r++) {
+				for (uint32_t x = 0; x < rw; x++) {
+					int a = t & 1 ? rand() & 1023 : (int)(64 + (x * 700 / rw + r * 250 / rh) % 960 + (uint32_t)(rand() & 7));
+					v[r * rw + x] = (uint16_t)(a > 1023 ? 1023 : a);
+				}
+				for (uint32_t x = 0; x < rw; x += 4) {
+					uint8_t *p = raw + r * rs + x / 4 * 5;
+					p[4] = 0;
+					for (uint32_t q = 0; q < 4; q++) {
+						p[q] = (uint8_t)(v[r * rw + x + q] >> 2);
+						p[4] |= (uint8_t)((v[r * rw + x + q] & 3) << (2 * q));
+					}
+				}
+			}
+			J.raw = raw; J.rw = rw; J.rh = rh; J.rs = rs; J.W = W; J.H = H;
+			J.rwu = rw; J.rhu = rh;
+			if ((uint64_t)W * rh > (uint64_t)H * rw) {
+				J.rhu = (uint32_t)((uint64_t)rw * H / W);
+			} else if ((uint64_t)W * rh < (uint64_t)H * rw) {
+				J.rwu = (uint32_t)((uint64_t)rh * W / H);
+			}
+			J.rx0 = ((rw - J.rwu) / 2) & ~1u; J.ry0 = ((rh - J.rhu) / 2) & ~1u;
+			J.front = rw == 2112; J.full = t & 1; J.m709 = t & 2;
+			memcpy(J.gain, gains[t], sizeof(J.gain));
+			J.ax0 = W / 3; J.ax1 = 2 * W / 3; J.ay0 = H / 3; J.ay1 = 2 * H / 3; J.awr = 400; J.awb = 500;
+			if (!ispn_can(rw, rh, J.rwu, J.rhu, W, H)) {
+				printf("geometry %ux%u -> %ux%u not taken\n", rw, rh, W, H);
+				bad++;
+				continue;
+			}
+			ispn_prepare(&J);
+			model();
+			struct ispn_stats st;
+			uint64_t ys = 0;
+			const uint32_t cut[6] = { 0, (H / 5) & ~1u, (H * 2 / 5) & ~1u, (H / 2) & ~1u, (H * 4 / 5) & ~1u, H };
+			for (int b = 0; b < 5; b++) {
+				ispn_band(&J, &T, cut[b], cut[b + 1], &st, put, NULL);
+				ys += st.ysum;
+			}
+			size_t by = 0, bc = 0;
+			uint64_t rys = 0;
+			for (size_t i = 0; i < (size_t)W * H; i++) {
+				by += outY[i] != refY[i];
+				rys += J.full ? refY[i] : (uint64_t)(refY[i] - 16);
+			}
+			for (size_t i = 0; i < (size_t)W * H / 2; i++) {
+				bc += outC[i] != refC[i];
+			}
+			rys = J.full ? rys : rys * 256 / 220;
+			const bool sums = ys + 5 >= rys && ys <= rys + 5;
+			if (by || bc || !sums) {
+				printf("MISMATCH %ux%u -> %ux%u t %d: luma %zu chroma %zu, sum %llu want %llu\n", rw, rh, W, H, t, by, bc,
+				    (unsigned long long)ys, (unsigned long long)rys);
+				bad++;
+			}
+		}
+		const double t0 = now();
+		struct ispn_stats st;
+		for (int i = 0; i < 20; i++) {
+			ispn_band(&J, &T, 0, H, &st, put, NULL);
+		}
+		printf("ispneon: %ux%u -> %ux%u: %.2f ms a frame on one core\n", rw, rh, W, H, (now() - t0) / 20);
+	}
+	printf("ispneon: %d of %d frames differ\n", bad, n);
+	return bad != 0;
+}
