@@ -128,6 +128,41 @@ static void model(void)
 	free(fr);
 }
 
+/* the colour noise filter on refC, band by band as ispn_band does it */
+static void cnr(const uint32_t *cut, int bands)
+{
+	const int W = (int)J.W, rows = (int)J.H / 2;
+	uint8_t *in = (uint8_t *)malloc((size_t)W * rows), *u = (uint8_t *)malloc(W);
+	int *f = (int *)malloc(sizeof(int) * W);
+	memcpy(in, refC, (size_t)W * rows);
+	for (int b = 0; b < bands; b++) {
+		const int q0 = (int)cut[b] / 2, q1 = (int)cut[b + 1] / 2, from = q0 > 8 ? q0 - 8 : 0;
+		for (int q = from; q < q1; q++) {
+			for (int x = 0; x < W; x++) {
+				const int a = in[q * W + x] * 16, T = J.nr[x & 1] * 16;
+				int d = q == from ? 0 : f[x] - a;
+				d = d > T ? T : d < -T ? -T : d;
+				f[x] = a + d - (d >> 2);
+				u[x] = (uint8_t)clamp8((f[x] + 8) >> 4);
+			}
+			for (int x = 0; q >= q0 && x < W; x++) {
+				const int T = J.nr[x & 1];
+				int sum = 0;
+				for (int k = -4; k <= 4; k++) {
+					int i = x / 2 + k;
+					i = i < 0 ? 0 : i >= W / 2 ? W / 2 - 1 : i;
+					const int d = (int)u[2 * i + (x & 1)] - (int)u[x];
+					sum += d > T ? T : d < -T ? -T : d;
+				}
+				refC[q * W + x] = (uint8_t)clamp8((int)u[x] + ((sum * 3641 * 2 + 32768) >> 16));
+			}
+		}
+	}
+	free(in);
+	free(u);
+	free(f);
+}
+
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 
 int
@@ -194,11 +229,16 @@ main(void)
 				bad++;
 				continue;
 			}
+			static const int16_t nrs[4][2] = { { 0, 0 }, { 28, 17 }, { 5, 3 }, { 40, 24 } };
+			memcpy(J.nr, nrs[(t + k / 2) % 4], sizeof(J.nr));
 			ispn_prepare(&J);
 			model();
 			struct ispn_stats st;
 			uint64_t ys = 0;
 			const uint32_t cut[6] = { 0, (H / 5) & ~1u, (H * 2 / 5) & ~1u, (H / 2) & ~1u, (H * 4 / 5) & ~1u, H };
+			if (J.nr[0] != 0) {
+				cnr(cut, 5);
+			}
 			for (int b = 0; b < 5; b++) {
 				ispn_band(&J, &T, cut[b], cut[b + 1], &st, put, NULL);
 				ys += st.ysum;
@@ -220,12 +260,15 @@ main(void)
 				bad++;
 			}
 		}
-		const double t0 = now();
-		struct ispn_stats st;
-		for (int i = 0; i < 20; i++) {
-			ispn_band(&J, &T, 0, H, &st, put, NULL);
+		for (int on = 0; on < 2; on++) {
+			J.nr[0] = J.nr[1] = (int16_t)(on ? 20 : 0);
+			const double t0 = now();
+			struct ispn_stats st;
+			for (int i = 0; i < 20; i++) {
+				ispn_band(&J, &T, 0, H, &st, put, NULL);
+			}
+			printf("ispneon: %ux%u -> %ux%u%s: %.2f ms a frame on one core\n", rw, rh, W, H, on ? ", colour noise filter" : "", (now() - t0) / 20);
 		}
-		printf("ispneon: %ux%u -> %ux%u: %.2f ms a frame on one core\n", rw, rh, W, H, (now() - t0) / 20);
 	}
 	printf("ispneon: %d of %d frames differ\n", bad, n);
 	return bad != 0;
