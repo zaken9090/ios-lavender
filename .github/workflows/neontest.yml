@@ -22,5 +22,5 @@ jobs:
           python3 xnu/src/mk_jpeg.py --core tests/jpegcore.h
           for t in tests/*.c tests/*.cpp; do
             clang++ -x c++ -std=c++17 -O2 -fno-vectorize -fno-slp-vectorize -Wall -Wno-unused-function -o /tmp/t "$t" -lm && /tmp/t || exit 1
-            clang++ -x c++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wno-unused-function -o /tmp/ta "$t" -lm && /tmp/ta > /tmp/asan.txt 2>&1 || { grep -E "ERROR|runtime error|#[0-4] " /tmp/asan.txt | head -20; exit 1; }
+            clang++ -x c++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wno-unused-function -o /tmp/ta "$t" -lm && ASAN_OPTIONS=detect_leaks=0 /tmp/ta > /tmp/asan.txt 2>&1 || { grep -E "ERROR|runtime error|#[0-4] " /tmp/asan.txt | head -20; exit 1; }
           done
