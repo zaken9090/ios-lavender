@@ -474,6 +474,12 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   clock moves between runs, so the band times are the firmer numbers). About 3 ms a frame outside the bands is cache
   maintenance of the raw frame and the images. The gain in fine detail is not measured: there is no sharp, finely
   detailed test scene. lv_cam_neon=0: the scalar conversion.
+- **Two owners of one piece of GPU pool memory (2026-12-17, xnu 1480).** A screenshot taken after a mode change had a
+  camera picture (1504x1128 NV12) in the middle of its buffer (run pi12171). The pool's free list
+  (TopazAdreno.cpp, topaz_gpu_pool_alloc / _free) had no lock, while several processes make and free surfaces at
+  once. The damage had shown for long as "free of ... overlaps a free range" and "not inside a pool chunk" (in 221
+  of 1919 saved logs); 1419 refused such ranges without finding the cause. 1480 (mk_poollock.py) adds the mutex: 0
+  such lines in 4 runs of the script that gave 12 (pl12171-4), all pictures clean.
 - **Lens noise and AF (2026-12-16, xnu 1476).** On a still scene the AF does not hunt: over 90 s in Photo and
   Portrait it moved 6 times, each a short climb (8 positions, 0.8 s) when iOS asked on a mode switch (run pt1216e).
   The one long buzz was the first sweep of a camera start (23 positions, 2.3 s), and it ran on the sensor's first,
