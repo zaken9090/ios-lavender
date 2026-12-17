@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Drive the running phone through a list of steps, logging everything (bench.py's reader).
 
-iOS turns the display off after ~10 s idle and the framebuffer keeps the last frame, so a screenshot
+iOS turns the lock screen off ~6 s after it came on when nothing touches it (run ul1217): swipe within 4 s of
+"wake", no screenshot in between. Elsewhere the display goes off after a longer idle time, and the framebuffer keeps the last frame, so a screenshot
 looks normal while touches only wake the screen: "wake" presses Power until the kernel logs
 "display on" (or finds it on already: then a touch keeps it on).
 
 usage: steps.py TAG --log FILE "wake; unlock; tap 894 524; wait 10; shot msg; cmd lv:swipe ...; fastboot"
 steps: wake | unlock (wake, swipe up, tap the cellular alert's OK) | on (unlock only if the screen is off) | tap X Y | swipe X1 Y1 X2 Y2 MS [HOLD]
-       | cmd TEXT | wait S | shot NAME (screenshots\\ui_TAG_NAME.png) | fastboot
+       | cmd TEXT | wait S | lock (Power, if the screen is on) | shot NAME (screenshots\\ui_TAG_NAME.png) | fastboot
 """
 import argparse
 import os
@@ -132,6 +133,10 @@ def main():
                     print("steps: no raw frame from", step, file=sys.stderr)
             elif w[0] == "cmd":
                 bench.cmd(phone, step[4:], 0.5)
+            elif w[0] == "lock":
+                everything = rd.since(0)        # Power, only if the screen is on
+                if everything.rfind(b"display on") > everything.rfind(b"display off"):
+                    bench.cmd(phone, "lv:power", 2)
             elif w[0] == "wait":
                 time.sleep(float(w[1]))
             elif w[0] == "shot":
