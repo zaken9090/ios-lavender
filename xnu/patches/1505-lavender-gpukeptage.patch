@@ -1,6 +1,6 @@
-From 22c37d3ceb5f036a317c11b464e425cbea2fcebf Mon Sep 17 00:00:00 2001
+From 164f76b4cb2c65f8191ff199bb93befaafb5faa5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 20:31:49 +0000
+Date: Thu, 17 Dec 2026 22:28:58 +0000
 Subject: [PATCH] lavender: kept GPU buffers go after 60 s also in a program
  that makes no more
 
