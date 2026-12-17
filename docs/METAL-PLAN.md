@@ -409,3 +409,15 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   once): its name hashed only the function and constants, so a file written by an older libOSMesa was read by a
   newer one in another serialization. The name now also hashes libOSMesa's LC_UUID (LVMetalGPU.m): a new Mesa
   build specializes once and keeps its own file. Three boots with camera use clean (mu1216a-c).
+
+- **Shaders read cut short: heap damage in every process with Metal (2026-12-17).** tools/metalcache.py --renir put the
+  new NIR in the cache with the old blob's size. In the cache all15 41 of 87 functions were longer than their record
+  said; nir_deserialize reads zeros after the end and, without asserts, writes past its index table
+  (nir_serialize.c read_add_object). So: the mediaserverd aborts at boot were malloc's "free list checksum botch" in
+  nir_deserialize's free (runs bk1217c, sw1217_60; the same place as in the entry above, whose stale files were not the
+  whole cause), and probably the rare SIGSEGV on a freed value in captureSourceServer_handleReplyMessage (pl12171).
+  The assert that made SpringBoard's compiler thread spin with all14 was such a shader too: the SiriUICore functions
+  need not come from all13. Found with Mesa built on the host with AddressSanitizer: every function of a cache through
+  nir_deserialize and ir3, each in a child process (41 bad, 0 after). Fixed: the size is written with the offset; the
+  cache made again whole (local all16.cache); lvmtl_shader_create refuses a blob that ends early; the specialized
+  shaders kept on disk end with a checksum, so a file cut by a hard reset is made again.

@@ -474,6 +474,12 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   clock moves between runs, so the band times are the firmer numbers). About 3 ms a frame outside the bands is cache
   maintenance of the raw frame and the images. The gain in fine detail is not measured: there is no sharp, finely
   detailed test scene. lv_cam_neon=0: the scalar conversion.
+- **No focus search while zooming (2026-12-17, xnu 1482).** iOS narrows its grid of focus windows with every step of
+  the digital zoom; mk_afios.py took every new window set for a tap to focus, so the lens searched all the time the
+  dial moved (four climbs in 3 s, run mz1217a), heard and seen. mk_afzoom.py: a set about the same middle in the same
+  shape is a zoom, the lens stays; one climb half a second after the last set when the windows changed 1.5 times or
+  more. Run az1217b: no search while the dial moves, one after each stop, the tap to focus searches as before.
+  lv_af_zoomkeep=0: the old way.
 - **Zoom in Photo and Video (2026-12-17, xnu 1481).** A zoomed preview is scaled and turned by the M2 scaler's
   filtered path: 23-26 ms a frame on five cores, kernel_task 380 % against 265 % at 1x, so that moving the zoom dial
   stopped the picture for 226-452 ms (run pz1217a). LavenderScaleNeon.h (mk_m2szoom.py) does it with NEON, chroma
