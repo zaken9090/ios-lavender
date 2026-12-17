@@ -550,7 +550,12 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   stop"), 4 of 4 times on 1505 and 2 of 2 on the 1495 kernel (runs bw1217a, bw1217b); the Live Photo encoder session
   ends with it ("client closed"). With mediaserverd's log on (applog_name) the timing changes and it did not happen;
   the log shows a Live Photo movie (BWQuickTimeMovieFileSinkNode) still "recording" 20 s after its shot. Open: why the
-  Live Photo movie does not finish (the likely cause of the stop timeout).
+  Live Photo movie does not finish (the likely cause of the stop timeout). Thread samples of mediaserverd up to the
+  trap (run bw1217e, sweetsample every 2 s): the graph's stop waits in _captureSession_stopGraph; the one busy capture
+  thread is the video stabilisation node (BWVISNode -> BWVISProcessorController -> CMMTLCommandBuffer) whose Metal
+  work runs in our LVMetal as memmove on the CPU. After a photo mediaserverd is at 130-280 % CPU for seconds (HEIC
+  tiles, Live Photo movie, vImage scaling), the stabilisation falls behind and cannot drain within the stop timeout.
+  Next: profile LVMetal's copies in the VIS command buffers (what is copied, whether a GPU blit can do it).
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
