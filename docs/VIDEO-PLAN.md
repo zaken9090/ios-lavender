@@ -555,7 +555,13 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   thread is the video stabilisation node (BWVISNode -> BWVISProcessorController -> CMMTLCommandBuffer) whose Metal
   work runs in our LVMetal as memmove on the CPU. After a photo mediaserverd is at 130-280 % CPU for seconds (HEIC
   tiles, Live Photo movie, vImage scaling), the stabilisation falls behind and cannot drain within the stop timeout.
-  Next: profile LVMetal's copies in the VIS command buffers (what is copied, whether a GPU blit can do it).
+  Fixed in LVMetal (lvmtl_texture_iosurface_plane, boot-arg lv_mtl_planes=1): a plane of a two-plane 4:2:0 surface
+  is an R8 / RG8 texture in the surface's own memory when its rows and offset are multiples of 64 bytes (the camera's
+  1440x1080 and 1504x1128 frames: 1472 / 1536 bytes a row); other planes are still copied, logged as "copied".
+  Tests on kernel run-50151033520: userland 50161151503 15 of 15 photo -> Slo-mo cycles clean (runs mp1217a-c, e);
+  the old userland 49965903522 trapped in the first cycle (mp1217d). mediaserverd's CPU right after a photo is about
+  the same (190-280 % for ~4 s): the stabilisation no longer falls behind, the rest of the load is the still itself.
+  Seen in passing, same on both userlands: the Video mode preview is black in screenshots while recording (open).
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
