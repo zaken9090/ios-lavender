@@ -1,6 +1,6 @@
-From 32e54764afcb85447cd027b37637c97f031b2428 Mon Sep 17 00:00:00 2001
+From 243dbb9058aa322e9cd1a135aac89acfff0d610b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 13:21:48 +0000
+Date: Thu, 17 Dec 2026 13:48:00 +0000
 Subject: [PATCH] lavender: a video alone on the screen by the display; scaled
  pictures keep their colour tags
 
@@ -8,9 +8,9 @@ Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
  iokit/Kernel/arm/LavenderM2Scaler.cpp | 15 +++++-
  iokit/Kernel/arm/SweetFramebuffer.cpp | 73 +++++++++++++++++++++++----
- iokit/Kernel/arm/SweetSurface.cpp     | 22 ++++++++
+ iokit/Kernel/arm/SweetSurface.cpp     | 26 +++++++++-
  iokit/Kernel/arm/SweetSurface.h       |  2 +
- 4 files changed, 102 insertions(+), 10 deletions(-)
+ 4 files changed, 105 insertions(+), 11 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 index b5e8350..6945175 100644
@@ -190,10 +190,10 @@ index 310a254..6749bfa 100644
  	bool yuv_under = false;
  	uint64_t lv_c0 = mach_absolute_time();
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index 860a417..cbb0e83 100644
+index 6db0fd4..a90fb38 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
-@@ -626,6 +626,28 @@ sweet_surface_colour(SweetSurface *s)
+@@ -626,6 +626,29 @@ sweet_surface_colour(SweetSurface *s)
  	return r;
  }
  
@@ -214,6 +214,7 @@ index 860a417..cbb0e83 100644
 +	if (memcmp(b, t, sizeof(t)) != 0) {
 +		IOLockLock(sweet_surface_lock);
 +		memcpy(b, t, sizeof(t));
++		*(uint32_t *)(void *)((uint8_t *)to->state->getBytesNoCopy() + SWEET_SURFACE_STATE_YCBCR) = t[0];
 +		sweet_values_changed(to);
 +		IOLockUnlock(sweet_surface_lock);
 +	}
@@ -222,6 +223,17 @@ index 860a417..cbb0e83 100644
  void
  sweet_surface_tags(SweetSurface *to, SweetSurface *from)
  {
+@@ -835,8 +858,9 @@ sweet_gpu_pool_eligible(const SweetSurface *s)
+ 		camPool = 1;
+ 		PE_parse_boot_argn("lv_cam_pool", &camPool, sizeof(camPool));
+ 	}
++	const uint32_t camMin = s->pixelFormat == 0x34323076u ? 240 : 1000;     /* (mk_vidsolo.py) '420v': decoded video */
+ 	if (gpu && camPool && (s->pixelFormat == 0x34323066u || s->pixelFormat == 0x34323076u) && s->planeCount == 2 &&
+-	    s->width >= 1000 && s->height >= 1000 && s->allocSize <= (16u << 20)) {
++	    s->width >= camMin && s->height >= camMin && s->allocSize <= (16u << 20)) {
+ 		char who[32];
+ 		proc_selfname(who, sizeof(who));
+ 		if (strcmp(who, "mediaserverd") == 0) {
 diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
 index 03cefd2..426c14b 100644
 --- a/iokit/Kernel/arm/SweetSurface.h

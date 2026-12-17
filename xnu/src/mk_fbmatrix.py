@@ -7,6 +7,10 @@ Photo. CoreVideo writes the tags into the surface's bulk attachments (code point
 BT.709, 5 and 6 BT.601), +0x3b the primaries (1 BT.709, 11 and 12 P3). Without a matrix: BT.709 for video range from
 1280x720, else BT.601. P3 goes to sRGB on the coded values, in the same matrix (VIG1 has one): exact near grey, the
 inverse of the scaler's BT.709 to P3. The scaler's 8-bit twin of a packed surface gets the attachments of that surface.
+The state page has the matrix a second time, at +0x24: IOSurfaceGetYCbCrMatrix reads it, CoreVideo compares it with +0x3a
+before it sends a new one, and CoreAnimation picks its shader (and the scaled picture's tag) by it. The two were not kept the
+same here, so the field stayed 0 and everything the GPU drew of a BT.709 video was decoded as BT.601 (a playing video in the
+app switcher: 200,30,30 as 186,12,32, run vs1217c). Each call that changes one now writes the other.
 Each new kind is logged: "LV COLOUR: CREATOR WxH 'fmt' tags .. -> ..". lv_fb_matrix=0: BT.601 for all, as before.
 
 usage: python mk_fbmatrix.py XNU_TREE
@@ -30,6 +34,20 @@ uint32_t sweet_surface_colour(SweetSurface *s);
 void sweet_surface_tags(SweetSurface *to, SweetSurface *from);
 
 /* A device wrote the pixels: move the seed (mk_venus4.py). */
+''')])
+edit('SweetSurface.cpp', [('''			memcpy(bulk + field[i][0], in + field[i][0], field[i][1] - field[i][0]);
+		}
+	}
+''', '''			memcpy(bulk + field[i][0], in + field[i][0], field[i][1] - field[i][0]);
+		}
+	}
+	if ((mask & 0x20) && size >= 0x3b) {
+		*sweet_state32(s, SWEET_SURFACE_STATE_YCBCR) = bulk[0x3a];     /* lavender (mk_fbmatrix.py) */
+	}
+'''), ('''			*sweet_state32(s, SWEET_SURFACE_STATE_YCBCR) = (uint32_t)args->scalarInput[1];
+''', '''			*sweet_state32(s, SWEET_SURFACE_STATE_YCBCR) = (uint32_t)args->scalarInput[1];
+			*((uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK + 0x3a) =
+			    (uint8_t)args->scalarInput[1];     /* lavender (mk_fbmatrix.py) */
 ''')])
 edit('SweetSurface.cpp', [('''/* lavender: a device wrote the pixels (Venus, xnu/src/mk_venus4.py): a new seed, as an unlock after a write */
 ''', '''/* lavender (mk_fbmatrix.py) */
@@ -74,6 +92,8 @@ sweet_surface_tags(SweetSurface *to, SweetSurface *from)
 	if (to->state != NULL && from->state != NULL) {
 		memcpy((uint8_t *)to->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK,
 		    (const uint8_t *)from->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK, SWEET_SURFACE_BULK_SIZE);
+		memcpy((uint8_t *)to->state->getBytesNoCopy() + SWEET_SURFACE_STATE_YCBCR,
+		    (const uint8_t *)from->state->getBytesNoCopy() + SWEET_SURFACE_STATE_YCBCR, 4);
 	}
 }
 

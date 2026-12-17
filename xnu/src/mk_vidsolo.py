@@ -6,6 +6,9 @@ the screen: the bars beside the picture showed the video before it or the boot c
 now takes the layer alone as well: VIG1 in VIG0's place over the mixer's border colour, black. The copy path, where it
 is still needed, clears its buffer first when no layer covers the screen.
 
+A video of up to 720p goes to the display as the decoder wrote it, not scaled: mediaserverd's '420v' surfaces come from the GPU
+pool from 240 lines on (it was 1000), contiguous, so that the MDP can scan them.
+
 backboardd has the M2 scaler make a full range picture of every video frame under a UI. The scaler moves or filters samples and does
 not convert colours, but CoreAnimation tags the picture as if it had (P3, no matrix): BT.709 videos had reds and greens too
 strong (200,30,30 as 224,5,28). The scaler now writes the source's tags into its 4:2:0 destination. Such a picture of the
@@ -54,6 +57,7 @@ sweet_surface_label(SweetSurface *to, SweetSurface *from)
 	if (memcmp(b, t, sizeof(t)) != 0) {
 		IOLockLock(sweet_surface_lock);
 		memcpy(b, t, sizeof(t));
+		*(uint32_t *)(void *)((uint8_t *)to->state->getBytesNoCopy() + SWEET_SURFACE_STATE_YCBCR) = t[0];
 		sweet_values_changed(to);
 		IOLockUnlock(sweet_surface_lock);
 	}
@@ -61,6 +65,12 @@ sweet_surface_label(SweetSurface *to, SweetSurface *from)
 
 void
 sweet_surface_tags(SweetSurface *to, SweetSurface *from)
+''')])
+edit('SweetSurface.cpp', [('''	if (gpu && camPool && (s->pixelFormat == 0x34323066u || s->pixelFormat == 0x34323076u) && s->planeCount == 2 &&
+	    s->width >= 1000 && s->height >= 1000 && s->allocSize <= (16u << 20)) {
+''', '''	const uint32_t camMin = s->pixelFormat == 0x34323076u ? 240 : 1000;     /* (mk_vidsolo.py) '420v': decoded video */
+	if (gpu && camPool && (s->pixelFormat == 0x34323066u || s->pixelFormat == 0x34323076u) && s->planeCount == 2 &&
+	    s->width >= camMin && s->height >= camMin && s->allocSize <= (16u << 20)) {
 ''')])
 edit('LavenderM2Scaler.cpp', [
     ('''(d.full && s_m2s_neon != 0 && (rot & 1) != 0)) &&      /* (mk_m2sfull.py) */

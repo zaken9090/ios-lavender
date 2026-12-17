@@ -1,15 +1,15 @@
-From a723470d13e8842259cb303e2f94ef06d5351fdf Mon Sep 17 00:00:00 2001
+From 3077f09d4a2af8032a1b507af88c3646bb918e03 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 13:21:48 +0000
+Date: Thu, 17 Dec 2026 13:48:00 +0000
 Subject: [PATCH] lavender: 4:2:0 pictures in the colours they are tagged with
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 13 ++++++--
- iokit/Kernel/arm/SweetFramebuffer.cpp | 33 +++++++++++++-------
- iokit/Kernel/arm/SweetSurface.cpp     | 45 +++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 13 +++++--
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 33 ++++++++++-------
+ iokit/Kernel/arm/SweetSurface.cpp     | 52 +++++++++++++++++++++++++++
  iokit/Kernel/arm/SweetSurface.h       |  4 +++
- 4 files changed, 80 insertions(+), 15 deletions(-)
+ 4 files changed, 87 insertions(+), 15 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 index 7571998..b5e8350 100644
@@ -134,10 +134,10 @@ index 1d1c6e0..310a254 100644
  			    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12));
  			yuv_under = true;
 diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
-index a91875d..860a417 100644
+index a91875d..6db0fd4 100644
 --- a/iokit/Kernel/arm/SweetSurface.cpp
 +++ b/iokit/Kernel/arm/SweetSurface.cpp
-@@ -590,6 +590,51 @@ sweet_surface_seed(SweetSurface *s)
+@@ -590,6 +590,53 @@ sweet_surface_seed(SweetSurface *s)
  	return (uint32_t *)((uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_SEED);
  }
  
@@ -183,12 +183,33 @@ index a91875d..860a417 100644
 +	if (to->state != NULL && from->state != NULL) {
 +		memcpy((uint8_t *)to->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK,
 +		    (const uint8_t *)from->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK, SWEET_SURFACE_BULK_SIZE);
++		memcpy((uint8_t *)to->state->getBytesNoCopy() + SWEET_SURFACE_STATE_YCBCR,
++		    (const uint8_t *)from->state->getBytesNoCopy() + SWEET_SURFACE_STATE_YCBCR, 4);
 +	}
 +}
 +
  /* lavender: a device wrote the pixels (Venus, xnu/src/mk_venus4.py): a new seed, as an unlock after a write */
  void
  sweet_surface_touch(SweetSurface *s)
+@@ -1780,6 +1827,9 @@ IOSurfaceRootUserClient::bulkAttachments(IOExternalMethodArguments *args)
+ 			memcpy(bulk + field[i][0], in + field[i][0], field[i][1] - field[i][0]);
+ 		}
+ 	}
++	if ((mask & 0x20) && size >= 0x3b) {
++		*sweet_state32(s, SWEET_SURFACE_STATE_YCBCR) = bulk[0x3a];     /* lavender (mk_fbmatrix.py) */
++	}
+ 	IOLockUnlock(sweet_surface_lock);
+ 	IOFreeData(in, len);
+ 	s->release();
+@@ -1919,6 +1969,8 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 			memcpy((uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_ACCEL, accel, sizeof(accel));
+ 		} else if (selector == kSweetSurfaceSetYCbCrMatrix) {
+ 			*sweet_state32(s, SWEET_SURFACE_STATE_YCBCR) = (uint32_t)args->scalarInput[1];
++			*((uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK + 0x3a) =
++			    (uint8_t)args->scalarInput[1];     /* lavender (mk_fbmatrix.py) */
+ 		}
+ 		IOLockUnlock(sweet_surface_lock);
+ 		s->release();
 diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
 index 74f73ee..03cefd2 100644
 --- a/iokit/Kernel/arm/SweetSurface.h

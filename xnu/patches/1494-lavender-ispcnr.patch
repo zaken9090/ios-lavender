@@ -1,6 +1,6 @@
-From aeab7f5b808045dc6610f73ae1caaf67d32f82ee Mon Sep 17 00:00:00 2001
+From 67366438814868f2be3a458148933e1d6b22f0e4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 13:21:49 +0000
+Date: Thu, 17 Dec 2026 13:48:01 +0000
 Subject: [PATCH] lavender: less colour noise in dark scenes
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
