@@ -474,6 +474,15 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   clock moves between runs, so the band times are the firmer numbers). About 3 ms a frame outside the bands is cache
   maintenance of the raw frame and the images. The gain in fine detail is not measured: there is no sharp, finely
   detailed test scene. lv_cam_neon=0: the scalar conversion.
+- **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
+  at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
+  tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
+  for byte). Photo's 1504x1128: 3.8-4.7 -> 1.7 ms of work a frame; 1080p in Slo-mo: 11 -> 7.6 ms (runs fk1217s, ts1217c).
+  Slo-mo: the Gold cores' work 4632 -> 3917 million cycles a second, 54.5 -> 56.5 frames/s (one pair, tn1217a-b). The
+  battery current of the same pair was lower by 180-330 mW, but two boots of one kernel differ by up to 180 mW, so only
+  Slo-mo's is above the noise. What is left of 1080p's 7.6 ms: the P3 colours and 10-bit packing 4 ms, cache
+  maintenance of the packed surface 1.4 ms, the turn about 2 ms. The packed surface is not what the display shows (it
+  scans the 8-bit picture); it is kept because a composited frame would read it.
 - **JPEG blocks with NEON (2026-12-17, xnu 1485).** In Photo iOS makes a JPEG of every preview frame for Live Photo
   (1504x1128, 0.7-0.8 MB, 30 a second); the scalar encoder was more than half of the kernel's work there (profile
   rm1217a). LavenderJpegNeon.h does rows of full-range 4:2:0 units, byte for byte the scalar output (tests/jpegneon.cpp:
