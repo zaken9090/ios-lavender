@@ -513,6 +513,18 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   row, in Slo-mo's screenshots, each ending at a 64 byte boundary: the turn zeroes a cache line before it fills it, and the
   reader found it so. The ring of three 8-bit preview pictures was used in turn with no look at the display; at 60 frames
   a second there was no margin. Five now, those on the panel (or in a screenshot being made) skipped.
+- **User test of 2026-12-17 evening (xnu 1496-1499).** (1) Time-lapse movies of 3 frames would not play. Each frame
+  is a still, but Time-lapse sends no StillImageCaptureNow (0x21c): its trigger is op 0x12a, seen in no other mode, so
+  the still buffers waited the 1 s timeout every time: a frame every 3 s instead of every 0.5 s (CAMTimelapseSettings'
+  first interval, read from CameraUI). 1496 (mk_isptlcap.py, lv_isp_tlcap) takes 0x12a as the capture command.
+  (2) Slo-mo recordings broken: with 3 coded buffers at 60 frames a second the encoder wrote over a coded frame the
+  bundle had not taken 36-79 times a recording (same on the 1490 kernel); 1497 (mk_avehdrwait.py, lv_ave_hdrwait=40
+  ms) waits for a header to clear. (3) Grey boiling noise in the dark and with the lens covered: the digital gain went
+  to 64x on top of the sensor's 16x; 1498 (mk_ispdgmax.py, lv_isp_dgmax=2048) stops it at 8x. (4) Slow focus and the
+  audible lens: climbs of 8 positions (0.8 s), first sweeps of 21-24 (2.1-2.4 s); 1499 (mk_afpeak.py, lv_af_peak)
+  locks at the vertex of the parabola through the best position and its neighbours. Not a regression of 1491-1495:
+  mediaserverd killed by jetsam in the background (footprint 77-90 MB against an inactive limit of 75 MB) after camera
+  use, the same with the 1490 kernel (runs ab1217o, ab1217n). Not reproduced: Pano not saved (needs the phone moved).
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
