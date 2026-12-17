@@ -528,7 +528,12 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   With 1496 a 45 s Time-lapse gives 23 frames and plays in Photos (pause button and -00:01 on the bar, run tp1217a).
   A frame comes every 2 s, not every 0.5 s: CAMTimelapseController ignores its timer while it waits for the last
   capture's response (_ignoringTimerCallbacksWaitingForCaptureResponse), and each still costs about a second of GPU
-  (81-86 % busy, mostly at 300 MHz) and CPU after its 30 ms in the ISP. Open: what that work is.
+  (the LVM line's "86 % at 300 MHz" overstates it: the share divides the second's cycles by the clock at the sample,
+  and the GPU spent part of that second at 647) and CPU after its 30 ms in the ISP. GPU submissions in those seconds
+  are backboardd's (263 in 5 s) with mediaserverd 28; nebulad and mediaserverd barely show on the CPU. Open.
+- **Slo-mo preview (2026-12-17).** Nothing found that tears on a still scene: sensor 60 fps with 0 torn raw frames,
+  display 60 fps, the preview turned by the M2S into its ring of 5 (1495) in 11.7 ms a frame (8.6 ms of NEON work,
+  one thread). The user's tears only show while the phone moves: needs the eye, not screenshots.
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
