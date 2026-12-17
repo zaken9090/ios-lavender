@@ -1,13 +1,13 @@
-From 40462717ffe4da6c8128fb7beeb0a090ea4c77a2 Mon Sep 17 00:00:00 2001
+From 38379f3f17bfb97275bfe0e6d7d2a41e0345666f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 20:16:05 +0000
+Date: Thu, 17 Dec 2026 20:30:41 +0000
 Subject: [PATCH] lavender: lv:vmmap lists the process GPU buffers
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  bsd/dev/sweet_usb.c             |  2 +
- iokit/Kernel/arm/RedwoodGPU.cpp | 67 +++++++++++++++++++++++++++++++++
- 2 files changed, 69 insertions(+)
+ iokit/Kernel/arm/RedwoodGPU.cpp | 73 +++++++++++++++++++++++++++++++++
+ 2 files changed, 75 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 9ed31c4..67c51d4 100644
@@ -30,7 +30,7 @@ index 9ed31c4..67c51d4 100644
  	return PROC_RETURNED;
  }
 diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
-index 2a14e17..1a0c7e0 100644
+index 2a14e17..5359394 100644
 --- a/iokit/Kernel/arm/RedwoodGPU.cpp
 +++ b/iokit/Kernel/arm/RedwoodGPU.cpp
 @@ -481,9 +481,12 @@ public:
@@ -54,7 +54,7 @@ index 2a14e17..1a0c7e0 100644
  
  	task_t                  fTask;
  	struct gpu_buffer *     fBuffers;               /* handle n is fBuffers[n - 1] */
-@@ -1431,6 +1435,69 @@ RedwoodGPUUserClient::show(const struct redwood_show * request)
+@@ -1431,6 +1435,75 @@ RedwoodGPUUserClient::show(const struct redwood_show * request)
  	return ret;
  }
  
@@ -93,7 +93,13 @@ index 2a14e17..1a0c7e0 100644
 +	}
 +	uint32_t kept = 0;
 +	for (uint32_t i = 0; i < GPU_KEPT; i++) {
-+		kept += uc->fKept[i].memory != NULL;
++		const struct gpu_kept *k = &uc->fKept[i];
++		if (k->memory == NULL) {
++			continue;
++		}
++		kept++;
++		IOLog("LV GPUBUFS %s: kept %llu KB flags %#x pa 0x%llx, the descriptor's retains %d\n", name, k->size >> 10, k->flags,
++		    (uint64_t)k->memory->getPhysicalSegment(0, NULL, kIOMemoryMapperNone), k->memory->getRetainCount());
 +	}
 +	IOLog("LV GPUBUFS %s: %u buffers from 256 KB (%llu KB), %u smaller (%llu KB), %u kept (%llu KB)\n", name, big, bigb >> 10,
 +	    small, smallb >> 10, kept, uc->fKeptBytes >> 10);

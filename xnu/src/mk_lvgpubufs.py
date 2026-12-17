@@ -61,7 +61,13 @@ lv_gpu_bufs_one(RedwoodGPUUserClient *uc, task_t t, const char *name)
 	}
 	uint32_t kept = 0;
 	for (uint32_t i = 0; i < GPU_KEPT; i++) {
-		kept += uc->fKept[i].memory != NULL;
+		const struct gpu_kept *k = &uc->fKept[i];
+		if (k->memory == NULL) {
+			continue;
+		}
+		kept++;
+		IOLog("LV GPUBUFS %s: kept %llu KB flags %#x pa 0x%llx, the descriptor's retains %d\\n", name, k->size >> 10, k->flags,
+		    (uint64_t)k->memory->getPhysicalSegment(0, NULL, kIOMemoryMapperNone), k->memory->getRetainCount());
 	}
 	IOLog("LV GPUBUFS %s: %u buffers from 256 KB (%llu KB), %u smaller (%llu KB), %u kept (%llu KB)\\n", name, big, bigb >> 10,
 	    small, smallb >> 10, kept, uc->fKeptBytes >> 10);
