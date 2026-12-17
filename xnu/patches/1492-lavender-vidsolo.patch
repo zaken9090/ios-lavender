@@ -1,6 +1,6 @@
-From 243dbb9058aa322e9cd1a135aac89acfff0d610b Mon Sep 17 00:00:00 2001
+From a446bcd92a6459a2322b639930de89cfb07513b3 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 13:48:00 +0000
+Date: Thu, 17 Dec 2026 13:53:06 +0000
 Subject: [PATCH] lavender: a video alone on the screen by the display; scaled
  pictures keep their colour tags
 
