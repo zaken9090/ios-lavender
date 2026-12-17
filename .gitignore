@@ -10,3 +10,4 @@ dump/
 build/
 out/
 __pycache__/
+tests/jpegcore.h
