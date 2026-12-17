@@ -16,4 +16,5 @@ jobs:
       - run: |
           for t in tests/*.c tests/*.cpp; do
             c++ -x c++ -std=c++17 -O2 -fno-vectorize -fno-slp-vectorize -Wall -Wno-unused-function -o /tmp/t "$t" && /tmp/t || exit 1
+            c++ -x c++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wno-unused-function -o /tmp/ta "$t" && /tmp/ta > /tmp/asan.txt 2>&1 || { grep -E "ERROR|runtime error|#[0-4] " /tmp/asan.txt | head -20; exit 1; }
           done
