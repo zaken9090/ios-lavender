@@ -1,6 +1,6 @@
-From 092b58604885d5e2a5cdcf152d0cfcbeef0f3648 Mon Sep 17 00:00:00 2001
+From c56bcedb1c06b27c41abd3b205ca18d6453bd2a8 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 22:28:58 +0000
+Date: Thu, 17 Dec 2026 23:54:20 +0000
 Subject: [PATCH] lavender: lv:vmmap lists the surfaces the process holds
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

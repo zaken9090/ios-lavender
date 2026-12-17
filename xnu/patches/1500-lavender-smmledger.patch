@@ -1,6 +1,6 @@
-From bc73a77b7c892925769a33dcfd0c351cd01e8d4c Mon Sep 17 00:00:00 2001
+From e7b3d3e64f6b0a28d6635ed420f37fd0ccd6ad96 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 22:28:58 +0000
+Date: Thu, 17 Dec 2026 23:54:20 +0000
 Subject: [PATCH] lavender: the memory sampler names what a footprint is made
  of
 

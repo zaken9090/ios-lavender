@@ -1,6 +1,6 @@
-From 2a12eae666ba81d521d00d864c2a5d7cd8a5da73 Mon Sep 17 00:00:00 2001
+From c0912801e42ed6da6a78fd872edbfb7fb67d579c Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 22:28:58 +0000
+Date: Thu, 17 Dec 2026 23:54:20 +0000
 Subject: [PATCH] lavender: lv:vmmap lists the process GPU buffers
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
