@@ -461,6 +461,19 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   uint32x4_t) and the compiler's header directory (-idirafter, iokit/conf/Makefile.arm64). tests/m2sneon.c compares
   the bytes with the scalar loops natively on arm64 (workflow neontest). Run zn1217a: 1x 21 -> 15 ms, zoomed
   32 -> 24 ms, none over 33 ms (34-93 of ~300 before). lv_m2s_neon=0: the scalar loops.
+- **Camera conversion with NEON and a real demosaic (2026-12-17, xnu 1478-1479).** The software ISP took the nearest
+  2x2 Bayer cell for an output pixel: 1000x750 real samples behind 1080p video and 12 MP stills, stair-stepped edges
+  and coarse colour noise. LavenderIspNeon.h (mk_ispneon.py) now uses every sensor sample: gain and gamma on the raw
+  samples, bilinear demosaic, YCbCr, bilinear scaling; same statistics for exposure, white balance and AF (lenses
+  lock at the same codes, 672-680). The first form (demosaic before the gamma, three gammas a pixel) looked the same
+  and cost more than the scalar loop: kernel_task 163 against 135 % (runs in1217a-b). tests/ispneon.cpp compares the
+  bytes with a scalar model in 28 frames natively on arm64. 1479 (mk_ispwait.py): the camera thread polled in
+  delay(5) until the Silver bands were done, a Gold core spinning in every frame; it sleeps now, and the log has
+  "camera bands:", each band's time. Same kernel, zoom script, runs iw1217a-b (new / old conversion): Silver bands
+  6.4 / 7.4 ms in Video, 4.1 / 4.8 ms in Photo, Gold band 4.8-7.5 / 7.3-9.2 ms, kernel_task 118 / 148 % (the Gold
+  clock moves between runs, so the band times are the firmer numbers). About 3 ms a frame outside the bands is cache
+  maintenance of the raw frame and the images. The gain in fine detail is not measured: there is no sharp, finely
+  detailed test scene. lv_cam_neon=0: the scalar conversion.
 - **Lens noise and AF (2026-12-16, xnu 1476).** On a still scene the AF does not hunt: over 90 s in Photo and
   Portrait it moved 6 times, each a short climb (8 positions, 0.8 s) when iOS asked on a mode switch (run pt1216e).
   The one long buzz was the first sweep of a camera start (23 positions, 2.3 s), and it ran on the sensor's first,
