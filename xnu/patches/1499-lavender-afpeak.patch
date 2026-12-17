@@ -1,6 +1,6 @@
-From 9eedbb8bf1dc95170d8db2f8e86319082f8ee883 Mon Sep 17 00:00:00 2001
+From 3e10f7c94ac2402d9d956e0d649a928dace04dfb Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 16:12:50 +0000
+Date: Thu, 17 Dec 2026 18:50:46 +0000
 Subject: [PATCH] lavender: the AF finds the peak from three positions
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
