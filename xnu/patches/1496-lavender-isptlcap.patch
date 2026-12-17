@@ -1,6 +1,6 @@
-From 06bdf794db9218803af6d92c6ffa186b32d1d1f1 Mon Sep 17 00:00:00 2001
+From 548d33695ccb963fb927a5ae839e5eacddcb7fe1 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 20:02:40 +0000
+Date: Thu, 17 Dec 2026 20:16:04 +0000
 Subject: [PATCH] lavender: a Time-lapse frame goes out on its own capture
  command
 

@@ -1,6 +1,6 @@
-From d3fbc0955c874147ace79509741669e45ee471d3 Mon Sep 17 00:00:00 2001
+From d14ad6c846cb4ce16ced4616d849ada6d6200552 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 20:02:40 +0000
+Date: Thu, 17 Dec 2026 20:16:04 +0000
 Subject: [PATCH] lavender: the encoder does not write over a coded frame iOS
  has not taken
 
