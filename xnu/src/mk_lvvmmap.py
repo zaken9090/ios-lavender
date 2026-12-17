@@ -28,7 +28,7 @@ void
 lv_vmmap_iokit(vm_map_t map, const char *name)
 {
 	vm_map_entry_t e;
-	uint64_t sum = 0, n = 0;
+	uint64_t sum = 0, n = 0, small = 0, nsmall = 0;
 	vm_map_lock_read(map);
 	for (e = vm_map_first_entry(map); e != vm_map_to_entry(map); e = e->vme_next) {
 		if (!e->iokit_acct || e->is_sub_map) {
@@ -38,15 +38,20 @@ lv_vmmap_iokit(vm_map_t map, const char *name)
 		const uint64_t sz = e->vme_end - e->vme_start;
 		sum += sz;
 		n++;
-		if (n <= 200) {
-			printf("LV VMMAP %s: 0x%llx %llu KB tag %u object %p size %llu KB resident %u wired %u%s%s\\n", name,
-			    (uint64_t)e->vme_start, sz >> 10, VME_ALIAS(e), o, o ? (uint64_t)o->vo_size >> 10 : 0,
-			    o ? o->resident_page_count : 0, o ? o->wired_page_count : 0, o && o->phys_contiguous ? " contiguous" : "",
-			    o && o->private ? " private" : "");
+		/* small ones counted by size; from 256 KB each on a line with its first page's physical address */
+		if (sz < 256 * 1024) {
+			small += sz;
+			nsmall++;
+			continue;
 		}
+		const ppnum_t pn = pmap_find_phys(map->pmap, e->vme_start);
+		printf("LV VMMAP %s: 0x%llx %llu KB tag %u object %p size %llu KB resident %u pa 0x%llx%s%s\n", name,
+		    (uint64_t)e->vme_start, sz >> 10, VME_ALIAS(e), o, o ? (uint64_t)o->vo_size >> 10 : 0,
+		    o ? o->resident_page_count : 0, (uint64_t)ptoa(pn), o && o->phys_contiguous ? " contiguous" : "",
+		    o && o->private ? " private" : "");
 	}
 	vm_map_unlock_read(map);
-	printf("LV VMMAP %s: %llu IOKit mappings, %llu KB\\n", name, n, sum >> 10);
+	printf("LV VMMAP %s: %llu IOKit mappings, %llu KB (%llu under 256 KB: %llu KB)\\n", name, n, sum >> 10, nsmall, small >> 10);
 }
 
 void

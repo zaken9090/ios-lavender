@@ -1,13 +1,13 @@
-From 8dceef6e70577b472a4e2d4e4d03c324ba4cec50 Mon Sep 17 00:00:00 2001
+From 0b5258408d458d9b63adc1aa76f9163b50c81e02 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 19:14:39 +0000
+Date: Thu, 17 Dec 2026 19:33:08 +0000
 Subject: [PATCH] lavender: lv:vmmap lists a process IOKit mappings
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  bsd/dev/sweet_usb.c | 20 ++++++++++++++++++++
- osfmk/vm/vm_map.c   | 27 +++++++++++++++++++++++++++
- 2 files changed, 47 insertions(+)
+ osfmk/vm/vm_map.c   | 33 +++++++++++++++++++++++++++++++++
+ 2 files changed, 53 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 35531ae..b9bc848 100644
@@ -48,10 +48,10 @@ index 35531ae..b9bc848 100644
  		ud_hold(cmd + 8);
  	} else if (strcmp(cmd, "lv:power") == 0) {
 diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
-index d754369..e67c780 100644
+index d754369..0029dcd 100644
 --- a/osfmk/vm/vm_map.c
 +++ b/osfmk/vm/vm_map.c
-@@ -20831,6 +20831,33 @@ vm_map_cs_enforcement_set(
+@@ -20831,6 +20831,39 @@ vm_map_cs_enforcement_set(
   * phys_footprint is a composite limit consisting of iokit + physmem, so we need to
   * bump both counters.
   */
@@ -61,7 +61,7 @@ index d754369..e67c780 100644
 +lv_vmmap_iokit(vm_map_t map, const char *name)
 +{
 +	vm_map_entry_t e;
-+	uint64_t sum = 0, n = 0;
++	uint64_t sum = 0, n = 0, small = 0, nsmall = 0;
 +	vm_map_lock_read(map);
 +	for (e = vm_map_first_entry(map); e != vm_map_to_entry(map); e = e->vme_next) {
 +		if (!e->iokit_acct || e->is_sub_map) {
@@ -71,15 +71,21 @@ index d754369..e67c780 100644
 +		const uint64_t sz = e->vme_end - e->vme_start;
 +		sum += sz;
 +		n++;
-+		if (n <= 200) {
-+			printf("LV VMMAP %s: 0x%llx %llu KB tag %u object %p size %llu KB resident %u wired %u%s%s\n", name,
-+			    (uint64_t)e->vme_start, sz >> 10, VME_ALIAS(e), o, o ? (uint64_t)o->vo_size >> 10 : 0,
-+			    o ? o->resident_page_count : 0, o ? o->wired_page_count : 0, o && o->phys_contiguous ? " contiguous" : "",
-+			    o && o->private ? " private" : "");
++		/* small ones counted by size; from 256 KB each on a line with its first page's physical address */
++		if (sz < 256 * 1024) {
++			small += sz;
++			nsmall++;
++			continue;
 +		}
++		const ppnum_t pn = pmap_find_phys(map->pmap, e->vme_start);
++		printf("LV VMMAP %s: 0x%llx %llu KB tag %u object %p size %llu KB resident %u pa 0x%llx%s%s
++", name,
++		    (uint64_t)e->vme_start, sz >> 10, VME_ALIAS(e), o, o ? (uint64_t)o->vo_size >> 10 : 0,
++		    o ? o->resident_page_count : 0, (uint64_t)ptoa(pn), o && o->phys_contiguous ? " contiguous" : "",
++		    o && o->private ? " private" : "");
 +	}
 +	vm_map_unlock_read(map);
-+	printf("LV VMMAP %s: %llu IOKit mappings, %llu KB\n", name, n, sum >> 10);
++	printf("LV VMMAP %s: %llu IOKit mappings, %llu KB (%llu under 256 KB: %llu KB)\n", name, n, sum >> 10, nsmall, small >> 10);
 +}
 +
  void
