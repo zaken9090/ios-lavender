@@ -52,6 +52,22 @@ main(void)
 		}
 		free(s); free(d); free(e);
 	}
+	/* the range conversion: every value at every place of a block and in the tail */
+	for (int chroma = 0; chroma < 2; chroma++) {
+		for (int v = 0; v < 256; v++, n++) {
+			uint8_t r[55];
+			const int w = chroma ? 128 + (((v - 128) * 292) >> 8) : ((v - 16) * 298) >> 8;
+			memset(r, v, sizeof(r));
+			trn_full(r, 54, chroma != 0);
+			for (int i = 0; i < 55; i++) {
+				if (r[i] != (i < 54 ? (w < 0 ? 0 : w > 255 ? 255 : w) : v)) {
+					printf("range %d chroma %d at %d: MISMATCH\n", v, chroma, i);
+					bad++;
+					break;
+				}
+			}
+		}
+	}
 	printf("turn neon: %d cases, %d bad\n", n, bad);
 	return bad != 0;
 }

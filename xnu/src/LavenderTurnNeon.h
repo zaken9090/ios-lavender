@@ -145,4 +145,33 @@ trn_plane(const struct trn_job *j, uint32_t px)
 	trn_scalar(j, w, j->w, 0, h, px);
 	trn_scalar(j, 0, j->w, h, j->h, px);
 }
+
+/*
+ * Video range to full range in place, a row of n bytes: luma ((y - 16) x 298) >> 8 = a + (a x 42 >> 8), chroma 128 +
+ * ((c - 128) x 292 >> 8) = c + ((c - 128) x 36 >> 8), held to 0 .. 255 (the scalar loops' numbers).
+ */
+static inline void
+trn_full(uint8_t *p, uint32_t n, bool chroma)
+{
+	uint32_t x = 0;
+	const uint8x16_t k16 = vdupq_n_u8(16), k42 = vdupq_n_u8(42);
+	const int16x8_t mid = vdupq_n_s16(128);
+	for (; x + 16 <= n; x += 16) {
+		const uint8x16_t v = vld1q_u8(p + x);
+		if (!chroma) {
+			const uint8x16_t a = vqsubq_u8(v, k16);
+			const uint16x8_t l = vmull_u8(vget_low_u8(a), vget_low_u8(k42)), h = vmull_high_u8(a, k42);
+			vst1q_u8(p + x, vqaddq_u8(a, vuzp2q_u8(vreinterpretq_u8_u16(l), vreinterpretq_u8_u16(h))));
+		} else {
+			const int16x8_t l = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(v))), h = vreinterpretq_s16_u16(vmovl_high_u8(v));
+			const int16x8_t a = vsraq_n_s16(l, vmulq_n_s16(vsubq_s16(l, mid), 36), 8);
+			const int16x8_t b = vsraq_n_s16(h, vmulq_n_s16(vsubq_s16(h, mid), 36), 8);
+			vst1q_u8(p + x, vqmovun_high_s16(vqmovun_s16(a), b));
+		}
+	}
+	for (; x < n; x++) {
+		const int v = chroma ? 128 + ((((int)p[x] - 128) * 292) >> 8) : (((int)p[x] - 16) * 298) >> 8;
+		p[x] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+	}
+}
 #endif
