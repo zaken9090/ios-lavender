@@ -23,7 +23,8 @@ struct ispn_job {
 	uint32_t rw, rh, rs;                    /* raw size, bytes a line */
 	uint32_t rx0, ry0, rwu, rhu;            /* the part used */
 	uint32_t W, H;                          /* output */
-	bool front, full, m709;
+	bool front, full;
+	int16_t col[7];                         /* ispn_colour */
 	uint32_t gain[3];                       /* R G B: digital gain x white balance, 1.0 = 65536 */
 	uint32_t ax0, ax1, ay0, ay1;            /* the AF window, output samples */
 	uint32_t awr, awb;                      /* the white balance in force / 256 (the near-grey test) */
@@ -49,6 +50,32 @@ struct ispn_scratch {
 };
 
 typedef void (*ispn_out)(void *ctx, uint32_t y, const uint8_t *yo, const uint8_t *co);
+
+/*
+ * lavender (mk_ispccm.py): the sensor's colour matrix m (4096ths, each row's sum 4096; on the gamma-coded values) and
+ * RGB -> YCbCr as one step. col: the weights of R, G, B in luma (128ths), then of R - G and B - G in Cb and in Cr (4096ths).
+ */
+static inline void
+ispn_colour(const int32_t *m, bool full, bool m709, int16_t *col)
+{
+	const int32_t ky[3] = { m709 ? 871 : 1225, m709 ? 2929 : 2404, m709 ? 296 : 467 };
+	int32_t kb = m709 ? 2207 : 2311, kr = m709 ? 2601 : 2922, w[3];         /* 1 / (2 - 2 ky[2]), 1 / (2 - 2 ky[0]) */
+	if (!full) {
+		kb = (kb * 224 + 127) / 255;
+		kr = (kr * 224 + 127) / 255;
+	}
+	for (int c = 0; c < 3; c++) {
+		w[c] = (ky[0] * m[c] + ky[1] * m[3 + c] + ky[2] * m[6 + c] + 2048) >> 12;
+	}
+	const int32_t top = full ? 128 : 110;
+	col[0] = (int16_t)((w[0] * top + 2048) >> 12);
+	col[2] = (int16_t)((w[2] * top + 2048) >> 12);
+	col[1] = (int16_t)(top - col[0] - col[2]);
+	col[3] = (int16_t)((kb * (m[6] - w[0]) + 2048) >> 12);
+	col[4] = (int16_t)((kb * (m[8] - w[2]) + 2048) >> 12);
+	col[5] = (int16_t)((kr * (m[0] - w[0]) + 2048) >> 12);
+	col[6] = (int16_t)((kr * (m[2] - w[2]) + 2048) >> 12);
+}
 
 static inline uint32_t
 ispn_sqrt(uint32_t v)
@@ -219,12 +246,13 @@ ispn_row(const struct ispn_job *j, const uint8_t *u0, const uint8_t *u1, const u
     uint8_t *y, uint8_t *cb, uint8_t *cr)
 {
 	const uint8x16_t gm = vreinterpretq_u8_u16(vdupq_n_u16(gfirst ? 0x00ff : 0xff00));   /* where the greens are */
-	/* luma: full range BT.601, video range BT.709 (or 601) x 220 / 256, plus 16 */
-	const uint8x8_t yr = vdup_n_u8(j->full ? 77 : j->m709 ? 47 : 66), yg = vdup_n_u8(j->full ? 150 : j->m709 ? 157 : 129);
-	const uint8x8_t yb = vdup_n_u8(j->full ? 29 : j->m709 ? 16 : 25);
+	/* luma: the weights of ispn_colour; a negative one of red or blue is taken off afterwards */
+	const int16_t *k = j->col;
+	const uint8x8_t yr = vdup_n_u8((uint8_t)(k[0] > 0 ? k[0] : 0)), yg = vdup_n_u8((uint8_t)k[1]);
+	const uint8x8_t yb = vdup_n_u8((uint8_t)(k[2] > 0 ? k[2] : 0));
+	const uint8x8_t nr = vdup_n_u8((uint8_t)(k[0] < 0 ? -k[0] : 0)), nb = vdup_n_u8((uint8_t)(k[2] < 0 ? -k[2] : 0));
+	const bool neg = k[0] < 0 || k[2] < 0;
 	const uint8x16_t yo = vdupq_n_u8(j->full ? 0 : 16);
-	const int16_t br = j->full ? -43 : j->m709 ? -25 : -38, bg = j->full ? -85 : j->m709 ? -87 : -74, bb = -(br + bg);
-	const int16_t rg = j->full ? -107 : j->m709 ? -102 : -94, rb = j->full ? -21 : j->m709 ? -10 : -18, rr = -(rg + rb);
 	uint8x16_t cp = vld1q_u8(u1 - 16), c = vld1q_u8(u1);
 	uint8x16_t vp = vrhaddq_u8(vld1q_u8(u0 - 16), vld1q_u8(u2 - 16)), v = vrhaddq_u8(vld1q_u8(u0), vld1q_u8(u2));
 	for (uint32_t x = 0; x < j->rw; x += 16) {
@@ -234,18 +262,22 @@ ispn_row(const struct ispn_job *j, const uint8_t *u0, const uint8_t *u1, const u
 		const uint8x16_t G = vbslq_u8(gm, c, vhaddq_u8(h, v));
 		const uint8x16_t X = vbslq_u8(gm, h, c), O = vbslq_u8(gm, v, d);
 		const uint8x16_t R = xr ? X : O, B = xr ? O : X;
-		const uint16x8_t ya = vmlal_u8(vmlal_u8(vmull_u8(vget_low_u8(R), yr), vget_low_u8(G), yg), vget_low_u8(B), yb);
-		const uint16x8_t yc = vmlal_u8(vmlal_u8(vmull_u8(vget_high_u8(R), yr), vget_high_u8(G), yg), vget_high_u8(B), yb);
-		vst1q_u8(y + x, vaddq_u8(vshrn_high_n_u16(vshrn_n_u16(ya, 8), yc, 8), yo));
+		uint16x8_t ya = vmlal_u8(vmlal_u8(vmull_u8(vget_low_u8(R), yr), vget_low_u8(G), yg), vget_low_u8(B), yb);
+		uint16x8_t yc = vmlal_u8(vmlal_u8(vmull_u8(vget_high_u8(R), yr), vget_high_u8(G), yg), vget_high_u8(B), yb);
+		if (neg) {
+			ya = vqsubq_u16(ya, vmlal_u8(vmull_u8(vget_low_u8(R), nr), vget_low_u8(B), nb));
+			yc = vqsubq_u16(yc, vmlal_u8(vmull_u8(vget_high_u8(R), nr), vget_high_u8(B), nb));
+		}
+		vst1q_u8(y + x, vqaddq_u8(vqshrn_high_n_u16(vqshrn_n_u16(ya, 7), yc, 7), yo));
 		if (cb != NULL) {
-			/* the mean of two samples, then the matrix in 16 bits (128 x 255 at most) */
-			const int16x8_t r2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(R), 1));
+			/* the mean of two samples; their differences from green, x 8, by the weights */
 			const int16x8_t g2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(G), 1));
-			const int16x8_t b2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(B), 1));
-			const int16x8_t pb = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(r2, br), g2, bg), b2, bb);
-			const int16x8_t pr = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(r2, rr), g2, rg), b2, rb);
-			vst1_u8(cb + x / 2, vqmovun_s16(vaddq_s16(vshrq_n_s16(pb, 8), vdupq_n_s16(128))));
-			vst1_u8(cr + x / 2, vqmovun_s16(vaddq_s16(vshrq_n_s16(pr, 8), vdupq_n_s16(128))));
+			const int16x8_t r2 = vshlq_n_s16(vsubq_s16(vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(R), 1)), g2), 3);
+			const int16x8_t b2 = vshlq_n_s16(vsubq_s16(vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(B), 1)), g2), 3);
+			const int16x8_t pb = vaddq_s16(vqrdmulhq_n_s16(r2, k[3]), vqrdmulhq_n_s16(b2, k[4]));
+			const int16x8_t pr = vaddq_s16(vqrdmulhq_n_s16(r2, k[5]), vqrdmulhq_n_s16(b2, k[6]));
+			vst1_u8(cb + x / 2, vqmovun_s16(vaddq_s16(pb, vdupq_n_s16(128))));
+			vst1_u8(cr + x / 2, vqmovun_s16(vaddq_s16(pr, vdupq_n_s16(128))));
 		}
 		cp = c;
 		c = cn;

@@ -3,9 +3,8 @@
 An upright movie in Photos: backboardd has the M2 scaler turn every decoded frame into a 1080x1920 4:2:0 surface of its own
 and gives it to the display as the layer under the UI. The MDP composes such a pair by itself when both are in the GPU pool
 (mk_fbyuv.py), but the pool took 4:2:0 surfaces of mediaserverd only, so each of these frames was composed by the CPU: 45 ms,
-about 14 frames a second, the video and then the UI over it drawn into the buffer on the panel. A screenshot in between
-showed the bar under the video half missing (runs rg1217r, rc1217a). backboardd's two-plane 4:2:0 surfaces from 300x300
-come from the pool too (lv_vid_pool=0: no).
+about 14 frames a second. backboardd's two-plane 4:2:0 surfaces from 300x300 come from the pool too (lv_vid_pool=0: no).
+(The half missing bars in the screenshots of runs rg1217r and rc1217a were a fault of the screenshot, see mk_vidtwin.py.)
 
 usage: python mk_vidpool.py XNU_TREE
 """

@@ -4,6 +4,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <time.h>
 #include "../xnu/src/LavenderIspNeon.h"
 
@@ -88,23 +89,13 @@ static void model(void)
 			for (int k = 0; k < 3; k++) {
 				m[k] = (a[k] + b[k] + 1) >> 1;
 			}
-			int cb, cr;
-			if (J.full) {
-				fy[r * rw + x] = (uint8_t)((77 * a[0] + 150 * a[1] + 29 * a[2]) >> 8);
-				fy[r * rw + x + 1] = (uint8_t)((77 * b[0] + 150 * b[1] + 29 * b[2]) >> 8);
-				cb = (-43 * m[0] - 85 * m[1] + 128 * m[2]) >> 8;
-				cr = (128 * m[0] - 107 * m[1] - 21 * m[2]) >> 8;
-			} else if (J.m709) {
-				fy[r * rw + x] = (uint8_t)(16 + ((47 * a[0] + 157 * a[1] + 16 * a[2]) >> 8));
-				fy[r * rw + x + 1] = (uint8_t)(16 + ((47 * b[0] + 157 * b[1] + 16 * b[2]) >> 8));
-				cb = (-25 * m[0] - 87 * m[1] + 112 * m[2]) >> 8;
-				cr = (112 * m[0] - 102 * m[1] - 10 * m[2]) >> 8;
-			} else {
-				fy[r * rw + x] = (uint8_t)(16 + ((66 * a[0] + 129 * a[1] + 25 * a[2]) >> 8));
-				fy[r * rw + x + 1] = (uint8_t)(16 + ((66 * b[0] + 129 * b[1] + 25 * b[2]) >> 8));
-				cb = (-38 * m[0] - 74 * m[1] + 112 * m[2]) >> 8;
-				cr = (112 * m[0] - 94 * m[1] - 18 * m[2]) >> 8;
-			}
+			const int16_t *k = J.col;
+			const int off = J.full ? 0 : 16;
+			fy[r * rw + x] = (uint8_t)clamp8(off + clamp8((k[0] * a[0] + k[1] * a[1] + k[2] * a[2]) >> 7));
+			fy[r * rw + x + 1] = (uint8_t)clamp8(off + clamp8((k[0] * b[0] + k[1] * b[1] + k[2] * b[2]) >> 7));
+			const int dr = m[0] - m[1], db = m[2] - m[1];
+			const int cb = ((dr * k[3] + 2048) >> 12) + ((db * k[4] + 2048) >> 12);
+			const int cr = ((dr * k[5] + 2048) >> 12) + ((db * k[6] + 2048) >> 12);
 			fb[r * rw + x / 2] = (uint8_t)clamp8(128 + cb);
 			fr[r * rw + x / 2] = (uint8_t)clamp8(128 + cr);
 		}
@@ -146,7 +137,25 @@ main(void)
 		{ 2112, 1568, 1920, 1080 }, { 2000, 1500, 4032, 3024 }, { 2112, 1568, 1440, 1080 }, { 2000, 1500, 1280, 720 } };
 	static const uint32_t gains[][3] = { { 65536, 65536, 65536 }, { 2400 * 420, 2400 * 256, 2400 * 600 }, { 900 * 300, 900 * 256, 900 * 500 },
 		{ 65535 * 256, 4096 * 256, 8000 * 1200 } };
+	/* 4096ths: none, a strong one (red takes off much green), one with red's luma weight below 0, one with blue's */
+	static const int32_t mats[4][9] = { { 4096, 0, 0, 0, 4096, 0, 0, 0, 4096 }, { 8192, -4096, 0, -400, 5496, -1000, 600, -4504, 8000 },
+		{ 5200, -800, -304, -1500, 5200, 396, -1200, -4400, 9696 }, { 8600, -4900, 396, -240, 5496, -1160, 700, -4900, 8296 } };
 	int bad = 0, n = 0;
+	/* without a matrix: grey stays grey, and the weights are BT.601's and BT.709's */
+	for (int t = 0; t < 4; t++) {
+		static const double kr[2] = { .299, .2126 }, kb[2] = { .114, .0722 };
+		const bool full = t & 1, hd = t & 2;
+		int16_t c[7];
+		ispn_colour(mats[0], full, hd, c);
+		const double s = full ? 1 : 219 / 255., q = full ? 1 : 224 / 255., r = kr[hd], b = kb[hd];
+		const double want[7] = { 128 * s * r, 128 * s * (1 - r - b), 128 * s * b, -q * r / (2 - 2 * b) * 4096, q / 2 * 4096, q / 2 * 4096, -q * b / (2 - 2 * r) * 4096 };
+		for (int i = 0; i < 7; i++) {
+			if (fabs(c[i] - want[i]) > (i < 3 ? 1.1 : 4)) {
+				printf("weight %d of %d: %d, not %.1f\n", i, t, c[i], want[i]);
+				bad++;
+			}
+		}
+	}
 	raw = (uint8_t *)malloc(2640 * 1568);
 	v = (uint16_t *)malloc(2112 * 1568 * 2);
 	outY = (uint8_t *)malloc(4032 * 3024); outC = (uint8_t *)malloc(4032 * 1512);
@@ -176,7 +185,8 @@ main(void)
 				J.rwu = (uint32_t)((uint64_t)rh * W / H);
 			}
 			J.rx0 = ((rw - J.rwu) / 2) & ~1u; J.ry0 = ((rh - J.rhu) / 2) & ~1u;
-			J.front = rw == 2112; J.full = t & 1; J.m709 = t & 2;
+			J.front = rw == 2112; J.full = t & 1;
+			ispn_colour(mats[(t + k) % 4], t & 1, t & 2, J.col);
 			memcpy(J.gain, gains[t], sizeof(J.gain));
 			J.ax0 = W / 3; J.ax1 = 2 * W / 3; J.ay0 = H / 3; J.ay1 = 2 * H / 3; J.awr = 400; J.awb = 500;
 			if (!ispn_can(rw, rh, J.rwu, J.rhu, W, H)) {
