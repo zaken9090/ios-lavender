@@ -1,6 +1,6 @@
-From 38613fc315dfb3b96d799e11b44185fe60f8ca8c Mon Sep 17 00:00:00 2001
+From 1e9cc9d0e78dba20cf1bd412b008ce01b7d11a21 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 19:33:07 +0000
+Date: Thu, 17 Dec 2026 19:47:55 +0000
 Subject: [PATCH] lavender: 4:2:0 pictures in the colours they are tagged with
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

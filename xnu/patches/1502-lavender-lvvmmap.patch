@@ -1,13 +1,13 @@
-From 0b5258408d458d9b63adc1aa76f9163b50c81e02 Mon Sep 17 00:00:00 2001
+From fd38d7ae9c74243a4a98b4d0f8488eceb47f3793 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 19:33:08 +0000
+Date: Thu, 17 Dec 2026 19:47:56 +0000
 Subject: [PATCH] lavender: lv:vmmap lists a process IOKit mappings
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  bsd/dev/sweet_usb.c | 20 ++++++++++++++++++++
- osfmk/vm/vm_map.c   | 33 +++++++++++++++++++++++++++++++++
- 2 files changed, 53 insertions(+)
+ osfmk/vm/vm_map.c   | 32 ++++++++++++++++++++++++++++++++
+ 2 files changed, 52 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 35531ae..b9bc848 100644
@@ -48,10 +48,10 @@ index 35531ae..b9bc848 100644
  		ud_hold(cmd + 8);
  	} else if (strcmp(cmd, "lv:power") == 0) {
 diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
-index d754369..0029dcd 100644
+index d754369..841a052 100644
 --- a/osfmk/vm/vm_map.c
 +++ b/osfmk/vm/vm_map.c
-@@ -20831,6 +20831,39 @@ vm_map_cs_enforcement_set(
+@@ -20831,6 +20831,38 @@ vm_map_cs_enforcement_set(
   * phys_footprint is a composite limit consisting of iokit + physmem, so we need to
   * bump both counters.
   */
@@ -78,8 +78,7 @@ index d754369..0029dcd 100644
 +			continue;
 +		}
 +		const ppnum_t pn = pmap_find_phys(map->pmap, e->vme_start);
-+		printf("LV VMMAP %s: 0x%llx %llu KB tag %u object %p size %llu KB resident %u pa 0x%llx%s%s
-+", name,
++		printf("LV VMMAP %s: 0x%llx %llu KB tag %u object %p size %llu KB resident %u pa 0x%llx%s%s\n", name,
 +		    (uint64_t)e->vme_start, sz >> 10, VME_ALIAS(e), o, o ? (uint64_t)o->vo_size >> 10 : 0,
 +		    o ? o->resident_page_count : 0, (uint64_t)ptoa(pn), o && o->phys_contiguous ? " contiguous" : "",
 +		    o && o->private ? " private" : "");

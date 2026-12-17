@@ -1,6 +1,6 @@
-From 0d58f425598dbfd1cfbf82bb955ef7a6c3b93c8d Mon Sep 17 00:00:00 2001
+From e58d44a774924af78798ec47598eacec1d436623 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 19:33:07 +0000
+Date: Thu, 17 Dec 2026 19:47:56 +0000
 Subject: [PATCH] lavender: the ISP digital gain stops at 8x
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

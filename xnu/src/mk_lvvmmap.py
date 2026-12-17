@@ -45,7 +45,7 @@ lv_vmmap_iokit(vm_map_t map, const char *name)
 			continue;
 		}
 		const ppnum_t pn = pmap_find_phys(map->pmap, e->vme_start);
-		printf("LV VMMAP %s: 0x%llx %llu KB tag %u object %p size %llu KB resident %u pa 0x%llx%s%s\n", name,
+		printf("LV VMMAP %s: 0x%llx %llu KB tag %u object %p size %llu KB resident %u pa 0x%llx%s%s\\n", name,
 		    (uint64_t)e->vme_start, sz >> 10, VME_ALIAS(e), o, o ? (uint64_t)o->vo_size >> 10 : 0,
 		    o ? o->resident_page_count : 0, (uint64_t)ptoa(pn), o && o->phys_contiguous ? " contiguous" : "",
 		    o && o->private ? " private" : "");
