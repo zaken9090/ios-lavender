@@ -1,10 +1,10 @@
-From 4226ae452373b588ad86bd0957b0c4990de8ab63 Mon Sep 17 00:00:00 2001
+From 07ca901b6c125116c3229d9973baf9ab940a26d3 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 16:08:41 +0000
+Date: Thu, 17 Dec 2026 16:10:39 +0000
 Subject: [PATCH] lavender: a video alone on the screen by the display; scaled
  pictures keep their colour tags
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  iokit/Kernel/arm/LavenderM2Scaler.cpp | 15 +++++-
  iokit/Kernel/arm/SweetFramebuffer.cpp | 73 +++++++++++++++++++++++----

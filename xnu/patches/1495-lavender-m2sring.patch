@@ -1,10 +1,10 @@
-From 0aada99a844f24facc1ab79546e6e514a5bc4773 Mon Sep 17 00:00:00 2001
+From 9a4daf35424273ab36427edc50975ff6bf794db1 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 16:08:42 +0000
+Date: Thu, 17 Dec 2026 16:10:39 +0000
 Subject: [PATCH] lavender: the video preview's pictures are not rewritten
  while they are shown
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  iokit/Kernel/arm/LavenderM2Scaler.cpp | 10 +++++++---
  iokit/Kernel/arm/SweetFramebuffer.cpp |  5 ++++-

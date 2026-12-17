@@ -1,9 +1,9 @@
-From f057a660d9d93bdb8912cf4e61a4ed4e9b7211e2 Mon Sep 17 00:00:00 2001
+From 62c4fb5e7d7e0841694335e5e2fc65cd47c73196 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 16:08:41 +0000
+Date: Thu, 17 Dec 2026 16:10:39 +0000
 Subject: [PATCH] lavender: 4:2:0 pictures in the colours they are tagged with
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  iokit/Kernel/arm/LavenderM2Scaler.cpp | 13 +++++--
  iokit/Kernel/arm/SweetFramebuffer.cpp | 33 ++++++++++-------

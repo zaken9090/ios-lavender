@@ -1,9 +1,9 @@
-From 7cd1dc118ddb8bf8357e41794cd8072adef6d2d2 Mon Sep 17 00:00:00 2001
+From e72e69e4ad29a2a860115f773bd01913a9f0b99d Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 16:08:41 +0000
+Date: Thu, 17 Dec 2026 16:10:39 +0000
 Subject: [PATCH] lavender: less colour noise in dark scenes
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  iokit/Kernel/arm/LavenderIsp.cpp  | 31 +++++++++++++++++++++++++++----
  iokit/Kernel/arm/LavenderNeon.cpp |  5 +++--

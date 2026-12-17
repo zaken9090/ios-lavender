@@ -1,10 +1,10 @@
-From 994207f9410b33b5c231cc4e7acdb92fda70bbf9 Mon Sep 17 00:00:00 2001
+From 0f307379e596d3c81bbf271554ee67bfa5dad997 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 16:08:42 +0000
+Date: Thu, 17 Dec 2026 16:10:39 +0000
 Subject: [PATCH] lavender: a Time-lapse frame goes out on its own capture
  command
 
-Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  iokit/Kernel/arm/LavenderIsp.cpp | 14 ++++++++++++++
  1 file changed, 14 insertions(+)
