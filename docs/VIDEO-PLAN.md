@@ -474,6 +474,12 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   clock moves between runs, so the band times are the firmer numbers). About 3 ms a frame outside the bands is cache
   maintenance of the raw frame and the images. The gain in fine detail is not measured: there is no sharp, finely
   detailed test scene. lv_cam_neon=0: the scalar conversion.
+- **Zoom in Photo and Video (2026-12-17, xnu 1481).** A zoomed preview is scaled and turned by the M2 scaler's
+  filtered path: 23-26 ms a frame on five cores, kernel_task 380 % against 265 % at 1x, so that moving the zoom dial
+  stopped the picture for 226-452 ms (run pz1217a). LavenderScaleNeon.h (mk_m2szoom.py) does it with NEON, chroma
+  bilinear instead of nearest (no coloured squares when zoomed in); tests/scaleneon.cpp checks it. Photo, run
+  mz1217a: 13 ms a frame, kernel_task 262 %, the longest stops while the dial moves 111-203 ms. Video, run mz1217v:
+  24 -> 14.3 ms a frame, as at 1x. The stops that are left are not the scaler's.
 - **Two owners of one piece of GPU pool memory (2026-12-17, xnu 1480).** A screenshot taken after a mode change had a
   camera picture (1504x1128 NV12) in the middle of its buffer (run pi12171). The pool's free list
   (TopazAdreno.cpp, topaz_gpu_pool_alloc / _free) had no lock, while several processes make and free surfaces at
