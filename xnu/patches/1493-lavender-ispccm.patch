@@ -1,6 +1,6 @@
-From 2883fc4fbd49b5892d3bf2ad5ed055a1604bf719 Mon Sep 17 00:00:00 2001
+From 3eec8112bcf144332efc8a165c515a8ac8e2bcf4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 16:10:39 +0000
+Date: Thu, 17 Dec 2026 16:12:50 +0000
 Subject: [PATCH] lavender: the camera's colours through the sensor's colour
  matrix
 
