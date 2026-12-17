@@ -3,9 +3,10 @@
 The software ISP took one 2x2 Bayer cell for an output pixel, the nearest one: a 2000x1500 sensor frame gave 1000x750
 cells, doubled up to 1080p and to the 12 MP stills - stair-stepped edges with colour fringes - and a scalar loop with
 three table reads a cell kept five cores busy ~12 ms a frame, the larger part of the camera's heat. Now
-(LavenderIspNeon.h) every sensor sample counts: bilinear demosaic on 12-bit sums, gain, a 10-bit square-root gamma whose
-linear foot meets the curve (the old table jumped from 12 to 31 at its foot), YCbCr with the same matrices, then
-bilinear scaling to the output. Same statistics for the exposure, white balance (every 8th line pair, every other cell)
+(LavenderIspNeon.h) every sensor sample counts: gain and a 10-bit square-root gamma on the raw samples (its linear foot
+meets the curve; the old table jumped from 12 to 31 there), bilinear demosaic of the 8-bit result, YCbCr with the same
+matrices, then bilinear scaling to the output. (Demosaic before the gamma, three gammas a pixel, looked the same and
+cost more than the old loop: run in1217a.) Same statistics for the exposure, white balance (every 8th line pair, every other cell)
 and autofocus. tests/ispneon.cpp compares it with a scalar model, natively on arm64. Boot-arg lv_cam_neon=0: the old
 conversion, which also stays for geometries ispn_can() refuses.
 

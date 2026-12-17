@@ -21,14 +21,6 @@ put(void *, uint32_t y, const uint8_t *yo, const uint8_t *co)
 	}
 }
 
-static int at(int r, int x)
-{
-	const int H = (int)J.rh, W = (int)J.rw;
-	r = r < 0 ? 1 : r >= H ? H - 2 : r;
-	x = x < 0 ? 1 : x >= W ? W - 2 : x;
-	return v[r * W + x];
-}
-
 static int gamma10(int o)
 {
 	o = o > 1023 ? 1023 : o;
@@ -38,24 +30,34 @@ static int gamma10(int o)
 	return J.gbase[o >> 4] + ((J.gstep[o >> 4] * (o & 15) + 8) >> 4);
 }
 
-static int lin(int v12, int c)
+/* the sample at (r, x) with its colour's gain, gamma-coded */
+static int coded(int r, int x)
 {
-	int b = v12 > 256 ? v12 - 256 : 0;
-	int64_t q = ((int64_t)(b * 8) * J.gm[c] * 2) >> 16;
+	const int H = (int)J.rh, W = (int)J.rw;
+	r = r < 0 ? 1 : r >= H ? H - 2 : r;
+	x = x < 0 ? 1 : x >= W ? W - 2 : x;
+	const bool odd = r & 1, gfirst = J.front ? odd : !odd;
+	const int c = ((x & 1) == 0) == gfirst ? 1 : gfirst ? 0 : 2;
+	const int b = v[r * W + x] > 64 ? v[r * W + x] - 64 : 0;
+	int64_t q = ((int64_t)(b * 32) * J.gm[c] * 2) >> 16;
 	q <<= J.gk[c];
-	return (int)(q > 32767 ? 32767 : q);
+	return gamma10((int)(q > 32767 ? 32767 : q));
 }
+
+static uint8_t *cod;
+static int at(int r, int x) { return cod[(r + 1) * ((int)J.rw + 2) + x + 1]; }
+static int avg(int a, int b) { return (a + b + 1) >> 1; }
 
 static void rgb(int r, int x, int *o)
 {
-	const bool gfirst = J.front ? r & 1 : !(r & 1), xr = J.front ? r & 1 : !(r & 1);
-	const int C = at(r, x), h = at(r, x - 1) + at(r, x + 1), V = at(r - 1, x) + at(r + 1, x);
-	const int d = at(r - 1, x - 1) + at(r - 1, x + 1) + at(r + 1, x - 1) + at(r + 1, x + 1);
+	const bool gfirst = J.front ? r & 1 : !(r & 1), xr = gfirst;
+	const int C = at(r, x), h = avg(at(r, x - 1), at(r, x + 1)), V = avg(at(r - 1, x), at(r + 1, x));
+	const int d = avg(avg(at(r - 1, x - 1), at(r + 1, x - 1)), avg(at(r - 1, x + 1), at(r + 1, x + 1)));
 	const bool green = ((x & 1) == 0) == gfirst;
-	const int G = green ? 4 * C : h + V, X = green ? 2 * h : 4 * C, O = green ? 2 * V : d;
-	o[0] = gamma10(lin(xr ? X : O, 0));
-	o[1] = gamma10(lin(G, 1));
-	o[2] = gamma10(lin(xr ? O : X, 2));
+	const int G = green ? C : (h + V) >> 1, X = green ? h : C, O = green ? V : d;
+	o[0] = xr ? X : O;
+	o[1] = G;
+	o[2] = xr ? O : X;
 }
 
 static int clamp8(int a) { return a < 0 ? 0 : a > 255 ? 255 : a; }
@@ -72,6 +74,12 @@ static void model(void)
 {
 	const int W = (int)J.W, H = (int)J.H, rw = (int)J.rw, rh = (int)J.rh;
 	uint8_t *fy = (uint8_t *)malloc((size_t)rw * rh), *fb = (uint8_t *)malloc((size_t)rw * rh), *fr = (uint8_t *)malloc((size_t)rw * rh);
+	cod = (uint8_t *)malloc((size_t)(rw + 2) * (rh + 2));
+	for (int r = -1; r <= rh; r++) {
+		for (int x = -1; x <= rw; x++) {
+			cod[(r + 1) * (rw + 2) + x + 1] = (uint8_t)coded(r, x);
+		}
+	}
 	for (int r = 0; r < rh; r++) {
 		for (int x = 0; x < rw; x += 2) {
 			int a[3], b[3], m[3];
@@ -123,6 +131,7 @@ static void model(void)
 			refC[y / 2 * W + 2 * i + 1] = (uint8_t)((c[0] * (128 - w) + (w ? c[1] * w : 0) + 64) >> 7);
 		}
 	}
+	free(cod);
 	free(fy);
 	free(fb);
 	free(fr);
