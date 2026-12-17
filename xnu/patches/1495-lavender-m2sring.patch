@@ -1,6 +1,6 @@
-From 2eb13d8811256bb497baf657bb496e9f6fc3d052 Mon Sep 17 00:00:00 2001
+From f92e4abda38447168daecd4aad836172c1b8a105 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 20:30:40 +0000
+Date: Thu, 17 Dec 2026 20:31:48 +0000
 Subject: [PATCH] lavender: the video preview's pictures are not rewritten
  while they are shown
 
