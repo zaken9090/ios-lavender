@@ -451,6 +451,16 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   tear (sm1216f-h), recording 30 frames a second (df1216f). lv_m2s_shown=0: in place as before. Seen meanwhile: the
   camera regression script (run18) often finds a black home screen because the display turns off right after the
   unlock swipe (iOS dims to level 3 at the wake), and mediaserverd crashed once (sig 11, also on older kernels).
+- **Zoomed Video preview within the frame budget; NEON in the kernel (2026-12-17, xnu 1477).** Zoomed in, 1-2 preview
+  frames a second were dropped (runs zm1217a-b: M2S ~32 ms a frame, budget 33), and the preview stayed uneven for
+  some seconds after zooming out. Band times (DIAG run zd1217a, removed) showed the scaling itself takes 15 of the
+  28 ms; the rest was m2s_p3_pack, the 709 -> P3 conversion and 10-bit packing, 13-16 ms of one Gold core on EVERY
+  Video preview frame, also at 1x. That is why the earlier rotation tries gained nothing. It now uses NEON
+  (mk_m2sneon.py, LavenderNeon.cpp). NEON is safe in this kernel: every exception, from the kernel too, saves
+  q0-q31, a thread switch keeps d8-d15. The loops need a file without kernel headers (the kernel has its own
+  uint32x4_t) and the compiler's header directory (-idirafter, iokit/conf/Makefile.arm64). tests/m2sneon.c compares
+  the bytes with the scalar loops natively on arm64 (workflow neontest). Run zn1217a: 1x 21 -> 15 ms, zoomed
+  32 -> 24 ms, none over 33 ms (34-93 of ~300 before). lv_m2s_neon=0: the scalar loops.
 - **Lens noise and AF (2026-12-16, xnu 1476).** On a still scene the AF does not hunt: over 90 s in Photo and
   Portrait it moved 6 times, each a short climb (8 positions, 0.8 s) when iOS asked on a mode switch (run pt1216e).
   The one long buzz was the first sweep of a camera start (23 positions, 2.3 s), and it ran on the sensor's first,
