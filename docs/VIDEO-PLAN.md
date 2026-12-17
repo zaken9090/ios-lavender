@@ -534,6 +534,23 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
 - **Slo-mo preview (2026-12-17).** Nothing found that tears on a still scene: sensor 60 fps with 0 torn raw frames,
   display 60 fps, the preview turned by the M2S into its ring of 5 (1495) in 11.7 ms a frame (8.6 ms of NEON work,
   one thread). The user's tears only show while the phone moves: needs the eye, not screenshots.
+- **mediaserverd memory after the camera (2026-12-17 night, xnu 1500-1505).** Diagnostics: SML line (1500, the
+  ledger parts of a footprint), lv:vmmap NAME (1502-1504: IOKit mappings with physical addresses, the IOSurface views
+  and the GPU buffers the process holds). Idle before the camera 52-55 MB; 90 s after Time-lapse + Slo-mo 90-91 MB
+  against the 75 MB inactive limit: anonymous memory +2, compressed +8.6, IOKit mappings 18 -> 43 MB. Of those, 13.5 MB
+  are four IOSurfaces iOS itself still holds (three 1080x1920 'p420', one 514x514); ten mappings (32 MB, ordinary RAM,
+  fully resident: 2240x1260 and 1128x1504 4:2:0 sizes, one of 10 MB) are neither IOSurface views nor GPU buffers of
+  the process: open. Found on the way: RedwoodGPU's kept buffers aged only when the program made a new one, so an
+  idle program kept them for good (mediaserverd 16 buffers, 88 MB, after the camera). 1505 (mk_gpukeptage.py,
+  lv_gpu_keptage): a thread call every 10 s lets go of those kept for over 60 s (run vm1217g: 134 MB at once, the
+  rest within 70 s; camera opened again afterwards: photo, Slo-mo, Time-lapse fine). 1501 (mk_gpushare.py): the LVM
+  line's GPU share over the cycles the GPU had.
+- **mediaserverd trap after a Live Photo + mode switch (2026-12-17, pre-existing).** Photo shutter, then at once
+  Slo-mo and record: mediaserverd dies with SIGTRAP in -[BWGraph stop:] ("timed out waiting for the capture graph to
+  stop"), 4 of 4 times on 1505 and 2 of 2 on the 1495 kernel (runs bw1217a, bw1217b); the Live Photo encoder session
+  ends with it ("client closed"). With mediaserverd's log on (applog_name) the timing changes and it did not happen;
+  the log shows a Live Photo movie (BWQuickTimeMovieFileSinkNode) still "recording" 20 s after its shot. Open: why the
+  Live Photo movie does not finish (the likely cause of the stop timeout).
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
