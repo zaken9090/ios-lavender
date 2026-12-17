@@ -474,6 +474,21 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   clock moves between runs, so the band times are the firmer numbers). About 3 ms a frame outside the bands is cache
   maintenance of the raw frame and the images. The gain in fine detail is not measured: there is no sharp, finely
   detailed test scene. lv_cam_neon=0: the scalar conversion.
+- **JPEG blocks with NEON (2026-12-17, xnu 1485).** In Photo iOS makes a JPEG of every preview frame for Live Photo
+  (1504x1128, 0.7-0.8 MB, 30 a second); the scalar encoder was more than half of the kernel's work there (profile
+  rm1217a). LavenderJpegNeon.h does rows of full-range 4:2:0 units, byte for byte the scalar output (tests/jpegneon.cpp:
+  30 pictures and tables, also with ASan). An encode 22.5 -> 12 ms; in Photo at 1x the Gold cores' work 5066 -> 3471
+  million cycles a second (-31 %), their mean clock 2.09 -> 1.43 GHz (runs rm1217a, jn1217a). lv_jpeg_neon=0: off.
+- **What is left in Photo (profile mp1217a), not done:** mediaserverd 165 %: a half is our M2 scaler and JPEG called from
+  it, the rest mostly CMCapture's frame statistics and vImage reading the frame through the GPU pool's write-combined
+  mapping. A cacheable mapping would save about 8 % of the total, but the GPU writes such surfaces too (LVMetal) and
+  nothing tells the CPU side: stale reads. In Pano two thirds of the kernel's time is the 4032x3024 output it asks for.
+- **Slo-mo without a black second (2026-12-17, xnu 1484).** 2000x1500 at 30, 60, 90 and 120 frames/s are four register
+  tables of one sensor setup; to and from Slo-mo the driver switched the module off and on. Now the sensor takes the new
+  table in standby (mk_camremode.py): 310 registers in 156 ms; first frame 0.2 s after the start instead of 0.87 s, and
+  the 0.39 s wait for the stop is gone. 40 changes in runs st1217n1-2 without an error. lv_cam_remode=0: the old way.
+- **The "200 ms stops" of the zoom tests were the test's screenshots** (each `shot` holds the screen about 200 ms: the
+  long gap is always in the second before the next touch). Real stops while the dial moves: 60-150 ms.
 - **No focus search while zooming (2026-12-17, xnu 1482).** iOS narrows its grid of focus windows with every step of
   the digital zoom; mk_afios.py took every new window set for a tap to focus, so the lens searched all the time the
   dial moved (four climbs in 3 s, run mz1217a), heard and seen. mk_afzoom.py: a set about the same middle in the same

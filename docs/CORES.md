@@ -141,3 +141,17 @@ granule then costs ~25 % (slow home 16K 4 Gold 44.5-45.2 fps; 4K 4 Gold 33.9; 4K
 all). The 16K kernel is the default again (CI topaz_4k=0, Gold-only ADTs, cpus=4); the 4K eight-core build stays
 available (`gh workflow run xnu -f topaz_4k=1`, `tools/mkadt.py --all8`, shim/out/*-8c.adt, cpus=8). The Silver
 cores return with the mixed-granule mode (docs/MIXED-GRANULE.md).
+
+# 16-byte pairs are not one access here (2026-12-17, xnu 1483)
+
+libobjc keeps a method cache entry {imp, sel} in 16 bytes: one stp writes it, one ldp in objc_msgSend reads it, no
+barrier. Apple's cores make an aligned pair one access; Cortex-A73 and A53 promise that for each 8 bytes only (no
+FEAT_LSE2). Another CPU can see the new sel with the old imp, 0, and as the imp is stored xored with the class,
+objc_msgSend jumps to the class: pc = x16 = x17, x9 = x1. A scan of the logs (1807 with crash lines) found 71 such
+crashes in 33 processes: SpringBoard 11, geod 10, donotdisturbd 5, liveactivitiesd 5, mediaserverd 2, ... - the random
+"sig 10 code 2" of daemons, and some of the resprings.
+
+mk_objctear.py puts it right in the kernel where the process would get its signal: the entry (x13 + 16, the ldp steps
+back) is read again, whole by then, and the thread goes on at the right imp. Nothing on the normal path.
+"LV OBJC: ... read half written" says it happened; lv_objctear=0: off. Other lock-free 16-byte pairs in iOS would have the
+same weakness; none is known.
