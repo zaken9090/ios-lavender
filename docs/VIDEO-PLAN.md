@@ -476,12 +476,43 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   detailed test scene. lv_cam_neon=0: the scalar conversion.
 - **An upright video in Photos is composed by the display (2026-12-17, xnu 1489-1490).** backboardd turns each decoded frame
   into a 1080x1920 '420f' surface and gives it to the display under the UI. That surface was not in the GPU pool, so
-  the CPU composed the two layers: 45 ms a frame, 12-14 frames a second, and first the video, then the UI, straight into
-  the buffer on the panel: the bar under the video could be seen half drawn (screenshots of runs rg1217r, rc1217a).
+  the CPU composed the two layers: 45 ms a frame, 12-14 frames a second. (The half drawn bars in the screenshots of runs
+  rg1217r and rc1217a were not on the panel: the CPU composes into a back buffer and flips, but a screenshot takes about
+  200 ms to send and the next frame was drawn into the buffer being sent. Fixed in 1492.)
   mk_vidpool.py takes backboardd's 4:2:0 surfaces from the pool, and the MDP composes them as it does the camera's.
   mk_m2sfull.py does the turn with its video-to-full range conversion in NEON: 16.4 -> 4.2 ms of work, on one core
   instead of five. Runs vp1217a-b: no frame composed by the CPU, 58-61 frames/s while a movie plays, 12 of 12 screenshots
-  clean. Videos smaller than 1000 pixels that are not turned (mediaserverd's own surfaces) still go the CPU's way.
+  clean. Smaller videos: 1492 below.
+- **Videos in the colours they were made in (2026-12-17, xnu 1491).** The display's VIG1, the CPU's composition and the
+  M2 scaler took BT.601 and the panel's own primaries for every 4:2:0 picture. Video is BT.709, and the camera's previews are
+  in P3 (Video's 8-bit twin, Photo's stream), while the interface is sRGB: Video's reds were a quarter weaker than Photo's.
+  mk_fbmatrix.py reads the tags CoreVideo leaves in the surface (matrix, primaries) and picks the conversion by them, P3
+  included. The surface has the matrix twice: in the attachments and in a field of its own that IOSurfaceGetYCbCrMatrix
+  returns. CoreAnimation goes by the field, CoreVideo expects the kernel to keep both the same, and ours did not: what the
+  GPU drew of a BT.709 video came out as BT.601. Each "LV COLOUR" log line is one new kind of picture. lv_fb_matrix=0: as before.
+- **Small videos, a video alone on the screen, 720p60 (2026-12-17, xnu 1492).** Tested with a page of six silent videos
+  (360p to 1080p60, H.264 and HEVC, both matrices, turned and upright) with eight known colours, the same colours in CSS
+  beside them. (1) When the player's buttons fade, iOS gives the display the video alone; the CPU drew that, 16-27 ms a frame,
+  and nothing drew the bars: the boot console showed through. The MDP now takes it, VIG1 over the mixer's black border.
+  (2) The decoder's '420v' surfaces come from the GPU pool from 240 lines on (it was 1000), so a video that is not scaled
+  can be scanned. (3) The M2 scaler writes the source's tags into its 4:2:0 destination: CoreAnimation had it tagged P3
+  although the scaler converts nothing. (4) Its same-size, unturned video-to-full range copy in NEON: 10 -> 4 ms.
+  Runs vs1217a -> vs1217c, h: a red of 200,30,30 was 224,5,28 in the page and 186,12,32 in the app switcher, now 199,30,28
+  and 201,30,30 (all eight colours within 4 levels, 2 in the switcher); no frame composed by the CPU with any of the six,
+  in the page or full screen; 720p60 lost 40 of 600 frames, now 0-1 of 120.
+- **The camera through the sensor's colour matrix, less colour noise (2026-12-17, xnu 1493-1494).** The ISP code had white
+  balance and gamma but no colour correction: the sensor's filters overlap, so colours were pale. mk_ispccm.py reads the
+  matrices of the phone's own tuning libraries at run time (vendor partition, the module that is fitted, front and back),
+  chooses by the white balance, fades to 70 % in the dark and adds sRGB -> P3 for Photo's stream, all in one 3x3 step
+  in LavenderIspNeon.h (tests/ispneon.cpp: 28 frames byte for byte). On a colour chart (simulated) the mean error falls from
+  18 to 5 dE. A matrix amplifies colour noise, so mk_ispcnr.py smooths chroma where neighbours differ by less than the
+  noise at that gain: at the top of the gain range the measured chroma noise was Cb 13-18, Cr 5-9 levels without it, Cb 4-6,
+  Cr 2-3 with it (runs cc1217p1, cn1217p1; the scene before was 9 times brighter). Cost: 0.7 ms a frame at 1504x1128.
+  lv_isp_ccm=0, lv_isp_cnr=0 (percent): off.
+- **The preview's pictures are not rewritten while shown (2026-12-17, xnu 1495).** Short black dashes, 16-64 pixels in one
+  row, in Slo-mo's screenshots, each ending at a 64 byte boundary: the turn zeroes a cache line before it fills it, and the
+  reader found it so. The ring of three 8-bit preview pictures was used in turn with no look at the display; at 60 frames
+  a second there was no margin. Five now, those on the panel (or in a screenshot being made) skipped.
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte

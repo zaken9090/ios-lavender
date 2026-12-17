@@ -73,7 +73,16 @@ def main():
                 # between two calls the screen may have locked itself: unlock only then
                 time.sleep(0.5)
                 everything = rd.since(0)
-                if not everything.rfind(b"display on") > everything.rfind(b"display off"):
+                on, off = everything.rfind(b"display on"), everything.rfind(b"display off")
+                if on < 0 and off < 0:          # this call's log does not say: a screenshot of a dark panel is black
+                    rd.shot_done.clear()
+                    rd.shot = bytearray()
+                    bench.cmd(phone, "lv:shot", 0.5)
+                    if rd.shot_done.wait(20):
+                        on = 0 if any(rd.shot_raw[0][i] > 8 for i in range(0, len(rd.shot_raw[0]), 4093 * 4)) else -1
+                    else:
+                        rd.shot = None
+                if not on > off:
                     wake()
                     bench.cmd(phone, "lv:swipe 540 2200 540 900 250", 4.5)
             elif w[0] in ("tap", "swipe"):
