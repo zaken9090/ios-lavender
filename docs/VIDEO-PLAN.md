@@ -562,6 +562,13 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   the old userland 49965903522 trapped in the first cycle (mp1217d). mediaserverd's CPU right after a photo is about
   the same (190-280 % for ~4 s): the stabilisation no longer falls behind, the rest of the load is the still itself.
   Seen in passing, same on both userlands: the Video mode preview is black in screenshots while recording (open).
+- mediaserverd's unknown mappings, solved (patch 1506: lv:vmmap names the user client behind each mapping;
+  kernel run-50173252648, userland 50161151503, runs uc1218a/b). The 2560 KB x3 and 10240 KB mappings were LVMetal's
+  staged copies of camera planes: gone with the in-place planes. The 4304 KB x3 are the three 1080x1920 'p420'
+  surfaces iOS still holds (the views 1503 lists; a view's mapping is larger than the surface's pixels). Left: three
+  GPU mappings (1024 + 2x384 KB) whose handles are gone but whose mapping stays in RedwoodGPUUserClient's set (Mesa
+  closed the handle without unmapping it somewhere; 1.8 MB, not chased). Footprint after the long session
+  (photo, Time-lapse, Slo-mo, home): 71 MB at 30-95 s (was 91; the limit is 75), back from 275 MB at the peak.
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
