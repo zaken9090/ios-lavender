@@ -480,6 +480,9 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   once. The damage had shown for long as "free of ... overlaps a free range" and "not inside a pool chunk" (in 221
   of 1919 saved logs); 1419 refused such ranges without finding the cause. 1480 (mk_poollock.py) adds the mutex: 0
   such lines in 4 runs of the script that gave 12 (pl12171-4), all pictures clean.
+  Stress runs st12171-3: 120 mode changes, no such line, no crash. Open: mediaserverd crashed once at the first
+  Photo -> Video change (pl12171; the same in sm1216d): captureSourceServer_handleReplyMessage sends a property's
+  dictionary that has a freed value in it. Not reproduced in the stress runs.
 - **Lens noise and AF (2026-12-16, xnu 1476).** On a still scene the AF does not hunt: over 90 s in Photo and
   Portrait it moved 6 times, each a short climb (8 positions, 0.8 s) when iOS asked on a mode switch (run pt1216e).
   The one long buzz was the first sweep of a camera start (23 positions, 2.3 s), and it ran on the sensor's first,
