@@ -1,69 +1,81 @@
-r"""lavender: no preview frame leaves the ISP driver before the sensor has given one (patch 1418).
+"""lavender: the camera thread sleeps while the other bands finish (patch 1479).
 
-The frame tick starts with the stream, the sensor needs about a second more (init and mode tables over CCI, the
-first frame through the RDI path). Until then every preview buffer went out with the test pattern: colour
-stripes on the screen each time the camera started (seen in the preview after mediaserverd restarted, run
-ph1213zk).
-
-As with the ISP firmware, frames start with the sensor's first one: the tick only re-arms itself while the
-camera driver has no frame, for at most lv_isp_wait ms (default 3000; then the pattern, with a line - a sensor
-that never streams stays visible; 0: the pattern at once, as before). The test-pattern mode (lv_isp_frames=1)
-is not changed.
+isp_fill_camera() polled s_job_done in a delay(5) loop: the Gold core spun for as long as the Silver bands took
+longer than its own one, in every camera frame. The last band to finish now wakes it. The camera frame log line
+also gives each band's time, to check the Gold : Silver split (lv_cam_ewt).
 
 usage: python mk_ispwait.py XNU_TREE
 """
 import sys
 
-tree = sys.argv[1]
-path = f'{tree}/iokit/Kernel/arm/LavenderIsp.cpp'
-s = open(path, newline='').read()
+p = sys.argv[1] + '/iokit/Kernel/arm/LavenderIsp.cpp'
+s = open(p, newline='').read()
 
 
-def sub(old, new, n=1):
+def sub(a, b):
     global s
-    assert s.count(old) == n, (s.count(old), old[:60])
-    s = s.replace(old, new)
+    assert s.count(a) == 1, (s.count(a), a[:80])
+    s = s.replace(a, b)
 
 
+sub('''static volatile SInt32 s_job_done;
+''', '''static volatile SInt32 s_job_done;
+static uint32_t s_band_us[ISP_NBAND];           /* lavender (mk_ispwait.py): each band's time in the last frame */
+''')
 sub('''static void
-isp_frame_tick(thread_call_param_t, thread_call_param_t)
+isp_band_worker(void *arg, wait_result_t)
 {
-	if (!s_isp_run) {
-		return;
-	}
-''', '''/* lavender (mk_ispwait.py): lv_isp_wait = how long (ms) the first frame waits for the sensor's first one */
-static uint32_t s_isp_wait = 3000, s_isp_seen, s_isp_waited;
+''', '''/* lavender (mk_ispwait.py) */
+static void
+isp_band_timed(unsigned k)
+{
+	uint64_t ns;
+	const uint64_t t0 = mach_absolute_time();
+	isp_band(k);
+	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+	s_band_us[k] = (uint32_t)(ns / 1000);
+}
 
 static void
-isp_frame_tick(thread_call_param_t, thread_call_param_t)
+isp_band_worker(void *arg, wait_result_t)
 {
-	if (!s_isp_run) {
-		return;
-	}
-	if (s_isp_frames == 2 && !s_isp_seen) {
-		const uint8_t *raw;
-		uint32_t rw, rh, rs, seq, front;
-		const uint32_t fps = s_isp_fps ? s_isp_fps : 30;
-		if (lv_cam_live_frame(&raw, &rw, &rh, &rs, &seq, &front) == 0) {
-			s_isp_seen = 1;
-			LOG("t=%u the sensor's first frame after %u ms", isp_ms(), s_isp_waited * 1000 / fps);
-		} else if (s_isp_waited * 1000 / fps < s_isp_wait) {
-			s_isp_waited++;
-			isp_arm();
-			return;
-		} else {
-			s_isp_seen = 1;
-			LOG("t=%u no sensor frame in %u ms: the test pattern", isp_ms(), s_isp_waited * 1000 / fps);
+''')
+sub('''			isp_band(k);
+		}
+		OSMemoryBarrier();
+		OSIncrementAtomic(&s_job_done);
+		IOLockLock(s_band_lock);
+''', '''			isp_band_timed(k);
+		}
+		OSMemoryBarrier();
+		IOLockLock(s_band_lock);
+		if ((uint32_t)OSIncrementAtomic(&s_job_done) + 1 >= s_band_threads) {    /* (mk_ispwait.py) the last one */
+			IOLockWakeup(s_band_lock, (void *)&s_job_done, true);
+		}
+''')
+a = s.index('	isp_band(0);\n	for (uint32_t i = 0; workers != 0')
+b = s.index('	OSMemoryBarrier();\n	uint64_t ysum = 0, asum = 0')
+s = s[:a] + '''	isp_band_timed(0);
+	if (workers != 0) {                     /* lavender (mk_ispwait.py): asleep until the last band wakes us */
+		AbsoluteTime end;
+		clock_interval_to_deadline(200, kMillisecondScale, &end);
+		IOLockLock(s_band_lock);
+		while ((uint32_t)s_job_done < workers) {
+			if (IOLockSleepDeadline(s_band_lock, (void *)&s_job_done, end, THREAD_UNINT) == THREAD_TIMED_OUT) {
+				break;
+			}
+		}
+		const uint32_t done = (uint32_t)s_job_done;
+		IOLockUnlock(s_band_lock);
+		if (done < workers) {           /* the band threads are stuck; this thread alone from now on */
+			LOG("camera: the band threads did not finish (%u of %u): one band from now on", done, workers);
+			s_band_threads = 0;
 		}
 	}
-''')
-
-sub('''		s_isp_run = 1;
-		s_isp_live_ch =''', '''		s_isp_seen = 0;                         /* (mk_ispwait.py) */
-		s_isp_waited = 0;
-		(void)PE_parse_boot_argn("lv_isp_wait", &s_isp_wait, sizeof(s_isp_wait));
-		s_isp_run = 1;
-		s_isp_live_ch =''')
-
-open(path, 'w', newline='').write(s)
+''' + s[b:]
+i = s.index('		LOG("camera frame %u: raw %u (%ux%u) -> ')
+s = s[:i] + '''		LOG("camera bands: %u %u %u %u %u us", s_band_us[0], s_band_us[1], s_band_us[2], s_band_us[3],
+		    s_band_us[4]);          /* (mk_ispwait.py) */
+''' + s[i:]
+open(p, 'w', newline='\n').write(s)
 print('mk_ispwait: ok')
