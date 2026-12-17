@@ -1,0 +1,197 @@
+From e713796e465ddeab8cf34c59391c70671d86df1c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 17 Dec 2026 12:21:08 +0000
+Subject: [PATCH] lavender: 4:2:0 pictures in the matrix they are tagged with
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 13 ++++++--
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 25 +++++++++------
+ iokit/Kernel/arm/SweetSurface.cpp     | 44 +++++++++++++++++++++++++++
+ iokit/Kernel/arm/SweetSurface.h       |  4 +++
+ 4 files changed, 73 insertions(+), 13 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index 7571998..255b75f 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -300,6 +300,7 @@ m2s_twin(SweetSurface *p)
+ 		thread_call_enter_delayed(s_ring_tc, dl);
+ 	}
+ 	t->retain();
++	sweet_surface_tags(t, p);               /* lavender (mk_fbmatrix.py) */
+ 	p->showID = t->id;
+ 	return t;
+ }
+@@ -831,6 +832,12 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 			m2s_scale420_split(&s, &d, rot, tf, x0, y0, stepx, stepy, dx, dy, dw, dh, nearest);
+ 			dh = 0;
+ 		}
++		/* (mk_fbmatrix.py) the source's matrix for BGRA; both surfaces' tags in the log */
++		const bool m709 = s.kind != M2_BGRA && sweet_surface_matrix(s.s) == 709;
++		if (d.kind != M2_BGRA) {
++			(void)sweet_surface_matrix(d.s);
++		}
++		const int kr = m709 ? 403 : 359, kgu = m709 ? 48 : 88, kgv = m709 ? 120 : 183, kb = m709 ? 475 : 454;
+ 		/* 64x64 tiles: a rotation walks the source down a column */
+ 		for (uint32_t tj = 0; tj < dh; tj += 64) {
+ 		for (uint32_t ti = 0; ti < dw; ti += 64) {
+@@ -862,9 +869,9 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 				if (brow != NULL) {
+ 					int cu = U - 128, cv = V - 128;
+ 					uint8_t *px = brow + x * 4;
+-					px[0] = (uint8_t)clamp8(Y + ((454 * cu) >> 8));
+-					px[1] = (uint8_t)clamp8(Y - ((88 * cu + 183 * cv) >> 8));
+-					px[2] = (uint8_t)clamp8(Y + ((359 * cv) >> 8));
++					px[0] = (uint8_t)clamp8(Y + ((kb * cu) >> 8));
++					px[1] = (uint8_t)clamp8(Y - ((kgu * cu + kgv * cv) >> 8));
++					px[2] = (uint8_t)clamp8(Y + ((kr * cv) >> 8));
+ 					px[3] = 0xff;
+ 					continue;
+ 				}
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 1d1c6e0..48e84e6 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -237,11 +237,11 @@ sweet_blend_over(uint8_t *dst, uint32_t dstRowBytes, const uint32_t *src, uint32
+ 
+ /*
+  * lavender (mk_fbyuv.py): a two-plane 4:2:0 layer (the camera preview) from source rect (sx, sy, sw, sh) into
+- * logical rect (dx, dy, dw, dh) of the panel buffer, nearest neighbour, YCbCr BT.601 -> BGRA.
++ * logical rect (dx, dy, dw, dh) of the panel buffer, nearest neighbour, YCbCr BT.601 or BT.709 (mk_fbmatrix.py) -> BGRA.
+  */
+ static void
+ sweet_fit_yuv(uint8_t *dst, uint32_t dstRowBytes, uint32_t pw, uint32_t ph, uint32_t lw, uint32_t lh,
+-    const uint8_t *yb, uint32_t yRow, const uint8_t *cb, uint32_t cRow, uint32_t srcW, uint32_t srcH, bool full,
++    const uint8_t *yb, uint32_t yRow, const uint8_t *cb, uint32_t cRow, uint32_t srcW, uint32_t srcH, bool full, bool m709,
+     int32_t sx, int32_t sy, int32_t sw, int32_t sh, int32_t dx, int32_t dy, int32_t dw, int32_t dh)
+ {
+ 	static uint32_t col[2048];
+@@ -285,14 +285,14 @@ sweet_fit_yuv(uint8_t *dst, uint32_t dstRowBytes, uint32_t pw, uint32_t ph, uint
+ 			uint32_t x = col[px];
+ 			int Y = yr[x], U = cr[x & ~1u] - 128, V = cr[x | 1u] - 128, R, G, B;
+ 			if (full) {
+-				R = Y + ((359 * V) >> 8);
+-				G = Y - ((88 * U + 183 * V) >> 8);
+-				B = Y + ((454 * U) >> 8);
++				R = Y + (((m709 ? 403 : 359) * V) >> 8);
++				G = Y - ((m709 ? 48 * U + 120 * V : 88 * U + 183 * V) >> 8);
++				B = Y + (((m709 ? 475 : 454) * U) >> 8);
+ 			} else {
+ 				Y = ((Y - 16) * 298) >> 8;
+-				R = Y + ((409 * V) >> 8);
+-				G = Y - ((100 * U + 208 * V) >> 8);
+-				B = Y + ((516 * U) >> 8);
++				R = Y + (((m709 ? 459 : 409) * V) >> 8);
++				G = Y - ((m709 ? 55 * U + 136 * V : 100 * U + 208 * V) >> 8);
++				B = Y + (((m709 ? 541 : 516) * U) >> 8);
+ 			}
+ 			R = R < 0 ? 0 : R > 255 ? 255 : R;
+ 			G = G < 0 ? 0 : G > 255 ? 255 : G;
+@@ -2039,12 +2039,15 @@ lv_cam_program(volatile uint32_t *ctl0, SweetSurface *s, const uint8_t *a, const
+ 	sc[0x44 / 4] = ((uint32_t)(sh / 2) << 16) | (uint32_t)(sw / 2);         /* SRC_SIZE_UV */
+ 	sc[0x48 / 4] = ((uint32_t)oh << 16) | (uint32_t)ow;                     /* DST_SIZE */
+ 	sc[0x04 / 4] = 1u | (1u << 12) | (1u << 14) | (3u << 16) | (3u << 24) | (1u << 31);  /* on, YUV, 8-bit, bilinear */
+-	/* CSC_10: BT.601 full range ('420f') or video range ('420v') to RGB */
++	/* CSC_10: full range ('420f') or video range ('420v') to RGB, BT.601 or BT.709 (mk_fbmatrix.py), 512ths */
++	static const uint16_t mf7[9] = { 0x200, 0, 0x326, 0x200, 0xffa0, 0xff10, 0x200, 0x3b6, 0 };
++	static const uint16_t ml7[9] = { 0x254, 0, 0x396, 0x254, 0xff93, 0xfeef, 0x254, 0x43a, 0 };
++	const bool m709 = sweet_surface_matrix(s) == 709;
+ 	static const uint16_t mfr[9] = { 0x200, 0, 0x2ce, 0x200, 0xff50, 0xfe92, 0x200, 0x38b, 0 };
+ 	static const uint16_t mlr[9] = { 0x254, 0, 0x331, 0x254, 0xff37, 0xfe60, 0x254, 0x409, 0 };
+ 	static const uint16_t lfr[6] = { 0, 0x3ff, 0, 0x3ff, 0, 0x3ff }, llr[6] = { 0x40, 0x3ac, 0x40, 0x3c0, 0x40, 0x3c0 };
+ 	static const uint16_t bfr[3] = { 0, 0xfe00, 0xfe00 }, blr[3] = { 0xffc0, 0xfe00, 0xfe00 };
+-	const uint16_t *m = full ? mfr : mlr, *l = full ? lfr : llr, *bv = full ? bfr : blr;
++	const uint16_t *m = m709 ? (full ? mf7 : ml7) : full ? mfr : mlr, *l = full ? lfr : llr, *bv = full ? bfr : blr;
+ 	volatile uint32_t *c = csc + 1;                                         /* CSC_10 base (+0x1a04) */
+ 	c[0] = m[0] | (uint32_t)m[1] << 16;
+ 	c[1] = m[2] | (uint32_t)m[3] << 16;
+@@ -2140,6 +2143,7 @@ sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride)
+ 				const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
+ 				sweet_fit_yuv(dst, fb->fRowBytes, fb->fWidth, fb->fHeight, fb->fLogicalW, fb->fLogicalH, c + yp->offset,
+ 				    yp->bytesPerRow, c + cp->offset, cp->bytesPerRow, yp->width, yp->height, s->pixelFormat == 0x34323066u,
++				    sweet_surface_matrix(s) == 709,
+ 				    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
+ 				    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12));
+ 			} else {
+@@ -3509,6 +3513,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 			(void)topaz_surface_drawn(s, 100);
+ 			sweet_fit_yuv(dst, fRowBytes, fWidth, fHeight, fLogicalW, fLogicalH, (const uint8_t *)(base + yp->offset),
+ 			    yp->bytesPerRow, (const uint8_t *)(base + cp->offset), cp->bytesPerRow, yp->width, yp->height, full,
++			    sweet_surface_matrix(s) == 709,
+ 			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), (int32_t)get32(a, 8), (int32_t)get32(a, 12),
+ 			    (int32_t)get32(b, 0), (int32_t)get32(b, 4), (int32_t)get32(b, 8), (int32_t)get32(b, 12));
+ 			yuv_under = true;
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index a91875d..a510ff3 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -590,6 +590,50 @@ sweet_surface_seed(SweetSurface *s)
+ 	return (uint32_t *)((uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_SEED);
+ }
+ 
++/* lavender (mk_fbmatrix.py) */
++uint32_t
++sweet_surface_matrix(SweetSurface *s)
++{
++	static int on = -1;
++	if (on < 0) {
++		int v = 1;
++		PE_parse_boot_argn("lv_fb_matrix", &v, sizeof(v));
++		on = v;
++	}
++	if (on == 0 || s->state == NULL) {
++		return 601;
++	}
++	const uint8_t *b = (const uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK;
++	const uint8_t m = b[0x3a];
++	const uint32_t r = m == 1 || m == 12 ? 709 : m >= 4 && m <= 7 ? 601 :
++	    s->pixelFormat == 0x34323076u && (uint64_t)s->width * s->height >= 1280u * 720u ? 709 : 601;
++	/* each new kind once */
++	static uint64_t seen[24];
++	static uint32_t nseen;
++	const uint64_t k = (uint64_t)s->pixelFormat << 32 ^ (uint64_t)s->width << 18 ^ (uint64_t)s->height << 4 ^ (uint64_t)m << 56 ^
++	    (uint64_t)b[0x38] << 48 ^ (uint64_t)b[0x39] << 40 ^ (uint64_t)(uint8_t)s->creator[0];
++	uint32_t i = 0;
++	while (i < nseen && i < 24 && seen[i] != k) {
++		i++;
++	}
++	if (i == nseen && nseen < 24) {
++		seen[nseen++] = k;
++		const uint32_t f = s->pixelFormat;
++		IOLog("LV MATRIX: %s %ux%u '%c%c%c%c' tags %u %u %u %u %u %u %u %u -> %u\n", s->creator, s->width, s->height, f >> 24,
++		    (f >> 16) & 0xff, (f >> 8) & 0xff, f & 0xff, b[0x38], b[0x39], b[0x3a], b[0x3b], b[0x3c], b[0x3d], b[0x3e], b[0x3f], r);
++	}
++	return r;
++}
++
++void
++sweet_surface_tags(SweetSurface *to, SweetSurface *from)
++{
++	if (to->state != NULL && from->state != NULL) {
++		memcpy((uint8_t *)to->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK,
++		    (const uint8_t *)from->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK, SWEET_SURFACE_BULK_SIZE);
++	}
++}
++
+ /* lavender: a device wrote the pixels (Venus, xnu/src/mk_venus4.py): a new seed, as an unlock after a write */
+ void
+ sweet_surface_touch(SweetSurface *s)
+diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
+index 74f73ee..9ead9ac 100644
+--- a/iokit/Kernel/arm/SweetSurface.h
++++ b/iokit/Kernel/arm/SweetSurface.h
+@@ -66,6 +66,10 @@ public:
+ /* Retained surface for an id, or NULL. */
+ SweetSurface *sweet_surface_copy(uint32_t id);
+ 
++/* lavender (mk_fbmatrix.py): the YCbCr matrix of a surface, 709 or 601; its colour tags for another one */
++uint32_t sweet_surface_matrix(SweetSurface *s);
++void sweet_surface_tags(SweetSurface *to, SweetSurface *from);
++
+ /* A device wrote the pixels: move the seed (mk_venus4.py). */
+ void sweet_surface_touch(SweetSurface *s);
+ 
+-- 
+2.53.0
+
