@@ -525,6 +525,10 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   locks at the vertex of the parabola through the best position and its neighbours. Not a regression of 1491-1495:
   mediaserverd killed by jetsam in the background (footprint 77-90 MB against an inactive limit of 75 MB) after camera
   use, the same with the 1490 kernel (runs ab1217o, ab1217n). Not reproduced: Pano not saved (needs the phone moved).
+  With 1496 a 45 s Time-lapse gives 23 frames and plays in Photos (pause button and -00:01 on the bar, run tp1217a).
+  A frame comes every 2 s, not every 0.5 s: CAMTimelapseController ignores its timer while it waits for the last
+  capture's response (_ignoringTimerCallbacksWaitingForCaptureResponse), and each still costs about a second of GPU
+  (81-86 % busy, mostly at 300 MHz) and CPU after its 30 ms in the ISP. Open: what that work is.
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
