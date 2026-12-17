@@ -1,16 +1,16 @@
-From 00f477ffbfae7627f00d5aaf2fd8a8174db66a5c Mon Sep 17 00:00:00 2001
+From 7b442525c3b098a19c4b3e60c305b9efa5840803 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 12:35:49 +0000
+Date: Thu, 17 Dec 2026 13:05:36 +0000
 Subject: [PATCH] lavender: the camera's colours through the sensor's colour
  matrix
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 ---
- bsd/dev/sweet_cam.c                | 108 +++++++++++++++++++++++++++++
- iokit/Kernel/arm/LavenderIsp.cpp   |  75 +++++++++++++++-----
- iokit/Kernel/arm/LavenderIspNeon.h |  64 ++++++++++++-----
- iokit/Kernel/arm/LavenderNeon.cpp  |  12 +++-
- 4 files changed, 223 insertions(+), 36 deletions(-)
+ bsd/dev/sweet_cam.c                | 108 +++++++++++++++++++++
+ iokit/Kernel/arm/LavenderIsp.cpp   |  75 ++++++++++----
+ iokit/Kernel/arm/LavenderIspNeon.h | 151 +++++++++++++++++++++++++----
+ iokit/Kernel/arm/LavenderNeon.cpp  |  12 ++-
+ 4 files changed, 308 insertions(+), 38 deletions(-)
  mode change 100644 => 100755 iokit/Kernel/arm/LavenderIspNeon.h
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
@@ -272,20 +272,29 @@ index 162804f..8a42f14 100644
 diff --git a/iokit/Kernel/arm/LavenderIspNeon.h b/iokit/Kernel/arm/LavenderIspNeon.h
 old mode 100644
 new mode 100755
-index 6518a1b..bc9c68d
+index 6518a1b..bb65712
 --- a/iokit/Kernel/arm/LavenderIspNeon.h
 +++ b/iokit/Kernel/arm/LavenderIspNeon.h
-@@ -23,7 +23,8 @@ struct ispn_job {
+@@ -23,7 +23,9 @@ struct ispn_job {
  	uint32_t rw, rh, rs;                    /* raw size, bytes a line */
  	uint32_t rx0, ry0, rwu, rhu;            /* the part used */
  	uint32_t W, H;                          /* output */
 -	bool front, full, m709;
 +	bool front, full;
 +	int16_t col[7];                         /* ispn_colour */
++	int16_t nr[2];                          /* (mk_ispcnr.py) the colour noise filter's limits for Cb, Cr; 0: off */
  	uint32_t gain[3];                       /* R G B: digital gain x white balance, 1.0 = 65536 */
  	uint32_t ax0, ax1, ay0, ay1;            /* the AF window, output samples */
  	uint32_t awr, awb;                      /* the white balance in force / 256 (the near-grey test) */
-@@ -50,6 +51,32 @@ struct ispn_scratch {
+@@ -45,11 +47,40 @@ struct ispn_scratch {
+ 	uint8_t y[ISPN_MAXW + 2 * ISPN_PAD], cb[ISPN_MAXW / 2 + 2 * ISPN_PAD], cr[ISPN_MAXW / 2 + 2 * ISPN_PAD];
+ 	uint8_t hy[2][ISPN_MAXW + ISPN_PAD], hc[3][ISPN_MAXW + ISPN_PAD];
+ 	uint8_t yo[ISPN_MAXW + ISPN_PAD];
++	int16_t nf[ISPN_MAXW + ISPN_PAD];               /* the filter down the rows, sixteenths */
++	uint8_t nc[ISPN_MAXW + 2 * ISPN_PAD], no[ISPN_MAXW + ISPN_PAD];
++	bool nset;
+ 	uint32_t ur[3], yr[2], cr_r[3];                 /* which raw line each buffer holds */
+ };
  
  typedef void (*ispn_out)(void *ctx, uint32_t y, const uint8_t *yo, const uint8_t *co);
  
@@ -318,7 +327,7 @@ index 6518a1b..bc9c68d
  static inline uint32_t
  ispn_sqrt(uint32_t v)
  {
-@@ -219,12 +246,13 @@ ispn_row(const struct ispn_job *j, const uint8_t *u0, const uint8_t *u1, const u
+@@ -219,12 +250,13 @@ ispn_row(const struct ispn_job *j, const uint8_t *u0, const uint8_t *u1, const u
      uint8_t *y, uint8_t *cb, uint8_t *cr)
  {
  	const uint8x16_t gm = vreinterpretq_u8_u16(vdupq_n_u16(gfirst ? 0x00ff : 0xff00));   /* where the greens are */
@@ -337,7 +346,7 @@ index 6518a1b..bc9c68d
  	uint8x16_t cp = vld1q_u8(u1 - 16), c = vld1q_u8(u1);
  	uint8x16_t vp = vrhaddq_u8(vld1q_u8(u0 - 16), vld1q_u8(u2 - 16)), v = vrhaddq_u8(vld1q_u8(u0), vld1q_u8(u2));
  	for (uint32_t x = 0; x < j->rw; x += 16) {
-@@ -234,18 +262,22 @@ ispn_row(const struct ispn_job *j, const uint8_t *u0, const uint8_t *u1, const u
+@@ -234,18 +266,22 @@ ispn_row(const struct ispn_job *j, const uint8_t *u0, const uint8_t *u1, const u
  		const uint8x16_t G = vbslq_u8(gm, c, vhaddq_u8(h, v));
  		const uint8x16_t X = vbslq_u8(gm, h, c), O = vbslq_u8(gm, v, d);
  		const uint8x16_t R = xr ? X : O, B = xr ? O : X;
@@ -370,6 +379,122 @@ index 6518a1b..bc9c68d
  		}
  		cp = c;
  		c = cn;
+@@ -383,6 +419,63 @@ ispn_make(const struct ispn_job *j, struct ispn_scratch *t, uint32_t r, bool chr
+ 	}
+ }
+ 
++/*
++ * lavender (mk_ispcnr.py): less colour noise: the eye takes little detail in colour, and dark scenes have a lot of noise
++ * there. Down the rows a running value moves a quarter of the way to each sample, along the row a sample moves to
++ * the mean of itself and its four neighbours on each side; in both a difference counts up to the limit only, so a colour
++ * edge stronger than the noise stays. c: n bytes of Cb Cr pairs; out: NULL, only the running value.
++ */
++static inline void
++ispn_cnr(const struct ispn_job *j, struct ispn_scratch *t, const uint8_t *c, bool out)
++{
++	const uint32_t n = j->W;
++	const int16x8_t top = vreinterpretq_s16_s32(vdupq_n_s32((int32_t)((uint32_t)(uint16_t)(j->nr[0] * 16) | (uint32_t)j->nr[1] << 20)));
++	const int16x8_t low = vnegq_s16(top);
++	uint8_t *u = t->nc + ISPN_PAD;
++	for (uint32_t x = 0; x < n; x += 16) {
++		const uint8x16_t v = vld1q_u8(c + x);
++		const int16x8_t a = vreinterpretq_s16_u16(vshll_n_u8(vget_low_u8(v), 4)), b = vreinterpretq_s16_u16(vshll_n_u8(vget_high_u8(v), 4));
++		int16x8_t fa = a, fb = b;
++		if (t->nset) {
++			const int16x8_t da = vminq_s16(vmaxq_s16(vsubq_s16(vld1q_s16(t->nf + x), a), low), top);
++			const int16x8_t db = vminq_s16(vmaxq_s16(vsubq_s16(vld1q_s16(t->nf + x + 8), b), low), top);
++			fa = vaddq_s16(a, vsubq_s16(da, vshrq_n_s16(da, 2)));
++			fb = vaddq_s16(b, vsubq_s16(db, vshrq_n_s16(db, 2)));
++		}
++		vst1q_s16(t->nf + x, fa);
++		vst1q_s16(t->nf + x + 8, fb);
++		if (out) {
++			vst1q_u8(u + x, vqrshrun_high_n_s16(vqrshrun_n_s16(fa, 4), fb, 4));
++		}
++	}
++	t->nset = true;
++	if (!out) {
++		return;
++	}
++	for (uint32_t k = 0; k < 8; k++) {              /* the end pairs again outside */
++		u[(int)k - 8] = u[k & 1];
++		u[n + k] = u[n - 2 + (k & 1)];
++	}
++	const int8x16_t hi = vreinterpretq_s8_s16(vdupq_n_s16((int16_t)(j->nr[0] | j->nr[1] << 8))), lo = vnegq_s8(hi);
++	const uint8x16_t mid = vdupq_n_u8(128);
++	for (uint32_t x = 0; x < n; x += 16) {
++		const uint8x16_t v = vld1q_u8(u + x);
++		const int8x16_t s = vreinterpretq_s8_u8(veorq_u8(v, mid));
++		int16x8_t a = vdupq_n_s16(0), b = a;
++		for (int k = -8; k <= 8; k += 2) {
++			if (k != 0) {
++				const int8x16_t q = vreinterpretq_s8_u8(veorq_u8(vld1q_u8(u + x + k), mid));
++				const int8x16_t d = vminq_s8(vmaxq_s8(vqsubq_s8(q, s), lo), hi);
++				a = vaddw_s8(a, vget_low_s8(d));
++				b = vaddw_high_s8(b, d);
++			}
++		}
++		a = vaddq_s16(vqrdmulhq_n_s16(a, 3641), vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(v))));         /* a ninth */
++		b = vaddq_s16(vqrdmulhq_n_s16(b, 3641), vreinterpretq_s16_u16(vmovl_high_u8(v)));
++		vst1q_u8(t->no + x, vqmovun_high_s16(vqmovun_s16(a), b));
++	}
++}
++
+ /* the output row y's place in raw lines, 128ths */
+ static inline uint32_t
+ ispn_vpos(const struct ispn_job *j, uint32_t y2)        /* y2: twice the row plus 1 = its centre */
+@@ -392,6 +485,16 @@ ispn_vpos(const struct ispn_job *j, uint32_t y2)        /* y2: twice the row plu
+ 	return (uint32_t)(p < 0 ? 0 : p > last ? last : p);
+ }
+ 
++/* the raw line of the chroma of output rows y, y + 1: the one nearest the middle */
++static inline uint32_t
++ispn_cline(const struct ispn_job *j, uint32_t y)
++{
++	const uint32_t r = (ispn_vpos(j, 2 * y + 2) + 64) >> 7;
++	return r >= j->rh ? j->rh - 1 : r;
++}
++
++#define ISPN_WARM 16                    /* rows before a band's first that the colour filter starts with */
++
+ /* output rows y0 .. y1 (y0 even) */
+ static void
+ ispn_band(const struct ispn_job *j, struct ispn_scratch *t, uint32_t y0, uint32_t y1, struct ispn_stats *st, ispn_out out, void *ctx)
+@@ -400,13 +503,21 @@ ispn_band(const struct ispn_job *j, struct ispn_scratch *t, uint32_t y0, uint32_
+ 	memset(t->ur, 0xff, sizeof(t->ur));
+ 	memset(t->yr, 0xff, sizeof(t->yr));
+ 	memset(t->cr_r, 0xff, sizeof(t->cr_r));
++	const bool nr = j->nr[0] > 0 && j->nr[1] > 0;
++	t->nset = false;
++	for (uint32_t y = y0 > ISPN_WARM ? y0 - ISPN_WARM : 0; nr && y < y0; y += 2) {
++		struct ispn_stats none;
++		memset(&none, 0, sizeof(none));
++		const uint32_t rc = ispn_cline(j, y);
++		ispn_make(j, t, rc, true, &none);
++		ispn_cnr(j, t, t->hc[rc % 3], false);
++	}
+ 	for (uint32_t y = y0; y < y1; y++) {
+ 		const uint32_t p = ispn_vpos(j, 2 * y + 1), ra = p >> 7, w = p & 127;
+ 		const uint8_t *co = NULL;
+ 		uint32_t rc = ~0u;
+ 		if ((y & 1) == 0) {                     /* chroma: the line nearest the middle of rows y, y + 1 */
+-			rc = (ispn_vpos(j, 2 * y + 2) + 64) >> 7;
+-			rc = rc >= j->rh ? j->rh - 1 : rc;
++			rc = ispn_cline(j, y);
+ 		}
+ 		ispn_make(j, t, ra, rc == ra, st);
+ 		const uint8_t *a = t->hy[ra % 2], *yo = a;
+@@ -432,6 +543,10 @@ ispn_band(const struct ispn_job *j, struct ispn_scratch *t, uint32_t y0, uint32_
+ 				t->yr[rc % 2] = keep;
+ 			}
+ 			co = t->hc[rc % 3];
++			if (nr) {
++				ispn_cnr(j, t, co, true);
++				co = t->no;
++			}
+ 		}
+ 		uint32x4_t ys = vdupq_n_u32(0);
+ 		for (uint32_t x = 0; x < j->W; x += 16) {
 diff --git a/iokit/Kernel/arm/LavenderNeon.cpp b/iokit/Kernel/arm/LavenderNeon.cpp
 index 6d30628..a57eb06 100644
 --- a/iokit/Kernel/arm/LavenderNeon.cpp

@@ -1,6 +1,6 @@
-From 61525f555b28b2490bd4bcd1cad97c9b2c2e2b7f Mon Sep 17 00:00:00 2001
+From 03aa4ecbd53c72bd1c5a64e27ae6552ccb64e38f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 12:35:49 +0000
+Date: Thu, 17 Dec 2026 13:05:36 +0000
 Subject: [PATCH] lavender: every video under the UI is composed by the display
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
