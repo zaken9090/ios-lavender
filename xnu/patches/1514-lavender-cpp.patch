@@ -1,6 +1,6 @@
-From f20fbec64bef44f14a407db574c338db535f5fa1 Mon Sep 17 00:00:00 2001
+From 6054f3908b35efbf6f044bc8a2f54c5e9f60e1ee Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 21:06:07 +0000
+Date: Fri, 18 Dec 2026 21:17:38 +0000
 Subject: [PATCH] lavender: the camera post processor (CPP): power, firmware,
  messages
 
@@ -10,7 +10,7 @@ Subject: [PATCH] lavender: the camera post processor (CPP): power, firmware,
  2 files changed, 570 insertions(+), 6 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index dfb61a7..6e1d77c 100644
+index dfb61a7..91d0c02 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -15,6 +15,7 @@
@@ -206,7 +206,7 @@ index dfb61a7..6e1d77c 100644
 +cp_rx_empty(void)
 +{
 +	for (int i = 0; i < 4000; i++) {
-+		if ((rd(cp_mc, 0x1c) & 2) == 0) {
++		if (rd(cp_mc, 0x1c) & 1) {
 +			return true;
 +		}
 +		delay(5);

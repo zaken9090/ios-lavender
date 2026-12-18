@@ -188,7 +188,7 @@ static bool
 cp_rx_empty(void)
 {
 	for (int i = 0; i < 4000; i++) {
-		if ((rd(cp_mc, 0x1c) & 2) == 0) {
+		if (rd(cp_mc, 0x1c) & 1) {
 			return true;
 		}
 		delay(5);
