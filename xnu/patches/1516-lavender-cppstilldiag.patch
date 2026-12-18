@@ -1,6 +1,6 @@
-From 0d1d57384d1836e10276fb9e843699570078aeeb Mon Sep 17 00:00:00 2001
+From a7b97c9280ebee8ad80a3c54d0c02c3a7b593b9a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 23:35:42 +0000
+Date: Fri, 18 Dec 2026 23:49:07 +0000
 Subject: [PATCH] lavender: DIAG lv:still
 
 ---
@@ -23,10 +23,10 @@ index e7db846..3f56d5d 100644
  		extern void lv_cam_raw(const char *arg);        /* lavender (mk_camraw1.py): bsd/dev/sweet_cam.c */
  		lv_cam_raw(cmd + 9);
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 273cd99..a06e8a6 100644
+index 3a30e25..59a5401 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -886,6 +886,18 @@ extern "C" bool lv_neon_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, u
+@@ -887,6 +887,18 @@ extern "C" bool lv_neon_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, u
  static uint32_t s_vfe_frames, s_vfe_neon;
  static uint32_t s_vfe_video = 1;        /* lv_vfe_video=0: video range ('420v') by NEON */
  
@@ -45,7 +45,7 @@ index 273cd99..a06e8a6 100644
  /* the CPP's buffers: at the first frame, while the pool has room */
  static void
  isp_cpp_bufs(void)
-@@ -919,6 +931,8 @@ isp_still_out(uint32_t w, uint32_t h, uint8_t *va, const struct sweet_surface_pl
+@@ -929,6 +941,8 @@ isp_still_out(uint32_t w, uint32_t h, uint8_t *va, const struct sweet_surface_pl
  		sweet_dcache_flush((vm_offset_t)p, n * 3 / 2);
  	}
  	t1 = mach_absolute_time();
