@@ -1,19 +1,19 @@
-From e277e8e87b80c9807c2f3eac639dac5f5f7f78c5 Mon Sep 17 00:00:00 2001
+From 8c3ae9b35c32817e068d7171052718fe241c56ac Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 12:56:51 +0000
+Date: Fri, 18 Dec 2026 13:33:08 +0000
 Subject: [PATCH] lavender: DIAG lv:vfe - the VFE pixel path beside the live
  RDI stream
 
 ---
- bsd/dev/sweet_cam.c | 377 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 388 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |   3 +
- 2 files changed, 380 insertions(+)
+ 2 files changed, 391 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 82666a1..d55b361 100644
+index 82666a1..30faed7 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1486,6 +1486,378 @@ cam_live_linger(uint32_t res, uint32_t front)
+@@ -1486,6 +1486,389 @@ cam_live_linger(uint32_t res, uint32_t front)
  	return cam_live_on && cam_front == front && (cam_res == res || (!front && res >= 2 && cam_res >= 2));
  }
  
@@ -112,7 +112,7 @@ index 82666a1..d55b361 100644
 +	wr(cr_vfe, b + 0x18, ub);
 +	wr(cr_vfe, b + 0x1c, ((wpl + 3) / 4 - 1) << 16 | (h - 1));
 +	wr(cr_vfe, b + 0x20, ((wpl + 1) / 2) << 16 | (h - 1) << 2 | 3);
-+	wr(cr_vfe, b + 0x24, 1);
++	wr(cr_vfe, b + 0x24, 0);                /* nothing until the first update (vp_irq): a whole frame first */
 +	wr(cr_vfe, b + 0x28, 0xffffffffu);
 +}
 +
@@ -130,6 +130,7 @@ index 82666a1..d55b361 100644
 +	wr(cr_vfe, 0x0c4 + 0x2c * 3, 0);
 +	wr(cr_vfe, 0x4ac, 1);
 +	vp_on = 0;
++	(void)cam_rcg(0x3600, 0x609, "vfe0");
 +	printf("LV VFE: pixel path off\n");
 +}
 +
@@ -145,6 +146,12 @@ index 82666a1..d55b361 100644
 +	vp_sof += s0 & 1;
 +	vp_eof += (s0 >> 1) & 1;
 +	vp_upd += (s0 >> 4) & 1;
++	if (vp_freeze == 4 && (s0 & (1u << 4))) {       /* the first update: writing from the next frame on */
++		wr(cr_vfe, 0x0c4 + 0x2c * 2, 1);
++		wr(cr_vfe, 0x0c4 + 0x2c * 3, 1);
++		wr(cr_vfe, 0x4ac, 1);
++		vp_freeze = 0;
++	}
 +	vp_y += (s0 >> 10) & 1;
 +	vp_c += (s0 >> 11) & 1;
 +	if (vp_freeze == 1 && (s0 & (1u << 11))) {      /* a whole frame: keep it */
@@ -203,6 +210,8 @@ index 82666a1..d55b361 100644
 +		sweet_dcache_flush(vp_va, w * h * 3 / 2);
 +		vp_w = w;
 +		vp_h = h;
++		/* the pixel path needs more than the RDI's 120 MHz (CAMIF errors): GPLL0 / 2 = 300 MHz */
++		(void)cam_rcg(0x3600, 0x603, "vfe0");
 +		/* the clock mux: CSID1 into VFE0's pixel interface */
 +		wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);
 +		/* modules */
@@ -247,7 +256,7 @@ index 82666a1..d55b361 100644
 +		wr(cr_vfe, 0x478, 4);
 +		wr(cr_vfe, 0x478, 1);
 +		vp_on = 1;
-+		vp_freeze = 0;
++		vp_freeze = 4;
 +		vp_sof = vp_eof = vp_upd = vp_y = vp_c = vp_s0or = vp_s1or = vp_polls = 0;
 +		printf("LV VFE: pixel path on: %u x %u -> NV12 %u x %u at 0x%llx, modules 0x%x 0x%x 0x%x\n", cr_w, cr_h, w, h, vp_pa,
 +		    v[2], v[3], v[4]);
@@ -362,6 +371,8 @@ index 82666a1..d55b361 100644
 +		vp_sof = vp_eof = vp_upd = vp_y = vp_c = vp_s0or = vp_s1or = vp_polls = 0;
 +	} else if (strncmp(a, "shot", 4) == 0) {
 +		vp_freeze = 1;
++	} else if (strncmp(a, "send", 4) == 0) {
++		lv_usb_shot_raw(vp_pa, vp_w, vp_h * 3 / 2, vp_w);
 +	} else if (strncmp(a, "go", 2) == 0) {
 +		wr(cr_vfe, 0x0c4 + 0x2c * 2, 1);
 +		wr(cr_vfe, 0x0c4 + 0x2c * 3, 1);
@@ -392,7 +403,7 @@ index 82666a1..d55b361 100644
  static void
  cam_live_run(void)
  {
-@@ -1544,6 +1916,10 @@ cam_live_run(void)
+@@ -1544,6 +1927,10 @@ cam_live_run(void)
  		uint32_t is = rd(cr_ispif, 0x21c);
  		wr(cr_ispif, 0x230, is);
  		wr(cr_ispif, 0x01c, 1);
@@ -403,7 +414,7 @@ index 82666a1..d55b361 100644
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -1590,6 +1966,7 @@ cam_live_run(void)
+@@ -1590,6 +1977,7 @@ cam_live_run(void)
  		}
  		IOSleep(2);
  	}

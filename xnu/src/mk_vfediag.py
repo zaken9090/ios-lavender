@@ -12,6 +12,7 @@ host without a kernel build. Commands (run by the live camera thread between two
   lv:vfe gam K                      gamma banks 0x11a/0x11c/0x11e: K 0 identity, 1 the NEON path's curve
   lv:vfe st                         counters (pixel start of frame, write master done, errors) since the last st
   lv:vfe shot                       the next whole frame is kept (frame drop pattern 0) and goes to the host
+  lv:vfe send                       the buffer as it is now to the host
   lv:vfe go                         writing every frame again
   lv:vfe off                        path off (also when the stream stops)
 
@@ -129,7 +130,7 @@ vp_wm(uint32_t n, uint64_t pa, uint32_t w, uint32_t h, uint32_t ub)
 	wr(cr_vfe, b + 0x18, ub);
 	wr(cr_vfe, b + 0x1c, ((wpl + 3) / 4 - 1) << 16 | (h - 1));
 	wr(cr_vfe, b + 0x20, ((wpl + 1) / 2) << 16 | (h - 1) << 2 | 3);
-	wr(cr_vfe, b + 0x24, 1);
+	wr(cr_vfe, b + 0x24, 0);                /* nothing until the first update (vp_irq): a whole frame first */
 	wr(cr_vfe, b + 0x28, 0xffffffffu);
 }
 
@@ -147,6 +148,7 @@ vp_stop(void)
 	wr(cr_vfe, 0x0c4 + 0x2c * 3, 0);
 	wr(cr_vfe, 0x4ac, 1);
 	vp_on = 0;
+	(void)cam_rcg(0x3600, 0x609, "vfe0");
 	printf("LV VFE: pixel path off\n");
 }
 
@@ -162,6 +164,12 @@ vp_irq(uint32_t s0, uint32_t s1)
 	vp_sof += s0 & 1;
 	vp_eof += (s0 >> 1) & 1;
 	vp_upd += (s0 >> 4) & 1;
+	if (vp_freeze == 4 && (s0 & (1u << 4))) {       /* the first update: writing from the next frame on */
+		wr(cr_vfe, 0x0c4 + 0x2c * 2, 1);
+		wr(cr_vfe, 0x0c4 + 0x2c * 3, 1);
+		wr(cr_vfe, 0x4ac, 1);
+		vp_freeze = 0;
+	}
 	vp_y += (s0 >> 10) & 1;
 	vp_c += (s0 >> 11) & 1;
 	if (vp_freeze == 1 && (s0 & (1u << 11))) {      /* a whole frame: keep it */
@@ -220,6 +228,8 @@ vp_service(void)
 		sweet_dcache_flush(vp_va, w * h * 3 / 2);
 		vp_w = w;
 		vp_h = h;
+		/* the pixel path needs more than the RDI's 120 MHz (CAMIF errors): GPLL0 / 2 = 300 MHz */
+		(void)cam_rcg(0x3600, 0x603, "vfe0");
 		/* the clock mux: CSID1 into VFE0's pixel interface */
 		wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);
 		/* modules */
@@ -264,7 +274,7 @@ vp_service(void)
 		wr(cr_vfe, 0x478, 4);
 		wr(cr_vfe, 0x478, 1);
 		vp_on = 1;
-		vp_freeze = 0;
+		vp_freeze = 4;
 		vp_sof = vp_eof = vp_upd = vp_y = vp_c = vp_s0or = vp_s1or = vp_polls = 0;
 		printf("LV VFE: pixel path on: %u x %u -> NV12 %u x %u at 0x%llx, modules 0x%x 0x%x 0x%x\n", cr_w, cr_h, w, h, vp_pa,
 		    v[2], v[3], v[4]);
@@ -379,6 +389,8 @@ vp_service(void)
 		vp_sof = vp_eof = vp_upd = vp_y = vp_c = vp_s0or = vp_s1or = vp_polls = 0;
 	} else if (strncmp(a, "shot", 4) == 0) {
 		vp_freeze = 1;
+	} else if (strncmp(a, "send", 4) == 0) {
+		lv_usb_shot_raw(vp_pa, vp_w, vp_h * 3 / 2, vp_w);
 	} else if (strncmp(a, "go", 2) == 0) {
 		wr(cr_vfe, 0x0c4 + 0x2c * 2, 1);
 		wr(cr_vfe, 0x0c4 + 0x2c * 3, 1);
