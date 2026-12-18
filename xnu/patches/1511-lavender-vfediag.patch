@@ -1,19 +1,19 @@
-From 1c83bced7ed114f36e4f352e050eb43fbb646c8f Mon Sep 17 00:00:00 2001
+From b090acb7f8d5846f3e30688b07dd78736a185ec2 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 16:19:52 +0000
+Date: Fri, 18 Dec 2026 18:02:08 +0000
 Subject: [PATCH] lavender: DIAG lv:vfe - the VFE pixel path beside the live
  RDI stream
 
 ---
- bsd/dev/sweet_cam.c | 486 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 487 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |   3 +
- 2 files changed, 489 insertions(+)
+ 2 files changed, 490 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 82666a1..f39aa84 100644
+index 82666a1..c3f32f9 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1486,6 +1486,487 @@ cam_live_linger(uint32_t res, uint32_t front)
+@@ -1486,6 +1486,488 @@ cam_live_linger(uint32_t res, uint32_t front)
  	return cam_live_on && cam_front == front && (cam_res == res || (!front && res >= 2 && cam_res >= 2));
  }
  
@@ -132,6 +132,7 @@ index 82666a1..f39aa84 100644
 +	wr(cr_vfe, 0xcec, 1u << 6);
 +	wr(cr_vfe, 0x0c4 + 0x2c * 2, 0);
 +	wr(cr_vfe, 0x0c4 + 0x2c * 3, 0);
++	wr(cr_vfe, 0x080, 0x0c);                /* reload write masters 2 and 3 (as the stock stop does for all) */
 +	wr(cr_vfe, 0x4ac, 1);
 +	vp_on = 0;
 +	(void)cam_rcg(0x3600, 0x609, "vfe0");
@@ -501,7 +502,7 @@ index 82666a1..f39aa84 100644
  static void
  cam_live_run(void)
  {
-@@ -1544,6 +2025,10 @@ cam_live_run(void)
+@@ -1544,6 +2026,10 @@ cam_live_run(void)
  		uint32_t is = rd(cr_ispif, 0x21c);
  		wr(cr_ispif, 0x230, is);
  		wr(cr_ispif, 0x01c, 1);
@@ -512,7 +513,7 @@ index 82666a1..f39aa84 100644
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -1590,6 +2075,7 @@ cam_live_run(void)
+@@ -1590,6 +2076,7 @@ cam_live_run(void)
  		}
  		IOSleep(2);
  	}

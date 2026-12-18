@@ -151,6 +151,7 @@ vp_stop(void)
 	wr(cr_vfe, 0xcec, 1u << 6);
 	wr(cr_vfe, 0x0c4 + 0x2c * 2, 0);
 	wr(cr_vfe, 0x0c4 + 0x2c * 3, 0);
+	wr(cr_vfe, 0x080, 0x0c);                /* reload write masters 2 and 3 (as the stock stop does for all) */
 	wr(cr_vfe, 0x4ac, 1);
 	vp_on = 0;
 	(void)cam_rcg(0x3600, 0x609, "vfe0");
