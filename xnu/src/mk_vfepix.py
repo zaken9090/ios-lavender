@@ -60,7 +60,7 @@ vf_dmi32(uint32_t bank, uint32_t n, const uint32_t *v, uint32_t v0, uint32_t ste
 	wr(cr_vfe, 0xc28, 0);
 }
 
-/* linearization (LENS bit 1): out = (in - black) x the digital gain, black 64 of the 10-bit data (x16 by demux) */
+/* linearization (LENS bit 1): out = (in - black) x the digital gain, black 64 of the 10-bit data (14 bits here, x16) */
 static void
 vf_lin(uint32_t g256)
 {
@@ -286,10 +286,10 @@ vf_start(void)
 	(void)cam_rcg(0x3600, 0x603, "vfe0");             /* the pixel path needs 300 MHz (CAMIF errors at 120) */
 	wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);     /* CSID1 into VFE0's pixel interface */
 	wr(cr_vfe, 0x050, cam_front ? 2 : 1);           /* Bayer order: main GRBG, front BGGR */
-	/* demux: two pixels a period, 10 -> 14 bits (x16, Q7), the colours of even and odd lines */
+	/* demux: two pixels a period, gain 1.0 (Q10), the colours of even and odd lines */
 	wr(cr_vfe, 0x560, 1);
-	wr(cr_vfe, 0x564, 0x08000800);
-	wr(cr_vfe, 0x568, 0x08000800);
+	wr(cr_vfe, 0x564, 0x04000400);
+	wr(cr_vfe, 0x568, 0x04000400);
 	wr(cr_vfe, 0x56c, 0);
 	wr(cr_vfe, 0x570, 0);
 	wr(cr_vfe, 0x574, cam_front ? 0xca : 0x9c);

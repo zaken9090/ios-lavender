@@ -1,6 +1,6 @@
-From 34396ac7321996a5dec11eac962425627289158b Mon Sep 17 00:00:00 2001
+From 426c3d222a392a3cdf765d5fc7b1219807f9e996 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 19:19:44 +0000
+Date: Fri, 18 Dec 2026 19:34:49 +0000
 Subject: [PATCH] lavender: the hardware ISP - VFE0 pixel path makes the camera
  picture (lv_vfe_pix)
 
@@ -11,7 +11,7 @@ Subject: [PATCH] lavender: the hardware ISP - VFE0 pixel path makes the camera
  3 files changed, 715 insertions(+), 2 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 82666a1..7f3a98f 100644
+index 82666a1..38bcc2c 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -1486,6 +1486,483 @@ cam_live_linger(uint32_t res, uint32_t front)
@@ -47,7 +47,7 @@ index 82666a1..7f3a98f 100644
 +	wr(cr_vfe, 0xc28, 0);
 +}
 +
-+/* linearization (LENS bit 1): out = (in - black) x the digital gain, black 64 of the 10-bit data (x16 by demux) */
++/* linearization (LENS bit 1): out = (in - black) x the digital gain, black 64 of the 10-bit data (14 bits here, x16) */
 +static void
 +vf_lin(uint32_t g256)
 +{
@@ -273,10 +273,10 @@ index 82666a1..7f3a98f 100644
 +	(void)cam_rcg(0x3600, 0x603, "vfe0");             /* the pixel path needs 300 MHz (CAMIF errors at 120) */
 +	wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);     /* CSID1 into VFE0's pixel interface */
 +	wr(cr_vfe, 0x050, cam_front ? 2 : 1);           /* Bayer order: main GRBG, front BGGR */
-+	/* demux: two pixels a period, 10 -> 14 bits (x16, Q7), the colours of even and odd lines */
++	/* demux: two pixels a period, gain 1.0 (Q10), the colours of even and odd lines */
 +	wr(cr_vfe, 0x560, 1);
-+	wr(cr_vfe, 0x564, 0x08000800);
-+	wr(cr_vfe, 0x568, 0x08000800);
++	wr(cr_vfe, 0x564, 0x04000400);
++	wr(cr_vfe, 0x568, 0x04000400);
 +	wr(cr_vfe, 0x56c, 0);
 +	wr(cr_vfe, 0x570, 0);
 +	wr(cr_vfe, 0x574, cam_front ? 0xca : 0x9c);
