@@ -8,12 +8,14 @@ stock system (docs/ANDROID-CAPTURE.md, session 2): reset 0x32093 (status bit 28)
 plane sizes (H-1)<<16|(W-1), MCU counts, tables through the DMI port, prefetch windows, CMD 0x700 then 1,
 frame done = status bit 0, byte count at 0x180.
 
-lv_jpeg_hw=1: a request that fits (4:2:0 full range '420f', no crop offset, the source in the GPU pool below
+lv_jpeg_hw=1 (default; 0: off): a request that fits (4:2:0 full range '420f', no crop offset, the source in the GPU pool below
 3 GB, the camera streaming - its power domain and the MMSS SMMU are up then) is encoded by the block: our own
 headers (SOI, JFIF, DQT, SOF0, DHT, SOS) from the NEON encoder's writer, then the block's bytes. Anything else,
 a timeout or a missing EOI: the NEON encoder as before. lv_jpeg_hw=2: also decodes the block's JPEG at 1/8 and
-logs mean Y/Cb/Cr against the source (chroma order check). lv_jpeg_hw_fe: the fetch engine word (default as
-observed, 0x0a03b1f0). lv_jpeg_hw_clk: the clock source word (default 0x505: GPLL0 / 3 = 200 MHz).
+logs the mean absolute difference of Y, Cb and Cr from the source (also with Cb/Cr exchanged). lv_jpeg_hw_fe:
+the fetch engine word: 0x0a03a1f0 = the stock word 0x0a03b1f0 (CrCb input) with bit 12 clear for our CbCr; found
+by flipping bits one per encode with the check (bit 0 swaps the bytes of both planes, bit 8 and some others stop
+the block - and a stopped block did not come back with a reset, so after a timeout it is not used again this boot). lv_jpeg_hw_clk: the clock source word (default 0x505: GPLL0 / 3 = 200 MHz).
 Clocks (jpeg0 0x35a8, jpeg_ahb 0x35b4, jpeg_axi 0x35b8) are on for one encode only; the camera's power-off
 waits for an encode in flight.
 
@@ -150,7 +152,7 @@ lv_jpeg_hw_encode(uint64_t y, uint64_t c, uint32_t ybpr, uint32_t cbpr, uint32_t
 		cj_busy = 0;
 		return -1;
 	}
-	uint32_t fe = 0x0a03b1f0, clk = 0x505;
+	uint32_t fe = 0x0a03a1f0, clk = 0x505;
 	(void)PE_parse_boot_argn("lv_jpeg_hw_fe", &fe, sizeof(fe));
 	(void)PE_parse_boot_argn("lv_jpeg_hw_clk", &clk, sizeof(clk));
 	if (!cj_rcg_ok) {
@@ -290,46 +292,44 @@ lvj_request(const uint8_t *rq, uint32_t *len, const char *who, uint32_t n)
  * lavender (mk_jpeghw.py): the request on the SoC's JPEG block (sweet_cam.c), our headers in front of its bytes.
  * false: not taken (the NEON encoder does it).
  */
-static uint32_t s_jpeg_hw;              /* lv_jpeg_hw: 0 off, 1 on, 2 on + a colour check of each result */
+static uint32_t s_jpeg_hw = 1;          /* lv_jpeg_hw: 0 off, 1 on (default), 2 on + a check of each result */
 static uint32_t s_jhw_ok, s_jhw_fail;
 static struct lvj_dec s_jhw_dec;        /* (under s_jpeg_lock) */
 
 static void
 lvj_hw_check(const struct lvj_out *o, const struct lvj_src *src, uint32_t w, uint32_t h, uint32_t n)
 {
-	uint32_t ow = w / 8, oh = h / 8;
-	if (ow < 2 || oh < 2) {
-		return;
-	}
-	uint32_t ysz = ow * oh, csz = (ow / 2) * (oh / 2) * 2;
+	w &= ~1u;
+	h &= ~1u;
+	uint32_t ysz = w * h, csz = w * (h / 2);
 	uint8_t *buf = (uint8_t *)IOMalloc(ysz + csz);
 	if (buf == NULL) {
 		return;
 	}
-	struct lvj_dst d = { buf, buf + ysz, ow, (ow / 2) * 2, 2, 2, 0, 0, ow, oh, 0, 0, ow * 8, oh * 8, 0 };
+	struct lvj_dst d = { buf, buf + ysz, w, w, 2, 2, 0, 0, w, h, 0, 0, w, h, 0 };
 	int r = lvj_decode(&s_jhw_dec, o->p, o->n, &d, 0);
-	uint64_t sy = 0, scb = 0, scr = 0, dy = 0, dcb = 0, dcr = 0, ny = 0, nc = 0;
-	for (uint32_t yy = 0; yy < oh; yy++) {
-		for (uint32_t xx = 0; xx < ow; xx++) {
-			sy += src->y[(uint64_t)(yy * 8 + 4) * src->ybpr + xx * 8 + 4];
-			dy += buf[yy * ow + xx];
-			ny++;
+	uint64_t ey = 0, ecb = 0, ecr = 0, xcb = 0, xcr = 0;
+	for (uint32_t yy = 0; yy < h; yy++) {
+		const uint8_t *s0 = src->y + (uint64_t)yy * src->ybpr, *d0 = buf + (uint64_t)yy * w;
+		for (uint32_t xx = 0; xx < w; xx++) {
+			int dv = (int)s0[xx] - (int)d0[xx];
+			ey += (uint32_t)(dv < 0 ? -dv : dv);
 		}
 	}
-	for (uint32_t yy = 0; yy < oh / 2; yy++) {
-		for (uint32_t xx = 0; xx < ow / 2; xx++) {
-			const uint8_t *s = src->c + (uint64_t)(yy * 8 + 4) * src->cbpr + (xx * 8 + 4) * 2;
-			scb += s[0];
-			scr += s[1];
-			dcb += buf[ysz + yy * d.cbpr + xx * 2];
-			dcr += buf[ysz + yy * d.cbpr + xx * 2 + 1];
-			nc++;
+	for (uint32_t yy = 0; yy < h / 2; yy++) {
+		const uint8_t *s0 = src->c + (uint64_t)yy * src->cbpr, *d0 = buf + ysz + (uint64_t)yy * w;
+		for (uint32_t xx = 0; xx < w; xx += 2) {
+			int a0 = (int)s0[xx] - (int)d0[xx], a1 = (int)s0[xx + 1] - (int)d0[xx + 1];
+			int b0 = (int)s0[xx] - (int)d0[xx + 1], b1 = (int)s0[xx + 1] - (int)d0[xx];
+			ecb += (uint32_t)(a0 < 0 ? -a0 : a0);
+			ecr += (uint32_t)(a1 < 0 ? -a1 : a1);
+			xcb += (uint32_t)(b0 < 0 ? -b0 : b0);
+			xcr += (uint32_t)(b1 < 0 ? -b1 : b1);
 		}
 	}
-	if (ny && nc) {
-		LOG("hw check %u: decode %d, mean Y %llu/%llu Cb %llu/%llu Cr %llu/%llu (source/JPEG)", n, r, sy / ny, dy / ny,
-		    scb / nc, dcb / nc, scr / nc, dcr / nc);
-	}
+	uint64_t nc = (uint64_t)(w / 2) * (h / 2);
+	LOG("hw check %u: decode %d, mean |diff| x100: Y %llu Cb %llu Cr %llu (exchanged Cb %llu Cr %llu)", n, r,
+	    ey * 100 / ysz, ecb * 100 / nc, ecr * 100 / nc, xcb * 100 / nc, xcr * 100 / nc);
 	IOFree(buf, ysz + csz);
 }
 
@@ -353,6 +353,9 @@ lvj_hw(struct lvj_out *o, const SweetSurface *s, const struct lvj_src *src, uint
 	}
 	if (r == 0) {
 		sweet_dcache_flush((vm_offset_t)hb, hn);        /* (the block wrote it) */
+	}
+	if (r == -3) {
+		s_jpeg_hw = 0;                          /* a stopped block stays stopped: not again this boot */
 	}
 	if (r != 0) {
 		if (r != -1 && s_jhw_fail++ < 10) {
