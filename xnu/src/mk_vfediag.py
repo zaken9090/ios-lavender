@@ -350,6 +350,50 @@ vp_service(void)
 		wr(cr_vfe, 0x02c, 0);
 		wr(cr_vfe, 0x034, 0);
 		printf("LV VFE: bank 0x%x: %u words\n", bank, n);
+	} else if (strncmp(a, "lin", 3) == 0) {
+		/*
+		 * linearization (LENS bit 1): per channel 8 knees (14-bit, two a register, 0x4e0 + 0x10 * ch) and 9 segments
+		 * in DMI banks 0x109/0x10a (64-bit, 4 channels a segment): slope Q11 << 14 | base (14-bit). Out = (in - black) x gain.
+		 */
+		uint32_t black = 1024, g256 = 256;
+		const char *q = vp_num(a + 3, &black);
+		if (q != NULL) {
+			(void)vp_num(q, &g256);
+		}
+		uint32_t span = 16383 - black, d = span / 8;
+		uint32_t gq11 = (uint32_t)((uint64_t)g256 * 8 * 16383 / span);  /* 2048 = 1.0, full scale to 16383 */
+		static uint32_t t[36];
+		uint32_t k[8];
+		for (uint32_t i = 0; i < 8; i++) {
+			k[i] = black + i * d;
+		}
+		for (uint32_t sg = 0; sg < 9; sg++) {
+			uint32_t base = sg == 0 ? 0 : (uint32_t)(((uint64_t)(k[sg - 1] - black) * gq11) >> 11);
+			base = base > 16383 ? 16383 : base;
+			for (uint32_t c = 0; c < 4; c++) {
+				t[4 * sg + c] = sg == 0 ? 0 : (gq11 << 14 | base);
+			}
+		}
+		wr(cr_vfe, 0x02c, 0xffff);
+		for (uint32_t bank = 0x109; bank <= 0x10a; bank++) {
+			wr(cr_vfe, 0xc24, 0x100 | bank);
+			wr(cr_vfe, 0xc28, 0);
+			for (uint32_t i = 0; i < 36; i++) {
+				wr(cr_vfe, 0xc2c, 0);
+				wr(cr_vfe, 0xc30, t[i]);
+			}
+			wr(cr_vfe, 0xc24, 0x100);
+			wr(cr_vfe, 0xc28, 0);
+		}
+		wr(cr_vfe, 0x02c, 0);
+		wr(cr_vfe, 0x4dc, 1);
+		for (uint32_t c = 0; c < 4; c++) {
+			for (uint32_t i = 0; i < 4; i++) {
+				wr(cr_vfe, 0x4e0 + 0x10 * c + 4 * i, k[2 * i] << 16 | k[2 * i + 1]);
+			}
+		}
+		wr(cr_vfe, 0x4ac, 1);
+		printf("LV VFE: linearization: black %u, gain %u/256 (slope 0x%x)\n", black, g256, gq11);
 	} else if (strncmp(a, "gam", 3) == 0) {
 		uint32_t k = 0;
 		(void)vp_num(a + 3, &k);
