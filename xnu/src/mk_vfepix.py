@@ -1,0 +1,707 @@
+"""lavender: the hardware ISP - VFE0's pixel path makes the camera picture (lv_vfe_pix).
+
+The same CSID stream as the RDI (which LavenderIsp keeps for the 3A statistics) also goes through ISPIF PIX0 into
+VFE0's pixel pipeline: linearization (black level and digital gain), demux, demosaic with its colour interpolation and
+white balance gains, colour matrix, gamma, RGB -> YCbCr, the viewfinder scaler (and the CAMIF crop for other aspect
+ratios) and two write masters (Y, CbCr) into a ring of NV12 buffers. LavenderIsp copies the newest frame of the
+surface's size into the surface; without one (start, size change) the NEON conversion fills it as before.
+
+Everything is configured before CAMIF starts (changes of the pattern, demux, module enables or outputs while pixels
+flow hung the bus). Only the viewfinder output is enabled (ZOOM bits 0, 3, 4): an enabled output without a write
+master behind it backs the bus up. The colour (white balance, matrix) follows at each start of frame with the
+register update; the digital gain rewrites the linearization tables.
+
+usage: python mk_vfepix.py XNU_TREE
+"""
+import sys
+
+tree = sys.argv[1]
+
+
+def patch(path, old, new, count=1):
+    s = open(path, newline='').read()
+    assert s.count(old) == count, (path, old[:70], s.count(old))
+    s = s.replace(old, new)
+    open(path, 'w', newline='\n').write(s)
+
+
+C = f'{tree}/bsd/dev/sweet_cam.c'
+I = f'{tree}/iokit/Kernel/arm/LavenderIsp.cpp'
+
+patch(C, '''static void
+cam_live_run(void)
+{''', r'''/*
+ * lavender (mk_vfepix.py): the hardware ISP - VFE0's pixel path makes the NV12 picture into a ring of buffers.
+ * LavenderIsp says the size it needs (lv_cam_vfe_want) and the colour (lv_cam_vfe_colour), takes the newest frame
+ * (lv_cam_vfe_frame). Configured before CAMIF starts, restarted for another size.
+ */
+#define VF_NB           3
+#define VF_BUF          (2048u * 1536u * 3u / 2u)
+static uint32_t vf_en = 1;                      /* lv_vfe_pix */
+static uint64_t vf_pa[VF_NB];
+static vm_offset_t vf_va[VF_NB];
+static uint32_t vf_on, vf_w, vf_h, vf_gen, vf_prog, vf_cur, vf_first, vf_col_done, vf_dg_done, vf_ydone;
+static uint32_t vf_frames, vf_starts;
+static volatile uint32_t vf_latest = ~0u, vf_hold = ~0u, vf_seq;
+static volatile uint32_t vf_want_w, vf_want_h, vf_want_x, vf_want_y, vf_want_cw, vf_want_ch, vf_want_full, vf_want_gen;
+static volatile int32_t vf_ccm[9] = { 128, 0, 0, 0, 128, 0, 0, 0, 128 };   /* Q7, G B R order */
+static volatile uint32_t vf_gain_g = 128, vf_gain_b = 128, vf_gain_r = 128, vf_dg = 256, vf_col_gen;
+
+static void
+vf_dmi32(uint32_t bank, uint32_t n, const uint32_t *v, uint32_t v0, uint32_t step)
+{
+	wr(cr_vfe, 0xc24, 0x100 | bank);
+	wr(cr_vfe, 0xc28, 0);
+	for (uint32_t i = 0; i < n; i++) {
+		wr(cr_vfe, 0xc30, v != NULL ? v[i] : v0 + i * step);
+	}
+	wr(cr_vfe, 0xc24, 0x100);
+	wr(cr_vfe, 0xc28, 0);
+}
+
+/* linearization (LENS bit 1): out = (in - black) x the digital gain, black 64 of the 10-bit data (x16 by demux) */
+static void
+vf_lin(uint32_t g256)
+{
+	const uint32_t black = 1024, span = 16383 - black, d = span / 8;
+	uint64_t q = (uint64_t)g256 * 8 * 16383 / span;         /* Q11 slope, full scale to 16383 at 1.0 */
+	const uint32_t gq11 = q > 0x3ffff ? 0x3ffff : (uint32_t)q;
+	uint32_t k[8], t[36];
+	for (uint32_t i = 0; i < 8; i++) {
+		k[i] = black + i * d;
+	}
+	for (uint32_t sg = 0; sg < 9; sg++) {
+		uint64_t base = sg == 0 ? 0 : ((uint64_t)(k[sg - 1] - black) * gq11) >> 11;
+		base = base > 16383 ? 16383 : base;
+		for (uint32_t c = 0; c < 4; c++) {
+			t[4 * sg + c] = sg == 0 ? 0 : (gq11 << 14 | (uint32_t)base);
+		}
+	}
+	wr(cr_vfe, 0x02c, 0xffff);
+	for (uint32_t bank = 0x109; bank <= 0x10a; bank++) {
+		wr(cr_vfe, 0xc24, 0x100 | bank);
+		wr(cr_vfe, 0xc28, 0);
+		for (uint32_t i = 0; i < 36; i++) {
+			wr(cr_vfe, 0xc2c, 0);
+			wr(cr_vfe, 0xc30, t[i]);
+		}
+		wr(cr_vfe, 0xc24, 0x100);
+		wr(cr_vfe, 0xc28, 0);
+	}
+	wr(cr_vfe, 0x02c, 0);
+	wr(cr_vfe, 0x4dc, 1);
+	for (uint32_t c = 0; c < 4; c++) {
+		for (uint32_t i = 0; i < 4; i++) {
+			wr(cr_vfe, 0x4e0 + 0x10 * c + 4 * i, k[2 * i] << 16 | k[2 * i + 1]);
+		}
+	}
+}
+
+/* gamma (COLOR bit 3): the NEON path's curve, a square root with a linear foot; 512 entries of 14 bits */
+static void
+vf_gamma(void)
+{
+	static uint32_t e[512];
+	if (e[511] == 0) {
+		uint32_t prev = 0;
+		for (uint32_t i = 0; i <= 512; i++) {
+			uint32_t x = i * 16383 / 512, y;
+			if (x < 256) {
+				y = x * 4;
+			} else {
+				uint32_t r = 0;
+				while ((r + 1) * (r + 1) <= x * 16383) {
+					r++;
+				}
+				y = r;
+			}
+			y = y > 16383 ? 16383 : y;
+			if (i > 0) {
+				e[i - 1] = (y - prev) << 14 | prev;
+			}
+			prev = y;
+		}
+	}
+	wr(cr_vfe, 0x034, 0xffff);
+	vf_dmi32(0x11a, 512, e, 0, 0);
+	vf_dmi32(0x11c, 512, e, 0, 0);
+	vf_dmi32(0x11e, 512, e, 0, 0);
+	wr(cr_vfe, 0x034, 0);
+	wr(cr_vfe, 0x798, 0);
+}
+
+/* white balance (demosaic gains, Q7: G B | R, twice) and the colour matrix (Q7, 12-bit fields, G B R order) */
+static void
+vf_colour(void)
+{
+	const uint32_t gb = vf_gain_b << 16 | vf_gain_g;
+	wr(cr_vfe, 0x6fc, gb);
+	wr(cr_vfe, 0x700, vf_gain_r);
+	wr(cr_vfe, 0x70c, gb);
+	wr(cr_vfe, 0x710, vf_gain_r);
+	for (uint32_t i = 0; i < 9; i++) {
+		wr(cr_vfe, 0x760 + 4 * i, (uint32_t)vf_ccm[i] & 0xfff);
+	}
+	for (uint32_t i = 0; i < 4; i++) {
+		wr(cr_vfe, 0x784 + 4 * i, 0);
+	}
+}
+
+/* RGB -> YCbCr (COLOR bit 5): full range BT.601 or video range BT.709 (luma weights Q8, chroma (B - G), (R - G) Q8) */
+static void
+vf_convert(uint32_t full)
+{
+	if (full) {
+		wr(cr_vfe, 0x7f4, 0x4d);
+		wr(cr_vfe, 0x7f8, 0x96);
+		wr(cr_vfe, 0x7fc, 0x1d);
+		wr(cr_vfe, 0x800, 0);
+		wr(cr_vfe, 0x804, 0x00800080);
+		wr(cr_vfe, 0x808, 0x0fd50fd5);
+		wr(cr_vfe, 0x80c, 0x00800080);
+		wr(cr_vfe, 0x810, 0x0feb0feb);
+	} else {
+		wr(cr_vfe, 0x7f4, 0x2f);
+		wr(cr_vfe, 0x7f8, 0x9d);
+		wr(cr_vfe, 0x7fc, 0x10);
+		wr(cr_vfe, 0x800, 16);
+		wr(cr_vfe, 0x804, 0x00700070);
+		wr(cr_vfe, 0x808, 0x0fe60fe6);
+		wr(cr_vfe, 0x80c, 0x00700070);
+		wr(cr_vfe, 0x810, 0x0ff60ff6);
+	}
+	wr(cr_vfe, 0x814, 0x00800080);
+}
+
+static uint32_t
+vf_step(uint32_t in, uint32_t out)       /* phase step: (in / out) in Q(14 + k), k in bits 31:28 */
+{
+	uint32_t k = in < 4 * out ? 3 : in < 8 * out ? 2 : in < 16 * out ? 1 : 0;
+	return k << 28 | (uint32_t)(((uint64_t)in << (14 + k)) / out);
+}
+
+/* the viewfinder output (OUT_B 0x9ac): Y, then CbCr at half size, both from the full input; crop */
+static void
+vf_scaler(uint32_t b, uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh)
+{
+	for (uint32_t p = 0; p < 2; p++) {
+		uint32_t w = p ? ow / 2 : ow, h = p ? oh / 2 : oh, o = b + p * 0x2c;
+		wr(cr_vfe, o + 0x00, 3);
+		wr(cr_vfe, o + 0x04, (w - 1) << 16 | (iw - 1));
+		wr(cr_vfe, o + 0x08, vf_step(iw, w));
+		wr(cr_vfe, o + 0x0c, 0);
+		wr(cr_vfe, o + 0x10, 0);
+		wr(cr_vfe, o + 0x14, iw);
+		wr(cr_vfe, o + 0x18, (h - 1) << 16 | (ih - 1));
+		wr(cr_vfe, o + 0x1c, vf_step(ih, h));
+		wr(cr_vfe, o + 0x20, 0);
+		wr(cr_vfe, o + 0x24, 0);
+		wr(cr_vfe, o + 0x28, ih);
+	}
+	wr(cr_vfe, b + 0x58, ow - 1);
+	wr(cr_vfe, b + 0x5c, oh - 1);
+	wr(cr_vfe, b + 0x60, ow / 2 - 1);
+	wr(cr_vfe, b + 0x64, oh / 2 - 1);
+}
+
+/* write master n: frame based, a w x h plane at pa (ping = pong) */
+static void
+vf_wm_addr(uint32_t n, uint64_t pa, uint32_t size)
+{
+	uint32_t b = 0xa0 + 0x2c * n;
+	wr(cr_vfe, b + 0x04, (uint32_t)pa);
+	wr(cr_vfe, b + 0x08, (uint32_t)pa + size);
+	wr(cr_vfe, b + 0x0c, (uint32_t)pa);
+	wr(cr_vfe, b + 0x10, (uint32_t)pa + size);
+}
+
+static void
+vf_wm(uint32_t n, uint64_t pa, uint32_t w, uint32_t h, uint32_t ub)
+{
+	uint32_t b = 0xa0 + 0x2c * n, wpl = w / 8;
+	vf_wm_addr(n, pa, w * h);
+	wr(cr_vfe, b + 0x14, 2);                /* frame based */
+	wr(cr_vfe, b + 0x18, ub);
+	wr(cr_vfe, b + 0x1c, ((wpl + 3) / 4 - 1) << 16 | (h - 1));
+	wr(cr_vfe, b + 0x20, ((wpl + 1) / 2) << 16 | (h - 1) << 2 | 3);
+	wr(cr_vfe, b + 0x24, 0);                /* nothing until the first register update: a whole frame first */
+	wr(cr_vfe, b + 0x28, 0xffffffffu);
+}
+
+static void
+vf_stop(void)
+{
+	if (!vf_on) {
+		return;
+	}
+	wr(cr_ispif, 0x248, 0xfffffffcu);               /* PIX0 off at the frame boundary */
+	wr(cr_vfe, 0x478, 0);                           /* CAMIF off at the frame boundary */
+	delay(70000);
+	wr(cr_vfe, 0x478, 6);
+	wr(cr_vfe, 0xcec, 1u << 4);                     /* write masters 2, 3 off */
+	wr(cr_vfe, 0xcec, 1u << 6);
+	wr(cr_vfe, 0x0c4 + 0x2c * 2, 0);
+	wr(cr_vfe, 0x0c4 + 0x2c * 3, 0);
+	wr(cr_vfe, 0x080, 0x0c);                        /* their reload */
+	wr(cr_vfe, 0x040, 0);
+	wr(cr_vfe, 0x048, 0);
+	wr(cr_vfe, 0x04c, 0);
+	wr(cr_vfe, 0x4ac, 1);
+	vf_on = 0;
+	vf_latest = ~0u;
+	(void)cam_rcg(0x3600, 0x609, "vfe0");
+	printf("LV VFE: pixel path off (%u frames)\n", vf_frames);
+}
+
+static void
+vf_start(void)
+{
+	const uint32_t w = vf_want_w, h = vf_want_h, cx = vf_want_x & ~1u, cy = vf_want_y & ~1u;
+	const uint32_t cw = vf_want_cw & ~1u, ch = vf_want_ch & ~1u;
+	vf_gen = vf_want_gen;
+	if (w < 64 || h < 64 || (w & 15) != 0 || (h & 1) != 0 || w * h * 3 / 2 > VF_BUF || cw < w / 4 || ch < h / 4 ||
+	    cx + cw > cr_w || cy + ch > cr_h) {
+		printf("LV VFE: pixel path: no %ux%u from %ux%u at %u,%u\n", w, h, cw, ch, cx, cy);
+		return;
+	}
+	for (uint32_t i = 0; i < VF_NB; i++) {
+		if (vf_pa[i] == 0) {
+			void *va = NULL;
+			uint64_t pa = topaz_gpu_pool_alloc(VF_BUF, &va);
+			if (pa == 0 || va == NULL || pa + VF_BUF > 0xC0000000ull) {
+				printf("LV VFE: pixel path: no pool memory below 3 GB (0x%llx)\n", pa);
+				return;
+			}
+			vf_pa[i] = pa;
+			vf_va[i] = (vm_offset_t)va;
+		}
+	}
+	vf_w = w;
+	vf_h = h;
+	(void)cam_rcg(0x3600, 0x603, "vfe0");             /* the pixel path needs 300 MHz (CAMIF errors at 120) */
+	wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);     /* CSID1 into VFE0's pixel interface */
+	wr(cr_vfe, 0x050, cam_front ? 2 : 1);           /* Bayer order: main GRBG, front BGGR */
+	/* demux: two pixels a period, 10 -> 14 bits (x16, Q7), the colours of even and odd lines */
+	wr(cr_vfe, 0x560, 1);
+	wr(cr_vfe, 0x564, 0x08000800);
+	wr(cr_vfe, 0x568, 0x08000800);
+	wr(cr_vfe, 0x56c, 0);
+	wr(cr_vfe, 0x570, 0);
+	wr(cr_vfe, 0x574, cam_front ? 0xca : 0x9c);
+	wr(cr_vfe, 0x578, cam_front ? 0x9c : 0xca);
+	/* demosaic: its interpolation tables (a ramp) */
+	wr(cr_vfe, 0x6f8, 0x100);
+	wr(cr_vfe, 0x034, 0x4);
+	wr(cr_vfe, 0x02c, 0x200);
+	vf_dmi32(0x116, 64, NULL, 0x40000, 16);
+	vf_dmi32(0x117, 64, NULL, 0x40000, 16);
+	wr(cr_vfe, 0x02c, 0);
+	wr(cr_vfe, 0x034, 0);
+	vf_lin(vf_dg);
+	vf_dg_done = vf_dg;
+	vf_gamma();
+	vf_colour();
+	vf_col_done = vf_col_gen;
+	vf_convert(vf_want_full);
+	/* modules: linearization, demux, demosaic + its colour; matrix, gamma, YCbCr; the viewfinder scaler and crop */
+	wr(cr_vfe, 0x040, 0x606);
+	wr(cr_vfe, 0x048, 0x2a);
+	wr(cr_vfe, 0x04c, 0x19);
+	static const uint32_t ct[8] = { 0x400, 0, 0x4000000, 0, 0, 0x400, 0xffffff, 0 };    /* the output's transform: none */
+	for (uint32_t i = 0; i < 8; i++) {
+		wr(cr_vfe, 0x98c + 4 * i, ct[i]);
+	}
+	wr(cr_vfe, 0xa14, 0xffffff);
+	wr(cr_vfe, 0xa18, 0);
+	vf_scaler(0x9ac, cw, ch, w, h);
+	/* CAMIF: the whole frame in, the crop out */
+	wr(cr_vfe, 0x484, (cr_h - 1) << 16 | (cr_w - 1));
+	wr(cr_vfe, 0x488, cx << 16 | (cx + cw - 1));
+	wr(cr_vfe, 0x48c, cy << 16 | (cy + ch - 1));
+	wr(cr_vfe, 0x494, 0x1f1f);
+	wr(cr_vfe, 0x498, 0xffffffffu);
+	wr(cr_vfe, 0x49c, 0xffffffffu);
+	wr(cr_vfe, 0x4a0, 20u << 16 | (cr_h - 50));
+	/* write masters 2 (Y) and 3 (CbCr), the viewfinder pair; buffer 0 first */
+	vf_prog = 0;
+	vf_cur = ~0u;
+	vf_latest = ~0u;
+	vf_hold = ~0u;
+	vf_wm(2, vf_pa[0], w, h, 0x0300017f);
+	vf_wm(3, vf_pa[0] + w * h, w, h / 2, 0x048000ff);
+	wr(cr_vfe, 0x094, 0x0035u << 16 | 0x0001);
+	wr(cr_vfe, 0x05c, rd(cr_vfe, 0x05c) | 0x0c13);
+	wr(cr_vfe, 0x060, 0xffffffffu);
+	wr(cr_vfe, 0x03c, rd(cr_vfe, 0x03c) | 0x0c);
+	wr(cr_vfe, 0xcec, 2u << 4);
+	wr(cr_vfe, 0xcec, 2u << 6);
+	wr(cr_vfe, 0x080, 0x0c);
+	wr(cr_vfe, 0x4ac, 1);
+	/* ISPIF: PIX0 from CSID1, CID 0 (the RDI's too), on at the frame boundary */
+	wr(cr_ispif, 0x200, rd(cr_ispif, 0x200) | 0x40);
+	wr(cr_ispif, 0x244, (rd(cr_ispif, 0x244) & ~0x3u) | 1);
+	wr(cr_ispif, 0x254, 1);
+	wr(cr_ispif, 0x01c, 1);
+	wr(cr_ispif, 0x248, 0xfffffffdu);
+	wr(cr_vfe, 0x47c, 0x40);
+	wr(cr_vfe, 0x478, 4);
+	wr(cr_vfe, 0x478, 1);
+	vf_on = 1;
+	vf_first = 1;
+	vf_ydone = 0;
+	vf_starts++;
+	printf("LV VFE: pixel path on: %ux%u at %u,%u of %ux%u -> NV12 %ux%u (%s), start %u\n", cw, ch, cx, cy, cr_w, cr_h, w, h,
+	    vf_want_full ? "full range" : "video range", vf_starts);
+}
+
+static uint32_t
+vf_next(uint32_t cur)                   /* the next buffer: not the one written now, not the one LavenderIsp holds */
+{
+	for (uint32_t k = 1; k <= VF_NB; k++) {
+		uint32_t n = (cur == ~0u ? 0 : cur + k) % VF_NB;
+		if (n != cur && n != vf_hold) {
+			return n;
+		}
+	}
+	return 0;
+}
+
+static void
+vf_irq(uint32_t s0)
+{
+	if (!vf_on) {
+		return;
+	}
+	if (vf_first && (s0 & (1u << 4))) {             /* the first update: writing from the next frame on */
+		wr(cr_vfe, 0x0c4 + 0x2c * 2, 1);
+		wr(cr_vfe, 0x0c4 + 0x2c * 3, 1);
+		wr(cr_vfe, 0x4ac, 1);
+		vf_first = 0;
+	}
+	if (s0 & (1u << 10)) {
+		vf_ydone = 1;
+	}
+	if ((s0 & (1u << 11)) && vf_ydone && vf_cur < VF_NB) {  /* Y and CbCr of the frame are in its buffer */
+		vf_ydone = 0;
+		vf_latest = vf_cur;
+		OSMemoryBarrier();
+		vf_seq++;
+		vf_frames++;
+	}
+	if (s0 & 1u) {                                  /* start of frame: it writes the buffer given before */
+		vf_cur = vf_prog;
+		vf_prog = vf_next(vf_cur);
+		vf_wm_addr(2, vf_pa[vf_prog], vf_w * vf_h);
+		vf_wm_addr(3, vf_pa[vf_prog] + vf_w * vf_h, vf_w * vf_h / 2);
+		if (vf_col_done != vf_col_gen) {
+			vf_col_done = vf_col_gen;
+			vf_colour();
+		}
+		if (vf_dg_done != vf_dg) {
+			vf_dg_done = vf_dg;
+			vf_lin(vf_dg_done);
+		}
+		wr(cr_vfe, 0x4ac, 1);
+	}
+}
+
+/* the live loop: the size LavenderIsp wants changed (or the path is to start) */
+static void
+vf_service(void)
+{
+	if (vf_en && vf_want_gen != vf_gen && vf_want_w != 0) {
+		vf_stop();
+		vf_start();
+	}
+}
+
+uint32_t lv_cam_vfe_enabled(void);
+uint32_t
+lv_cam_vfe_enabled(void)
+{
+	return vf_en;
+}
+
+void lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch, uint32_t full);
+void
+lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch, uint32_t full)
+{
+	if (w == vf_want_w && h == vf_want_h && x == vf_want_x && y == vf_want_y && cw == vf_want_cw && ch == vf_want_ch &&
+	    full == vf_want_full) {
+		return;
+	}
+	vf_want_w = w;
+	vf_want_h = h;
+	vf_want_x = x;
+	vf_want_y = y;
+	vf_want_cw = cw;
+	vf_want_ch = ch;
+	vf_want_full = full;
+	OSMemoryBarrier();
+	vf_want_gen++;
+}
+
+/* m: the colour matrix, 4096ths, rows and columns R G B; wr, wb: white balance 256ths; dg: digital gain 256ths */
+void lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg);
+void
+lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
+{
+	static const unsigned p[3] = { 1, 2, 0 };       /* the VFE's order G B R */
+	bool ch = false;
+	for (unsigned i = 0; i < 3; i++) {
+		for (unsigned j = 0; j < 3; j++) {
+			int32_t v = (m[3 * p[i] + p[j]] + 16) >> 5;
+			v = v < -2048 ? -2048 : v > 2047 ? 2047 : v;
+			if (vf_ccm[3 * i + j] != v) {
+				vf_ccm[3 * i + j] = v;
+				ch = true;
+			}
+		}
+	}
+	uint32_t r = wr_ / 2, b = wb_ / 2;
+	if (r != vf_gain_r || b != vf_gain_b) {
+		vf_gain_r = r;
+		vf_gain_b = b;
+		ch = true;
+	}
+	if (ch) {
+		OSMemoryBarrier();
+		vf_col_gen++;
+	}
+	uint32_t d = dg;
+	if (d > vf_dg + vf_dg / 64 || d + vf_dg / 64 < vf_dg) {        /* a new table for 1.5 % and more */
+		vf_dg = d;
+	}
+}
+
+/* the newest whole NV12 frame (held until the next call): its physical address, size and number */
+int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
+int
+lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
+{
+	if (!vf_on || vf_gen != vf_want_gen) {
+		return -1;
+	}
+	uint32_t l;
+	do {
+		l = vf_latest;
+		vf_hold = l;
+		OSMemoryBarrier();
+	} while (l != vf_latest);
+	if (l >= VF_NB) {
+		return -1;
+	}
+	*pa = vf_pa[l];
+	*w = vf_w;
+	*h = vf_h;
+	*seq = vf_seq;
+	return 0;
+}
+
+static void
+cam_live_run(void)
+{''')
+
+patch(C, '''	cam_live_up = 1;
+	while (cam_live_on) {''', '''	cam_live_up = 1;
+	(void)PE_parse_boot_argn("lv_vfe_pix", &vf_en, sizeof(vf_en));    /* lavender (mk_vfepix.py) */
+	while (cam_live_on) {''')
+
+patch(C, '''		ovf += (s1 >> 9) & 1;
+		if (s0 & (1u << 8)) {
+			done++;
+			if (cr_nb > 1''', '''		vf_irq(s0);                     /* lavender (mk_vfepix.py) */
+		vf_service();
+		ovf += (s1 >> 9) & 1;
+		if (s0 & (1u << 8)) {
+			done++;
+			if (cr_nb > 1''')
+
+patch(C, '''	cam_live_up = 0;
+	lsof += sof;''', '''	vf_stop();                              /* lavender (mk_vfepix.py) */
+	vf_gen = ~vf_want_gen;                  /* the next session starts it again */
+	cam_live_up = 0;
+	lsof += sof;''')
+
+# ---- LavenderIsp: the hardware picture when there is one of the surface's size
+patch(I, '''	lv_ispn_colour(m, full, !full && s_isp_709 != 0, s_isp_col);''', '''	memcpy(s_isp_m, m, sizeof(s_isp_m));            /* lavender (mk_vfepix.py): the hardware ISP's matrix */
+	lv_ispn_colour(m, full, !full && s_isp_709 != 0, s_isp_col);''')
+
+patch(I, '''/* this frame's colours: the sensor's matrix for the white balance in force, P3 for the photo stream ('420f') */
+static void
+isp_colours(bool front, bool full)
+{''', '''static int32_t s_isp_m[9] = { 4096, 0, 0, 0, 4096, 0, 0, 0, 4096 };    /* lavender (mk_vfepix.py) */
+
+/* this frame's colours: the sensor's matrix for the white balance in force, P3 for the photo stream ('420f') */
+static void
+isp_colours(bool front, bool full)
+{''')
+
+patch(I, '''static void
+isp_neon_out(void *, uint32_t y, const uint8_t *yo, const uint8_t *co)''', r'''/*
+ * lavender (mk_vfepix.py): the hardware ISP's frame (bsd/dev/sweet_cam.c) into the surface: the rows copied through a
+ * cacheable view (the front camera's turned by 180 degrees), the statistics (exposure, white balance) from a sparse
+ * pass over the raw frame and the AF sharpness from the picture's luma. false: none of this size yet (NEON fills).
+ */
+extern "C" uint32_t lv_cam_vfe_enabled(void);
+extern "C" void lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch, uint32_t full);
+extern "C" void lv_cam_vfe_colour(const int32_t m[9], uint32_t wr, uint32_t wb, uint32_t dg);
+extern "C" int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
+static uint32_t s_vfe_frames, s_vfe_neon;
+static uint32_t s_vfe_video;            /* lv_vfe_video=1: video range ('420v') by the hardware too (its BT.709 untested) */
+
+static void
+isp_vfe_copy(uint8_t *va, const struct sweet_surface_plane *yp, const struct sweet_surface_plane *cp, const uint8_t *src,
+    uint32_t W, uint32_t H, bool rot)
+{
+	const uint8_t *sy = src, *sc = src + (uint64_t)W * H;
+	for (uint32_t y = 0; y < H; y++) {
+		isp_row_out(va, yp, cp, y, W, H, sy + (uint64_t)y * W, sc + (uint64_t)(y / 2) * W, rot);
+	}
+}
+
+static bool
+isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t W, uint32_t H, uint32_t rx0, uint32_t ry0,
+    uint32_t rwu, uint32_t rhu, bool front, bool full, uint8_t *va, const struct sweet_surface_plane *yp,
+    const struct sweet_surface_plane *cp)
+{
+	static bool parsed;
+	if (!parsed) {
+		parsed = true;
+		(void)PE_parse_boot_argn("lv_vfe_video", &s_vfe_video, sizeof(s_vfe_video));
+	}
+	if (!lv_cam_vfe_enabled() || (W & 15) != 0 || W > 2048 || H > 1536 || (!full && !s_vfe_video)) {
+		return false;
+	}
+	lv_cam_vfe_want(W, H, rx0, ry0, rwu, rhu, full);
+	lv_cam_vfe_colour(s_isp_m, s_cam_wb_r, s_cam_wb_b, s_cam_dg);
+	uint64_t pa = 0;
+	uint32_t fw = 0, fh = 0, seq = 0;
+	if (lv_cam_vfe_frame(&pa, &fw, &fh, &seq) != 0 || fw != W || fh != H) {
+		s_vfe_neon++;
+		return false;
+	}
+	static struct {
+		uint64_t pa;
+		const uint8_t *va;
+	} cv[4];
+	const uint8_t *src = NULL;
+	for (unsigned i = 0; src == NULL && i < 4; i++) {
+		if (cv[i].pa == pa) {
+			src = cv[i].va;
+		} else if (cv[i].pa == 0) {
+			IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(pa, 2048u * 1536u * 3u / 2u,
+			    kIODirectionInOut | (kIOCopybackCache << kIOMemoryBufferCacheShift), TASK_NULL);
+			IOMemoryMap *map = md != NULL ? md->map(kIOMapCopybackCache) : NULL;
+			if (map != NULL) {
+				cv[i].va = (const uint8_t *)map->getVirtualAddress();      /* (kept for good, with md) */
+				cv[i].pa = pa;
+				src = cv[i].va;
+			} else {
+				OSSafeReleaseNULL(md);
+			}
+			break;
+		}
+	}
+	if (src == NULL) {
+		return false;
+	}
+	sweet_dcache_flush((vm_offset_t)src, W * H * 3 / 2);
+	const bool rot = front && s_front_rot != 0;
+	isp_vfe_copy(va, yp, cp, src, W, H, rot);
+	if (s_job.va2 != NULL) {
+		isp_vfe_copy(s_job.va2, s_job.yp2, s_job.cp2, src, W, H, rot);
+	}
+	/* the statistics, as the conversion gathers them: G above black, the white balance's mid-tone and near-grey cells */
+	uint64_t gsum = 0, gn = 0, wr = 0, wg = 0, wb = 0, wn = 0, nr = 0, ng = 0, nb = 0, nn = 0;
+	const int64_t awr = s_cam_wb_r, awb = s_cam_wb_b;
+	for (uint32_t ry = ry0; ry + 1 < ry0 + rhu && ry + 1 < rh; ry += 8) {
+		const uint8_t *r0 = raw + (uint64_t)ry * rs, *r1 = r0 + rs;
+		for (uint32_t rx = rx0; rx + 1 < rx0 + rwu && rx + 1 < rw; rx += 8) {
+			const uint32_t b = (rx >> 2) * 5 + (rx & 3);
+			int p00 = r0[b] << 2, p01 = r0[b + 1] << 2, p10 = r1[b] << 2, p11 = r1[b + 1] << 2;
+			int R, G, B;
+			if (front) {
+				B = p00; G = (p01 + p10) >> 1; R = p11;
+			} else {
+				G = (p00 + p11) >> 1; R = p01; B = p10;
+			}
+			gsum += (uint32_t)(G > 64 ? G - 64 : 0);
+			gn++;
+			if (G > 96 && G < 960 && R < 960 && B < 960) {
+				int64_t lr0 = R > 64 ? R - 64 : 0, lg0 = G - 64, lb0 = B > 64 ? B - 64 : 0;
+				wr += (uint64_t)lr0;
+				wg += (uint64_t)lg0;
+				wb += (uint64_t)lb0;
+				wn++;
+				int64_t dr = ((lr0 * awr) >> 8) - lg0, db = ((lb0 * awb) >> 8) - lg0;
+				if (4 * (dr < 0 ? -dr : dr) < lg0 && 4 * (db < 0 ? -db : db) < lg0) {
+					nr += (uint64_t)lr0;
+					ng += (uint64_t)lg0;
+					nb += (uint64_t)lb0;
+					nn++;
+				}
+			}
+		}
+	}
+	/* luma (without the video range's foot) and the AF window's sharpness from the picture */
+	uint64_t ysum = 0, yn = 0, asum = 0, asumY = 0, an = 0;
+	const uint32_t yoff = full ? 0 : 16;
+	for (uint32_t y = 0; y < H; y += 4) {
+		const uint8_t *row = src + (uint64_t)y * W;
+		for (uint32_t x = 0; x < W; x += 4) {
+			ysum += row[x] > yoff ? row[x] - yoff : 0;
+			yn++;
+		}
+	}
+	for (uint32_t y = s_job.ay0 & ~1u; y < s_job.ay1 && y < H; y += 2) {
+		const uint8_t *yo = src + (uint64_t)y * W;
+		for (uint32_t x = s_job.ax0; x < s_job.ax1; x++) {
+			int d = (int)yo[x] + (int)yo[x + 1] - (int)yo[x - 2] - (int)yo[x - 3];
+			d = d < 0 ? -d : d;
+			asum += d > 6 ? (uint32_t)(d * d) : 0;
+			asumY += yo[x];
+		}
+		an += s_job.ax1 - s_job.ax0;
+	}
+	const uint64_t px = (uint64_t)W * H;
+	ysum = yn != 0 ? ysum * px / yn : 0;
+	s_band_out[0].ysum = full ? ysum : ysum * 256 / 220;
+	s_band_out[0].gsum = gn != 0 ? gsum * px / gn : 0;
+	s_band_out[0].gn = px;
+	s_band_out[0].asum = asum;
+	s_band_out[0].asumY = asumY;
+	s_band_out[0].an = an;
+	s_band_out[0].wr = wr;
+	s_band_out[0].wg = wg;
+	s_band_out[0].wb = wb;
+	s_band_out[0].wn = wn * 16;             /* (8 x 8 raw pixels a cell here, 4 x 1 output rows there) */
+	s_band_out[0].nr = nr;
+	s_band_out[0].ng = ng;
+	s_band_out[0].nb = nb;
+	s_band_out[0].nn = nn * 16;
+	s_job.bands = 1;
+	s_vfe_frames++;
+	return true;
+}
+
+static void
+isp_neon_out(void *, uint32_t y, const uint8_t *yo, const uint8_t *co)''')
+
+patch(I, '''	uint32_t workers = s_band_threads;
+	if (workers != 0) {
+		s_job_done = 0;''', '''	/* lavender (mk_vfepix.py): the hardware ISP's picture when it has one of this size */
+	const bool hw = isp_vfe_fill(raw, rw, rh, rs, W, H, rx0, ry0, rwu, rhu, front != 0, full, va, yp, cp);
+	uint32_t workers = hw ? 0 : s_band_threads;
+	if (workers != 0) {
+		s_job_done = 0;''')
+
+patch(I, '''	isp_band_timed(0);
+	if (workers != 0) {                     /* lavender (mk_ispwait.py): asleep until the last band wakes us */''', '''	if (!hw) {
+		isp_band_timed(0);
+	}
+	if (workers != 0) {                     /* lavender (mk_ispwait.py): asleep until the last band wakes us */''')
+
+patch(I, '''		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu us (%u bands%s), luma %llu, linear %u/16; raw mid %02x %02x %02x "''', '''		LOG("camera frame %u: hardware ISP %u frames, NEON %u", n, s_vfe_frames, s_vfe_neon);     /* (mk_vfepix.py) */
+		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu us (%u bands%s), luma %llu, linear %u/16; raw mid %02x %02x %02x "''')
+print("ok")
