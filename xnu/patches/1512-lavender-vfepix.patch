@@ -1,19 +1,19 @@
-From 024911597b81fcd3dd513dc1f4a94dd7b1e10e21 Mon Sep 17 00:00:00 2001
+From d5e46de0ecfaef5d7f176315247ba822230d4cb3 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 18:50:47 +0000
+Date: Fri, 18 Dec 2026 19:01:58 +0000
 Subject: [PATCH] lavender: the hardware ISP - VFE0 pixel path makes the camera
  picture (lv_vfe_pix)
 
 ---
- bsd/dev/sweet_cam.c              | 491 +++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c              | 485 +++++++++++++++++++++++++++++++
  iokit/Kernel/arm/LavenderIsp.cpp | 159 +++++++++-
- 2 files changed, 648 insertions(+), 2 deletions(-)
+ 2 files changed, 642 insertions(+), 2 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index c3f32f9..1cb15fe 100644
+index c3f32f9..243290f 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1968,6 +1968,489 @@ lv_vfe_cmd(const char *arg)
+@@ -1968,6 +1968,483 @@ lv_vfe_cmd(const char *arg)
  	vp_req = 1;
  }
  
@@ -27,12 +27,12 @@ index c3f32f9..1cb15fe 100644
 +static uint32_t vf_en = 1;                      /* lv_vfe_pix */
 +static uint64_t vf_pa[VF_NB];
 +static vm_offset_t vf_va[VF_NB];
-+static uint32_t vf_on, vf_w, vf_h, vf_gen, vf_prog, vf_cur, vf_first, vf_col_done, vf_dg_done, vf_ydone;
++static uint32_t vf_on, vf_w, vf_h, vf_gen, vf_prog, vf_cur, vf_first, vf_col_done, vf_ydone;
 +static uint32_t vf_frames, vf_starts;
 +static volatile uint32_t vf_latest = ~0u, vf_hold = ~0u, vf_seq;
 +static volatile uint32_t vf_want_w, vf_want_h, vf_want_x, vf_want_y, vf_want_cw, vf_want_ch, vf_want_full, vf_want_gen;
 +static volatile int32_t vf_ccm[9] = { 128, 0, 0, 0, 128, 0, 0, 0, 128 };   /* Q7, G B R order */
-+static volatile uint32_t vf_gain_g = 128, vf_gain_b = 128, vf_gain_r = 128, vf_dg = 256, vf_col_gen;
++static volatile uint32_t vf_gain_g = 128, vf_gain_b = 128, vf_gain_r = 128, vf_col_gen;
 +
 +static void
 +vf_dmi32(uint32_t bank, uint32_t n, const uint32_t *v, uint32_t v0, uint32_t step)
@@ -288,8 +288,7 @@ index c3f32f9..1cb15fe 100644
 +	vf_dmi32(0x117, 64, NULL, 0x40000, 16);
 +	wr(cr_vfe, 0x02c, 0);
 +	wr(cr_vfe, 0x034, 0);
-+	vf_lin(vf_dg);
-+	vf_dg_done = vf_dg;
++	vf_lin(256);
 +	vf_gamma();
 +	vf_colour();
 +	vf_col_done = vf_col_gen;
@@ -388,10 +387,6 @@ index c3f32f9..1cb15fe 100644
 +			vf_col_done = vf_col_gen;
 +			vf_colour();
 +		}
-+		if (vf_dg_done != vf_dg) {
-+			vf_dg_done = vf_dg;
-+			vf_lin(vf_dg_done);
-+		}
 +		wr(cr_vfe, 0x4ac, 1);
 +	}
 +}
@@ -443,7 +438,10 @@ index c3f32f9..1cb15fe 100644
 +	vf_want_gen++;
 +}
 +
-+/* m: the colour matrix, 4096ths, rows and columns R G B; wr, wb: white balance 256ths; dg: digital gain 256ths */
++/*
++ * m: the colour matrix, 4096ths, rows and columns R G B; wr, wb: white balance 256ths; dg: digital gain 256ths. The gain
++ * goes into the matrix: its registers change between frames, the linearization's table did in the middle of one.
++ */
 +void lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg);
 +void
 +lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
@@ -452,7 +450,7 @@ index c3f32f9..1cb15fe 100644
 +	bool ch = false;
 +	for (unsigned i = 0; i < 3; i++) {
 +		for (unsigned j = 0; j < 3; j++) {
-+			int32_t v = (m[3 * p[i] + p[j]] + 16) >> 5;
++			int32_t v = (int32_t)(((int64_t)m[3 * p[i] + p[j]] * dg + 4096) >> 13);
 +			v = v < -2048 ? -2048 : v > 2047 ? 2047 : v;
 +			if (vf_ccm[3 * i + j] != v) {
 +				vf_ccm[3 * i + j] = v;
@@ -469,10 +467,6 @@ index c3f32f9..1cb15fe 100644
 +	if (ch) {
 +		OSMemoryBarrier();
 +		vf_col_gen++;
-+	}
-+	uint32_t d = dg;
-+	if (d > vf_dg + vf_dg / 64 || d + vf_dg / 64 < vf_dg) {        /* a new table for 1.5 % and more */
-+		vf_dg = d;
 +	}
 +}
 +
@@ -503,7 +497,7 @@ index c3f32f9..1cb15fe 100644
  static void
  cam_live_run(void)
  {
-@@ -2018,6 +2501,7 @@ cam_live_run(void)
+@@ -2018,6 +2495,7 @@ cam_live_run(void)
  	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0;
  	int werr = 0;
  	cam_live_up = 1;
@@ -511,7 +505,7 @@ index c3f32f9..1cb15fe 100644
  	while (cam_live_on) {
  		uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
  		wr(cr_vfe, 0x064, s0);
-@@ -2030,6 +2514,10 @@ cam_live_run(void)
+@@ -2030,6 +2508,10 @@ cam_live_run(void)
  		if (vp_req) {
  			vp_service();
  		}
@@ -522,7 +516,7 @@ index c3f32f9..1cb15fe 100644
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -2077,6 +2565,9 @@ cam_live_run(void)
+@@ -2077,6 +2559,9 @@ cam_live_run(void)
  		IOSleep(2);
  	}
  	vp_stop();                              /* lavender (mk_vfediag.py) */

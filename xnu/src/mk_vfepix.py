@@ -1,15 +1,15 @@
 """lavender: the hardware ISP - VFE0's pixel path makes the camera picture (lv_vfe_pix).
 
 The same CSID stream as the RDI (which LavenderIsp keeps for the 3A statistics) also goes through ISPIF PIX0 into
-VFE0's pixel pipeline: linearization (black level and digital gain), demux, demosaic with its colour interpolation and
-white balance gains, colour matrix, gamma, RGB -> YCbCr, the viewfinder scaler (and the CAMIF crop for other aspect
+VFE0's pixel pipeline: linearization (black level), demux, demosaic with its colour interpolation and
+white balance gains, colour matrix with the digital gain, gamma, RGB -> YCbCr, the viewfinder scaler (and the CAMIF crop for other aspect
 ratios) and two write masters (Y, CbCr) into a ring of NV12 buffers. LavenderIsp copies the newest frame of the
 surface's size into the surface; without one (start, size change) the NEON conversion fills it as before.
 
 Everything is configured before CAMIF starts (changes of the pattern, demux, module enables or outputs while pixels
-flow hung the bus). Only the viewfinder output is enabled (ZOOM bits 0, 3, 4): an enabled output without a write
-master behind it backs the bus up. The colour (white balance, matrix) follows at each start of frame with the
-register update; the digital gain rewrites the linearization tables.
+flow hung the bus; tables written while they flow show in the picture). Only the viewfinder output is enabled (ZOOM bits 0, 3, 4): an enabled output without a write
+master behind it backs the bus up. The colour (white balance, matrix, digital gain) follows at each start of frame
+with the register update.
 
 usage: python mk_vfepix.py XNU_TREE
 """
@@ -40,12 +40,12 @@ cam_live_run(void)
 static uint32_t vf_en = 1;                      /* lv_vfe_pix */
 static uint64_t vf_pa[VF_NB];
 static vm_offset_t vf_va[VF_NB];
-static uint32_t vf_on, vf_w, vf_h, vf_gen, vf_prog, vf_cur, vf_first, vf_col_done, vf_dg_done, vf_ydone;
+static uint32_t vf_on, vf_w, vf_h, vf_gen, vf_prog, vf_cur, vf_first, vf_col_done, vf_ydone;
 static uint32_t vf_frames, vf_starts;
 static volatile uint32_t vf_latest = ~0u, vf_hold = ~0u, vf_seq;
 static volatile uint32_t vf_want_w, vf_want_h, vf_want_x, vf_want_y, vf_want_cw, vf_want_ch, vf_want_full, vf_want_gen;
 static volatile int32_t vf_ccm[9] = { 128, 0, 0, 0, 128, 0, 0, 0, 128 };   /* Q7, G B R order */
-static volatile uint32_t vf_gain_g = 128, vf_gain_b = 128, vf_gain_r = 128, vf_dg = 256, vf_col_gen;
+static volatile uint32_t vf_gain_g = 128, vf_gain_b = 128, vf_gain_r = 128, vf_col_gen;
 
 static void
 vf_dmi32(uint32_t bank, uint32_t n, const uint32_t *v, uint32_t v0, uint32_t step)
@@ -301,8 +301,7 @@ vf_start(void)
 	vf_dmi32(0x117, 64, NULL, 0x40000, 16);
 	wr(cr_vfe, 0x02c, 0);
 	wr(cr_vfe, 0x034, 0);
-	vf_lin(vf_dg);
-	vf_dg_done = vf_dg;
+	vf_lin(256);
 	vf_gamma();
 	vf_colour();
 	vf_col_done = vf_col_gen;
@@ -401,10 +400,6 @@ vf_irq(uint32_t s0)
 			vf_col_done = vf_col_gen;
 			vf_colour();
 		}
-		if (vf_dg_done != vf_dg) {
-			vf_dg_done = vf_dg;
-			vf_lin(vf_dg_done);
-		}
 		wr(cr_vfe, 0x4ac, 1);
 	}
 }
@@ -456,7 +451,10 @@ lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uin
 	vf_want_gen++;
 }
 
-/* m: the colour matrix, 4096ths, rows and columns R G B; wr, wb: white balance 256ths; dg: digital gain 256ths */
+/*
+ * m: the colour matrix, 4096ths, rows and columns R G B; wr, wb: white balance 256ths; dg: digital gain 256ths. The gain
+ * goes into the matrix: its registers change between frames, the linearization's table did in the middle of one.
+ */
 void lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg);
 void
 lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
@@ -465,7 +463,7 @@ lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
 	bool ch = false;
 	for (unsigned i = 0; i < 3; i++) {
 		for (unsigned j = 0; j < 3; j++) {
-			int32_t v = (m[3 * p[i] + p[j]] + 16) >> 5;
+			int32_t v = (int32_t)(((int64_t)m[3 * p[i] + p[j]] * dg + 4096) >> 13);
 			v = v < -2048 ? -2048 : v > 2047 ? 2047 : v;
 			if (vf_ccm[3 * i + j] != v) {
 				vf_ccm[3 * i + j] = v;
@@ -482,10 +480,6 @@ lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
 	if (ch) {
 		OSMemoryBarrier();
 		vf_col_gen++;
-	}
-	uint32_t d = dg;
-	if (d > vf_dg + vf_dg / 64 || d + vf_dg / 64 < vf_dg) {        /* a new table for 1.5 % and more */
-		vf_dg = d;
 	}
 }
 
