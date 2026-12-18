@@ -569,6 +569,14 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   GPU mappings (1024 + 2x384 KB) whose handles are gone but whose mapping stays in RedwoodGPUUserClient's set (Mesa
   closed the handle without unmapping it somewhere; 1.8 MB, not chased). Footprint after the long session
   (photo, Time-lapse, Slo-mo, home): 71 MB at 30-95 s (was 91; the limit is 75), back from 275 MB at the peak.
+- **JPEG on the SoC's encoder block (2026-12-18, xnu 1510, lv_jpeg_hw, on by default).** The Live Photo JPEGs (1504x1128,
+  30 a second) go to the SDM660's JPEG encoder (programming taken from the stock system's register trace, see
+  ANDROID-CAPTURE.md session 2): our headers, the block's entropy-coded bytes; 7.3 ms a frame with the CPU asleep
+  (NEON: ~12 ms of a Gold core). The block's fetch word as on the stock system read CrCb: bit 12 clear reads our CbCr
+  (found with a full-size decode check, lv_jpeg_hw=2: mean |diff| Y 1.27, Cb 0.78, Cr 0.66 against the source).
+  Photo preview, charger off, 60 s (two pairs, runs jp1218a-d): 3.35 / 3.38 W and 297-299 % CPU against NEON's
+  3.57 / 3.59 W and 413 %. Only 4:2:0 full-range sources in the GPU pool while the camera streams; anything else, a
+  timeout (the block then stays unused until the next boot) or a missing EOI goes to the NEON encoder.
 - **Camera heat, Photo preview (2026-12-18, xnu 1507-1508).** Measured with the charger off, 60 s of a still scene
   (runs ht1218b-n): home screen 2.2 W, Photo preview 3.95 W (hottest sensor +7 C in that minute), Video preview 3.44 W.
   CPU in the Photo preview ~4.1 cores: the ISP's conversion ~145 % (kernel band threads), the Live Photo JPEGs ~70 %
