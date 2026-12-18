@@ -13,6 +13,7 @@ host without a kernel build. Commands (run by the live camera thread between two
   lv:vfe st                         counters (pixel start of frame, write master done, errors) since the last st
   lv:vfe shot                       the next whole frame is kept (frame drop pattern 0) and goes to the host
   lv:vfe send                       the buffer as it is now to the host
+  lv:vfe x OOOVVVVVVVV ...          stage register writes (x0: empty), at once; lv:vfe rp [A B]: write them
   lv:vfe go                         writing every frame again
   lv:vfe off                        path off (also when the stream stops)
 
@@ -42,6 +43,8 @@ static vm_offset_t vp_va;
 static uint32_t vp_w, vp_h, vp_on, vp_freeze;
 static volatile uint32_t vp_req;
 static char vp_cmd[512];
+#define VP_NX           8192
+static uint32_t vp_xo[VP_NX], vp_xv[VP_NX], vp_nx;     /* staged register writes (lv:vfe x, rp) */
 static uint32_t vp_sof, vp_eof, vp_upd, vp_y, vp_c, vp_s0or, vp_s1or, vp_polls;
 
 static const char *
@@ -434,6 +437,18 @@ vp_service(void)
 		vp_sof = vp_eof = vp_upd = vp_y = vp_c = vp_s0or = vp_s1or = vp_polls = 0;
 	} else if (strncmp(a, "shot", 4) == 0) {
 		vp_freeze = 1;
+	} else if (strncmp(a, "rp", 2) == 0) {
+		uint32_t from = 0, to = vp_nx;
+		const char *q = vp_num(a + 2, &from);
+		if (q != NULL) {
+			(void)vp_num(q, &to);
+		}
+		to = to > vp_nx ? vp_nx : to;
+		for (uint32_t i = from; i < to; i++) {
+			wr(cr_vfe, vp_xo[i], vp_xv[i]);
+		}
+		wr(cr_vfe, 0x4ac, 1);
+		printf("LV VFE: replayed %u..%u of %u\n", from, to, vp_nx);
 	} else if (strncmp(a, "send", 4) == 0) {
 		lv_usb_shot_raw(vp_pa, vp_w, vp_h * 3 / 2, vp_w);
 	} else if (strncmp(a, "go", 2) == 0) {
@@ -452,6 +467,34 @@ lv_vfe_cmd(const char *arg)
 {
 	if (!cam_live_up) {
 		printf("LV VFE: the camera is not streaming\n");
+		return;
+	}
+	if (arg[0] == 'x') {                    /* staging, here: "x" + tokens OOOVVVVVVVV (hex); "x0" empties */
+		if (arg[1] == '0') {
+			vp_nx = 0;
+			return;
+		}
+		for (const char *p = arg + 1; *p != 0 && vp_nx < VP_NX;) {
+			while (*p == ' ') {
+				p++;
+			}
+			uint64_t t = 0;
+			int n = 0;
+			for (; n < 11; n++, p++) {
+				char c = *p;
+				uint32_t dd = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a' + 10) : 99;
+				if (dd == 99) {
+					break;
+				}
+				t = t << 4 | dd;
+			}
+			if (n != 11) {
+				break;
+			}
+			vp_xo[vp_nx] = (uint32_t)(t >> 32) & 0xffc;
+			vp_xv[vp_nx] = (uint32_t)t;
+			vp_nx++;
+		}
 		return;
 	}
 	if (vp_req) {

@@ -1,19 +1,19 @@
-From 3a84cd97bc0c2754568f4b9982966e98e5471f29 Mon Sep 17 00:00:00 2001
+From 7787f477410748846152f324dfaf9f5ef45aff57 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 14:04:35 +0000
+Date: Fri, 18 Dec 2026 14:24:47 +0000
 Subject: [PATCH] lavender: DIAG lv:vfe - the VFE pixel path beside the live
  RDI stream
 
 ---
- bsd/dev/sweet_cam.c | 433 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 475 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |   3 +
- 2 files changed, 436 insertions(+)
+ 2 files changed, 478 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 82666a1..d6f6265 100644
+index 82666a1..b80ff6a 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1486,6 +1486,434 @@ cam_live_linger(uint32_t res, uint32_t front)
+@@ -1486,6 +1486,476 @@ cam_live_linger(uint32_t res, uint32_t front)
  	return cam_live_on && cam_front == front && (cam_res == res || (!front && res >= 2 && cam_res >= 2));
  }
  
@@ -24,6 +24,8 @@ index 82666a1..d6f6265 100644
 +static uint32_t vp_w, vp_h, vp_on, vp_freeze;
 +static volatile uint32_t vp_req;
 +static char vp_cmd[512];
++#define VP_NX           8192
++static uint32_t vp_xo[VP_NX], vp_xv[VP_NX], vp_nx;     /* staged register writes (lv:vfe x, rp) */
 +static uint32_t vp_sof, vp_eof, vp_upd, vp_y, vp_c, vp_s0or, vp_s1or, vp_polls;
 +
 +static const char *
@@ -416,6 +418,18 @@ index 82666a1..d6f6265 100644
 +		vp_sof = vp_eof = vp_upd = vp_y = vp_c = vp_s0or = vp_s1or = vp_polls = 0;
 +	} else if (strncmp(a, "shot", 4) == 0) {
 +		vp_freeze = 1;
++	} else if (strncmp(a, "rp", 2) == 0) {
++		uint32_t from = 0, to = vp_nx;
++		const char *q = vp_num(a + 2, &from);
++		if (q != NULL) {
++			(void)vp_num(q, &to);
++		}
++		to = to > vp_nx ? vp_nx : to;
++		for (uint32_t i = from; i < to; i++) {
++			wr(cr_vfe, vp_xo[i], vp_xv[i]);
++		}
++		wr(cr_vfe, 0x4ac, 1);
++		printf("LV VFE: replayed %u..%u of %u\n", from, to, vp_nx);
 +	} else if (strncmp(a, "send", 4) == 0) {
 +		lv_usb_shot_raw(vp_pa, vp_w, vp_h * 3 / 2, vp_w);
 +	} else if (strncmp(a, "go", 2) == 0) {
@@ -436,6 +450,34 @@ index 82666a1..d6f6265 100644
 +		printf("LV VFE: the camera is not streaming\n");
 +		return;
 +	}
++	if (arg[0] == 'x') {                    /* staging, here: "x" + tokens OOOVVVVVVVV (hex); "x0" empties */
++		if (arg[1] == '0') {
++			vp_nx = 0;
++			return;
++		}
++		for (const char *p = arg + 1; *p != 0 && vp_nx < VP_NX;) {
++			while (*p == ' ') {
++				p++;
++			}
++			uint64_t t = 0;
++			int n = 0;
++			for (; n < 11; n++, p++) {
++				char c = *p;
++				uint32_t dd = c >= '0' && c <= '9' ? (uint32_t)(c - '0') : c >= 'a' && c <= 'f' ? (uint32_t)(c - 'a' + 10) : 99;
++				if (dd == 99) {
++					break;
++				}
++				t = t << 4 | dd;
++			}
++			if (n != 11) {
++				break;
++			}
++			vp_xo[vp_nx] = (uint32_t)(t >> 32) & 0xffc;
++			vp_xv[vp_nx] = (uint32_t)t;
++			vp_nx++;
++		}
++		return;
++	}
 +	if (vp_req) {
 +		printf("LV VFE: the last command is still waiting\n");
 +		return;
@@ -448,7 +490,7 @@ index 82666a1..d6f6265 100644
  static void
  cam_live_run(void)
  {
-@@ -1544,6 +1972,10 @@ cam_live_run(void)
+@@ -1544,6 +2014,10 @@ cam_live_run(void)
  		uint32_t is = rd(cr_ispif, 0x21c);
  		wr(cr_ispif, 0x230, is);
  		wr(cr_ispif, 0x01c, 1);
@@ -459,7 +501,7 @@ index 82666a1..d6f6265 100644
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -1590,6 +2022,7 @@ cam_live_run(void)
+@@ -1590,6 +2064,7 @@ cam_live_run(void)
  		}
  		IOSleep(2);
  	}
