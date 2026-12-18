@@ -1,6 +1,6 @@
-From 7d1de3f24aed069f362303fc0805c4cb7b339150 Mon Sep 17 00:00:00 2001
+From 17f58f0d0013c7503eba63122ec2decc191ae1b0 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 18:33:03 +0000
+Date: Fri, 18 Dec 2026 18:37:26 +0000
 Subject: [PATCH] lavender: the hardware ISP - VFE0 pixel path makes the camera
  picture (lv_vfe_pix)
 
@@ -529,7 +529,7 @@ index c3f32f9..96aab96 100644
  	lsof += sof;
  	ldone += done;
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index d464ea5..b71d217 100644
+index d464ea5..2412955 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -761,6 +761,8 @@ static int16_t s_isp_col[7];            /* ispn_colour: luma's weights (128ths),
@@ -563,7 +563,7 @@ index d464ea5..b71d217 100644
 +extern "C" void lv_cam_vfe_colour(const int32_t m[9], uint32_t wr, uint32_t wb, uint32_t dg);
 +extern "C" int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
 +static uint32_t s_vfe_frames, s_vfe_neon;
-+static uint32_t s_vfe_video;            /* lv_vfe_video=1: video range ('420v') by the hardware too (its BT.709 untested) */
++static uint32_t s_vfe_video = 1;        /* lv_vfe_video=0: video range ('420v') by NEON */
 +
 +static void
 +isp_vfe_copy(uint8_t *va, const struct sweet_surface_plane *yp, const struct sweet_surface_plane *cp, const uint8_t *src,

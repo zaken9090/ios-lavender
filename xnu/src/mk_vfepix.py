@@ -562,7 +562,7 @@ extern "C" void lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, 
 extern "C" void lv_cam_vfe_colour(const int32_t m[9], uint32_t wr, uint32_t wb, uint32_t dg);
 extern "C" int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
 static uint32_t s_vfe_frames, s_vfe_neon;
-static uint32_t s_vfe_video;            /* lv_vfe_video=1: video range ('420v') by the hardware too (its BT.709 untested) */
+static uint32_t s_vfe_video = 1;        /* lv_vfe_video=0: video range ('420v') by NEON */
 
 static void
 isp_vfe_copy(uint8_t *va, const struct sweet_surface_plane *yp, const struct sweet_surface_plane *cp, const uint8_t *src,
