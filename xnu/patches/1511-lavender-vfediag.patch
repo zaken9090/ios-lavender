@@ -1,19 +1,19 @@
-From b50007b7ab67df75184e42a53ba47964473a7f58 Mon Sep 17 00:00:00 2001
+From 1c83bced7ed114f36e4f352e050eb43fbb646c8f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 14:54:49 +0000
+Date: Fri, 18 Dec 2026 16:19:52 +0000
 Subject: [PATCH] lavender: DIAG lv:vfe - the VFE pixel path beside the live
  RDI stream
 
 ---
- bsd/dev/sweet_cam.c | 481 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 486 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |   3 +
- 2 files changed, 484 insertions(+)
+ 2 files changed, 489 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 82666a1..77ff4db 100644
+index 82666a1..f39aa84 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1486,6 +1486,482 @@ cam_live_linger(uint32_t res, uint32_t front)
+@@ -1486,6 +1486,487 @@ cam_live_linger(uint32_t res, uint32_t front)
  	return cam_live_on && cam_front == front && (cam_res == res || (!front && res >= 2 && cam_res >= 2));
  }
  
@@ -248,6 +248,11 @@ index 82666a1..77ff4db 100644
 +		vp_wm(2, vp_pa, w, h, 0x0300017f);
 +		vp_wm(3, vp_pa + w * h, w, h / 2, 0x048000ff);
 +		wr(cr_vfe, 0x094, 0x0035u << 16 | 0x0001);
++		for (uint32_t i = 0; i < vp_nx; i++) {  /* staged xbar values win (another output) */
++			if (vp_xo[i] >= 0x090 && vp_xo[i] <= 0x09c) {
++				wr(cr_vfe, vp_xo[i], vp_xv[i]);
++			}
++		}
 +		wr(cr_vfe, 0x05c, rd(cr_vfe, 0x05c) | 0x0c13);
 +		wr(cr_vfe, 0x060, 0xffffffffu);
 +		wr(cr_vfe, 0x03c, rd(cr_vfe, 0x03c) | 0x0c);
@@ -496,7 +501,7 @@ index 82666a1..77ff4db 100644
  static void
  cam_live_run(void)
  {
-@@ -1544,6 +2020,10 @@ cam_live_run(void)
+@@ -1544,6 +2025,10 @@ cam_live_run(void)
  		uint32_t is = rd(cr_ispif, 0x21c);
  		wr(cr_ispif, 0x230, is);
  		wr(cr_ispif, 0x01c, 1);
@@ -507,7 +512,7 @@ index 82666a1..77ff4db 100644
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -1590,6 +2070,7 @@ cam_live_run(void)
+@@ -1590,6 +2075,7 @@ cam_live_run(void)
  		}
  		IOSleep(2);
  	}

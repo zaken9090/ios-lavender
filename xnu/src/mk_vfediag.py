@@ -267,6 +267,11 @@ vp_service(void)
 		vp_wm(2, vp_pa, w, h, 0x0300017f);
 		vp_wm(3, vp_pa + w * h, w, h / 2, 0x048000ff);
 		wr(cr_vfe, 0x094, 0x0035u << 16 | 0x0001);
+		for (uint32_t i = 0; i < vp_nx; i++) {  /* staged xbar values win (another output) */
+			if (vp_xo[i] >= 0x090 && vp_xo[i] <= 0x09c) {
+				wr(cr_vfe, vp_xo[i], vp_xv[i]);
+			}
+		}
 		wr(cr_vfe, 0x05c, rd(cr_vfe, 0x05c) | 0x0c13);
 		wr(cr_vfe, 0x060, 0xffffffffu);
 		wr(cr_vfe, 0x03c, rd(cr_vfe, 0x03c) | 0x0c);
