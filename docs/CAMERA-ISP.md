@@ -23,7 +23,10 @@ A filter and scaler from memory to memory, run by a microcontroller.
 - **Power domain**: after the load the domain must go into hardware control, because the firmware switches the core between
   frames. Left on by software, the microcontroller hung at a random 1 frame in 5 to 12, whatever the clock, the message or the pauses.
   With it: 1500 of 1500. Its core registers do not answer without power: software control first, then read them.
-- **Clock**: 300 MHz (the VFE's source and level). At 240 MHz a 1080p frame took 11.5 ms and slo-mo fell to about 53 frames/s.
+- **Clock**: 300 MHz (the VFE's source and level). A 1080p frame takes 10 ms (11.5 at 240 MHz).
+- **Above 30 frames/s** (slo-mo) the CPP works on a frame while the CPU copies the one before from the other of two
+  buffers; one after the other took 19 ms and gave 53 frames/s. The buffers are taken at the first frame, while the GPU pool
+  has room: later it is full, and the frames silently went without the noise reduction ("through the CPP" in the log counts).
 - **Memory**: stream 0xa00 on the Venus context bank (1:1 below 3 GB), one SMR. The output surface's lines are dropped from
   the caches before the start, else old lines land on the new picture.
 - **Message**: one a frame, 790 words + 63 a stripe. All tables may be zero but three 80-word blocks (Y, Cb, Cr). A stripe is at
@@ -34,7 +37,8 @@ A filter and scaler from memory to memory, run by a microcontroller.
 - **A failure** (no answer in 100 ms) uses the frame as it is and starts the block anew; after five it stays off until the next boot.
 
 Measured (Photo preview, gain 8x): luma noise 2.3 -> 1.0-1.7 levels with edges kept (24 -> 23), chroma 1.7 -> 0.3.
-Power +0.05 W, CPU +10 % of a core. All modes stay at their frame rate, slo-mo at 60.
+Power +0.03-0.05 W, CPU +5-10 % of a core. Photo and Video stay at 30 frames/s, the slo-mo preview at 60. While slo-mo records,
+about 58 (60 without the CPP); the dip in the first second of a recording is there without it too.
 
 ## Rules of the VFE's pixel path (xnu 1512)
 
