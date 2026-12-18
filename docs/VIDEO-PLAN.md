@@ -569,6 +569,19 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   GPU mappings (1024 + 2x384 KB) whose handles are gone but whose mapping stays in RedwoodGPUUserClient's set (Mesa
   closed the handle without unmapping it somewhere; 1.8 MB, not chased). Footprint after the long session
   (photo, Time-lapse, Slo-mo, home): 71 MB at 30-95 s (was 91; the limit is 75), back from 275 MB at the peak.
+- **Camera heat, Photo preview (2026-12-18, xnu 1507-1508).** Measured with the charger off, 60 s of a still scene
+  (runs ht1218b-n): home screen 2.2 W, Photo preview 3.95 W (hottest sensor +7 C in that minute), Video preview 3.44 W.
+  CPU in the Photo preview ~4.1 cores: the ISP's conversion ~145 % (kernel band threads), the Live Photo JPEGs ~70 %
+  (strips in the kernel and on mediaserverd's threads), M2S ~20 % (half of it cache maintenance), CMCapture/vImage
+  in mediaserverd ~75 %; the GPU idles. The colour noise filter costs 0.15 W (kept: dark scenes). Gold clock: half the
+  time at 2208 MHz although the busiest Gold core is 40-55 % busy.
+  - 1507 (mk_neonhoist.py): JPEG Huffman tables and the ISP's row counts in registers, the noise filter's neighbours
+    unrolled; byte for byte the same (neontest), Silver bands 7.8 -> 6.9 ms; power within the noise.
+  - 1508 (mk_cpucam.py, lv_cpu_cam_l=91): while the camera streams, the Gold governor stops at 1747 MHz unless a
+    touch boosts it. Photo preview 3.95 -> 3.64 W, +2 C instead of +7 in the minute, 30 camera and 30 screen frames
+    a second, no late frame (run ht1218n); photo -> Slo-mo cycles clean (ht1218o). lv_cpu_dvfs_up=90 alone: no gain.
+  - Left: the ISP on the GPU (1454, removed: one GPU ring shared with the UI, <= 30 frames/s) could take ~70 % CPU
+    off the 30 frames/s modes; needs the shader brought up to today's colour pipeline (1493-1498).
 - **The preview's quarter turn with NEON (2026-12-17, xnu 1488).** Without a zoom the M2 scaler moved the frame's bytes one
   at a time on a Gold core. LavenderTurnNeon.h moves 16x16 blocks, a cache line by 64 rows at a time, asks for the next
   tile's source lines early and zeroes whole destination lines instead of reading them (tests/turnneon.cpp, 44 cases byte
