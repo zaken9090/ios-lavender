@@ -1,6 +1,6 @@
-From 541a43b57606818d9e484b77b25983cc4e8ae968 Mon Sep 17 00:00:00 2001
+From df03373df5c9c26a1b9d9fca58967a4a61b60756 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 20:22:51 +0000
+Date: Fri, 18 Dec 2026 20:38:08 +0000
 Subject: [PATCH] lavender: DIAG lv:cpp - the CPP driven from the host
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] lavender: DIAG lv:cpp - the CPP driven from the host
  2 files changed, 161 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index a07d3dc..c5a8ec4 100644
+index 484f22d..babc522 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -2804,6 +2804,164 @@ cp_message(uint32_t id, const uint32_t *w, uint32_t n, uint32_t ms)
+@@ -2808,6 +2808,164 @@ cp_message(uint32_t id, const uint32_t *w, uint32_t n, uint32_t ms)
  	return (int)st;
  }
  

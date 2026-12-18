@@ -1,7 +1,7 @@
 """lavender: the camera post processor (CPP) - power, firmware, messages.
 
 The CPP filters, scales and crops a 4:2:0 picture in memory. A microcontroller runs it: its firmware comes from the
-phone's own vendor partition (firmware/cpp_firmware_*), is pushed through a FIFO and started, then takes one message a
+phone's own vendor partition (firmware/cpp_firmware_v1_12_*), is pushed through a FIFO and started, then takes one message a
 frame and answers each. Here: cp_on (clock, power domain, SMMU stream, firmware), cp_message (a message and its answer,
 polled), cp_off (before the camera's power domain goes). Used while the camera streams, one caller at a time (cp_lock).
 
@@ -20,6 +20,9 @@ def patch(path, old, new, count=1):
 
 
 C = f'{tree}/bsd/dev/sweet_cam.c'
+
+patch(C, '''extern void lv_usb_shot_raw(''', '''#include <libkern/crc.h>                /* lavender (mk_cpp.py) */
+extern void lv_usb_shot_raw(''')
 
 # files of other directories of the vendor partition
 patch(C, '''/* /lib/NAME of the vendor partition into a new buffer; NULL if not there */
@@ -272,8 +275,11 @@ cp_on(void)
 		cp_vb = ml_io_map(CP_VBIF_PA, 0x3000);
 	}
 	if (cp_fw == NULL) {
-		cp_fw = ce_file_in("firmware", "cpp_firmware_", true, &cp_fw_size);
-		printf("LV CPP: firmware: %llu bytes\n", cp_fw_size);
+		/* version 1.12 is this core's (0x60010002); the partition has a dozen, for other ones */
+		char name[48] = "cpp_firmware_v1_12_";
+		(void)PE_parse_boot_argn("lv_cpp_fw", name, sizeof(name));
+		cp_fw = ce_file_in("firmware", name, true, &cp_fw_size);
+		printf("LV CPP: firmware: %llu bytes, CRC 0x%08x\n", cp_fw_size, cp_fw != NULL ? crc32(0, cp_fw, (size_t)cp_fw_size) : 0);
 		if (cp_fw == NULL || cp_fw_size < 1024 || cp_fw_size > 65536 || (cp_fw_size & 3) != 0) {
 			cp_bad = true;
 			return false;

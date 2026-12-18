@@ -1,18 +1,26 @@
-From 140e3e0b125c1a0bf713cdfac31360c69b27d469 Mon Sep 17 00:00:00 2001
+From f10745a91c0c8c0753d24afa488b71f4acd56413 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 20:22:51 +0000
+Date: Fri, 18 Dec 2026 20:38:08 +0000
 Subject: [PATCH] lavender: the camera post processor (CPP): power, firmware,
  messages
 
 ---
- bsd/dev/sweet_cam.c | 339 +++++++++++++++++++++++++++++++++++++++++++-
- 1 file changed, 338 insertions(+), 1 deletion(-)
+ bsd/dev/sweet_cam.c | 343 +++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 342 insertions(+), 1 deletion(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index dfb61a7..a07d3dc 100644
+index dfb61a7..484f22d 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -54,6 +54,9 @@ extern int sweet_ufs_read_part(const char *want, uint64_t off, void *dst, uint64
+@@ -15,6 +15,7 @@
+ #include <kern/kalloc.h>
+ uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);      /* lavender (mk_camfast2.py) */
+ extern void *topaz_pool_alloc(uint64_t size, uint64_t *pa);
++#include <libkern/crc.h>                /* lavender (mk_cpp.py) */
+ extern void lv_usb_shot_raw(uint64_t pa, uint32_t w, uint32_t h, uint32_t stride);
+ 
+ extern void thread_set_thread_name(struct thread *th, const char *name);
+@@ -54,6 +55,9 @@ extern int sweet_ufs_read_part(const char *want, uint64_t off, void *dst, uint64
  
  static vm_offset_t cam_gcc_cfg, cam_gcc_vote, cam_mmcc, cam_cci;
  static volatile uint32_t cam_busy;
@@ -22,7 +30,7 @@ index dfb61a7..a07d3dc 100644
  static volatile uint32_t cj_busy;        /* lavender (mk_jpeghw.py): an encode on the JPEG block */
  
  static inline uint32_t
-@@ -397,9 +400,58 @@ ce_lookup(struct cam_e4 *f, uint32_t dino, const char *name, uint8_t *b, uint8_t
+@@ -397,9 +401,58 @@ ce_lookup(struct cam_e4 *f, uint32_t dino, const char *name, uint8_t *b, uint8_t
  	return 0;
  }
  
@@ -81,7 +89,7 @@ index dfb61a7..a07d3dc 100644
  {
  	struct cam_e4 f = { 0, 0, 0, 32, 0 };
  	uint8_t sb[256], iblk[60];
-@@ -430,7 +482,11 @@ ce_file(const char *name, uint64_t *out_size)
+@@ -430,7 +483,11 @@ ce_file(const char *name, uint64_t *out_size)
  	if (b == NULL || tmp == NULL) {
  		goto out;
  	}
@@ -94,7 +102,7 @@ index dfb61a7..a07d3dc 100644
  	ino = ino ? ce_lookup(&f, ino, name, b, tmp) : 0;
  	if (ino == 0 || !ce_inode(&f, ino, iblk, &size, &flags) || size == 0 || size > (8u << 20)) {
  		size = 0;
-@@ -2284,6 +2340,9 @@ cam_thread(void *arg __unused, wait_result_t w __unused)
+@@ -2284,6 +2341,9 @@ cam_thread(void *arg __unused, wait_result_t w __unused)
  	for (int i = 0; i < 1000 && cj_busy; i++) {
  		IOSleep(1);
  	}
@@ -104,7 +112,7 @@ index dfb61a7..a07d3dc 100644
  	/* everything back */
  	for (unsigned i = CAM_FIRST_RESET; i < CAM_NPINS; i++) {
  		wr(cam_pins[i].va, 4, 0);
-@@ -2467,6 +2526,284 @@ lv_cam_live_stop(void)
+@@ -2467,6 +2527,287 @@ lv_cam_live_stop(void)
  	cam_live_on = 0;
  }
  
@@ -293,8 +301,11 @@ index dfb61a7..a07d3dc 100644
 +		cp_vb = ml_io_map(CP_VBIF_PA, 0x3000);
 +	}
 +	if (cp_fw == NULL) {
-+		cp_fw = ce_file_in("firmware", "cpp_firmware_", true, &cp_fw_size);
-+		printf("LV CPP: firmware: %llu bytes\n", cp_fw_size);
++		/* version 1.12 is this core's (0x60010002); the partition has a dozen, for other ones */
++		char name[48] = "cpp_firmware_v1_12_";
++		(void)PE_parse_boot_argn("lv_cpp_fw", name, sizeof(name));
++		cp_fw = ce_file_in("firmware", name, true, &cp_fw_size);
++		printf("LV CPP: firmware: %llu bytes, CRC 0x%08x\n", cp_fw_size, cp_fw != NULL ? crc32(0, cp_fw, (size_t)cp_fw_size) : 0);
 +		if (cp_fw == NULL || cp_fw_size < 1024 || cp_fw_size > 65536 || (cp_fw_size & 3) != 0) {
 +			cp_bad = true;
 +			return false;
