@@ -11,7 +11,7 @@ core's line buffers hold about 400 pixels, so a picture goes as vertical stripes
 LavenderIsp.cpp gives it the hardware ISP's frame as the input and the iOS surface itself as the output (no copy by the
 CPU); a picture that still has to be turned or enlarged goes through a buffer.
 
-boot-args: lv_cpp=0 off; lv_cpp_y, lv_cpp_c the widths at gain 1x (luma, chroma); lv_cpp_wy, lv_cpp_wc how much of a small
+boot-args: lv_cpp=0 off; lv_cpp_clk the core's RCG setting; lv_cpp_fw the firmware's name; lv_cpp_y, lv_cpp_c the widths at gain 1x (luma, chroma); lv_cpp_wy, lv_cpp_wc how much of a small
 detail goes, 0..16.
 
 usage: python mk_cpp.py XNU_TREE
@@ -312,7 +312,7 @@ cp_on(void)
 		}
 	}
 	uint64_t t0 = mach_absolute_time(), ns;
-	uint32_t clk = 0x504;                           /* GPLL0 / 2.5: 240 MHz */
+	uint32_t clk = 0x503;                           /* GPLL0 / 2: 300 MHz, as the VFE; 240 is too slow for 60 frames/s */
 	(void)PE_parse_boot_argn("lv_cpp_clk", &clk, sizeof(clk));
 	bool ok = cam_rcg(0x3640, clk, "cpp");
 	wr(cam_mmcc, 0x36d4, rd(cam_mmcc, 0x36d4) & ~3u);
