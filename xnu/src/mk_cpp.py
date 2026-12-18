@@ -345,11 +345,18 @@ cp_on(void)
 	return true;
 }
 
+static bool cp_answer(uint32_t want, uint32_t ms);
+static bool cp_flight;                  /* a message is out, its answer not yet taken */
+
 static void
 cp_off(void)
 {
 	if (!cp_up) {
 		return;
+	}
+	if (cp_flight) {                                /* the frame at work ends first */
+		cp_flight = false;
+		(void)cp_answer(2, 50);
 	}
 	wr(cp_mc, 0x00c, 0);
 	if (cp_domain(false)) {                         /* (its registers do not answer without power) */
@@ -559,7 +566,7 @@ static uint64_t cp_t0;
 static uint32_t cp_cur[4];              /* the frame in work: size, widths */
 
 /* a W x H picture (pl, st: see cp_packet) into the noise reduction, dg: the digital gain in it (256: none). true: it is
- * at work, and lv_cam_cpp_end (the same thread) says how it went */
+ * at work, and lv_cam_cpp_end says how it went (one frame at a time) */
 bool lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t dg);
 bool
 lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t dg)
@@ -573,7 +580,7 @@ lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_
 		}
 	}
 	cp_take();
-	if (cam_live_up && cp_on()) {
+	if (!cp_flight && cam_live_up && cp_on()) {
 		const uint32_t g = cp_sqrt((uint32_t)MIN((uint64_t)cam_live_want_gain * dg / 0x20, 1u << 20));       /* 16: 1x */
 		const uint32_t wy = MAX(MIN(cp_y * g / 16, 400), 1), wc = MAX(MIN(cp_c * g / 16, 800), 1);
 		const uint32_t n = cp_packet(pl, st, W, H, wy, wc, cp_wy, cp_wc);
@@ -584,6 +591,8 @@ lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_
 		cp_cur[3] = wc;
 		if (n != 0) {
 			if (cp_send(6, cp_msg, n)) {
+				cp_flight = true;
+				cp_give();
 				return true;
 			}
 			cp_off();
@@ -599,6 +608,12 @@ bool
 lv_cam_cpp_end(void)
 {
 	uint64_t ns;
+	cp_take();
+	if (!cp_flight) {                               /* (the camera went off meanwhile) */
+		cp_give();
+		return false;
+	}
+	cp_flight = false;
 	const bool ok = cp_answer(2, 100);
 	absolutetime_to_nanoseconds(mach_absolute_time() - cp_t0, &ns);
 	cp_us = (uint32_t)(ns / 1000);
@@ -638,7 +653,37 @@ extern "C" uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);
 extern "C" void *topaz_gpu_pool_cached(uint64_t pa);
 static SweetSurface *s_cpp_dst;         /* the surface being filled */
 static uint32_t s_cpp_frames;
+/* two buffers for pictures that do not go straight into the surface; above 30 frames/s the CPP works on a frame while the
+ * CPU copies the one before, from the other buffer */
+#define ISP_CPP_BUF     (3584u << 10)
+static uint64_t s_cpp_pa[2];
+static const uint8_t *s_cpp_va[2];
+static uint32_t s_cpp_cur, s_cpp_geo[2];
+static uint64_t s_cpp_when;             /* when the frame at work began, 0: none */
 extern "C" bool lv_neon_fit(''')
+patch(I, '''	uint64_t pa = 0;
+	uint32_t fw = 0, fh = 0, seq = 0;
+	if (lv_cam_vfe_frame(''', '''	/* lavender (mk_cpp.py): the frame the CPP began at the last call ends first: the VFE gets its buffer back now */
+	const bool pipe = s_isp_fps > 30;
+	bool before = false;
+	if (s_cpp_when != 0) {
+		uint64_t ns = 0;
+		absolutetime_to_nanoseconds(mach_absolute_time() - s_cpp_when, &ns);
+		s_cpp_when = 0;
+		before = lv_cam_cpp_end() && pipe && ns < 150000000ull && s_cpp_geo[0] == sw && s_cpp_geo[1] == sh;
+	}
+	static bool bufs;
+	if (!bufs && lv_cam_cpp_enabled()) {    /* at the first frame, while the pool has room */
+		bufs = true;
+		for (unsigned i = 0; i < 2; i++) {
+			void *v = NULL;
+			s_cpp_pa[i] = topaz_gpu_pool_alloc(ISP_CPP_BUF, &v);
+			s_cpp_va[i] = s_cpp_pa[i] != 0 ? (const uint8_t *)topaz_gpu_pool_cached(s_cpp_pa[i]) : NULL;
+		}
+	}
+	uint64_t pa = 0;
+	uint32_t fw = 0, fh = 0, seq = 0;
+	if (lv_cam_vfe_frame(''')
 COPY = '''	for (int k = 0; k < (s_job.va2 != NULL ? 2 : 1); k++) {
 		uint8_t *dva = k ? s_job.va2 : va;
 		const struct sweet_surface_plane *dy = k ? s_job.yp2 : yp, *dc = k ? s_job.cp2 : cp;
@@ -658,12 +703,10 @@ patch(I, '''	sweet_dcache_flush((vm_offset_t)src, fw * fh * 3 / 2);
 	/* lavender (mk_cpp.py): the noise reduction, straight into the surface, or into a buffer when the picture is still
 	 * to be turned, enlarged or wanted twice. It works while the statistics below are gathered */
 	const uint8_t *py = src, *pc = srcc;
-	static uint64_t bpa;
-	static const uint8_t *bva;
 	bool direct = false, cpp = false;
 	if (lv_cam_cpp_enabled()) {
 		SweetSurface *const d = s_cpp_dst;
-		direct = !grow && !rot && s_job.va2 == NULL && d != NULL && d->gpuPool && d->scanoutPhys != 0 &&
+		direct = !pipe && !grow && !rot && s_job.va2 == NULL && d != NULL && d->gpuPool && d->scanoutPhys != 0 &&
 		    cp->bytesPerRow == yp->bytesPerRow;
 		if (direct) {
 			const uint64_t pl[4] = { pa, pa + (uint64_t)fw * fh, d->scanoutPhys + yp->offset, d->scanoutPhys + cp->offset };
@@ -673,15 +716,15 @@ patch(I, '''	sweet_dcache_flush((vm_offset_t)src, fw * fh * 3 / 2);
 			sweet_dcache_flush((vm_offset_t)(va + cp->offset), cp->bytesPerRow * H / 2);
 			cpp = lv_cam_cpp_begin(pl, st, sw, sh, s_cam_dg);
 		} else {
-			if (bpa == 0) {
-				void *v = NULL;
-				bpa = topaz_gpu_pool_alloc(2048u * 1536u * 3u / 2u, &v);
-				bva = bpa != 0 ? (const uint8_t *)topaz_gpu_pool_cached(bpa) : NULL;
-				bpa = bva != NULL ? bpa : 1;
-			}
-			const uint64_t pl[4] = { pa, pa + (uint64_t)fw * fh, bpa, bpa + (uint64_t)sw * sh };
+			const uint32_t k = s_cpp_cur ^= 1;
+			const uint64_t pl[4] = { pa, pa + (uint64_t)fw * fh, s_cpp_pa[k], s_cpp_pa[k] + (uint64_t)sw * sh };
 			const uint32_t st[2] = { fw, sw };
-			cpp = bva != NULL && lv_cam_cpp_begin(pl, st, sw, sh, s_cam_dg);
+			cpp = s_cpp_va[k] != NULL && sw * sh * 3 / 2 <= ISP_CPP_BUF && lv_cam_cpp_begin(pl, st, sw, sh, s_cam_dg);
+			if (cpp && pipe) {
+				s_cpp_when = mach_absolute_time();
+				s_cpp_geo[0] = sw;
+				s_cpp_geo[1] = sh;
+			}
 		}
 	}
 	sweet_dcache_flush((vm_offset_t)src, cpp ? fw * fh : fw * fh * 3 / 2);
@@ -689,11 +732,11 @@ patch(I, '''	sweet_dcache_flush((vm_offset_t)src, fw * fh * 3 / 2);
 patch(I, '''	s_band_out[0].nn = nn * 16;
 	s_job.bands = 1;
 ''', '''	s_band_out[0].nn = nn * 16;
-	if (cpp && lv_cam_cpp_end()) {          /* (mk_cpp.py) */
+	if (pipe ? before : cpp && lv_cam_cpp_end()) {          /* (mk_cpp.py) */
 		s_cpp_frames++;
 		if (!direct) {
-			py = bva;
-			pc = bva + (uint64_t)sw * sh;
+			py = s_cpp_va[pipe ? s_cpp_cur ^ 1 : s_cpp_cur];        /* (s_cpp_cur: the one just begun) */
+			pc = py + (uint64_t)sw * sh;
 			sweet_dcache_flush((vm_offset_t)py, sw * sh * 3 / 2);
 		}
 	} else {
