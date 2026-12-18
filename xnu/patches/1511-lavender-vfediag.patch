@@ -1,19 +1,19 @@
-From 88626f0807bcf00ff0a68e83874a45357d0eefec Mon Sep 17 00:00:00 2001
+From 3a84cd97bc0c2754568f4b9982966e98e5471f29 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 13:58:14 +0000
+Date: Fri, 18 Dec 2026 14:04:35 +0000
 Subject: [PATCH] lavender: DIAG lv:vfe - the VFE pixel path beside the live
  RDI stream
 
 ---
- bsd/dev/sweet_cam.c | 432 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 433 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |   3 +
- 2 files changed, 435 insertions(+)
+ 2 files changed, 436 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 82666a1..ca6350a 100644
+index 82666a1..d6f6265 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1486,6 +1486,433 @@ cam_live_linger(uint32_t res, uint32_t front)
+@@ -1486,6 +1486,434 @@ cam_live_linger(uint32_t res, uint32_t front)
  	return cam_live_on && cam_front == front && (cam_res == res || (!front && res >= 2 && cam_res >= 2));
  }
  
@@ -183,7 +183,8 @@ index 82666a1..ca6350a 100644
 +		v[2] = 0;
 +		v[3] = 0;
 +		v[4] = 0x1ff;
-+		for (int i = 0; i < 5; i++) {
++		v[5] = cam_front ? 2 : 1;               /* Bayer order: main GRBG, front BGGR */
++		for (int i = 0; i < 6; i++) {
 +			const char *q = vp_num(p, &v[i]);
 +			if (q == NULL) {
 +				break;
@@ -215,7 +216,7 @@ index 82666a1..ca6350a 100644
 +		/* the clock mux: CSID1 into VFE0's pixel interface */
 +		wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);
 +		/* modules */
-+		wr(cr_vfe, 0x050, cam_front ? 2 : 1);           /* Bayer order: main GRBG, front BGGR */
++		wr(cr_vfe, 0x050, v[5] & 3);
 +		wr(cr_vfe, 0x040, v[2]);
 +		wr(cr_vfe, 0x048, v[3]);
 +		wr(cr_vfe, 0x04c, v[4]);
@@ -447,7 +448,7 @@ index 82666a1..ca6350a 100644
  static void
  cam_live_run(void)
  {
-@@ -1544,6 +1971,10 @@ cam_live_run(void)
+@@ -1544,6 +1972,10 @@ cam_live_run(void)
  		uint32_t is = rd(cr_ispif, 0x21c);
  		wr(cr_ispif, 0x230, is);
  		wr(cr_ispif, 0x01c, 1);
@@ -458,7 +459,7 @@ index 82666a1..ca6350a 100644
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -1590,6 +2021,7 @@ cam_live_run(void)
+@@ -1590,6 +2022,7 @@ cam_live_run(void)
  		}
  		IOSleep(2);
  	}

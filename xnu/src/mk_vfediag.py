@@ -4,7 +4,7 @@ While the live camera streams (RDI0 -> write master 0, the NEON conversion as be
 path of the same VFE: ISPIF PIX0 from the same CSID CID, CAMIF, the pixel pipeline, the viewfinder scaler and two
 write masters (WM2 Y, WM3 CbCr, NV12) into a buffer of its own, so the pipeline's modules can be tried from the
 host without a kernel build. Commands (run by the live camera thread between two polls):
-  lv:vfe on W H [LENS COLOR ZOOM]   path on, NV12 W x H, module enables (default 0 0 0x1ff)
+  lv:vfe on W H [LENS COLOR ZOOM PAT] path on, NV12 W x H, module enables (default 0 0 0x1ff), Bayer pattern
   lv:vfe w OFF VAL [OFF VAL ...]    register writes, then REG_UPDATE (pixel)
   lv:vfe rd OFF [N]                 read N registers
   lv:vfe dl BANK N V0 STEP          a 32-bit table: N words V0 + i * STEP into DMI bank BANK
@@ -201,7 +201,8 @@ vp_service(void)
 		v[2] = 0;
 		v[3] = 0;
 		v[4] = 0x1ff;
-		for (int i = 0; i < 5; i++) {
+		v[5] = cam_front ? 2 : 1;               /* Bayer order: main GRBG, front BGGR */
+		for (int i = 0; i < 6; i++) {
 			const char *q = vp_num(p, &v[i]);
 			if (q == NULL) {
 				break;
@@ -233,7 +234,7 @@ vp_service(void)
 		/* the clock mux: CSID1 into VFE0's pixel interface */
 		wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);
 		/* modules */
-		wr(cr_vfe, 0x050, cam_front ? 2 : 1);           /* Bayer order: main GRBG, front BGGR */
+		wr(cr_vfe, 0x050, v[5] & 3);
 		wr(cr_vfe, 0x040, v[2]);
 		wr(cr_vfe, 0x048, v[3]);
 		wr(cr_vfe, 0x04c, v[4]);
