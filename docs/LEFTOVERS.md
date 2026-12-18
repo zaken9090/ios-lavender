@@ -219,7 +219,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | `_PanicOnCrash` -> `_PanicOnCrasX` (7 jobs) | sweet-root-tweaks `launchd()`, kept in local launchd.plist | WORKAROUND | hides crash-loops of containermanagerd, lockdown, trustd, watchdogd ... |
 | CommCenter jobs removed | sweet-root-tweaks | SUPERSEDED | put back by local launchd.plist (1035) |
 | VirtualAudio.plugin -> `HAL.disabled` | sweet-root-tweaks `audio()` | WORKAROUND | AUDIO-PLAN: undo once an audio device exists |
-| `StartRecorderServer=false` (3 MediaToolbox plists) | sweet-root-tweaks | WORKAROUND | reason was "without a GPU"; GPU now works - retest |
+| `StartRecorderServer=false` (3 MediaToolbox plists) | sweet-root-tweaks | FIXED (xnu 1382 + 1509) | the kernel removes the key at install; 1509 makes it the default (lv_recorder=0 off): a root flashed fresh from the image (2026-12-18) kept the key, mediaserverd never served com.apple.coremedia.flashlight and SpringBoard waited in -[AVFlashlight init] for ever (display off after the logo, side button dead) |
 | SpringBoard `BKNoWatchdogs`, `FBLaunchWatchdogExceptions` | sweet-root-tweaks prefs | WORKAROUND | watchdog kills off "one slow CPU path" |
 | Setup/migration/mini-buddy skipped, no cloud-config UI | sweet-root-tweaks prefs | WORKAROUND (bring-up) | acceptable until activation is solved |
 | `BT_HCI_TRANSPORT=H4BC:POSIX:...` on bluetoothd | local launchd.plist | WORKAROUND | avoids the Skywalk control `com.apple.uart.sk.bluetooth` |
@@ -284,7 +284,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
    (no MAC file there; NV 4678 is the source), 1054 rails readback on by default.
 3. **Default-on logs**: `qmux_log` default 1500 (QMI identifiers in the log), 1059, 1100, touch
    report log, 1008 boot memcpy, sampler: make them opt-in boot-args.
-4. **iOS image workarounds**: retest `StartRecorderServer` (GPU exists now), restore `_PanicOnCrash`
+4. **iOS image workarounds**: `StartRecorderServer` done (1382 + 1509), restore `_PanicOnCrash`
    and SpringBoard watchdogs once the crash-loops are gone, `VirtualAudio.plugin` with audio,
    `BT_HCI_TRANSPORT` once the Skywalk control exists; move `OS_ACTIVITY_DT_MODE` to test runs only.
 5. **Inactive GPU/display tries**: 1029 arena (296 lines), 1028/1030/1034 vsync knobs, 1013

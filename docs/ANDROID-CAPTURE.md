@@ -79,3 +79,28 @@ before it was on disk.
 - Second session (planned for the camera stage, with our own Android kernel via `fastboot boot`): KGSL
   `kgsl_regwrite` trace at GPU start (bank bit / UBWC registers), KGSL snapshot, per-pin GPIO (not the TLMM-wide
   debugfs that reset the phone), raw registers with /dev/mem, CCI sensor init logging.
+
+## Session 2 results (2026-12-18, camera ISP, MIUI V12.5.1.0.QFGEUXM booted with our own rebuild of the vendor kernel)
+Raw data and decoded tables stay local (RedmiNote7\dump\akern: cap/, analysis/); the vendor kernel was a capture
+tool only, nothing of it is in this repo. The kernel's camera register accessors logged every write/read into a
+memory ring (about 50k accesses a second while streaming); 41 scenarios (photo, burst, HDR, night, 48M, portrait,
+flash, torch, video 720p/1080p30/1080p60, Slo-mo, time-lapse, front camera, Pro mode ISO/shutter/white-balance
+sweeps, open/close) with 1 s samples of CPU/GPU clocks, camera clocks, temperatures and battery current.
+What it tells the port's own ISP work (mechanisms only):
+- Sensors: rear Samsung S5KGM1 (4000x3000, 4 lanes, plus a phase-detect stream on a second virtual channel), front
+  OmniVision OV13855; exposure, frame length and gains are written to the sensor every frame inside a group hold:
+  the ISP itself carries no exposure or ISO setting.
+- VFE: both cameras on one VFE; most of its per-frame traffic is table uploads (lens shading mesh and local tone
+  mapping every frame, gamma/linearization on change) through a banked table port, double-buffered with a bank bit in
+  each module; white balance as 8-bit gains with a copy as ratios in the bad-pixel block; three scaler outputs.
+- CPP: a 16 KiB microcontroller firmware loaded through the command FIFO, then one command packet per frame
+  (stripes of the image, scaler, noise reduction, sharpening); only buffer addresses change from frame to frame; the
+  noise settings follow the mode / long exposure, not the ISO.
+- JPEG: the hardware uses the standard Huffman tables; quantisation tables are uploaded per encode (standard tables
+  at fixed qualities); a 12 MP encode takes about 27 ms.
+- Not in the capture: the sensor mode tables for video / 60 fps / Slo-mo (the mode was switched before the capture
+  window opened).
+- iOS restored afterwards from images/ios16-root.simg. The fresh root still had the first project's
+  StartRecorderServer=false, so mediaserverd never served the flashlight and SpringBoard waited for it with the display
+  off after the logo; xnu 1509 now removes that key by default (see LEFTOVERS). Also boot once with lv_mgreset=1
+  after a restore (the MobileGestalt cache of the image is older than the device tree).
