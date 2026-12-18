@@ -1,0 +1,97 @@
+From 1301c60720cbebb52563412293bd97c1759c9115 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Fri, 18 Dec 2026 09:40:51 +0000
+Subject: [PATCH] lavender: DIAG lv_jpeg_hw_scan, the fetch word bit by bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ bsd/dev/sweet_cam.c               |  3 ++-
+ iokit/Kernel/arm/LavenderJpeg.cpp | 16 +++++++++++-----
+ 2 files changed, 13 insertions(+), 6 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index f283b35..6089025 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1993,6 +1993,7 @@ lv_cam_live_stop(void)
+ static vm_offset_t cj_enc, cj_vbif, cj_out;
+ static uint64_t cj_out_pa;
+ static bool cj_smmu_ok, cj_rcg_ok;
++uint32_t lv_jpeg_hw_fe_xor;             /* (mk_jpegfescan.py) */
+ 
+ static bool
+ cj_smmu(void)
+@@ -2119,7 +2120,7 @@ lv_jpeg_hw_encode(uint64_t y, uint64_t c, uint32_t ybpr, uint32_t cbpr, uint32_t
+ 	{
+ 		uint32_t cols = (w + 15) / 16, rows = (h + 15) / 16, ch = (h + 1) / 2;
+ 		wr(e, 0x00c, 0x010a005b);
+-		wr(e, 0x024, fe);
++		wr(e, 0x024, fe ^ lv_jpeg_hw_fe_xor);
+ 		wr(e, 0x060, ((h - 1) << 16) | (w - 1));
+ 		wr(e, 0x064, ybpr);
+ 		wr(e, 0x068, ((ch - 1) << 16) | (w - 1));
+diff --git a/iokit/Kernel/arm/LavenderJpeg.cpp b/iokit/Kernel/arm/LavenderJpeg.cpp
+index dc0a520..609faf3 100644
+--- a/iokit/Kernel/arm/LavenderJpeg.cpp
++++ b/iokit/Kernel/arm/LavenderJpeg.cpp
+@@ -1304,6 +1304,8 @@ lvj_encode_par(struct lvj_out *o, const struct lvj_src *src, uint32_t cx, uint32
+  */
+ static uint32_t s_jpeg_hw;              /* lv_jpeg_hw: 0 off, 1 on, 2 on + a colour check of each result */
+ static uint32_t s_jhw_ok, s_jhw_fail;
++static uint32_t s_jhw_scan;             /* (mk_jpegfescan.py) lv_jpeg_hw_scan */
++extern "C" uint32_t lv_jpeg_hw_fe_xor;
+ static struct lvj_dec s_jhw_dec;        /* (under s_jpeg_lock) */
+ 
+ static void
+@@ -1339,8 +1341,8 @@ lvj_hw_check(const struct lvj_out *o, const struct lvj_src *src, uint32_t w, uin
+ 		}
+ 	}
+ 	if (ny && nc) {
+-		LOG("hw check %u: decode %d, mean Y %llu/%llu Cb %llu/%llu Cr %llu/%llu (source/JPEG)", n, r, sy / ny, dy / ny,
+-		    scb / nc, dcb / nc, scr / nc, dcr / nc);
++		LOG("hw check %u: decode %d, mean Y %llu/%llu Cb %llu/%llu Cr %llu/%llu (source/JPEG), fe xor %#x", n, r, sy / ny,
++		    dy / ny, scb / nc, dcb / nc, scr / nc, dcr / nc, lv_jpeg_hw_fe_xor);
+ 	}
+ 	IOFree(buf, ysz + csz);
+ }
+@@ -1358,6 +1360,9 @@ lvj_hw(struct lvj_out *o, const SweetSurface *s, const struct lvj_src *src, uint
+ 	uint32_t ylen = coff > yoff ? coff - yoff : src->ybpr * h, clen = s->allocSize > coff ? s->allocSize - coff : 0;
+ 	const uint8_t *hb = NULL;
+ 	uint32_t hn = 0, us = 0;
++	if (s_jhw_scan) {
++		lv_jpeg_hw_fe_xor = 1u << (n % 32);
++	}
+ 	int r = lv_jpeg_hw_encode(s->scanoutPhys + yoff, s->scanoutPhys + coff, src->ybpr, src->cbpr, ylen, clen, w, h, q,
+ 	    &hb, &hn, &us);
+ 	if (r == 0 && (hb[hn - 2] != 0xff || hb[hn - 1] != 0xd9)) {
+@@ -1367,8 +1372,8 @@ lvj_hw(struct lvj_out *o, const SweetSurface *s, const struct lvj_src *src, uint
+ 		sweet_dcache_flush((vm_offset_t)hb, hn);        /* (the block wrote it) */
+ 	}
+ 	if (r != 0) {
+-		if (r != -1 && s_jhw_fail++ < 10) {
+-			LOG("hw encode %u: error %d in %u us: the NEON encoder", n, r, us);
++		if (r != -1 && (s_jhw_scan || s_jhw_fail++ < 10)) {
++			LOG("hw encode %u: error %d in %u us (fe xor %#x): the NEON encoder", n, r, us, lv_jpeg_hw_fe_xor);
+ 		}
+ 		return false;
+ 	}
+@@ -1379,7 +1384,7 @@ lvj_hw(struct lvj_out *o, const SweetSurface *s, const struct lvj_src *src, uint
+ 	}
+ 	memcpy(o->p + o->n, hb, hn);
+ 	o->n += hn;
+-	if (s_jhw_ok++ < s_jpeg_log) {
++	if (s_jhw_ok++ < s_jpeg_log || s_jhw_scan) {
+ 		LOG("hw encode %u: %ux%u, %u + %u bytes in %u us", n, w, h, o->n - hn, hn, us);
+ 	}
+ 	if (s_jpeg_hw == 2) {
+@@ -1631,6 +1636,7 @@ lv_jpeg_start(void)
+ 	PE_parse_boot_argn("lv_jpeg_log", &s_jpeg_log, sizeof(s_jpeg_log));
+ 	PE_parse_boot_argn("lv_jpeg_neon", &s_jpeg_neon, sizeof(s_jpeg_neon));
+ 	PE_parse_boot_argn("lv_jpeg_hw", &s_jpeg_hw, sizeof(s_jpeg_hw));
++	PE_parse_boot_argn("lv_jpeg_hw_scan", &s_jhw_scan, sizeof(s_jhw_scan));
+ 	s_jpeg_lock = IOLockAlloc();
+ 	/* (mk_jpegpar.py) the strip workers, a buffer each */
+ 	PE_parse_boot_argn("lv_jpeg_par", &s_jpar, sizeof(s_jpar));
+-- 
+2.53.0
+
