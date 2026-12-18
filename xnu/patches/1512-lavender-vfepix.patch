@@ -1,19 +1,19 @@
-From b38b681dec712898fc4f2e94bc037b15a2da7fe9 Mon Sep 17 00:00:00 2001
+From 7d1de3f24aed069f362303fc0805c4cb7b339150 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 18:07:24 +0000
+Date: Fri, 18 Dec 2026 18:33:03 +0000
 Subject: [PATCH] lavender: the hardware ISP - VFE0 pixel path makes the camera
  picture (lv_vfe_pix)
 
 ---
- bsd/dev/sweet_cam.c              | 473 +++++++++++++++++++++++++++++++
- iokit/Kernel/arm/LavenderIsp.cpp | 159 ++++++++++-
- 2 files changed, 630 insertions(+), 2 deletions(-)
+ bsd/dev/sweet_cam.c              | 487 +++++++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderIsp.cpp | 159 +++++++++-
+ 2 files changed, 644 insertions(+), 2 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index c3f32f9..37d859c 100644
+index c3f32f9..96aab96 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1968,6 +1968,474 @@ lv_vfe_cmd(const char *arg)
+@@ -1968,6 +1968,487 @@ lv_vfe_cmd(const char *arg)
  	vp_req = 1;
  }
  
@@ -300,7 +300,9 @@ index c3f32f9..37d859c 100644
 +	}
 +	wr(cr_vfe, 0xa14, 0xffffff);
 +	wr(cr_vfe, 0xa18, 0);
-+	vf_scaler(0x9ac, cw, ch, w, h);
++	/* the demosaic takes a few lines at the bottom: the scaler reads 8 lines fewer than CAMIF gives (else the last
++	 * output line is garbage) */
++	vf_scaler(0x9ac, cw, ch - 8, w, h);
 +	/* CAMIF: the whole frame in, the crop out */
 +	wr(cr_vfe, 0x484, (cr_h - 1) << 16 | (cr_w - 1));
 +	wr(cr_vfe, 0x488, cx << 16 | (cx + cw - 1));
@@ -413,10 +415,21 @@ index c3f32f9..37d859c 100644
 +void
 +lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch, uint32_t full)
 +{
++	/* two streams can ask in turns (a preview and a smaller analysis picture): the one the path runs for stays until it
++	 * has not been asked for during half a second; the other one is converted by NEON meanwhile */
++	static uint64_t asked;
++	const uint64_t now = mach_absolute_time();
 +	if (w == vf_want_w && h == vf_want_h && x == vf_want_x && y == vf_want_y && cw == vf_want_cw && ch == vf_want_ch &&
 +	    full == vf_want_full) {
++		asked = now;
 +		return;
 +	}
++	uint64_t ns = 0;
++	absolutetime_to_nanoseconds(now - asked, &ns);
++	if (vf_want_w != 0 && ns < 500000000ull) {
++		return;
++	}
++	asked = now;
 +	vf_want_w = w;
 +	vf_want_h = h;
 +	vf_want_x = x;
@@ -488,7 +501,7 @@ index c3f32f9..37d859c 100644
  static void
  cam_live_run(void)
  {
-@@ -2018,6 +2486,7 @@ cam_live_run(void)
+@@ -2018,6 +2499,7 @@ cam_live_run(void)
  	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0;
  	int werr = 0;
  	cam_live_up = 1;
@@ -496,7 +509,7 @@ index c3f32f9..37d859c 100644
  	while (cam_live_on) {
  		uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
  		wr(cr_vfe, 0x064, s0);
-@@ -2030,6 +2499,8 @@ cam_live_run(void)
+@@ -2030,6 +2512,8 @@ cam_live_run(void)
  		if (vp_req) {
  			vp_service();
  		}
@@ -505,12 +518,13 @@ index c3f32f9..37d859c 100644
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -2077,6 +2548,8 @@ cam_live_run(void)
+@@ -2077,6 +2561,9 @@ cam_live_run(void)
  		IOSleep(2);
  	}
  	vp_stop();                              /* lavender (mk_vfediag.py) */
 +	vf_stop();                              /* lavender (mk_vfepix.py) */
-+	vf_gen = ~vf_want_gen;                  /* the next session starts it again */
++	vf_want_w = 0;                          /* the next session starts it when LavenderIsp asks */
++	vf_gen = ~vf_want_gen;
  	cam_live_up = 0;
  	lsof += sof;
  	ldone += done;

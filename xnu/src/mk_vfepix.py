@@ -313,7 +313,9 @@ vf_start(void)
 	}
 	wr(cr_vfe, 0xa14, 0xffffff);
 	wr(cr_vfe, 0xa18, 0);
-	vf_scaler(0x9ac, cw, ch, w, h);
+	/* the demosaic takes a few lines at the bottom: the scaler reads 8 lines fewer than CAMIF gives (else the last
+	 * output line is garbage) */
+	vf_scaler(0x9ac, cw, ch - 8, w, h);
 	/* CAMIF: the whole frame in, the crop out */
 	wr(cr_vfe, 0x484, (cr_h - 1) << 16 | (cr_w - 1));
 	wr(cr_vfe, 0x488, cx << 16 | (cx + cw - 1));
@@ -426,10 +428,21 @@ void lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw
 void
 lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch, uint32_t full)
 {
+	/* two streams can ask in turns (a preview and a smaller analysis picture): the one the path runs for stays until it
+	 * has not been asked for during half a second; the other one is converted by NEON meanwhile */
+	static uint64_t asked;
+	const uint64_t now = mach_absolute_time();
 	if (w == vf_want_w && h == vf_want_h && x == vf_want_x && y == vf_want_y && cw == vf_want_cw && ch == vf_want_ch &&
 	    full == vf_want_full) {
+		asked = now;
 		return;
 	}
+	uint64_t ns = 0;
+	absolutetime_to_nanoseconds(now - asked, &ns);
+	if (vf_want_w != 0 && ns < 500000000ull) {
+		return;
+	}
+	asked = now;
 	vf_want_w = w;
 	vf_want_h = h;
 	vf_want_x = x;
@@ -519,7 +532,8 @@ patch(C, '''		ovf += (s1 >> 9) & 1;
 
 patch(C, '''	cam_live_up = 0;
 	lsof += sof;''', '''	vf_stop();                              /* lavender (mk_vfepix.py) */
-	vf_gen = ~vf_want_gen;                  /* the next session starts it again */
+	vf_want_w = 0;                          /* the next session starts it when LavenderIsp asks */
+	vf_gen = ~vf_want_gen;
 	cam_live_up = 0;
 	lsof += sof;''')
 
