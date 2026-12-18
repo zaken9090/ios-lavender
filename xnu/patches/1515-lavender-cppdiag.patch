@@ -1,6 +1,6 @@
-From df03373df5c9c26a1b9d9fca58967a4a61b60756 Mon Sep 17 00:00:00 2001
+From 716db3d98c6e749c1dd4c2c88f521aba4666afb5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 20:38:08 +0000
+Date: Fri, 18 Dec 2026 21:06:07 +0000
 Subject: [PATCH] lavender: DIAG lv:cpp - the CPP driven from the host
 
 ---
@@ -9,11 +9,11 @@ Subject: [PATCH] lavender: DIAG lv:cpp - the CPP driven from the host
  2 files changed, 161 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 484f22d..babc522 100644
+index 6e1d77c..0cec274 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -2808,6 +2808,164 @@ cp_message(uint32_t id, const uint32_t *w, uint32_t n, uint32_t ms)
- 	return (int)st;
+@@ -2987,6 +2987,164 @@ lv_cam_cpp_run(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t
+ 	return ok;
  }
  
 +/* lavender (mk_cppdiag.py): DIAG */
@@ -105,10 +105,10 @@ index 484f22d..babc522 100644
 +		}
 +		for (uint32_t i = 0; i < (k ? k : 1); i++) {
 +			uint64_t t0 = mach_absolute_time(), ns;
-+			int r = cp_message(6, m, n, 200);
++			int r = cp_message(6, m, n, 2, 200);
 +			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
 +			printf("LV CPP: run: answer %d in %llu us\n", r, ns / 1000);
-+			if (r < 0) {
++			if (!r) {
 +				break;
 +			}
 +		}

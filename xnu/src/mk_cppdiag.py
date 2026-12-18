@@ -114,10 +114,10 @@ cd_do(const char *a)
 		}
 		for (uint32_t i = 0; i < (k ? k : 1); i++) {
 			uint64_t t0 = mach_absolute_time(), ns;
-			int r = cp_message(6, m, n, 200);
+			int r = cp_message(6, m, n, 2, 200);
 			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
 			printf("LV CPP: run: answer %d in %llu us\n", r, ns / 1000);
-			if (r < 0) {
+			if (!r) {
 				break;
 			}
 		}
