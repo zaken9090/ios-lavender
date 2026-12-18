@@ -1,6 +1,6 @@
-From 5d4d26cef1871b08ac733879d00bb58b8fb411b9 Mon Sep 17 00:00:00 2001
+From 6d2c12fae5fd68d05cc5dbfd29403443d4d9def6 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 23:54:20 +0000
+Date: Fri, 18 Dec 2026 00:24:05 +0000
 Subject: [PATCH] lavender: lv:vmmap lists a process IOKit mappings
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

@@ -1,6 +1,6 @@
-From cf38a798739b5c89fca1dc1cbf942d2ad7262c51 Mon Sep 17 00:00:00 2001
+From 2364c20f1c356eb7b15da343bd5b303b43a7a703 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 23:54:20 +0000
+Date: Fri, 18 Dec 2026 00:24:05 +0000
 Subject: [PATCH] lavender: NEON JPEG and ISP loops with tables and counts in
  registers
 

@@ -1,6 +1,6 @@
-From b5e54987b97fd962f847c04415727dbffeda2832 Mon Sep 17 00:00:00 2001
+From 90b0f2348d9fde0754ab7aa9490a3900ccbdf5f0 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 17 Dec 2026 23:54:20 +0000
+Date: Fri, 18 Dec 2026 00:24:05 +0000
 Subject: [PATCH] lavender: lv:vmmap names the driver behind each IOKit mapping
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
