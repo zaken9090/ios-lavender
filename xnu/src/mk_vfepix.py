@@ -27,6 +27,7 @@ def patch(path, old, new, count=1):
 
 C = f'{tree}/bsd/dev/sweet_cam.c'
 I = f'{tree}/iokit/Kernel/arm/LavenderIsp.cpp'
+N = f'{tree}/iokit/Kernel/arm/LavenderNeon.cpp'
 
 patch(C, '''static void
 cam_live_run(void)
@@ -559,6 +560,7 @@ extern "C" uint32_t lv_cam_vfe_enabled(void);
 extern "C" void lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch, uint32_t full);
 extern "C" void lv_cam_vfe_colour(const int32_t m[9], uint32_t wr, uint32_t wb, uint32_t dg);
 extern "C" int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
+extern "C" bool lv_neon_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8]);
 static uint32_t s_vfe_frames, s_vfe_neon;
 static uint32_t s_vfe_video = 1;        /* lv_vfe_video=0: video range ('420v') by NEON */
 
@@ -582,14 +584,22 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
 		parsed = true;
 		(void)PE_parse_boot_argn("lv_vfe_video", &s_vfe_video, sizeof(s_vfe_video));
 	}
-	if (!lv_cam_vfe_enabled() || (W & 15) != 0 || W > 2048 || H > 1536 || (!full && !s_vfe_video)) {
+	if (!lv_cam_vfe_enabled() || (W & 15) != 0 || W > 2560 || (!full && !s_vfe_video)) {
 		return false;
 	}
-	lv_cam_vfe_want(W, H, rx0, ry0, rwu, rhu, full);
+	/* (a still's 4032 x 3024 goes by NEON: another size would stop the preview's path) */
+	/* its scaler only makes a picture smaller: a surface larger than the sensor's picture (the back camera's video) gets
+	 * that 1:1 (without the last 8 lines, vf_scaler) and the CPU enlarges it */
+	const bool grow = W > rwu || H + 8 > rhu;
+	const uint32_t sw = grow ? rwu & ~15u : W, sh = grow ? (rhu & ~1u) - 8 : H;
+	if (sw > 2048 || sh > 1536 || (grow && front)) {
+		return false;
+	}
+	lv_cam_vfe_want(sw, sh, rx0, ry0, grow ? sw : rwu, rhu, full);
 	lv_cam_vfe_colour(s_isp_m, s_cam_wb_r, s_cam_wb_b, s_cam_dg);
 	uint64_t pa = 0;
 	uint32_t fw = 0, fh = 0, seq = 0;
-	if (lv_cam_vfe_frame(&pa, &fw, &fh, &seq) != 0 || fw != W || fh != H) {
+	if (lv_cam_vfe_frame(&pa, &fw, &fh, &seq) != 0 || fw != sw || fh != sh) {
 		s_vfe_neon++;
 		return false;
 	}
@@ -618,11 +628,19 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
 	if (src == NULL) {
 		return false;
 	}
-	sweet_dcache_flush((vm_offset_t)src, W * H * 3 / 2);
+	sweet_dcache_flush((vm_offset_t)src, sw * sh * 3 / 2);
 	const bool rot = front && s_front_rot != 0;
-	isp_vfe_copy(va, yp, cp, src, W, H, rot);
-	if (s_job.va2 != NULL) {
-		isp_vfe_copy(s_job.va2, s_job.yp2, s_job.cp2, src, W, H, rot);
+	for (int k = 0; k < (s_job.va2 != NULL ? 2 : 1); k++) {
+		uint8_t *dva = k ? s_job.va2 : va;
+		const struct sweet_surface_plane *dy = k ? s_job.yp2 : yp, *dc = k ? s_job.cp2 : cp;
+		if (!grow) {
+			isp_vfe_copy(dva, dy, dc, src, W, H, rot);
+			continue;
+		}
+		const uint32_t g[8] = { sw, sw, sw, sh, dy->bytesPerRow, dc->bytesPerRow, W, H };
+		if (!lv_neon_fit(src, src + (uint64_t)sw * sh, dva + dy->offset, dva + dc->offset, g)) {
+			return false;
+		}
 	}
 	/* the statistics, as the conversion gathers them: G above black, the white balance's mid-tone and near-grey cells */
 	uint64_t gsum = 0, gn = 0, wr = 0, wg = 0, wb = 0, wn = 0, nr = 0, ng = 0, nb = 0, nn = 0;
@@ -659,22 +677,25 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
 	/* luma (without the video range's foot) and the AF window's sharpness from the picture */
 	uint64_t ysum = 0, yn = 0, asum = 0, asumY = 0, an = 0;
 	const uint32_t yoff = full ? 0 : 16;
-	for (uint32_t y = 0; y < H; y += 4) {
-		const uint8_t *row = src + (uint64_t)y * W;
-		for (uint32_t x = 0; x < W; x += 4) {
+	for (uint32_t y = 0; y < sh; y += 4) {
+		const uint8_t *row = src + (uint64_t)y * sw;
+		for (uint32_t x = 0; x < sw; x += 4) {
 			ysum += row[x] > yoff ? row[x] - yoff : 0;
 			yn++;
 		}
 	}
-	for (uint32_t y = s_job.ay0 & ~1u; y < s_job.ay1 && y < H; y += 2) {
-		const uint8_t *yo = src + (uint64_t)y * W;
-		for (uint32_t x = s_job.ax0; x < s_job.ax1; x++) {
+	uint32_t ax0 = s_job.ax0 * sw / W, ax1 = s_job.ax1 * sw / W;      /* (the window is in the surface's pixels) */
+	ax0 = ax0 < 3 ? 3 : ax0;
+	ax1 = ax1 > sw - 1 ? sw - 1 : ax1;
+	for (uint32_t y = (s_job.ay0 * sh / H) & ~1u; y < s_job.ay1 * sh / H; y += 2) {
+		const uint8_t *yo = src + (uint64_t)y * sw;
+		for (uint32_t x = ax0; x < ax1; x++) {
 			int d = (int)yo[x] + (int)yo[x + 1] - (int)yo[x - 2] - (int)yo[x - 3];
 			d = d < 0 ? -d : d;
 			asum += d > 6 ? (uint32_t)(d * d) : 0;
 			asumY += yo[x];
 		}
-		an += s_job.ax1 - s_job.ax0;
+		an += ax1 > ax0 ? ax1 - ax0 : 0;
 	}
 	const uint64_t px = (uint64_t)W * H;
 	ysum = yn != 0 ? ysum * px / yn : 0;
@@ -716,4 +737,58 @@ patch(I, '''	isp_band_timed(0);
 
 patch(I, '''		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu us (%u bands%s), luma %llu, linear %u/16; raw mid %02x %02x %02x "''', '''		LOG("camera frame %u: hardware ISP %u frames, NEON %u", n, s_vfe_frames, s_vfe_neon);     /* (mk_vfepix.py) */
 		LOG("camera frame %u: raw %u (%ux%u) -> %ux%u %s in %llu us (%u bands%s), luma %llu, linear %u/16; raw mid %02x %02x %02x "''')
+patch(N, '''/* lavender (mk_m2sturn.py): a plane turned;''', '''/*
+ * lavender (mk_vfepix.py): a 4:2:0 picture to another size, not turned, bilinear. g: the source's line bytes (luma, chroma),
+ * w, h; the destination's line bytes (luma, chroma), w (a multiple of 16), h. One caller at a time.
+ */
+bool lv_neon_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8]);
+bool
+lv_neon_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8])
+{
+	static struct scn_h8 t[2][512];
+	static uint32_t tsw, tdw;
+	static uint8_t h[2][4096 + 16];
+	if (g[2] < 32 || g[3] < 4 || g[6] < 16 || g[6] > 4096 || (g[6] & 15) != 0 || g[7] < 2) {
+		return false;
+	}
+	const struct scn_job j = { sy, sc, g[0], g[1], g[2], g[3], dy, dc, g[4], g[5], g[6], g[7], 0, 0, (g[2] << 16) / g[6],
+		                   (g[3] << 16) / g[7], false, false };
+	if (!scn_can(&j)) {
+		return false;
+	}
+	if (tsw != j.sw || tdw != j.dw) {
+		scn_table(t[0], &j, 0, j.dw, 0);
+		scn_table(t[1], &j, 0, j.dw, 1);
+		tsw = j.sw;
+		tdw = j.dw;
+	}
+	for (int c = 0; c < 2; c++) {
+		const uint8_t *s = c ? sc : sy;
+		const uint32_t sbpr = c ? j.scbpr : j.sybpr, dbpr = c ? j.dcbpr : j.dybpr;
+		const uint32_t rows = c ? j.dh / 2 : j.dh, srows = c ? j.sh / 2 : j.sh;
+		uint32_t at[2] = { ~0u, ~0u };
+		uint8_t *d = c ? dc : dy;
+		for (uint32_t v = 0; v < rows; v++, d += dbpr) {
+			uint32_t w;
+			const uint32_t y = scn_pos(0, j.stepy, v, c, srows, &w);
+			for (uint32_t k = 0; k < (w != 0 ? 2u : 1u); k++) {
+				if (at[(y + k) & 1] != y + k) {
+					scn_hrow(h[(y + k) & 1], s + (uint64_t)(y + k) * sbpr, t[c], j.dw);
+					at[(y + k) & 1] = y + k;
+				}
+			}
+			const uint8_t *a = h[y & 1], *b = w != 0 ? h[(y + 1) & 1] : a;
+			const uint8x8_t wa = vdup_n_u8((uint8_t)(128 - w)), wb = vdup_n_u8((uint8_t)w);
+			for (uint32_t i = 0; i < j.dw; i += 16) {
+				const uint8x16_t p = vld1q_u8(a + i), q = vld1q_u8(b + i);
+				const uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(p), wa), vget_low_u8(q), wb);
+				const uint16x8_t hi = vmlal_u8(vmull_u8(vget_high_u8(p), wa), vget_high_u8(q), wb);
+				vst1q_u8(d + i, vrshrn_high_n_u16(vrshrn_n_u16(lo, 7), hi, 7));
+			}
+		}
+	}
+	return true;
+}
+
+/* lavender (mk_m2sturn.py): a plane turned;''')
 print("ok")
