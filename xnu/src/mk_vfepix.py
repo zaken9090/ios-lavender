@@ -183,8 +183,8 @@ vf_step(uint32_t in, uint32_t out)       /* phase step: (in / out) in Q(14 + k),
 
 /*
  * the viewfinder output (OUT_B 0x9ac): Y, then CbCr at half size, both from the full input; crop. The demosaic keeps a
- * few lines at the bottom: the vertical step ends the picture 8 lines early (else the last output line is garbage), but
- * the scaler still takes every line (lines left over went into the top of the next frame).
+ * few lines at the bottom: the vertical step ends the picture 8 lines early, but the scaler still takes every line (lines
+ * left over went into the top of the next frame).
  */
 static void
 vf_scaler(uint32_t b, uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh)
@@ -566,9 +566,9 @@ static uint32_t s_vfe_video = 1;        /* lv_vfe_video=0: video range ('420v') 
 
 static void
 isp_vfe_copy(uint8_t *va, const struct sweet_surface_plane *yp, const struct sweet_surface_plane *cp, const uint8_t *src,
-    uint32_t W, uint32_t H, bool rot)
+    const uint8_t *sc, uint32_t W, uint32_t H, bool rot)
 {
-	const uint8_t *sy = src, *sc = src + (uint64_t)W * H;
+	const uint8_t *sy = src;
 	for (uint32_t y = 0; y < H; y++) {
 		isp_row_out(va, yp, cp, y, W, H, sy + (uint64_t)y * W, sc + (uint64_t)(y / 2) * W, rot);
 	}
@@ -590,16 +590,17 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
 	/* (a still's 4032 x 3024 goes by NEON: another size would stop the preview's path) */
 	/* its scaler only makes a picture smaller: a surface larger than the sensor's picture (the back camera's video) gets
 	 * that 1:1 (without the last 8 lines, vf_scaler) and the CPU enlarges it */
-	const bool grow = W > rwu || H + 8 > rhu;
-	const uint32_t sw = grow ? rwu & ~15u : W, sh = grow ? (rhu & ~1u) - 8 : H;
-	if (sw > 2048 || sh > 1536 || (grow && front)) {
+	const uint32_t spare = 4;               /* the last line it writes is garbage: lines more than used */
+	const bool grow = W > rwu || H + 8 + spare > rhu;
+	const uint32_t sw = grow ? rwu & ~15u : W, sh = grow ? (rhu & ~1u) - 8 - spare : H;
+	if (sw > 2048 || sh + spare > 1536 || (grow && front)) {
 		return false;
 	}
-	lv_cam_vfe_want(sw, sh, rx0, ry0, grow ? sw : rwu, rhu, full);
+	lv_cam_vfe_want(sw, sh + spare, rx0, ry0, grow ? sw : rwu, rhu, full);
 	lv_cam_vfe_colour(s_isp_m, s_cam_wb_r, s_cam_wb_b, s_cam_dg);
 	uint64_t pa = 0;
 	uint32_t fw = 0, fh = 0, seq = 0;
-	if (lv_cam_vfe_frame(&pa, &fw, &fh, &seq) != 0 || fw != sw || fh != sh) {
+	if (lv_cam_vfe_frame(&pa, &fw, &fh, &seq) != 0 || fw != sw || fh != sh + spare) {
 		s_vfe_neon++;
 		return false;
 	}
@@ -628,17 +629,18 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
 	if (src == NULL) {
 		return false;
 	}
-	sweet_dcache_flush((vm_offset_t)src, sw * sh * 3 / 2);
+	const uint8_t *const srcc = src + (uint64_t)fw * fh;
+	sweet_dcache_flush((vm_offset_t)src, fw * fh * 3 / 2);
 	const bool rot = front && s_front_rot != 0;
 	for (int k = 0; k < (s_job.va2 != NULL ? 2 : 1); k++) {
 		uint8_t *dva = k ? s_job.va2 : va;
 		const struct sweet_surface_plane *dy = k ? s_job.yp2 : yp, *dc = k ? s_job.cp2 : cp;
 		if (!grow) {
-			isp_vfe_copy(dva, dy, dc, src, W, H, rot);
+			isp_vfe_copy(dva, dy, dc, src, srcc, W, H, rot);
 			continue;
 		}
 		const uint32_t g[8] = { sw, sw, sw, sh, dy->bytesPerRow, dc->bytesPerRow, W, H };
-		if (!lv_neon_fit(src, src + (uint64_t)sw * sh, dva + dy->offset, dva + dc->offset, g)) {
+		if (!lv_neon_fit(src, srcc, dva + dy->offset, dva + dc->offset, g)) {
 			return false;
 		}
 	}

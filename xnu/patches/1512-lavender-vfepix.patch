@@ -1,17 +1,17 @@
-From 426c3d222a392a3cdf765d5fc7b1219807f9e996 Mon Sep 17 00:00:00 2001
+From 7d8c564f4980cce2e5ff9dc72c9dbd70d69df5d2 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 19:34:49 +0000
+Date: Fri, 18 Dec 2026 19:43:45 +0000
 Subject: [PATCH] lavender: the hardware ISP - VFE0 pixel path makes the camera
  picture (lv_vfe_pix)
 
 ---
  bsd/dev/sweet_cam.c               | 485 ++++++++++++++++++++++++++++++
- iokit/Kernel/arm/LavenderIsp.cpp  | 179 ++++++++++-
+ iokit/Kernel/arm/LavenderIsp.cpp  | 181 ++++++++++-
  iokit/Kernel/arm/LavenderNeon.cpp |  53 ++++
- 3 files changed, 715 insertions(+), 2 deletions(-)
+ 3 files changed, 717 insertions(+), 2 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 82666a1..38bcc2c 100644
+index 82666a1..4318f82 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -1486,6 +1486,483 @@ cam_live_linger(uint32_t res, uint32_t front)
@@ -170,8 +170,8 @@ index 82666a1..38bcc2c 100644
 +
 +/*
 + * the viewfinder output (OUT_B 0x9ac): Y, then CbCr at half size, both from the full input; crop. The demosaic keeps a
-+ * few lines at the bottom: the vertical step ends the picture 8 lines early (else the last output line is garbage), but
-+ * the scaler still takes every line (lines left over went into the top of the next frame).
++ * few lines at the bottom: the vertical step ends the picture 8 lines early, but the scaler still takes every line (lines
++ * left over went into the top of the next frame).
 + */
 +static void
 +vf_scaler(uint32_t b, uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh)
@@ -528,7 +528,7 @@ index 82666a1..38bcc2c 100644
  	lsof += sof;
  	ldone += done;
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index d464ea5..ecddea6 100644
+index d464ea5..ff7e2c6 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -761,6 +761,8 @@ static int16_t s_isp_col[7];            /* ispn_colour: luma's weights (128ths),
@@ -548,7 +548,7 @@ index d464ea5..ecddea6 100644
  	lv_ispn_colour(m, full, !full && s_isp_709 != 0, s_isp_col);
  	/* lavender (mk_ispcnr.py): twice the noise to expect in Cb and Cr: 1.8 sqrt(gain x sum of weight^2 x white balance) */
  	if (!cc) {
-@@ -856,6 +859,173 @@ isp_row_out(uint8_t *va, const struct sweet_surface_plane *yp, const struct swee
+@@ -856,6 +859,175 @@ isp_row_out(uint8_t *va, const struct sweet_surface_plane *yp, const struct swee
  	}
  }
  
@@ -567,9 +567,9 @@ index d464ea5..ecddea6 100644
 +
 +static void
 +isp_vfe_copy(uint8_t *va, const struct sweet_surface_plane *yp, const struct sweet_surface_plane *cp, const uint8_t *src,
-+    uint32_t W, uint32_t H, bool rot)
++    const uint8_t *sc, uint32_t W, uint32_t H, bool rot)
 +{
-+	const uint8_t *sy = src, *sc = src + (uint64_t)W * H;
++	const uint8_t *sy = src;
 +	for (uint32_t y = 0; y < H; y++) {
 +		isp_row_out(va, yp, cp, y, W, H, sy + (uint64_t)y * W, sc + (uint64_t)(y / 2) * W, rot);
 +	}
@@ -591,16 +591,17 @@ index d464ea5..ecddea6 100644
 +	/* (a still's 4032 x 3024 goes by NEON: another size would stop the preview's path) */
 +	/* its scaler only makes a picture smaller: a surface larger than the sensor's picture (the back camera's video) gets
 +	 * that 1:1 (without the last 8 lines, vf_scaler) and the CPU enlarges it */
-+	const bool grow = W > rwu || H + 8 > rhu;
-+	const uint32_t sw = grow ? rwu & ~15u : W, sh = grow ? (rhu & ~1u) - 8 : H;
-+	if (sw > 2048 || sh > 1536 || (grow && front)) {
++	const uint32_t spare = 4;               /* the last line it writes is garbage: lines more than used */
++	const bool grow = W > rwu || H + 8 + spare > rhu;
++	const uint32_t sw = grow ? rwu & ~15u : W, sh = grow ? (rhu & ~1u) - 8 - spare : H;
++	if (sw > 2048 || sh + spare > 1536 || (grow && front)) {
 +		return false;
 +	}
-+	lv_cam_vfe_want(sw, sh, rx0, ry0, grow ? sw : rwu, rhu, full);
++	lv_cam_vfe_want(sw, sh + spare, rx0, ry0, grow ? sw : rwu, rhu, full);
 +	lv_cam_vfe_colour(s_isp_m, s_cam_wb_r, s_cam_wb_b, s_cam_dg);
 +	uint64_t pa = 0;
 +	uint32_t fw = 0, fh = 0, seq = 0;
-+	if (lv_cam_vfe_frame(&pa, &fw, &fh, &seq) != 0 || fw != sw || fh != sh) {
++	if (lv_cam_vfe_frame(&pa, &fw, &fh, &seq) != 0 || fw != sw || fh != sh + spare) {
 +		s_vfe_neon++;
 +		return false;
 +	}
@@ -629,17 +630,18 @@ index d464ea5..ecddea6 100644
 +	if (src == NULL) {
 +		return false;
 +	}
-+	sweet_dcache_flush((vm_offset_t)src, sw * sh * 3 / 2);
++	const uint8_t *const srcc = src + (uint64_t)fw * fh;
++	sweet_dcache_flush((vm_offset_t)src, fw * fh * 3 / 2);
 +	const bool rot = front && s_front_rot != 0;
 +	for (int k = 0; k < (s_job.va2 != NULL ? 2 : 1); k++) {
 +		uint8_t *dva = k ? s_job.va2 : va;
 +		const struct sweet_surface_plane *dy = k ? s_job.yp2 : yp, *dc = k ? s_job.cp2 : cp;
 +		if (!grow) {
-+			isp_vfe_copy(dva, dy, dc, src, W, H, rot);
++			isp_vfe_copy(dva, dy, dc, src, srcc, W, H, rot);
 +			continue;
 +		}
 +		const uint32_t g[8] = { sw, sw, sw, sh, dy->bytesPerRow, dc->bytesPerRow, W, H };
-+		if (!lv_neon_fit(src, src + (uint64_t)sw * sh, dva + dy->offset, dva + dc->offset, g)) {
++		if (!lv_neon_fit(src, srcc, dva + dy->offset, dva + dc->offset, g)) {
 +			return false;
 +		}
 +	}
@@ -722,7 +724,7 @@ index d464ea5..ecddea6 100644
  static void
  isp_neon_out(void *, uint32_t y, const uint8_t *yo, const uint8_t *co)
  {
-@@ -1252,7 +1422,9 @@ isp_fill_camera(SweetSurface *s)
+@@ -1252,7 +1424,9 @@ isp_fill_camera(SweetSurface *s)
  		s_job.neon = s_cam_neon != 0 && lv_ispn_begin(raw, geo, g3, af, s_cam_wb_r, s_cam_wb_b, front != 0, full, s_isp_col,
  		    s_isp_nr);
  	}
@@ -733,7 +735,7 @@ index d464ea5..ecddea6 100644
  	if (workers != 0) {
  		s_job_done = 0;
  		OSMemoryBarrier();
-@@ -1261,7 +1433,9 @@ isp_fill_camera(SweetSurface *s)
+@@ -1261,7 +1435,9 @@ isp_fill_camera(SweetSurface *s)
  		IOLockWakeup(s_band_lock, (void *)&s_job_gen, false);
  		IOLockUnlock(s_band_lock);
  	}
@@ -744,7 +746,7 @@ index d464ea5..ecddea6 100644
  	if (workers != 0) {                     /* lavender (mk_ispwait.py): asleep until the last band wakes us */
  		AbsoluteTime end;
  		clock_interval_to_deadline(200, kMillisecondScale, &end);
-@@ -1341,6 +1515,7 @@ isp_fill_camera(SweetSurface *s)
+@@ -1341,6 +1517,7 @@ isp_fill_camera(SweetSurface *s)
  		const uint8_t *cm = va + cp->offset + (uint64_t)(H / 4) * cp->bytesPerRow + (W / 2 & ~1u);
  		LOG("camera bands: %u %u %u %u %u us", s_band_us[0], s_band_us[1], s_band_us[2], s_band_us[3],
  		    s_band_us[4]);          /* (mk_ispwait.py) */
