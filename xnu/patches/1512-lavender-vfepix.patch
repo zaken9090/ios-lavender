@@ -1,19 +1,19 @@
-From baffc83f436b693247fa594ced82ab6674549b55 Mon Sep 17 00:00:00 2001
+From 024911597b81fcd3dd513dc1f4a94dd7b1e10e21 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 18:38:36 +0000
+Date: Fri, 18 Dec 2026 18:50:47 +0000
 Subject: [PATCH] lavender: the hardware ISP - VFE0 pixel path makes the camera
  picture (lv_vfe_pix)
 
 ---
- bsd/dev/sweet_cam.c              | 489 +++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c              | 491 +++++++++++++++++++++++++++++++
  iokit/Kernel/arm/LavenderIsp.cpp | 159 +++++++++-
- 2 files changed, 646 insertions(+), 2 deletions(-)
+ 2 files changed, 648 insertions(+), 2 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index c3f32f9..e7e50f9 100644
+index c3f32f9..1cb15fe 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1968,6 +1968,487 @@ lv_vfe_cmd(const char *arg)
+@@ -1968,6 +1968,489 @@ lv_vfe_cmd(const char *arg)
  	vp_req = 1;
  }
  
@@ -167,7 +167,11 @@ index c3f32f9..e7e50f9 100644
 +	return k << 28 | (uint32_t)(((uint64_t)in << (14 + k)) / out);
 +}
 +
-+/* the viewfinder output (OUT_B 0x9ac): Y, then CbCr at half size, both from the full input; crop */
++/*
++ * the viewfinder output (OUT_B 0x9ac): Y, then CbCr at half size, both from the full input; crop. The demosaic keeps a
++ * few lines at the bottom: the vertical step ends the picture 8 lines early (else the last output line is garbage), but
++ * the scaler still takes every line (lines left over went into the top of the next frame).
++ */
 +static void
 +vf_scaler(uint32_t b, uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh)
 +{
@@ -180,7 +184,7 @@ index c3f32f9..e7e50f9 100644
 +		wr(cr_vfe, o + 0x10, 0);
 +		wr(cr_vfe, o + 0x14, iw);
 +		wr(cr_vfe, o + 0x18, (h - 1) << 16 | (ih - 1));
-+		wr(cr_vfe, o + 0x1c, vf_step(ih, h));
++		wr(cr_vfe, o + 0x1c, vf_step(ih - 8, h));
 +		wr(cr_vfe, o + 0x20, 0);
 +		wr(cr_vfe, o + 0x24, 0);
 +		wr(cr_vfe, o + 0x28, ih);
@@ -300,9 +304,7 @@ index c3f32f9..e7e50f9 100644
 +	}
 +	wr(cr_vfe, 0xa14, 0xffffff);
 +	wr(cr_vfe, 0xa18, 0);
-+	/* the demosaic takes a few lines at the bottom: the scaler reads 8 lines fewer than CAMIF gives (else the last
-+	 * output line is garbage) */
-+	vf_scaler(0x9ac, cw, ch - 8, w, h);
++	vf_scaler(0x9ac, cw, ch, w, h);
 +	/* CAMIF: the whole frame in, the crop out */
 +	wr(cr_vfe, 0x484, (cr_h - 1) << 16 | (cr_w - 1));
 +	wr(cr_vfe, 0x488, cx << 16 | (cx + cw - 1));
@@ -501,7 +503,7 @@ index c3f32f9..e7e50f9 100644
  static void
  cam_live_run(void)
  {
-@@ -2018,6 +2499,7 @@ cam_live_run(void)
+@@ -2018,6 +2501,7 @@ cam_live_run(void)
  	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0;
  	int werr = 0;
  	cam_live_up = 1;
@@ -509,7 +511,7 @@ index c3f32f9..e7e50f9 100644
  	while (cam_live_on) {
  		uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
  		wr(cr_vfe, 0x064, s0);
-@@ -2030,6 +2512,10 @@ cam_live_run(void)
+@@ -2030,6 +2514,10 @@ cam_live_run(void)
  		if (vp_req) {
  			vp_service();
  		}
@@ -520,7 +522,7 @@ index c3f32f9..e7e50f9 100644
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -2077,6 +2563,9 @@ cam_live_run(void)
+@@ -2077,6 +2565,9 @@ cam_live_run(void)
  		IOSleep(2);
  	}
  	vp_stop();                              /* lavender (mk_vfediag.py) */

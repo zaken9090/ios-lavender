@@ -180,7 +180,11 @@ vf_step(uint32_t in, uint32_t out)       /* phase step: (in / out) in Q(14 + k),
 	return k << 28 | (uint32_t)(((uint64_t)in << (14 + k)) / out);
 }
 
-/* the viewfinder output (OUT_B 0x9ac): Y, then CbCr at half size, both from the full input; crop */
+/*
+ * the viewfinder output (OUT_B 0x9ac): Y, then CbCr at half size, both from the full input; crop. The demosaic keeps a
+ * few lines at the bottom: the vertical step ends the picture 8 lines early (else the last output line is garbage), but
+ * the scaler still takes every line (lines left over went into the top of the next frame).
+ */
 static void
 vf_scaler(uint32_t b, uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh)
 {
@@ -193,7 +197,7 @@ vf_scaler(uint32_t b, uint32_t iw, uint32_t ih, uint32_t ow, uint32_t oh)
 		wr(cr_vfe, o + 0x10, 0);
 		wr(cr_vfe, o + 0x14, iw);
 		wr(cr_vfe, o + 0x18, (h - 1) << 16 | (ih - 1));
-		wr(cr_vfe, o + 0x1c, vf_step(ih, h));
+		wr(cr_vfe, o + 0x1c, vf_step(ih - 8, h));
 		wr(cr_vfe, o + 0x20, 0);
 		wr(cr_vfe, o + 0x24, 0);
 		wr(cr_vfe, o + 0x28, ih);
@@ -313,9 +317,7 @@ vf_start(void)
 	}
 	wr(cr_vfe, 0xa14, 0xffffff);
 	wr(cr_vfe, 0xa18, 0);
-	/* the demosaic takes a few lines at the bottom: the scaler reads 8 lines fewer than CAMIF gives (else the last
-	 * output line is garbage) */
-	vf_scaler(0x9ac, cw, ch - 8, w, h);
+	vf_scaler(0x9ac, cw, ch, w, h);
 	/* CAMIF: the whole frame in, the crop out */
 	wr(cr_vfe, 0x484, (cr_h - 1) << 16 | (cr_w - 1));
 	wr(cr_vfe, 0x488, cx << 16 | (cx + cw - 1));
