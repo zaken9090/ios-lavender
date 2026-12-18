@@ -1,0 +1,44 @@
+# The camera through the SoC's own blocks
+
+iOS's camera stack talks to an Apple ISP. The port answers it with the SoC's blocks; each has a boot-arg to go back to the CPU.
+
+| Step | Block | Patch | Off |
+|---|---|---|---|
+| Raw frame for the statistics (exposure, white balance) | VFE0, RDI output | camera patches before 1510 | - |
+| Raw to 4:2:0: black level, lens shading, demosaic, colour matrix, gamma, scaling | VFE0, pixel path | 1512 | `lv_vfe_pix=0` |
+| Noise reduction | CPP | 1514 | `lv_cpp=0` |
+| Live Photo JPEGs | JPEG encoder | 1510, 1513 | `lv_jpeg_hw=0` |
+| Stills 4032x3024 | CPU (NEON) | - | - |
+
+A frame: sensor -> CSID -> VFE0 -> one of three buffers -> CPP -> the iOS surface. The CPU reads the raw frame and the
+luma for the statistics while the CPP works, and copies nothing unless the picture must be turned (front camera),
+enlarged (back camera's video, 2000 -> 2304 wide) or is wanted twice.
+
+## CPP (xnu 1514)
+
+A filter and scaler from memory to memory, run by a microcontroller.
+
+- **Firmware**: from the phone's vendor partition (`firmware/cpp_firmware_v1_12_0.fw` for core 0x60010002), read at the
+  first frame, pushed through a FIFO, 6 ms. Another core version's firmware also starts, and never answers a frame.
+- **Power domain**: after the load the domain must go into hardware control, because the firmware switches the core between
+  frames. Left on by software, the microcontroller hung at a random 1 frame in 5 to 12, whatever the clock, the message or the pauses.
+  With it: 1500 of 1500. Its core registers do not answer without power: software control first, then read them.
+- **Clock**: 300 MHz (the VFE's source and level). At 240 MHz a 1080p frame took 11.5 ms and slo-mo fell to about 53 frames/s.
+- **Memory**: stream 0xa00 on the Venus context bank (1:1 below 3 GB), one SMR. The output surface's lines are dropped from
+  the caches before the start, else old lines land on the new picture.
+- **Message**: one a frame, 790 words + 63 a stripe. All tables may be zero but three 80-word blocks (Y, Cb, Cr). A stripe is at
+  most 360 pixels of output and reads 26 (luma) or 22 (chroma) more on each inner side.
+- **Noise reduction**: four wavelet scales. Per scale: 1/width (a detail smaller than the width goes, softly), a cut-off and
+  a weight 0..16. Weight 0 gives the input bit for bit. The widths follow the square root of sensor gain x digital gain;
+  `lv_cpp_y` / `lv_cpp_c` are the widths at gain 1x in 1/16 levels (12 / 14), `lv_cpp_wy` / `lv_cpp_wc` the weights (16).
+- **A failure** (no answer in 100 ms) uses the frame as it is and starts the block anew; after five it stays off until the next boot.
+
+Measured (Photo preview, gain 8x): luma noise 2.3 -> 1.0-1.7 levels with edges kept (24 -> 23), chroma 1.7 -> 0.3.
+Power +0.05 W, CPU +10 % of a core. All modes stay at their frame rate, slo-mo at 60.
+
+## Rules of the VFE's pixel path (xnu 1512)
+
+- It starts after two raw frames of the session; started earlier the raw output gives none.
+- No table writes while pixels flow: digital gain is in the colour matrix, which changes between frames.
+- The scaler only makes smaller and must take every line; the last line written is garbage (4 lines more than used).
+- Only outputs with a write master behind them may be enabled.
