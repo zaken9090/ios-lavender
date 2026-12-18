@@ -5,6 +5,7 @@
   lv:cpp in W H STRIDE CHROMA       the newest hardware ISP frame's corner into the input buffer
   lv:cpp run N [K]                  the N words as a frame message, K times, and the time
   lv:cpp send 0|1 STRIDE ROWS       the input / output buffer to the host
+  lv:cpp dbg N                      1 clear the IRQs before a message, 2 wait before it, 4 check the FIFO oftener, 8 slow words
   lv:cpp off
 
 usage: python mk_cppdiag.py XNU_TREE
@@ -112,15 +113,23 @@ cd_do(const char *a)
 		for (uint32_t i = 0; i < n; i++) {
 			m[i] = cd_w[i] + (cd_r[i] == 1 ? (uint32_t)cd_pa[0] : cd_r[i] == 2 ? (uint32_t)cd_pa[1] : 0);
 		}
-		for (uint32_t i = 0; i < (k ? k : 1); i++) {
-			uint64_t t0 = mach_absolute_time(), ns;
-			int r = cp_message(6, m, n, 2, 200);
-			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-			printf("LV CPP: run: answer %d in %llu us\n", r, ns / 1000);
-			if (!r) {
-				break;
+		uint32_t bad = 0, odd = cp_odd, i = 0;
+		uint64_t t0 = mach_absolute_time(), ns;
+		for (; i < (k ? k : 1) && bad < 5; i++) {
+			if (!cp_message(6, m, n, 2, 60)) {
+				bad++;
+				cp_off();
+				if (!cp_on()) {
+					break;
+				}
 			}
 		}
+		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+		printf("LV CPP: run: dbg %u: %u messages, %u failed, %u odd answers, %llu us each\n", cp_dbg, i, bad, cp_odd - odd,
+		    ns / 1000 / (i ? i : 1));
+	} else if (strncmp(a, "dbg ", 4) == 0) {
+		a += 4;
+		cp_dbg = cd_dec(&a);
 	} else if (strncmp(a, "send ", 5) == 0) {
 		a += 5;
 		uint32_t b = cd_dec(&a) & 1, st = cd_dec(&a), rows = cd_dec(&a);

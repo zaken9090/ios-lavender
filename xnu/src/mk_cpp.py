@@ -348,6 +348,14 @@ cp_off(void)
 }
 
 static uint32_t cp_frames, cp_odd, cp_fails, cp_us;
+static uint32_t cp_dbg;
+
+static void
+cp_state(const char *what)
+{
+	printf("LV CPP: %s: IRQ 0x%08x, RX 0x%08x, TX 0x%08x, core 0x%08x, bus 0x%08x 0x%08x\n", what, rd(cp_mc, 0x004),
+	    rd(cp_mc, 0x01c), rd(cp_mc, 0x014), rd(cp_hw, 0x010), rd(cp_hw, 0x16c), rd(cp_hw, 0x170));
+}
 
 /* a message (id: its command, w: from CP_CMD to the trailer) and the answer `want`; false: refused or none */
 static bool
@@ -357,21 +365,32 @@ cp_message(uint32_t id, const uint32_t *w, uint32_t n, uint32_t want, uint32_t m
 	for (int i = 0; i < 32 && (rd(cp_mc, 0x14) & 2); i++) {
 		(void)rd(cp_mc, 0x10);                  /* (an answer nobody read) */
 	}
-	wr(cp_mc, 0x008, 0xffffffffu);
+	if (cp_dbg & 1) {
+		wr(cp_mc, 0x008, 0xffffffffu);
+	}
+	if (cp_dbg & 2) {
+		IOSleep(2);
+	}
 	if (!cp_rx_empty()) {
+		cp_state("the FIFO stays full before a message");
 		return false;
 	}
 	wr(cp_mc, 0x18, id);
 	for (uint32_t i = 0; i < n; i++) {
-		if ((i & 511) == 511 && !cp_rx_empty()) {
+		if (((i + 1) & ((cp_dbg & 4) ? 63 : 511)) == 0 && !cp_rx_empty()) {
+			cp_state("the FIFO stays full in a message");
 			return false;
 		}
 		wr(cp_mc, 0x18, w[i]);
+		if (cp_dbg & 8) {
+			delay(1);
+		}
 	}
 	for (int k = 0; k < 4; k++) {
 		uint32_t len = 0, st = 0;
 		if (!cp_word(&v, ms) || v != CP_CMD || !cp_word(&len, 5) || len == 0 || len > 16) {
-			printf("LV CPP: no answer (0x%08x %u; IRQ 0x%08x, core 0x%08x)\n", v, len, rd(cp_mc, 0x004), rd(cp_hw, 0x010));
+			printf("LV CPP: 0x%08x %u\n", v, len);
+			cp_state("no answer");
 			return false;
 		}
 		for (uint32_t i = 0; i < len; i++) {
@@ -385,6 +404,7 @@ cp_message(uint32_t id, const uint32_t *w, uint32_t n, uint32_t want, uint32_t m
 			return false;
 		}
 		if (st == want) {
+			wr(cp_mc, 0x008, rd(cp_mc, 0x004));
 			return true;
 		}
 		if (st != 9) {
