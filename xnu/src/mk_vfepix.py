@@ -524,7 +524,9 @@ patch(C, '''		ovf += (s1 >> 9) & 1;
 		if (s0 & (1u << 8)) {
 			done++;
 			if (cr_nb > 1''', '''		vf_irq(s0);                     /* lavender (mk_vfepix.py) */
-		vf_service();
+		if (done >= 2) {                /* started before the RDI's first frames, the RDI gave none */
+			vf_service();
+		}
 		ovf += (s1 >> 9) & 1;
 		if (s0 & (1u << 8)) {
 			done++;

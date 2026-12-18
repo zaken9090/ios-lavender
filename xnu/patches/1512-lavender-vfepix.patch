@@ -1,16 +1,16 @@
-From 17f58f0d0013c7503eba63122ec2decc191ae1b0 Mon Sep 17 00:00:00 2001
+From baffc83f436b693247fa594ced82ab6674549b55 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 18:37:26 +0000
+Date: Fri, 18 Dec 2026 18:38:36 +0000
 Subject: [PATCH] lavender: the hardware ISP - VFE0 pixel path makes the camera
  picture (lv_vfe_pix)
 
 ---
- bsd/dev/sweet_cam.c              | 487 +++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c              | 489 +++++++++++++++++++++++++++++++
  iokit/Kernel/arm/LavenderIsp.cpp | 159 +++++++++-
- 2 files changed, 644 insertions(+), 2 deletions(-)
+ 2 files changed, 646 insertions(+), 2 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index c3f32f9..96aab96 100644
+index c3f32f9..e7e50f9 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -1968,6 +1968,487 @@ lv_vfe_cmd(const char *arg)
@@ -509,16 +509,18 @@ index c3f32f9..96aab96 100644
  	while (cam_live_on) {
  		uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
  		wr(cr_vfe, 0x064, s0);
-@@ -2030,6 +2512,8 @@ cam_live_run(void)
+@@ -2030,6 +2512,10 @@ cam_live_run(void)
  		if (vp_req) {
  			vp_service();
  		}
 +		vf_irq(s0);                     /* lavender (mk_vfepix.py) */
-+		vf_service();
++		if (done >= 2) {                /* started before the RDI's first frames, the RDI gave none */
++			vf_service();
++		}
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -2077,6 +2561,9 @@ cam_live_run(void)
+@@ -2077,6 +2563,9 @@ cam_live_run(void)
  		IOSleep(2);
  	}
  	vp_stop();                              /* lavender (mk_vfediag.py) */
