@@ -144,7 +144,9 @@ vp_stop(void)
 		return;
 	}
 	wr(cr_ispif, 0x248, 0xfffffffcu);               /* PIX0 off at the frame boundary */
-	wr(cr_vfe, 0x478, 6);                           /* CAMIF off now */
+	wr(cr_vfe, 0x478, 0);                           /* CAMIF off at the frame boundary */
+	delay(80000);                                   /* two frames: the pipeline drains */
+	wr(cr_vfe, 0x478, 6);
 	wr(cr_vfe, 0xcec, 1u << 4);
 	wr(cr_vfe, 0xcec, 1u << 6);
 	wr(cr_vfe, 0x0c4 + 0x2c * 2, 0);
@@ -236,6 +238,10 @@ vp_service(void)
 		(void)cam_rcg(0x3600, 0x603, "vfe0");
 		/* the clock mux: CSID1 into VFE0's pixel interface */
 		wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);
+		/* staged configuration (lv:vfe x), written before anything streams through the modules */
+		for (uint32_t i = 0; i < vp_nx; i++) {
+			wr(cr_vfe, vp_xo[i], vp_xv[i]);
+		}
 		/* modules */
 		wr(cr_vfe, 0x050, v[5] & 3);
 		wr(cr_vfe, 0x040, v[2]);
@@ -280,8 +286,8 @@ vp_service(void)
 		vp_on = 1;
 		vp_freeze = 4;
 		vp_sof = vp_eof = vp_upd = vp_y = vp_c = vp_s0or = vp_s1or = vp_polls = 0;
-		printf("LV VFE: pixel path on: %u x %u -> NV12 %u x %u at 0x%llx, modules 0x%x 0x%x 0x%x\n", cr_w, cr_h, w, h, vp_pa,
-		    v[2], v[3], v[4]);
+		printf("LV VFE: pixel path on: %u x %u -> NV12 %u x %u at 0x%llx, modules 0x%x 0x%x 0x%x, %u staged\n", cr_w, cr_h, w, h,
+		    vp_pa, v[2], v[3], v[4], vp_nx);
 		return;
 	}
 	if (!vp_on) {

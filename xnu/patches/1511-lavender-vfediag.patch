@@ -1,19 +1,19 @@
-From 7787f477410748846152f324dfaf9f5ef45aff57 Mon Sep 17 00:00:00 2001
+From b50007b7ab67df75184e42a53ba47964473a7f58 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 14:24:47 +0000
+Date: Fri, 18 Dec 2026 14:54:49 +0000
 Subject: [PATCH] lavender: DIAG lv:vfe - the VFE pixel path beside the live
  RDI stream
 
 ---
- bsd/dev/sweet_cam.c | 475 ++++++++++++++++++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 481 ++++++++++++++++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c |   3 +
- 2 files changed, 478 insertions(+)
+ 2 files changed, 484 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 82666a1..b80ff6a 100644
+index 82666a1..77ff4db 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1486,6 +1486,476 @@ cam_live_linger(uint32_t res, uint32_t front)
+@@ -1486,6 +1486,482 @@ cam_live_linger(uint32_t res, uint32_t front)
  	return cam_live_on && cam_front == front && (cam_res == res || (!front && res >= 2 && cam_res >= 2));
  }
  
@@ -125,7 +125,9 @@ index 82666a1..b80ff6a 100644
 +		return;
 +	}
 +	wr(cr_ispif, 0x248, 0xfffffffcu);               /* PIX0 off at the frame boundary */
-+	wr(cr_vfe, 0x478, 6);                           /* CAMIF off now */
++	wr(cr_vfe, 0x478, 0);                           /* CAMIF off at the frame boundary */
++	delay(80000);                                   /* two frames: the pipeline drains */
++	wr(cr_vfe, 0x478, 6);
 +	wr(cr_vfe, 0xcec, 1u << 4);
 +	wr(cr_vfe, 0xcec, 1u << 6);
 +	wr(cr_vfe, 0x0c4 + 0x2c * 2, 0);
@@ -217,6 +219,10 @@ index 82666a1..b80ff6a 100644
 +		(void)cam_rcg(0x3600, 0x603, "vfe0");
 +		/* the clock mux: CSID1 into VFE0's pixel interface */
 +		wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);
++		/* staged configuration (lv:vfe x), written before anything streams through the modules */
++		for (uint32_t i = 0; i < vp_nx; i++) {
++			wr(cr_vfe, vp_xo[i], vp_xv[i]);
++		}
 +		/* modules */
 +		wr(cr_vfe, 0x050, v[5] & 3);
 +		wr(cr_vfe, 0x040, v[2]);
@@ -261,8 +267,8 @@ index 82666a1..b80ff6a 100644
 +		vp_on = 1;
 +		vp_freeze = 4;
 +		vp_sof = vp_eof = vp_upd = vp_y = vp_c = vp_s0or = vp_s1or = vp_polls = 0;
-+		printf("LV VFE: pixel path on: %u x %u -> NV12 %u x %u at 0x%llx, modules 0x%x 0x%x 0x%x\n", cr_w, cr_h, w, h, vp_pa,
-+		    v[2], v[3], v[4]);
++		printf("LV VFE: pixel path on: %u x %u -> NV12 %u x %u at 0x%llx, modules 0x%x 0x%x 0x%x, %u staged\n", cr_w, cr_h, w, h,
++		    vp_pa, v[2], v[3], v[4], vp_nx);
 +		return;
 +	}
 +	if (!vp_on) {
@@ -490,7 +496,7 @@ index 82666a1..b80ff6a 100644
  static void
  cam_live_run(void)
  {
-@@ -1544,6 +2014,10 @@ cam_live_run(void)
+@@ -1544,6 +2020,10 @@ cam_live_run(void)
  		uint32_t is = rd(cr_ispif, 0x21c);
  		wr(cr_ispif, 0x230, is);
  		wr(cr_ispif, 0x01c, 1);
@@ -501,7 +507,7 @@ index 82666a1..b80ff6a 100644
  		ovf += (s1 >> 9) & 1;
  		if (s0 & (1u << 8)) {
  			done++;
-@@ -1590,6 +2064,7 @@ cam_live_run(void)
+@@ -1590,6 +2070,7 @@ cam_live_run(void)
  		}
  		IOSleep(2);
  	}
