@@ -113,6 +113,7 @@ static uint8_t *cp_fw;
 static uint64_t cp_fw_size;
 static bool cp_up, cp_bad;
 static volatile uint32_t cp_lock;
+static uint32_t cp_dbg;
 
 static void
 cp_take(void)
@@ -179,7 +180,7 @@ cp_power_off(void)
 	for (unsigned i = 5; i-- > 0;) {
 		(void)cam_branch(cp_br[i].off, false, cp_br[i].name);
 	}
-	wr(cam_mmcc, 0x36d4, rd(cam_mmcc, 0x36d4) | 1);
+	wr(cam_mmcc, 0x36d4, (rd(cam_mmcc, 0x36d4) & ~2u) | 1);
 	(void)cam_rcg(0x3640, 0, "cpp");
 }
 
@@ -239,6 +240,22 @@ cp_push(const uint32_t *w, uint32_t n)
 	return true;
 }
 
+/* the core's power domain in the hands of the firmware, which switches it between frames (bit 1), or on for good */
+static bool
+cp_domain(bool hw)
+{
+	uint32_t v = rd(cam_mmcc, 0x36d4) & ~2u;
+	wr(cam_mmcc, 0x36d4, hw ? v | 2 : v);
+	delay(2);
+	for (int i = 0; i < 500 && !hw; i++) {
+		if (rd(cam_mmcc, 0x36d4) & (1u << 31)) {
+			return true;
+		}
+		delay(20);
+	}
+	return hw;
+}
+
 static bool
 cp_boot(void)
 {
@@ -255,6 +272,7 @@ cp_boot(void)
 		return false;
 	}
 	wr(cp_hw, 0x00c, 0);
+	cp_domain(!(cp_dbg & 16));
 	if (!cp_expect(0x0a0a4b4f, "the firmware's check") || !cp_expect(CP_CMD, "the prompt after it") || !cp_rx_empty() ||
 	    !cp_push(jump, 2) || !cp_expect(CP_CMD, "the start") || !cp_expect(1, "the start's length") ||
 	    !cp_expect(1, "the start's answer") || !cp_expect(CP_TRAILER, "the start's end")) {
@@ -298,7 +316,7 @@ cp_on(void)
 	uint32_t clk = 0x504;                           /* GPLL0 / 2.5: 240 MHz */
 	(void)PE_parse_boot_argn("lv_cpp_clk", &clk, sizeof(clk));
 	bool ok = cam_rcg(0x3640, clk, "cpp");
-	wr(cam_mmcc, 0x36d4, rd(cam_mmcc, 0x36d4) & ~1u);
+	wr(cam_mmcc, 0x36d4, rd(cam_mmcc, 0x36d4) & ~3u);
 	for (int i = 0; i < 500 && !(rd(cam_mmcc, 0x36d4) & (1u << 31)); i++) {
 		delay(20);
 	}
@@ -335,12 +353,14 @@ cp_off(void)
 		return;
 	}
 	wr(cp_mc, 0x00c, 0);
+	if (cp_domain(false)) {                         /* (its registers do not answer without power) */
 	wr(cp_hw, 0x00c, 0);
 	wr(cp_hw, 0x014, 0xfffff);
 	wr(cp_hw, 0x16c, 1);                            /* its bus transfers stop */
 	delay(1000);
 	wr(cp_hw, 0x008, 0x3df77);
 	delay(1000);
+	}
 	wr(cp_mc, 0x030, 0);
 	cp_power_off();
 	cp_up = false;
@@ -348,13 +368,12 @@ cp_off(void)
 }
 
 static uint32_t cp_frames, cp_odd, cp_fails, cp_us;
-static uint32_t cp_dbg;
-
 static void
 cp_state(const char *what)
 {
-	printf("LV CPP: %s: IRQ 0x%08x, RX 0x%08x, TX 0x%08x, core 0x%08x, bus 0x%08x 0x%08x\n", what, rd(cp_mc, 0x004),
-	    rd(cp_mc, 0x01c), rd(cp_mc, 0x014), rd(cp_hw, 0x010), rd(cp_hw, 0x16c), rd(cp_hw, 0x170));
+	const uint32_t pd = rd(cam_mmcc, 0x36d4);
+	printf("LV CPP: %s: IRQ 0x%08x, RX 0x%08x, TX 0x%08x, domain 0x%08x, core 0x%08x\n", what, rd(cp_mc, 0x004),
+	    rd(cp_mc, 0x01c), rd(cp_mc, 0x014), pd, cp_domain(false) ? rd(cp_hw, 0x010) : 0);
 }
 
 /* a message (id: its command, w: from CP_CMD to the trailer) and the answer `want`; false: refused or none */
