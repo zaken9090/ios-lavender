@@ -155,8 +155,9 @@ showed why:
 
 - Chroma is a x (d + k x e): the second weight is relative to the first. The registers held the product, so the second colour
   difference counted half.
-- The block drops the fraction: greys came out at 127.4 and 127.3. The offset is 129 now, which is nearer.
+- The block drops the fraction: greys came out at 127.4 and 127.3. One of the two offsets is 129 now (both: too pink).
 - The colour matrix has steps of 1/128; its rows' sums differed by up to 1 % after rounding. The diagonal takes the rest now.
 
-`mk_vfetint.py`, `lv_vfe_tint=0`: as before. Preview against photo at grey places: +3.5 before, -0.7 after. The framebuffer's own 4:2:0
+`mk_vfetint.py`, `lv_vfe_tint=0`: as before. Against the CPU's conversion of the same scene red and blue
+are within 1 level of green at all tones but the blackest (2). The framebuffer's own 4:2:0
 conversion (screenshots, pictures the CPU composes) rounds now too; it was one level greener.
