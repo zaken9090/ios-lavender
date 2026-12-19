@@ -1,0 +1,86 @@
+From 92df55b06ed684cab31868fc4151d430567e5451 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 19 Dec 2026 03:33:50 +0000
+Subject: [PATCH] lavender: DIAG lv:cpw
+
+---
+ bsd/dev/sweet_cam.c | 26 ++++++++++++++++++++++++++
+ bsd/dev/sweet_usb.c | 18 ++++++++++++++++++
+ 2 files changed, 44 insertions(+)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 4cf6f49..293a552 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -3346,6 +3346,29 @@ cp_stripe_w(uint32_t pw)
+ #define CP_STRIPES      12
+ static uint32_t cp_msg[790 + 63 * CP_STRIPES + 1];
+ 
++static uint32_t cpw_i[512], cpw_v[512], cpw_n;
++void lv_cpw(uint32_t i, uint32_t v);
++void
++lv_cpw(uint32_t i, uint32_t v)
++{
++	uint32_t k = 0;
++	if (i < 11 || i > 714) {
++		cpw_n = 0;
++		printf("LV CPP: DIAG header as built\n");
++		return;
++	}
++	while (k < cpw_n && cpw_i[k] != i) {
++		k++;
++	}
++	if (k == 512) {
++		return;
++	}
++	cpw_v[k] = v;
++	cpw_i[k] = i;
++	OSMemoryBarrier();
++	cpw_n = k == cpw_n ? k + 1 : cpw_n;
++}
++
+ /* the message of a frame; pl: in y, in c, out y, out c (physical), st: the strides in, out. Its length, 0: not possible */
+ static uint32_t
+ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t wy, const uint32_t wc[2], uint32_t ky, uint32_t kc)
+@@ -3404,6 +3427,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
+ 	m[2] = 6;
+ 	m[5] = 2;
+ 	m[9] = cnt[1] << 10 | cnt[0];
++	for (uint32_t i = 0; i < cpw_n; i++) {
++		m[cpw_i[i]] = cpw_v[i];
++	}
+ 	m[790 + 63 * n] = CP_TRAILER;
+ 	return 791 + 63 * n;
+ }
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index e7db846..a2d97eb 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1549,6 +1549,24 @@ ud_rx_done(void)
+ 	} else if (strncmp(cmd, "lv:camraw", 9) == 0) {
+ 		extern void lv_cam_raw(const char *arg);        /* lavender (mk_camraw1.py): bsd/dev/sweet_cam.c */
+ 		lv_cam_raw(cmd + 9);
++	} else if (strncmp(cmd, "lv:cpw ", 7) == 0) {
++		extern void lv_cpw(uint32_t i, uint32_t v);
++		const char *a = cmd + 7;                /* WORD VALUE (hex) pairs */
++		while (*a != 0) {
++			uint32_t n[2] = { 0, 0 };
++			for (unsigned k = 0; k < 2; k++) {
++				while (*a == ' ') {
++					a++;
++				}
++				for (; *a != 0 && *a != ' '; a++) {
++					n[k] = n[k] * (k ? 16 : 10) + (uint32_t)(*a <= '9' ? *a - '0' : (*a | 32) - 'a' + 10);
++				}
++			}
++			lv_cpw(n[0], n[1]);
++			while (*a == ' ') {
++				a++;
++			}
++		}
+ 	} else if (strcmp(cmd, "lv:camid") == 0) {
+ 		extern void lv_cam_id(void);            /* lavender (mk_camid.py): bsd/dev/sweet_cam.c */
+ 		lv_cam_id();
+-- 
+2.53.0
+
