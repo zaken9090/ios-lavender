@@ -1,7 +1,7 @@
 """lavender: lens shading correction, from the factory calibration in the camera module's own memory.
 
 The corners get 2.4 to 3.5 times less light than the centre, and differently per colour. Both modules carry a mesh of
-17 x 13 gains for R, Gr, Gb and B (big endian, 10-bit fractions, with a checksum) in an EEPROM on the sensor's bus: read
+17 x 13 light levels of an even grey for R, Gr, Gb and B (big endian, 10 bits, with a checksum) in an EEPROM on the sensor's bus: read
 once a boot, at the camera's first start. The previews' hardware path gets it through VFE0's rolloff module, the photos'
 NEON path multiplies the raw samples by it.
 
@@ -24,8 +24,8 @@ def edit(path, subs):
 
 
 LOAD = r'''/*
- * lavender (mk_lsc.py): the lens shading mesh the factory measured for this very module: 17 x 13 gains (1024 = 1.0) for R,
- * Gr, Gb, B, corner to corner over the sensor. 0x82 says it is there, 0x83.. are covered by the checksum at 0x76f.
+ * lavender (mk_lsc.py): the lens shading mesh the factory measured for this very module: what R, Gr, Gb, B
+ * saw of an even grey at 17 x 13 places, corner to corner over the sensor; kept as the gains that make it even (1024 = 1.0). 0x82 says it is there, 0x83.. are covered by the checksum at 0x76f.
  */
 #define LSC_N           221u
 #define LSC_AT          0x82u
@@ -45,7 +45,7 @@ cam_lsc_load(void)
 {
 	static uint8_t b[LSC_LEN];
 	const unsigned f = cam_front & 1, addr = f ? 0x50 : 0x51;
-	uint32_t pct = 100, sum = 0, lo = 0xffff, hi = 0, bad = 0;
+	uint32_t pct = 100, sum = 0, lo = 0xffff, hi = 0, bad = 0, top[4] = { 1, 1, 1, 1 };
 	uint64_t t0 = mach_absolute_time(), ns = 0;
 
 	if (cam_lsc_state[f] != 0) {
@@ -74,14 +74,18 @@ cam_lsc_load(void)
 		const uint32_t v = (uint32_t)b[5 + 2 * i] << 8 | b[6 + 2 * i];
 		lo = v < lo ? v : lo;
 		hi = v > hi ? v : hi;
-		const int32_t g = 1024 + ((int32_t)v - 1024) * (int32_t)pct / 100;
-		cam_lsc[f][i & 3][i / 4] = (uint16_t)(g < 512 ? 512 : g > 8191 ? 8191 : g);
+		top[i & 3] = v > top[i & 3] ? v : top[i & 3];
+	}
+	for (uint32_t i = 0; i < 4 * LSC_N; i++) {
+		const uint32_t v = (uint32_t)b[5 + 2 * i] << 8 | b[6 + 2 * i];
+		const uint32_t g = 1024 + (top[i & 3] * 1024 / (v == 0 ? 1 : v) - 1024) * pct / 100;
+		cam_lsc[f][i & 3][i / 4] = (uint16_t)(g > 8191 ? 8191 : g);
 	}
 	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-	const bool ok = bad == 0 && b[0] == 1 && sum % 255 + 1 == b[LSC_LEN - 1] && lo >= 900 && hi < 8192;
-	printf("LV CAM: lens shading of the %s module: %s (read %s, flag %u, sum %u of %u, gains %u..%u / 1024, %u %%, %llu ms)\n", f ? "front" : "main",
+	const bool ok = bad == 0 && b[0] == 1 && sum % 255 + 1 == b[LSC_LEN - 1] && lo >= 64 && hi < 1024;
+	printf("LV CAM: lens shading of the %s module: %s (read %s, flag %u, sum %u of %u, levels %u..%u, %u %%, %llu ms)\n", f ? "front" : "main",
 	    ok ? "taken" : "not usable", bad ? "failed" : "ok", b[0], sum % 255 + 1, b[LSC_LEN - 1], lo, hi, pct, ns / 1000000);
-	for (uint32_t c = 0; ok && c < 4; c++) {
+	for (uint32_t c = 0; ok && c < 4; c++) {                /* gains, 1/1024 */
 		const uint16_t *m = cam_lsc[f][c];
 		printf("LV CAM: lens shading %s: corners %u %u %u %u, sides %u %u %u %u, centre %u\n", c == 0 ? "R" : c == 1 ? "Gr" : c == 2 ? "Gb" : "B",
 		    m[0], m[16], m[204], m[220], m[8], m[102], m[118], m[212], m[110]);

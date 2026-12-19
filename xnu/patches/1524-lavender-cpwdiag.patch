@@ -1,18 +1,30 @@
-From 92df55b06ed684cab31868fc4151d430567e5451 Mon Sep 17 00:00:00 2001
+From 46b7b8dfb53d8596d062b8b8e5bdc30f0b093363 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 03:33:50 +0000
+Date: Sat, 19 Dec 2026 03:43:15 +0000
 Subject: [PATCH] lavender: DIAG lv:cpw
 
 ---
- bsd/dev/sweet_cam.c | 26 ++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 31 +++++++++++++++++++++++++++++++
  bsd/dev/sweet_usb.c | 18 ++++++++++++++++++
- 2 files changed, 44 insertions(+)
+ 2 files changed, 49 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 4cf6f49..293a552 100644
+index aae9555..eb457c7 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -3346,6 +3346,29 @@ cp_stripe_w(uint32_t pw)
+@@ -1876,6 +1876,11 @@ cam_lsc_load(void)
+ 		printf("LV CAM: lens shading %s: corners %u %u %u %u, sides %u %u %u %u, centre %u\n", c == 0 ? "R" : c == 1 ? "Gr" : c == 2 ? "Gb" : "B",
+ 		    m[0], m[16], m[204], m[220], m[8], m[102], m[118], m[212], m[110]);
+ 	}
++	for (uint32_t j = 0; ok && j < 52; j++) {
++		const uint16_t *m = &cam_lsc[f][j / 13][17 * (j % 13)];
++		printf("LV LSCM %u %u: %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n", j / 13, j % 13, m[0], m[1], m[2], m[3], m[4], m[5], m[6],
++		    m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15], m[16]);
++	}
+ 	OSMemoryBarrier();
+ 	cam_lsc_state[f] = ok ? 1 : 2;
+ }
+@@ -3350,6 +3355,29 @@ cp_stripe_w(uint32_t pw)
  #define CP_STRIPES      12
  static uint32_t cp_msg[790 + 63 * CP_STRIPES + 1];
  
@@ -42,7 +54,7 @@ index 4cf6f49..293a552 100644
  /* the message of a frame; pl: in y, in c, out y, out c (physical), st: the strides in, out. Its length, 0: not possible */
  static uint32_t
  cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t wy, const uint32_t wc[2], uint32_t ky, uint32_t kc)
-@@ -3404,6 +3427,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
+@@ -3408,6 +3436,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
  	m[2] = 6;
  	m[5] = 2;
  	m[9] = cnt[1] << 10 | cnt[0];

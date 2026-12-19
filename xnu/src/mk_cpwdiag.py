@@ -61,3 +61,14 @@ s = s.replace(o, '''	} else if (strncmp(cmd, "lv:cpw ", 7) == 0) {
 ''' + o)
 open(p, 'w', newline='\n').write(s)
 print("ok")
+p = root + '/bsd/dev/sweet_cam.c'
+s = open(p, newline='').read()
+o = '	OSMemoryBarrier();\n	cam_lsc_state[f] = ok ? 1 : 2;\n'
+assert s.count(o) == 1
+s = s.replace(o, '''	for (uint32_t j = 0; ok && j < 52; j++) {
+		const uint16_t *m = &cam_lsc[f][j / 13][17 * (j % 13)];
+		printf("LV LSCM %u %u: %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\\n", j / 13, j % 13, m[0], m[1], m[2], m[3], m[4], m[5], m[6],
+		    m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15], m[16]);
+	}
+''' + o)
+open(p, 'w', newline='\n').write(s)

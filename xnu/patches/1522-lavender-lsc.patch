@@ -1,25 +1,25 @@
-From a00870553d1acfbf99c83c11ba39510f088e4eaa Mon Sep 17 00:00:00 2001
+From ab916f21db2ab7018cac53016125b1fa69cc3c06 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 03:33:50 +0000
+Date: Sat, 19 Dec 2026 03:43:15 +0000
 Subject: [PATCH] lavender: lens shading from the module's own calibration
 
 ---
- bsd/dev/sweet_cam.c                | 118 ++++++++++++++++++++++++++++-
- iokit/Kernel/arm/LavenderIspNeon.h |  47 +++++++++++-
+ bsd/dev/sweet_cam.c                | 122 ++++++++++++++++++++++++++++-
+ iokit/Kernel/arm/LavenderIspNeon.h |  47 ++++++++++-
  iokit/Kernel/arm/LavenderNeon.cpp  |   2 +
- 3 files changed, 162 insertions(+), 5 deletions(-)
+ 3 files changed, 166 insertions(+), 5 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 5b372a5..b10910b 100644
+index 5b372a5..46806ab 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1770,6 +1770,121 @@ vf_stop(void)
+@@ -1770,6 +1770,125 @@ vf_stop(void)
  	printf("LV VFE: pixel path off (%u frames)\n", vf_frames);
  }
  
 +/*
-+ * lavender (mk_lsc.py): the lens shading mesh the factory measured for this very module: 17 x 13 gains (1024 = 1.0) for R,
-+ * Gr, Gb, B, corner to corner over the sensor. 0x82 says it is there, 0x83.. are covered by the checksum at 0x76f.
++ * lavender (mk_lsc.py): the lens shading mesh the factory measured for this very module: what R, Gr, Gb, B
++ * saw of an even grey at 17 x 13 places, corner to corner over the sensor; kept as the gains that make it even (1024 = 1.0). 0x82 says it is there, 0x83.. are covered by the checksum at 0x76f.
 + */
 +#define LSC_N           221u
 +#define LSC_AT          0x82u
@@ -39,7 +39,7 @@ index 5b372a5..b10910b 100644
 +{
 +	static uint8_t b[LSC_LEN];
 +	const unsigned f = cam_front & 1, addr = f ? 0x50 : 0x51;
-+	uint32_t pct = 100, sum = 0, lo = 0xffff, hi = 0, bad = 0;
++	uint32_t pct = 100, sum = 0, lo = 0xffff, hi = 0, bad = 0, top[4] = { 1, 1, 1, 1 };
 +	uint64_t t0 = mach_absolute_time(), ns = 0;
 +
 +	if (cam_lsc_state[f] != 0) {
@@ -68,14 +68,18 @@ index 5b372a5..b10910b 100644
 +		const uint32_t v = (uint32_t)b[5 + 2 * i] << 8 | b[6 + 2 * i];
 +		lo = v < lo ? v : lo;
 +		hi = v > hi ? v : hi;
-+		const int32_t g = 1024 + ((int32_t)v - 1024) * (int32_t)pct / 100;
-+		cam_lsc[f][i & 3][i / 4] = (uint16_t)(g < 512 ? 512 : g > 8191 ? 8191 : g);
++		top[i & 3] = v > top[i & 3] ? v : top[i & 3];
++	}
++	for (uint32_t i = 0; i < 4 * LSC_N; i++) {
++		const uint32_t v = (uint32_t)b[5 + 2 * i] << 8 | b[6 + 2 * i];
++		const uint32_t g = 1024 + (top[i & 3] * 1024 / (v == 0 ? 1 : v) - 1024) * pct / 100;
++		cam_lsc[f][i & 3][i / 4] = (uint16_t)(g > 8191 ? 8191 : g);
 +	}
 +	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
-+	const bool ok = bad == 0 && b[0] == 1 && sum % 255 + 1 == b[LSC_LEN - 1] && lo >= 900 && hi < 8192;
-+	printf("LV CAM: lens shading of the %s module: %s (read %s, flag %u, sum %u of %u, gains %u..%u / 1024, %u %%, %llu ms)\n", f ? "front" : "main",
++	const bool ok = bad == 0 && b[0] == 1 && sum % 255 + 1 == b[LSC_LEN - 1] && lo >= 64 && hi < 1024;
++	printf("LV CAM: lens shading of the %s module: %s (read %s, flag %u, sum %u of %u, levels %u..%u, %u %%, %llu ms)\n", f ? "front" : "main",
 +	    ok ? "taken" : "not usable", bad ? "failed" : "ok", b[0], sum % 255 + 1, b[LSC_LEN - 1], lo, hi, pct, ns / 1000000);
-+	for (uint32_t c = 0; ok && c < 4; c++) {
++	for (uint32_t c = 0; ok && c < 4; c++) {                /* gains, 1/1024 */
 +		const uint16_t *m = cam_lsc[f][c];
 +		printf("LV CAM: lens shading %s: corners %u %u %u %u, sides %u %u %u %u, centre %u\n", c == 0 ? "R" : c == 1 ? "Gr" : c == 2 ? "Gb" : "B",
 +		    m[0], m[16], m[204], m[220], m[8], m[102], m[118], m[212], m[110]);
@@ -135,7 +139,7 @@ index 5b372a5..b10910b 100644
  static void
  vf_start(void)
  {
-@@ -1820,7 +1935,7 @@ vf_start(void)
+@@ -1820,7 +1939,7 @@ vf_start(void)
  	vf_col_done = vf_col_gen;
  	vf_convert(vf_want_full);
  	/* modules: linearization, demux, demosaic + its colour; matrix, gamma, YCbCr; the viewfinder scaler and crop */
@@ -144,7 +148,7 @@ index 5b372a5..b10910b 100644
  	wr(cr_vfe, 0x048, 0x2a);
  	wr(cr_vfe, 0x04c, 0x19);
  	static const uint32_t ct[8] = { 0x400, 0, 0x4000000, 0, 0, 0x400, 0xffffff, 0 };    /* the output's transform: none */
-@@ -2319,6 +2434,7 @@ cam_live_run(void)
+@@ -2319,6 +2438,7 @@ cam_live_run(void)
  		return;
  	}
  	int bad = cam_write_table(&cam_init, "init") + cam_write_table(&cam_mode_tab, "mode");

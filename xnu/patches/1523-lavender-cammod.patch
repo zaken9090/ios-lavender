@@ -1,6 +1,6 @@
-From 22e1d0ba965842b01b32b38e198ce828e06382f6 Mon Sep 17 00:00:00 2001
+From 5b305a8df26bac44a67d5199ffbb4521d4f382e9 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 03:33:50 +0000
+Date: Sat, 19 Dec 2026 03:43:15 +0000
 Subject: [PATCH] lavender: the camera module's maker, the sensors at 400 kHz
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] lavender: the camera module's maker, the sensors at 400 kHz
  1 file changed, 47 insertions(+), 7 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index b10910b..4cf6f49 100644
+index 46806ab..aae9555 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -129,9 +129,27 @@ cam_rcg(uint32_t off, uint32_t cfg, const char *name)
@@ -121,7 +121,7 @@ index b10910b..4cf6f49 100644
  	for (uint32_t i = 1; i < LSC_LEN - 1; i++) {
  		sum += b[i];
  	}
-@@ -2434,6 +2473,7 @@ cam_live_run(void)
+@@ -2438,6 +2477,7 @@ cam_live_run(void)
  		return;
  	}
  	int bad = cam_write_table(&cam_init, "init") + cam_write_table(&cam_mode_tab, "mode");
