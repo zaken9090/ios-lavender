@@ -758,6 +758,10 @@ lvmtl_texture_buffer(lvmtl_res *buf, unsigned format, unsigned w, unsigned h, si
    }
    UNLOCK;
    if (!r || !r->pr) {
+      static int told;
+      if (told++ < 8)
+         fprintf(stderr, "lvmtl: no texture %ux%u fmt %u in a buffer of %u bytes (offset %zu, rows of %zu, handle %u, bind %x)\n",
+                 w, h, format, buf->pr->width0, offset, row_bytes, hd.handle, t.bind);
       free(r);
       return NULL;
    }

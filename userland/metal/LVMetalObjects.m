@@ -543,8 +543,9 @@ lv_gnrdiag(void)
 				if (_memOwner != nil) {
 					static int told;
 					if (told++ < 8) {
-						fprintf(stderr, "LVMetal: texture %lux%lu fmt %lu on a buffer of %lu bytes: a copy\n", (unsigned long)_width,
-						    (unsigned long)_height, (unsigned long)_pixelFormat, (unsigned long)((LVBuffer *)_memOwner).length);
+						fprintf(stderr, "LVMetal: texture %lux%lu fmt %lu on a buffer of %lu bytes (at %lu, rows of %lu): a copy\n",
+						    (unsigned long)_width, (unsigned long)_height, (unsigned long)_pixelFormat,
+						    (unsigned long)((LVBuffer *)_memOwner).length, (unsigned long)[self bufferOffset], (unsigned long)_rowBytes);
 					}
 				}
 				_gpu = g->texture_create((unsigned)_pixelFormat, (unsigned)_textureType, (unsigned)_width, (unsigned)_height,
