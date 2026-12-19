@@ -640,7 +640,7 @@ static char lv_et_key;
 static void
 lv_et_note(id enc, id<MTLTexture> t, NSString *label)
 {
-	if (t == nil || t.pixelFormat != MTLPixelFormatR8Unorm || t.width < 200 || t.width * 9 != t.height * 16 || lv_bootarg("lv_et", 0) <= 0) {
+	if (t == nil || t.pixelFormat != MTLPixelFormatR8Unorm || t.width < 200 || t.width > 3600 || t.width * 10 < t.height * 17 || lv_bootarg("lv_et", 0) <= 0) {
 		return;
 	}
 	NSMutableArray *a = objc_getAssociatedObject(enc, &lv_et_key);
@@ -679,6 +679,17 @@ lv_et_check(id enc, const struct lvmtl_api *g)
 						m = MIN(m, px[y * w + x]);
 					}
 					n += snprintf(line[k] + n, sizeof(line[k]) - (size_t)n, " %u", m);
+				}
+			}
+			if (w <= 900) {                 /* the picture itself around the strip's beginning, every (w / 220)th pixel */
+				const size_t st = w / 220;
+				char row[200];
+				for (size_t y = h * 70 / 100; y < h * 82 / 100; y += st) {
+					int n = 0;
+					for (size_t x = w * 68 / 100; x < w * 95 / 100; x += 2 * st) {
+						n += snprintf(row + n, sizeof(row) - (size_t)n, " %u", px[y * w + x]);
+					}
+					fprintf(stderr, "LVMetal: EP %s %zux%zu y %zu:%s\n", [e[1] UTF8String], w, h, y, row);
 				}
 			}
 			fprintf(stderr, "LVMetal: ET %s %zux%zu surface %u |%s |%s\n", [e[1] UTF8String], w, h, t.iosurface != NULL ? IOSurfaceGetID(t.iosurface) : 0,
