@@ -634,83 +634,6 @@ lv_diag_note(id enc, id<MTLTexture> t, NSString *label)
 	[a addObject:@[ t, label ]];
 }
 
-/* lv_et DIAG: the darkest luma along each of 24 columns, in the rows 18-30 % and 70-82 % */
-static char lv_et_key;
-
-static void
-lv_et_note(id enc, id<MTLTexture> t, NSString *label)
-{
-	if (t == nil || t.pixelFormat != MTLPixelFormatR8Unorm || t.width < 200 || t.width > 3600 || t.width * 10 < t.height * 17 || lv_bootarg("lv_et", 0) <= 0) {
-		return;
-	}
-	NSMutableArray *a = objc_getAssociatedObject(enc, &lv_et_key);
-	if (a == nil) {
-		a = [NSMutableArray array];
-		objc_setAssociatedObject(enc, &lv_et_key, a, OBJC_ASSOCIATION_RETAIN);
-	}
-	NSArray *e = @[ t, label ];
-	if (![a containsObject:e]) {
-		[a addObject:e];
-	}
-}
-
-static void
-lv_et_check(id enc, const struct lvmtl_api *g)
-{
-	NSArray *a = objc_getAssociatedObject(enc, &lv_et_key);
-	if (a.count == 0 || g->texture_download == NULL) {
-		return;
-	}
-	g->flush(1);
-	for (NSArray *e in a) {
-		id<MTLTexture> t = e[0];
-		lvmtl_res *r = [(id)t respondsToSelector:@selector(lv_gpuRes)] ? [(id)t lv_gpuRes] : NULL;
-		size_t w = t.width, h = t.height;
-		uint8_t *px = r != NULL ? malloc(w * h) : NULL;
-		/* every source of the target's size against the target: rows whose mean difference is above 1.5, as ranges, value x 10 */
-		static uint8_t *rt;
-		static size_t rw, rh;
-		if (px != NULL) {
-			g->texture_download(r, 0, 0, 0, 0, (unsigned)w, (unsigned)h, px, w);
-			if ([e[1] hasSuffix:@"RT0"]) {
-				free(rt);
-				rt = px;
-				rw = w;
-				rh = h;
-				size_t off = t.iosurface != NULL ? (size_t)((uint8_t *)IOSurfaceGetBaseAddressOfPlane(t.iosurface, 0) -
-				    (uint8_t *)IOSurfaceGetBaseAddress(t.iosurface)) : 0;
-				fprintf(stderr, "LVMetal: ER %s %zux%zu surface %u offset %zu row %zu\n", [e[1] UTF8String], w, h,
-				    t.iosurface != NULL ? IOSurfaceGetID(t.iosurface) : 0, off, t.iosurface != NULL ? IOSurfaceGetBytesPerRowOfPlane(t.iosurface, 0) : 0);
-				continue;
-			}
-			if (rt != NULL && rw == w && rh == h && [e[1] rangeOfString:@"source"].location != NSNotFound) {
-				char line[700];
-				int n = 0;
-				size_t from = 0;
-				unsigned top = 0;
-				for (size_t y = 0; y <= h; y++) {
-					unsigned long d = 0;
-					for (size_t x = 0; y < h && x < w; x++) {
-						d += (unsigned)abs((int)px[y * w + x] - (int)rt[y * w + x]);
-					}
-					unsigned v = (unsigned)(d * 10 / w);
-					if (v > 15) {
-						from = top == 0 ? y : from;
-						top = MAX(top, v);
-					} else if (top != 0) {
-						if (n < 660) {
-							n += snprintf(line + n, sizeof(line) - (size_t)n, " %zu-%zu(%u)", from, y - 1, top);
-						}
-						top = 0;
-					}
-				}
-				fprintf(stderr, "LVMetal: ER   %s:%s\n", [e[1] UTF8String], n != 0 ? line : " same");
-			}
-		}
-		free(px);
-	}
-}
-
 static void
 lv_diag_check(id enc, const struct lvmtl_api *g)
 {
@@ -1468,12 +1391,6 @@ lv_default_depth(void)
 			    _pipe->_names, (unsigned long)i]);
 		}
 	}
-	for (NSUInteger i = 0; i < LVMTL_MAX_COLOR; i++) {
-		lv_et_note(self, self.pass.colorAttachments[i].texture, [NSString stringWithFormat:@"%@ RT%lu", _pipe->_names, (unsigned long)i]);
-	}
-	for (NSUInteger i = 0; i < 31; i++) {
-		lv_et_note(self, _tex[1][i], [NSString stringWithFormat:@"%@ source %lu", _pipe->_names, (unsigned long)i]);
-	}
 	if (mst > 0 && rt.width >= 1000) {
 		char line[900];
 		int len = snprintf(line, sizeof(line), "LVMetal: still draw %s -> %lux%lu fmt %lu IOSurface %u | fs:",
@@ -1960,9 +1877,6 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	}
 	if (_pipe != nil && [_pipe->_name hasPrefix:@"pyramid"]) {
 		lv_diag_note(self, _tex[4], @"pyramid_downsample tex 4");
-		for (NSUInteger i = 0; i < 8; i++) {
-			lv_et_note(self, _tex[i], [NSString stringWithFormat:@"pyramid_downsample tex %lu", (unsigned long)i]);
-		}
 	}
 	[self lv_record:g block:t];
 }
@@ -1977,9 +1891,6 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	    (n.depth + t.depth - 1) / MAX(t.depth, 1u));
 	if (_pipe != nil && [_pipe->_name hasPrefix:@"pyramid"]) {
 		lv_diag_note(self, _tex[4], @"pyramid_downsample tex 4");
-		for (NSUInteger i = 0; i < 8; i++) {
-			lv_et_note(self, _tex[i], [NSString stringWithFormat:@"pyramid_downsample tex %lu", (unsigned long)i]);
-		}
 	}
 	[self lv_record:g block:t];
 }
@@ -2288,7 +2199,6 @@ lv_thumb(id enc, unsigned commit)
 					}
 				}
 				lv_diag_check(ce, g);
-				lv_et_check(ce, g);
 			}
 			continue;
 		}
@@ -2306,7 +2216,6 @@ lv_thumb(id enc, unsigned commit)
 		if (g != NULL) {
 			whole &= [self lv_runPass:e gpu:g];
 			lv_diag_check(e, g);
-			lv_et_check(e, g);
 			continue;
 		}
 		for (NSUInteger i = 0; i < 8; i++) {

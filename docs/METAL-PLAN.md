@@ -438,3 +438,11 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   nir_deserialize and ir3, each in a child process (41 bad, 0 after). Fixed: the size is written with the offset; the
   cache made again whole (local all16.cache); lvmtl_shader_create refuses a blob that ends early; the specialized
   shaders kept on disk end with a checksum, so a file cut by a hard reset is made again.
+
+- 2026-12-19, gathers from texel centres (black strips in photos taken while recording, a jump along edges in 12 megapixel ones):
+  NRF gathers its neighbourhood from the texel's centre. There the 2x2 footprint begins at a whole number, and an error in the last
+  bit of the interpolated coordinate takes it one texel back. At 440x248 that happened in rows 59-61: the denoised row was a
+  mix with the one above, and the remix doubled the place at every finer level (118-124, 236-250, 472-502). The fix of 2026-12-13
+  only made the gathers of one pixel agree with each other. lvlower.c's tg4_nudge (boot-arg lv_tg4_nudge=0: off) moves the
+  coordinate 1/64 of a texel on; it runs where the driver's shader is made, so cached NIR needs no rebuild. Afterwards no row of
+  any level differs from its source by more than noise (userland 50507712206).
