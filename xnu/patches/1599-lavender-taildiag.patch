@@ -1,15 +1,15 @@
-From 2145a5d81ddbf22b0b9b8518ffb259b4f658c84b Mon Sep 17 00:00:00 2001
+From d10d3c5823625c76f9e70170cc67244beaf2df10 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 10:20:02 +0000
+Date: Sat, 19 Dec 2026 10:33:26 +0000
 Subject: [PATCH] lavender: DIAG zero chroma
 
 ---
- iokit/Kernel/arm/LavenderAve.cpp |  8 ++++++++
+ iokit/Kernel/arm/LavenderAve.cpp | 23 +++++++++++++++++++++++
  iokit/Kernel/arm/LavenderIsp.cpp | 28 ++++++++++++++++++++++++++++
- 2 files changed, 36 insertions(+)
+ 2 files changed, 51 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
-index c2fd7ea..a710d1b 100644
+index c2fd7ea..6ea921f 100644
 --- a/iokit/Kernel/arm/LavenderAve.cpp
 +++ b/iokit/Kernel/arm/LavenderAve.cpp
 @@ -418,6 +418,7 @@ ave_frame_line(const uint8_t *s)
@@ -20,7 +20,7 @@ index c2fd7ea..a710d1b 100644
  static const uint8_t *
  ave_view(SweetSurface *s, const char **how)
  {
-@@ -797,6 +798,13 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
+@@ -797,6 +798,28 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
  		fW = sw;
  		fH = sh;
  	}
@@ -30,6 +30,21 @@ index c2fd7ea..a710d1b 100644
 +		::lv_tail(t, base + p1->offset, p1->bytesPerRow, sw, sch);
 +		snprintf(t, sizeof(t), "ave %u memory at %u", id, ty);
 +		::lv_tail(t, (const uint8_t *)in->kernelAddress() + p1->offset, p1->bytesPerRow, sw, sch);
++	}
++	if (sw == 512 && sh == 512) {
++		const uint8_t *c = base + p1->offset, *l = base + p0->offset;
++		char t[60];
++		for (int k = 0; k < 2; k++) {
++			snprintf(t, sizeof(t), "tile %u frame %u %s", id, fno, k != 0 ? "memory" : "view");
++			::lv_tail(t, c, p1->bytesPerRow, sw, 136);
++			IOLog("LVTAIL %s: bpr %u %u at %u %u, rows Y/C at col 400:", t, p0->bytesPerRow, p1->bytesPerRow, p0->offset, p1->offset);
++			for (uint32_t r = 124; r < 142; r++) {
++				IOLog(" %02x/%02x%02x", l[(size_t)r * 2 * p0->bytesPerRow + 400], c[(size_t)r * p1->bytesPerRow + 400],
++				    c[(size_t)r * p1->bytesPerRow + 401]);
++			}
++			IOLog("\n");
++			sweet_dcache_flush((vm_offset_t)base, in->allocSize);
++		}
 +	}
  	if (sw - tx >= fW && sh - ty >= fH && ty / 2 + (fH + 1) / 2 <= sch) {
  		y = base + p0->offset + (size_t)ty * p0->bytesPerRow + tx;

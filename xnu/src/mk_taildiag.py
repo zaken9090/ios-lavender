@@ -56,6 +56,21 @@ patch('LavenderAve.cpp', [('''	if (sw - tx >= fW && sh - ty >= fH && ty / 2 + (f
 		snprintf(t, sizeof(t), "ave %u memory at %u", id, ty);
 		::lv_tail(t, (const uint8_t *)in->kernelAddress() + p1->offset, p1->bytesPerRow, sw, sch);
 	}
+	if (sw == 512 && sh == 512) {
+		const uint8_t *c = base + p1->offset, *l = base + p0->offset;
+		char t[60];
+		for (int k = 0; k < 2; k++) {
+			snprintf(t, sizeof(t), "tile %u frame %u %s", id, fno, k != 0 ? "memory" : "view");
+			::lv_tail(t, c, p1->bytesPerRow, sw, 136);
+			IOLog("LVTAIL %s: bpr %u %u at %u %u, rows Y/C at col 400:", t, p0->bytesPerRow, p1->bytesPerRow, p0->offset, p1->offset);
+			for (uint32_t r = 124; r < 142; r++) {
+				IOLog(" %02x/%02x%02x", l[(size_t)r * 2 * p0->bytesPerRow + 400], c[(size_t)r * p1->bytesPerRow + 400],
+				    c[(size_t)r * p1->bytesPerRow + 401]);
+			}
+			IOLog("\\n");
+			sweet_dcache_flush((vm_offset_t)base, in->allocSize);
+		}
+	}
 	if (sw - tx >= fW && sh - ty >= fH && ty / 2 + (fH + 1) / 2 <= sch) {
 '''), ('''static const uint8_t *
 ave_view(SweetSurface *s, const char **how)
