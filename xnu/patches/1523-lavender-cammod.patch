@@ -1,6 +1,6 @@
-From b88a8f615af71a9cb174ce7cff84b4738bf70d92 Mon Sep 17 00:00:00 2001
+From 30b38d830faae7fb19aee43bcd4870c75722f5fa Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 03:58:39 +0000
+Date: Sat, 19 Dec 2026 04:19:38 +0000
 Subject: [PATCH] lavender: the camera module's maker, the sensors at 400 kHz
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] lavender: the camera module's maker, the sensors at 400 kHz
  1 file changed, 47 insertions(+), 7 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 326aa09..9edad3e 100644
+index e345898..b8ed4ca 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -129,9 +129,27 @@ cam_rcg(uint32_t off, uint32_t cfg, const char *name)
@@ -73,7 +73,7 @@ index 326aa09..9edad3e 100644
  		}
  	}
  	if (cam_lib == NULL) {
-@@ -1817,6 +1839,29 @@ lv_cam_lsc_light(uint32_t lin16, uint32_t total)
+@@ -1836,6 +1858,29 @@ lv_cam_lsc_light(uint32_t lin16, uint32_t total)
  	return (uint32_t)((uint64_t)lin16 * (1024 * 200 + (cam_lsc_mean[f] - 1024) * lsc_pct) / (1024 * 200));
  }
  
@@ -103,7 +103,7 @@ index 326aa09..9edad3e 100644
  static void
  cam_lsc_load(void)
  {
-@@ -1836,17 +1881,11 @@ cam_lsc_load(void)
+@@ -1855,17 +1900,11 @@ cam_lsc_load(void)
  	}
  	lsc_day = MIN(lsc_day, 100);
  	lsc_pct = lsc_day;
@@ -121,7 +121,7 @@ index 326aa09..9edad3e 100644
  	for (uint32_t i = 1; i < LSC_LEN - 1; i++) {
  		sum += b[i];
  	}
-@@ -2486,6 +2525,7 @@ cam_live_run(void)
+@@ -2508,6 +2547,7 @@ cam_live_run(void)
  		return;
  	}
  	int bad = cam_write_table(&cam_init, "init") + cam_write_table(&cam_mode_tab, "mode");

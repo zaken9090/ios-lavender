@@ -72,3 +72,57 @@ s = s.replace(o, '''	for (uint32_t j = 0; ok && j < 52; j++) {
 	}
 ''' + o)
 open(p, 'w', newline='\n').write(s)
+# lv:vfw OFF VALUE (hex both): a VFE0 register of the defect pixel blocks, written at every start of frame
+p = root + '/bsd/dev/sweet_cam.c'
+s = open(p, newline='').read()
+o = '		if (vf_lsc_done != lsc_gen'
+assert s.count(o) == 1
+s = s.replace(o, '''		for (uint32_t i = 0; i < vfw_n; i++) {
+			wr(cr_vfe, vfw_o[i], vfw_v[i]);
+		}
+''' + o)
+o = 'static void\nvf_irq(uint32_t s0)\n{\n'
+assert s.count(o) == 1
+s = s.replace(o, '''static uint32_t vfw_o[64], vfw_v[64], vfw_n;
+void lv_vfw(uint32_t o, uint32_t v);
+void
+lv_vfw(uint32_t o, uint32_t v)
+{
+	uint32_t k = 0;
+	if ((o & 3) != 0 || !(o == 0x040 || (o >= 0x5c4 && o <= 0x648) || (o >= 0xcb4 && o <= 0xcdc))) {
+		printf("LV VFE: DIAG vfw: not 0x%x\\n", o);
+		return;
+	}
+	while (k < vfw_n && vfw_o[k] != o) {
+		k++;
+	}
+	if (k < 64) {
+		printf("LV VFE: DIAG vfw 0x%x: 0x%x -> 0x%x\\n", o, vf_on ? rd(cr_vfe, o) : 0, v);
+		vfw_v[k] = v;
+		vfw_o[k] = o;
+		OSMemoryBarrier();
+		vfw_n = k == vfw_n ? k + 1 : vfw_n;
+	}
+}
+
+''' + o)
+open(p, 'w', newline='\n').write(s)
+p = root + '/bsd/dev/sweet_usb.c'
+s = open(p, newline='').read()
+o = '	} else if (strncmp(cmd, "lv:cpw ", 7) == 0) {\n'
+assert s.count(o) == 1
+s = s.replace(o, '''	} else if (strncmp(cmd, "lv:vfw ", 7) == 0) {
+		extern void lv_vfw(uint32_t o, uint32_t v);
+		const char *a = cmd + 7;
+		uint32_t n[2] = { 0, 0 };
+		for (unsigned k = 0; k < 2; k++) {
+			while (*a == ' ') {
+				a++;
+			}
+			for (; *a != 0 && *a != ' '; a++) {
+				n[k] = n[k] * 16 + (uint32_t)(*a <= '9' ? *a - '0' : (*a | 32) - 'a' + 10);
+			}
+		}
+		lv_vfw(n[0], n[1]);
+''' + o)
+open(p, 'w', newline='\n').write(s)

@@ -40,13 +40,32 @@ static uint32_t cam_lsc_mean[2];        /* the green's mean gain */
 static uint32_t lsc_day = 70, lsc_dim = 40;
 static volatile uint32_t lsc_pct = 70, lsc_gen;
 
-/* the mesh, and how much of it is in force (1/256) */
-const uint16_t *lv_cam_lsc(unsigned front, uint32_t *part);
-const uint16_t *
-lv_cam_lsc(unsigned front, uint32_t *part)
+/* a node's gain in force */
+static uint32_t
+lsc_node(uint32_t g)
 {
-	*part = lsc_pct * 256 / 100;
-	return cam_lsc_state[front & 1] == 1 ? &cam_lsc[front & 1][0][0] : NULL;
+	g = 1024 + (MAX(g, 1024) - 1024) * lsc_pct / 100;
+	return MIN(g, 8191);
+}
+
+/* the gains in force over the raw frame, for a conversion on the CPU (one caller at a time); NULL: none */
+const uint16_t *lv_cam_lsc(unsigned front);
+const uint16_t *
+lv_cam_lsc(unsigned front)
+{
+	static uint16_t now[4 * LSC_N];
+	static uint32_t gen, cam = 2;
+	if (cam_lsc_state[front & 1] != 1) {
+		return NULL;
+	}
+	if (cam != (front & 1) || gen != lsc_gen) {
+		cam = front & 1;
+		gen = lsc_gen;
+		for (uint32_t i = 0; i < 4 * LSC_N; i++) {
+			now[i] = (uint16_t)lsc_node(cam_lsc[cam][i / LSC_N][i % LSC_N]);
+		}
+	}
+	return now;
 }
 
 /* a raw picture's mean level as the exposure is to see it; total: the gain, 1/16 (the correction follows it slowly) */
@@ -152,8 +171,8 @@ vf_lsc_at(const uint16_t *m, int32_t x, int32_t y)      /* 1/256 of a cell of th
 	const int32_t fx = x - i * 256, fy = y - j * 256;       /* (a little outside: the cell's slope goes on) */
 	const uint16_t *a = m + 17 * j + i, *b = a + 17;
 	const int32_t t = a[0] * 256 + (a[1] - a[0]) * fx, u = b[0] * 256 + (b[1] - b[0]) * fx;
-	const int32_t g = 1024 + ((int32_t)(((int64_t)t * 256 + (int64_t)(u - t) * fy) >> 16) - 1024) * (int32_t)lsc_pct / 100;
-	return g < 1024 ? 1024 : g > 8191 ? 8191 : g;
+	const int32_t g = (int32_t)(((int64_t)t * 256 + (int64_t)(u - t) * fy) >> 16);
+	return g < 0 ? 0 : g;
 }
 
 static uint32_t vf_lsc_cx, vf_lsc_cy, vf_lsc_bank, vf_lsc_done;
@@ -165,8 +184,7 @@ vf_lsc(bool first)
 	static const uint32_t rear[11] = { 0x0b3c0000, 0x003f003f, 0x4800001f, 0x0800001f, 0, 0, 0, 0x48000000, 0x0000900c, 0, 0 };
 	static const uint32_t front[11] = { 0x0b3c0000, 0x00410041, 0x47c1f020, 0x07c1f020, 0, 0, 0, 0x1f07c000, 0x00004000, 0, 0 };
 	static uint32_t t[2][LSC_N];
-	uint32_t part;
-	const uint16_t *m = lv_cam_lsc(cam_front, &part);
+	const uint16_t *m = cam_lsc_state[cam_front & 1] == 1 ? &cam_lsc[cam_front & 1][0][0] : NULL;
 	const uint32_t cx = vf_lsc_cx, cy = vf_lsc_cy;
 	const int32_t cell = cam_front ? 66 : 64, ox = cam_front ? 0 : 12, oy = cam_front ? 4 : 9;
 	if (m == NULL) {
@@ -179,8 +197,12 @@ vf_lsc(bool first)
 			const int32_t x = ((int32_t)cx / 2 + cell * i - ox) * 16 * 256 / (int32_t)(cr_w / 2);
 			const int32_t y = ((int32_t)cy / 2 + cell * j - oy) * 12 * 256 / (int32_t)(cr_h / 2);
 			const uint32_t k = (uint32_t)(17 * j + i);
-			t[0][k] = (uint32_t)vf_lsc_at(m + LSC_N, x, y) << 13 | (uint32_t)vf_lsc_at(m, x, y);                    /* Gr, R */
-			t[1][k] = (uint32_t)vf_lsc_at(m + 2 * LSC_N, x, y) << 13 | (uint32_t)vf_lsc_at(m + 3 * LSC_N, x, y);    /* Gb, B */
+			uint32_t g[4];
+			for (uint32_t c = 0; c < 4; c++) {
+				g[c] = lsc_node((uint32_t)vf_lsc_at(m + c * LSC_N, x, y));
+			}
+			t[0][k] = g[1] << 13 | g[0];            /* Gr, R */
+			t[1][k] = g[2] << 13 | g[3];            /* Gb, B */
 		}
 	}
 	for (uint32_t i = 0; first && i < 11; i++) {
@@ -234,11 +256,10 @@ edit('iokit/Kernel/arm/LavenderIspNeon.h', [
     ('	uint32_t awr, awb;                      /* the white balance in force / 256 (the near-grey test) */\n',
      '''	uint32_t awr, awb;                      /* the white balance in force / 256 (the near-grey test) */
 	const uint16_t *lsc;                    /* (mk_lsc.py) R, Gr, Gb, B: 17 x 13 gains over the raw frame, 1024 = 1.0; or NULL */
-	uint32_t lscp;                          /* the part of them in force, 1/256 */
 '''),
     ('''/*
  * One raw line to gamma-coded bytes, each sample''', '''/*
- * lavender (mk_lsc.py): a raw line's shading gains (8192 = 1.0, below 4) at every 16th sample, for its even and odd samples
+ * lavender (mk_lsc.py): a raw line's shading gains (4096 = 1.0, below 8) at every 16th sample, for its even and odd samples
  */
 static inline void
 ispn_shade(const struct ispn_job *j, uint32_t r, bool gfirst, int ix, int16_t (*d)[2])
@@ -251,8 +272,7 @@ ispn_shade(const struct ispn_job *j, uint32_t r, bool gfirst, int ix, int16_t (*
 		for (uint32_t x = 0; x <= j->rw; x += 16) {
 			const uint32_t u = x * 256 / (j->rw / 16), i = u >= 16 * 256 ? 15 : u >> 8, fx = u - i * 256;
 			const uint32_t p = a[i] * (256 - fx) + a[i + 1] * fx, q = b[i] * (256 - fx) + b[i + 1] * fx;
-			const uint32_t v = (p * (256 - fy) + q * fy) >> 13;     /* 8192 = 1.0 */
-			const uint32_t g = 8192 + (((v < 8192 ? 8192 : v) - 8192) * j->lscp >> 8);
+			const uint32_t g = (p * (256 - fy) + q * fy) >> 14;
 			d[x / 16][c] = (int16_t)(g > 32767 ? 32767 : g);
 		}
 	}
@@ -280,8 +300,8 @@ ispn_shade(const struct ispn_job *j, uint32_t r, bool gfirst, int ix, int16_t (*
 			memcpy(&q1, sg[x / 16 + 1], 4);
 			const int16x8_t g0 = vreinterpretq_s16_s32(vdupq_n_s32(q0));
 			const int16x8_t dg = vsubq_s16(vreinterpretq_s16_s32(vdupq_n_s32(q1)), g0);
-			v0 = vqshlq_n_s16(vqrdmulhq_s16(v0, vaddq_s16(g0, vqrdmulhq_s16(dg, r0))), 2);
-			v1 = vqshlq_n_s16(vqrdmulhq_s16(v1, vaddq_s16(g0, vqrdmulhq_s16(dg, r1))), 2);
+			v0 = vqshlq_n_s16(vqrdmulhq_s16(v0, vaddq_s16(g0, vqrdmulhq_s16(dg, r0))), 3);
+			v1 = vqshlq_n_s16(vqrdmulhq_s16(v1, vaddq_s16(g0, vqrdmulhq_s16(dg, r1))), 3);
 		}
 		const int16x8_t l0 = vqshlq_s16(vqdmulhq_s16(v0, gm), gk);
 		const int16x8_t l1 = vqshlq_s16(vqdmulhq_s16(v1, gm), gk);
@@ -290,8 +310,8 @@ ispn_shade(const struct ispn_job *j, uint32_t r, bool gfirst, int ix, int16_t (*
 ])
 edit('iokit/Kernel/arm/LavenderNeon.cpp', [
     ('void lv_ispn_colour(const int32_t *m, bool full, bool m709, int16_t *col);\nvoid\n',
-     'void lv_ispn_colour(const int32_t *m, bool full, bool m709, int16_t *col);\nconst uint16_t *lv_cam_lsc(unsigned front, uint32_t *part);             /* lavender (mk_lsc.py) */\nvoid\n'),
-    ('	ispn_prepare(j);\n	return true;', '	j->lsc = lv_cam_lsc(front, &j->lscp);   /* (mk_lsc.py) */\n	ispn_prepare(j);\n	return true;'),
+     'void lv_ispn_colour(const int32_t *m, bool full, bool m709, int16_t *col);\nconst uint16_t *lv_cam_lsc(unsigned front);             /* lavender (mk_lsc.py) */\nvoid\n'),
+    ('	ispn_prepare(j);\n	return true;', '	j->lsc = lv_cam_lsc(front);             /* (mk_lsc.py) */\n	ispn_prepare(j);\n	return true;'),
 ])
 edit('iokit/Kernel/arm/LavenderIsp.cpp', [
     ('				uint64_t want = lv_cam_live_ae(s_cam_lin16);\n', """				uint32_t exp0 = 0, gain0 = 0x20, vts0 = 0;      /* (mk_lsc.py) */

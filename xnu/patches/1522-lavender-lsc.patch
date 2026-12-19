@@ -1,20 +1,20 @@
-From 3369bff7979045536bebea650e02813387fdc04a Mon Sep 17 00:00:00 2001
+From e42f9bbeb4c998c3795e8b160feb08d0144c216e Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 03:58:39 +0000
+Date: Sat, 19 Dec 2026 04:19:38 +0000
 Subject: [PATCH] lavender: lens shading from the module's own calibration
 
 ---
- bsd/dev/sweet_cam.c                | 170 ++++++++++++++++++++++++++++-
+ bsd/dev/sweet_cam.c                | 192 ++++++++++++++++++++++++++++-
  iokit/Kernel/arm/LavenderIsp.cpp   |   5 +-
- iokit/Kernel/arm/LavenderIspNeon.h |  49 ++++++++-
+ iokit/Kernel/arm/LavenderIspNeon.h |  47 ++++++-
  iokit/Kernel/arm/LavenderNeon.cpp  |   2 +
- 4 files changed, 220 insertions(+), 6 deletions(-)
+ 4 files changed, 240 insertions(+), 6 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 5b372a5..326aa09 100644
+index 5b372a5..e345898 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1770,6 +1770,168 @@ vf_stop(void)
+@@ -1770,6 +1770,190 @@ vf_stop(void)
  	printf("LV VFE: pixel path off (%u frames)\n", vf_frames);
  }
  
@@ -31,13 +31,32 @@ index 5b372a5..326aa09 100644
 +static uint32_t lsc_day = 70, lsc_dim = 40;
 +static volatile uint32_t lsc_pct = 70, lsc_gen;
 +
-+/* the mesh, and how much of it is in force (1/256) */
-+const uint16_t *lv_cam_lsc(unsigned front, uint32_t *part);
-+const uint16_t *
-+lv_cam_lsc(unsigned front, uint32_t *part)
++/* a node's gain in force */
++static uint32_t
++lsc_node(uint32_t g)
 +{
-+	*part = lsc_pct * 256 / 100;
-+	return cam_lsc_state[front & 1] == 1 ? &cam_lsc[front & 1][0][0] : NULL;
++	g = 1024 + (MAX(g, 1024) - 1024) * lsc_pct / 100;
++	return MIN(g, 8191);
++}
++
++/* the gains in force over the raw frame, for a conversion on the CPU (one caller at a time); NULL: none */
++const uint16_t *lv_cam_lsc(unsigned front);
++const uint16_t *
++lv_cam_lsc(unsigned front)
++{
++	static uint16_t now[4 * LSC_N];
++	static uint32_t gen, cam = 2;
++	if (cam_lsc_state[front & 1] != 1) {
++		return NULL;
++	}
++	if (cam != (front & 1) || gen != lsc_gen) {
++		cam = front & 1;
++		gen = lsc_gen;
++		for (uint32_t i = 0; i < 4 * LSC_N; i++) {
++			now[i] = (uint16_t)lsc_node(cam_lsc[cam][i / LSC_N][i % LSC_N]);
++		}
++	}
++	return now;
 +}
 +
 +/* a raw picture's mean level as the exposure is to see it; total: the gain, 1/16 (the correction follows it slowly) */
@@ -138,8 +157,8 @@ index 5b372a5..326aa09 100644
 +	const int32_t fx = x - i * 256, fy = y - j * 256;       /* (a little outside: the cell's slope goes on) */
 +	const uint16_t *a = m + 17 * j + i, *b = a + 17;
 +	const int32_t t = a[0] * 256 + (a[1] - a[0]) * fx, u = b[0] * 256 + (b[1] - b[0]) * fx;
-+	const int32_t g = 1024 + ((int32_t)(((int64_t)t * 256 + (int64_t)(u - t) * fy) >> 16) - 1024) * (int32_t)lsc_pct / 100;
-+	return g < 1024 ? 1024 : g > 8191 ? 8191 : g;
++	const int32_t g = (int32_t)(((int64_t)t * 256 + (int64_t)(u - t) * fy) >> 16);
++	return g < 0 ? 0 : g;
 +}
 +
 +static uint32_t vf_lsc_cx, vf_lsc_cy, vf_lsc_bank, vf_lsc_done;
@@ -151,8 +170,7 @@ index 5b372a5..326aa09 100644
 +	static const uint32_t rear[11] = { 0x0b3c0000, 0x003f003f, 0x4800001f, 0x0800001f, 0, 0, 0, 0x48000000, 0x0000900c, 0, 0 };
 +	static const uint32_t front[11] = { 0x0b3c0000, 0x00410041, 0x47c1f020, 0x07c1f020, 0, 0, 0, 0x1f07c000, 0x00004000, 0, 0 };
 +	static uint32_t t[2][LSC_N];
-+	uint32_t part;
-+	const uint16_t *m = lv_cam_lsc(cam_front, &part);
++	const uint16_t *m = cam_lsc_state[cam_front & 1] == 1 ? &cam_lsc[cam_front & 1][0][0] : NULL;
 +	const uint32_t cx = vf_lsc_cx, cy = vf_lsc_cy;
 +	const int32_t cell = cam_front ? 66 : 64, ox = cam_front ? 0 : 12, oy = cam_front ? 4 : 9;
 +	if (m == NULL) {
@@ -165,8 +183,12 @@ index 5b372a5..326aa09 100644
 +			const int32_t x = ((int32_t)cx / 2 + cell * i - ox) * 16 * 256 / (int32_t)(cr_w / 2);
 +			const int32_t y = ((int32_t)cy / 2 + cell * j - oy) * 12 * 256 / (int32_t)(cr_h / 2);
 +			const uint32_t k = (uint32_t)(17 * j + i);
-+			t[0][k] = (uint32_t)vf_lsc_at(m + LSC_N, x, y) << 13 | (uint32_t)vf_lsc_at(m, x, y);                    /* Gr, R */
-+			t[1][k] = (uint32_t)vf_lsc_at(m + 2 * LSC_N, x, y) << 13 | (uint32_t)vf_lsc_at(m + 3 * LSC_N, x, y);    /* Gb, B */
++			uint32_t g[4];
++			for (uint32_t c = 0; c < 4; c++) {
++				g[c] = lsc_node((uint32_t)vf_lsc_at(m + c * LSC_N, x, y));
++			}
++			t[0][k] = g[1] << 13 | g[0];            /* Gr, R */
++			t[1][k] = g[2] << 13 | g[3];            /* Gb, B */
 +		}
 +	}
 +	for (uint32_t i = 0; first && i < 11; i++) {
@@ -183,7 +205,7 @@ index 5b372a5..326aa09 100644
  static void
  vf_start(void)
  {
-@@ -1795,6 +1957,8 @@ vf_start(void)
+@@ -1795,6 +1979,8 @@ vf_start(void)
  	}
  	vf_w = w;
  	vf_h = h;
@@ -192,7 +214,7 @@ index 5b372a5..326aa09 100644
  	(void)cam_rcg(0x3600, 0x603, "vfe0");             /* the pixel path needs 300 MHz (CAMIF errors at 120) */
  	wr(cr_mux, 0x020, (rd(cr_mux, 0x020) & ~0xfu) | 1);     /* CSID1 into VFE0's pixel interface */
  	wr(cr_vfe, 0x050, cam_front ? 2 : 1);           /* Bayer order: main GRBG, front BGGR */
-@@ -1820,7 +1984,7 @@ vf_start(void)
+@@ -1820,7 +2006,7 @@ vf_start(void)
  	vf_col_done = vf_col_gen;
  	vf_convert(vf_want_full);
  	/* modules: linearization, demux, demosaic + its colour; matrix, gamma, YCbCr; the viewfinder scaler and crop */
@@ -201,7 +223,7 @@ index 5b372a5..326aa09 100644
  	wr(cr_vfe, 0x048, 0x2a);
  	wr(cr_vfe, 0x04c, 0x19);
  	static const uint32_t ct[8] = { 0x400, 0, 0x4000000, 0, 0, 0x400, 0xffffff, 0 };    /* the output's transform: none */
-@@ -1913,6 +2077,9 @@ vf_irq(uint32_t s0)
+@@ -1913,6 +2099,9 @@ vf_irq(uint32_t s0)
  			vf_col_done = vf_col_gen;
  			vf_colour();
  		}
@@ -211,7 +233,7 @@ index 5b372a5..326aa09 100644
  		wr(cr_vfe, 0x4ac, 1);
  	}
  }
-@@ -2319,6 +2486,7 @@ cam_live_run(void)
+@@ -2319,6 +2508,7 @@ cam_live_run(void)
  		return;
  	}
  	int bad = cam_write_table(&cam_init, "init") + cam_write_table(&cam_mode_tab, "mode");
@@ -243,24 +265,23 @@ index fadd58c..559a89f 100644
  				static uint32_t dgmax;          /* lavender (mk_ispdgmax.py) */
  				if (dgmax == 0) {
 diff --git a/iokit/Kernel/arm/LavenderIspNeon.h b/iokit/Kernel/arm/LavenderIspNeon.h
-index aed3f30..daa3022 100755
+index aed3f30..ce50e36 100755
 --- a/iokit/Kernel/arm/LavenderIspNeon.h
 +++ b/iokit/Kernel/arm/LavenderIspNeon.h
-@@ -29,6 +29,8 @@ struct ispn_job {
+@@ -29,6 +29,7 @@ struct ispn_job {
  	uint32_t gain[3];                       /* R G B: digital gain x white balance, 1.0 = 65536 */
  	uint32_t ax0, ax1, ay0, ay1;            /* the AF window, output samples */
  	uint32_t awr, awb;                      /* the white balance in force / 256 (the near-grey test) */
 +	const uint16_t *lsc;                    /* (mk_lsc.py) R, Gr, Gb, B: 17 x 13 gains over the raw frame, 1024 = 1.0; or NULL */
-+	uint32_t lscp;                          /* the part of them in force, 1/256 */
  	/* set by ispn_prepare */
  	int16_t gm[3];
  	int gk[3];
-@@ -197,13 +199,41 @@ ispn_gamma(int16x8_t a, int16x8_t b, const struct ispn_gam *g)
+@@ -197,13 +198,40 @@ ispn_gamma(int16x8_t a, int16x8_t b, const struct ispn_gam *g)
  	return vorrq_u8(y, vqtbl4q_u8(g->low, lo));
  }
  
 +/*
-+ * lavender (mk_lsc.py): a raw line's shading gains (8192 = 1.0, below 4) at every 16th sample, for its even and odd samples
++ * lavender (mk_lsc.py): a raw line's shading gains (4096 = 1.0, below 8) at every 16th sample, for its even and odd samples
 + */
 +static inline void
 +ispn_shade(const struct ispn_job *j, uint32_t r, bool gfirst, int ix, int16_t (*d)[2])
@@ -273,8 +294,7 @@ index aed3f30..daa3022 100755
 +		for (uint32_t x = 0; x <= j->rw; x += 16) {
 +			const uint32_t u = x * 256 / (j->rw / 16), i = u >= 16 * 256 ? 15 : u >> 8, fx = u - i * 256;
 +			const uint32_t p = a[i] * (256 - fx) + a[i + 1] * fx, q = b[i] * (256 - fx) + b[i + 1] * fx;
-+			const uint32_t v = (p * (256 - fy) + q * fy) >> 13;     /* 8192 = 1.0 */
-+			const uint32_t g = 8192 + (((v < 8192 ? 8192 : v) - 8192) * j->lscp >> 8);
++			const uint32_t g = (p * (256 - fy) + q * fy) >> 14;
 +			d[x / 16][c] = (int16_t)(g > 32767 ? 32767 : g);
 +		}
 +	}
@@ -298,7 +318,7 @@ index aed3f30..daa3022 100755
  	const struct ispn_unp un = ispn_unp_init();
  	struct ispn_gam g;
  	g.low = vld1q_u8_x4(j->glow);
-@@ -228,8 +258,18 @@ ispn_code(const struct ispn_job *j, uint8_t *d, const uint8_t *s, bool gfirst, i
+@@ -228,8 +256,18 @@ ispn_code(const struct ispn_job *j, uint8_t *d, const uint8_t *s, bool gfirst, i
  			gs = vpadalq_u16(vpadalq_u16(gs, vandq_u16(p0, green)), vandq_u16(p1, green));
  		}
  		/* (v - 64) x gain >> 16, 10 bits: (v << 5) x gm / 32768, shifted up by gk */
@@ -311,15 +331,15 @@ index aed3f30..daa3022 100755
 +			memcpy(&q1, sg[x / 16 + 1], 4);
 +			const int16x8_t g0 = vreinterpretq_s16_s32(vdupq_n_s32(q0));
 +			const int16x8_t dg = vsubq_s16(vreinterpretq_s16_s32(vdupq_n_s32(q1)), g0);
-+			v0 = vqshlq_n_s16(vqrdmulhq_s16(v0, vaddq_s16(g0, vqrdmulhq_s16(dg, r0))), 2);
-+			v1 = vqshlq_n_s16(vqrdmulhq_s16(v1, vaddq_s16(g0, vqrdmulhq_s16(dg, r1))), 2);
++			v0 = vqshlq_n_s16(vqrdmulhq_s16(v0, vaddq_s16(g0, vqrdmulhq_s16(dg, r0))), 3);
++			v1 = vqshlq_n_s16(vqrdmulhq_s16(v1, vaddq_s16(g0, vqrdmulhq_s16(dg, r1))), 3);
 +		}
 +		const int16x8_t l0 = vqshlq_s16(vqdmulhq_s16(v0, gm), gk);
 +		const int16x8_t l1 = vqshlq_s16(vqdmulhq_s16(v1, gm), gk);
  		vst1q_u8(d + x, ispn_gamma(l0, l1, &g));
  	}
  	d[-1] = d[1];
-@@ -359,7 +399,8 @@ ispn_line(const struct ispn_job *j, struct ispn_scratch *t, int32_t r, struct is
+@@ -359,7 +397,8 @@ ispn_line(const struct ispn_job *j, struct ispn_scratch *t, int32_t r, struct is
  	const uint32_t k = (uint32_t)r % 3;
  	if (t->ur[k] != (uint32_t)r) {
  		const bool odd = (r & 1) != 0, gfirst = j->front ? odd : !odd, stat = (r & 3) == 0;
@@ -330,14 +350,14 @@ index aed3f30..daa3022 100755
  		t->ur[k] = (uint32_t)r;
  	}
 diff --git a/iokit/Kernel/arm/LavenderNeon.cpp b/iokit/Kernel/arm/LavenderNeon.cpp
-index 500af19..f9be539 100644
+index 500af19..eb1087a 100644
 --- a/iokit/Kernel/arm/LavenderNeon.cpp
 +++ b/iokit/Kernel/arm/LavenderNeon.cpp
 @@ -16,6 +16,7 @@ extern "C" {
  bool lv_ispn_begin(const uint8_t *raw, const uint32_t *geo, const uint32_t *gain, const uint32_t *af, uint32_t awr,
      uint32_t awb, bool front, bool full, const int16_t *col, const int16_t *nr);
  void lv_ispn_colour(const int32_t *m, bool full, bool m709, int16_t *col);
-+const uint16_t *lv_cam_lsc(unsigned front, uint32_t *part);             /* lavender (mk_lsc.py) */
++const uint16_t *lv_cam_lsc(unsigned front);             /* lavender (mk_lsc.py) */
  void
  lv_ispn_colour(const int32_t *m, bool full, bool m709, int16_t *col)            /* lavender (mk_ispccm.py) */
  {
@@ -345,7 +365,7 @@ index 500af19..f9be539 100644
  	j->ay1 = af[3];
  	j->awr = awr;
  	j->awb = awb;
-+	j->lsc = lv_cam_lsc(front, &j->lscp);   /* (mk_lsc.py) */
++	j->lsc = lv_cam_lsc(front);             /* (mk_lsc.py) */
  	ispn_prepare(j);
  	return true;
  }
