@@ -1,15 +1,16 @@
-From 9b72474e61c70d5fbfe3b5afeb80cd5b5738fc8f Mon Sep 17 00:00:00 2001
+From b2acde3fdbdf76cf9d63bd516b2ae01c80fcdc73 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 04:56:28 +0000
+Date: Sat, 19 Dec 2026 05:15:32 +0000
 Subject: [PATCH] lavender: DIAG lv:cpw
 
 ---
- bsd/dev/sweet_cam.c | 83 ++++++++++++++++++++++++++++++++++++++++-----
- bsd/dev/sweet_usb.c | 31 +++++++++++++++++
- 2 files changed, 106 insertions(+), 8 deletions(-)
+ bsd/dev/sweet_cam.c                | 85 ++++++++++++++++++++++++++----
+ bsd/dev/sweet_usb.c                | 31 +++++++++++
+ iokit/Kernel/arm/LavenderVenus.cpp |  7 +++
+ 3 files changed, 114 insertions(+), 9 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 33c16ff..6b9f56c 100644
+index 33c16ff..8ae516c 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -1632,12 +1632,13 @@ vf_lin(uint32_t g256)
@@ -90,7 +91,7 @@ index 33c16ff..6b9f56c 100644
  	vf_convert(vf_want_full);
  	/* modules: linearization, demux, demosaic + its colour; matrix, gamma, YCbCr; the viewfinder scaler and crop */
 -	wr(cr_vfe, 0x040, (vf_lsc(true) ? 0x706 : 0x606) | (vf_hot_on() ? 0x40 : 0));      /* (mk_lsc.py) lens shading */
-+	wr(cr_vfe, 0x040, (!(vfw_mode & 8) && vf_lsc(true) ? 0x706 : 0x606) | (vf_hot_on() ? 0x40 : 0));      /* (mk_lsc.py) lens shading */
++	wr(cr_vfe, 0x040, (!(vfw_mode & 8) && vf_lsc(true) ? 0x706 : 0x606) | (vf_hot_on() && !(vfw_mode & 0x40) ? 0x40 : 0));      /* (mk_lsc.py) lens shading */
  	wr(cr_vfe, 0x048, 0x2a);
  	wr(cr_vfe, 0x04c, 0x19);
  	static const uint32_t ct[8] = { 0x400, 0, 0x4000000, 0, 0, 0x400, 0xffffff, 0 };    /* the output's transform: none */
@@ -179,6 +180,15 @@ index 33c16ff..6b9f56c 100644
  	m[790 + 63 * n] = CP_TRAILER;
  	return 791 + 63 * n;
  }
+@@ -3635,7 +3702,7 @@ bool lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, ui
+ bool
+ lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t dg)
+ {
+-	if (!lv_cam_cpp_enabled() || (W & 15) != 0 || (H & 3) != 0 || W < 320 || W > 2560 || H < 64 || H > 2160) {
++	if ((vfw_mode & 0x20) != 0 || !lv_cam_cpp_enabled() || (W & 15) != 0 || (H & 3) != 0 || W < 320 || W > 2560 || H < 64 || H > 2160) {
+ 		return false;
+ 	}
+ 	for (unsigned i = 0; i < 4; i++) {
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index e7db846..55d9989 100644
 --- a/bsd/dev/sweet_usb.c
@@ -221,6 +231,31 @@ index e7db846..55d9989 100644
  	} else if (strcmp(cmd, "lv:camid") == 0) {
  		extern void lv_cam_id(void);            /* lavender (mk_camid.py): bsd/dev/sweet_cam.c */
  		lv_cam_id();
+diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
+index 16a81a1..b12411c 100644
+--- a/iokit/Kernel/arm/LavenderVenus.cpp
++++ b/iokit/Kernel/arm/LavenderVenus.cpp
+@@ -561,6 +561,9 @@ iommu_unmap(uint32_t iova, uint32_t total)
+ 	if (iova < IOVA_WIN || total == 0) {
+ 		return;
+ 	}
++	if (iova <= 0xc0d00000u) {
++		LOG("DIAG t=%u unmap %#x + %#x", ms(), iova, total);
++	}
+ 	IOLockLock(s_iommu_lock);
+ 	uint32_t span = (total + 4096 + 0xfffff) & ~0xfffffu;  /* as iommu_map: a guard page, whole granules */
+ 	for (uint32_t off = 0; off < span; off += 4096) {
+@@ -3480,6 +3483,10 @@ ve_bringup(struct vesess *e, uint32_t bitrate, uint32_t qp, uint32_t flags)
+ 		return false;
+ 	}
+ 	LOG("t=%u ENC LOAD/START done", ms());
++	for (unsigned i = 0; i < e->nintl; i++) {
++		LOG("DIAG ENC %#x internal %u at %#x size %#x", e->sid, i, e->intl[i].iova, e->intl[i].size);
++	}
++	LOG("DIAG ENC %#x inputs %#x %#x outputs %#x %#x", e->sid, e->in[0].iova, e->in[1].iova, e->out[0].iova, e->out[1].iova);
+ 	for (unsigned i = 0; i < e->nout; i++) {
+ 		ve_ftb(e, i);
+ 	}
 -- 
 2.53.0
 

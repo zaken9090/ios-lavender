@@ -163,3 +163,28 @@ sub('(vf_lsc(true) ? 0x706 : 0x606)', '(!(vfw_mode & 8) && vf_lsc(true) ? 0x706 
 sub('	vf_dmi32(0x116, 64, NULL, 0x40000, 16);\n', '	vf_dmi32(0x116, 64, NULL, vfw_mode & 16 ? 0 : 0x40000, vfw_mode & 16 ? 0 : 16);\n')
 sub('	vf_dmi32(0x117, 64, NULL, 0x40000, 16);\n', '	vf_dmi32(0x117, 64, NULL, vfw_mode & 16 ? 0 : 0x40000, vfw_mode & 16 ? 0 : 16);\n')
 open(p, 'w', newline='\n').write(s)
+# where the encoder's buffers lie in the window; map and unmap near the address that faulted
+p = root + '/iokit/Kernel/arm/LavenderVenus.cpp'
+s = open(p, newline='').read()
+sub('''	LOG("t=%u ENC LOAD/START done", ms());
+''', '''	LOG("t=%u ENC LOAD/START done", ms());
+	for (unsigned i = 0; i < e->nintl; i++) {
+		LOG("DIAG ENC %#x internal %u at %#x size %#x", e->sid, i, e->intl[i].iova, e->intl[i].size);
+	}
+	LOG("DIAG ENC %#x inputs %#x %#x outputs %#x %#x", e->sid, e->in[0].iova, e->in[1].iova, e->out[0].iova, e->out[1].iova);
+''')
+sub('''	IOLockLock(s_iommu_lock);
+	uint32_t span = (total + 4096 + 0xfffff) & ~0xfffffu;  /* as iommu_map: a guard page, whole granules */
+''', '''	if (iova <= 0xc0d00000u) {
+		LOG("DIAG t=%u unmap %#x + %#x", ms(), iova, total);
+	}
+	IOLockLock(s_iommu_lock);
+	uint32_t span = (total + 4096 + 0xfffff) & ~0xfffffu;  /* as iommu_map: a guard page, whole granules */
+''')
+open(p, 'w', newline='\n').write(s)
+# lv:vfw f00 bits 20: no CPP, 40: no hot pixel block
+p = root + '/bsd/dev/sweet_cam.c'
+s = open(p, newline='').read()
+sub('	if (!lv_cam_cpp_enabled() || (W & 15) != 0', '	if ((vfw_mode & 0x20) != 0 || !lv_cam_cpp_enabled() || (W & 15) != 0')
+sub('| (vf_hot_on() ? 0x40 : 0));', '| (vf_hot_on() && !(vfw_mode & 0x40) ? 0x40 : 0));')
+open(p, 'w', newline='\n').write(s)
