@@ -350,7 +350,7 @@ typedef struct {
 
 /* ---- MTLTexture ---- */
 /* DIAG lv_gnrdiag: what the steps of the camera's still noise reduction return */
-#define GD_N 14
+#define GD_N 28
 static struct { const char *cls, *sel; long (*orig)(id, SEL, long, long, long, long, long, long); } gd_m[GD_N] = {
 	{ "PyramidStage", "runWithFilters:", 0 }, { "PyramidStage", "runGPUWithFilters:doShift:", 0 },
 	{ "PyramidStage", "useM2M", 0 }, { "DenoiseRemixStage", "setUniforms:", 0 },
@@ -362,6 +362,20 @@ static struct { const char *cls, *sel; long (*orig)(id, SEL, long, long, long, l
 	{ "DenoiseFusePipeline", "resizeBuffersIfNeededWithWidth:height:", 0 },
 	{ "AMBNRStage", "setResourcesWithPyramid:laplacianPyramid:denoisedPyramid:", 0 },
 	{ "PyramidStage", "isEqual:", 0 },
+	{ "GNRProcessor", "_multiFrameProcessing", 0 },
+	{ "GNRProcessor", "_registerImages:", 0 },
+	{ "GNRProcessor", "_fuseImages:", 0 },
+	{ "GNRProcessor", "_selectErrorRecoveryFrame", 0 },
+	{ "DenoiseFusePipeline", "fuseImages:config:properties:pbEV0Properties:tuningParams:validBufferRect:", 0 },
+	{ "DenoiseFusePipeline", "reAliasPyramidsIntoIntermediateBuffersUsingOutput:", 0 },
+	{ "FusionRemixStage", "prepareForFusion:config:fusedPyramid:preAllocatedBuffers:exposures:tuningParams:", 0 },
+	{ "FusionRemixStage", "selectHdrFusionReferenceFrame:config:exposures:tuningParams:outputFusionMode:", 0 },
+	{ "FusionRemixStage", "detectFlickerForHDR:config:exposures:tuningParams:height:", 0 },
+	{ "FusionRemixStage", "estimateDCValues:ambnrBuffers:", 0 },
+	{ "FusionRemixStage", "initBandFusion:", 0 },
+	{ "FusionRemixStageShared", "getShaders:fusionType:fp16:staticOIS:reduceOisGhosting:fusionAlignment:", 0 },
+	{ "BilateralGrid", "initWithContext:normalizeGridConfidence:", 0 },
+	{ "BilateralGrid", "blurAndNormalize:grid_tmp_tex:", 0 },
 };
 static long
 gd_call(int i, id self, SEL c, long a, long b, long d, long e, long f, long g)
@@ -373,16 +387,18 @@ gd_call(int i, id self, SEL c, long a, long b, long d, long e, long f, long g)
 }
 #define GD(n) static long gd_##n(id s, SEL c, long a, long b, long d, long e, long f, long g) { return gd_call(n, s, c, a, b, d, e, f, g); }
 GD(0) GD(1) GD(2) GD(3) GD(4) GD(5) GD(6) GD(7) GD(8) GD(9) GD(10) GD(11) GD(12) GD(13)
+GD(14) GD(15) GD(16) GD(17) GD(18) GD(19) GD(20) GD(21) GD(22) GD(23) GD(24) GD(25) GD(26) GD(27)
 static void
 lv_gnrdiag(void)
 {
 	static bool done;
-	void *const w[GD_N] = { gd_0, gd_1, gd_2, gd_3, gd_4, gd_5, gd_6, gd_7, gd_8, gd_9, gd_10, gd_11, gd_12, gd_13 };
+	void *const w[GD_N] = { gd_0, gd_1, gd_2, gd_3, gd_4, gd_5, gd_6, gd_7, gd_8, gd_9, gd_10, gd_11, gd_12, gd_13,
+	    gd_14, gd_15, gd_16, gd_17, gd_18, gd_19, gd_20, gd_21, gd_22, gd_23, gd_24, gd_25, gd_26, gd_27 };
 	if (done || lv_bootarg("lv_gnrdiag", 0) == 0) {
 		return;
 	}
 	done = true;
-	for (int i = 0; i < GD_N - 1; i++) {
+	for (int i = 0; i < GD_N; i++) {
 		Class c = objc_getClass(gd_m[i].cls);
 		Method m = c != Nil ? class_getInstanceMethod(c, sel_registerName(gd_m[i].sel)) : NULL;
 		if (m != NULL) {
