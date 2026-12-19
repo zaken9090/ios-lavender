@@ -1,18 +1,18 @@
-From 869dec7ac1ac294a3e9b38c634c71a485537a583 Mon Sep 17 00:00:00 2001
+From aa4fe50f2a11e17a9bdb9901b6932ddeda8e41fb Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 00:42:31 +0000
+Date: Sat, 19 Dec 2026 00:54:02 +0000
 Subject: [PATCH] lavender: photos at the back sensor's 12 megapixels
 
 ---
- bsd/dev/sweet_cam.c              | 274 ++++++++++++++++++++++++++++++-
- iokit/Kernel/arm/LavenderIsp.cpp | 157 +++++++++++++++++-
- 2 files changed, 423 insertions(+), 8 deletions(-)
+ bsd/dev/sweet_cam.c              | 298 ++++++++++++++++++++++++++++++-
+ iokit/Kernel/arm/LavenderIsp.cpp | 157 +++++++++++++++-
+ 2 files changed, 447 insertions(+), 8 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 246182c..ff80811 100644
+index 246182c..8ba4139 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -2020,6 +2020,271 @@ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
+@@ -2020,6 +2020,295 @@ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
  	return 0;
  }
  
@@ -85,21 +85,38 @@ index 246182c..ff80811 100644
 +static uint32_t sh_n;
 +static int32_t sh_ev[SH_MAX];
 +
++/* a marker in the frame's last bytes: still there at frame done: not written (whole) */
++static bool
++sh_mark(uint64_t pa, uint32_t bytes, bool set)
++{
++	static vm_offset_t va;
++	const uint64_t last = pa + bytes - 8, page = last & ~(uint64_t)PAGE_MASK;
++	if (va == 0) {
++		va = ml_io_map(page, PAGE_SIZE);
++	}
++	volatile uint64_t *p = (volatile uint64_t *)(va + (vm_offset_t)(last - page));
++	if (set) {
++		*p = RDI_MARK;
++		__asm__ volatile ("dsb sy" ::: "memory");
++	}
++	return *p == RDI_MARK;
++}
++
 +/*
 + * Frames of the stream go into the buffer one by one: the write master drops all others (its frame pattern, changed at a
-+ * start of frame, holds from the next one on). The exposure of the next frame is written when one is there.
++ * start of frame, holds from the next one on). The stream starts with the first frame wanted: a pattern that began with
++ * nothing to write left the first frame out. The exposure of the next frame is written when one is there.
 + */
 +static bool
 +cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
 +{
 +	const uint64_t pa = sh_pa(), t0 = mach_absolute_time();
 +	uint64_t t1, t2, t3, n1, n2, n3;
-+	uint32_t vts = 0, got = 0, ovf = 0, skip = 1, e, g;
++	uint32_t vts = 0, got = 0, ovf = 0, lost = 0, skip = 0, e, g;
 +	const uint32_t n = sh_n;
 +	int bad = 0;
 +
 +	(void)PE_parse_boot_argn("lv_shot_skip", &skip, sizeof(skip));
-+	skip = skip < 1 ? 1 : skip;
 +	vf_stop();
 +	vf_want_w = 0;                          /* starts again when LavenderIsp asks */
 +	vf_gen = ~vf_want_gen;
@@ -120,12 +137,13 @@ index 246182c..ff80811 100644
 +		const uint32_t base = (uint32_t)((uint64_t)exp * vts / cam_live_vts);
 +		cam_ev(base, gain, sh_ev[0], vts - 16, &e, &g);
 +		(void)cam_live_expose(e, g);
-+		wr(cr_vfe, 0x0c4, 0);
++		wr(cr_vfe, 0x0c4, skip == 0 ? 0xffffffffu : 0);
++		(void)sh_mark(pa, sh_stride * sh_h, true);
 +		cam_wm0(pa);
 +		cam_irq_clear();
 +		bad += cam_write_table(&cam_start, "start");
 +		t1 = mach_absolute_time();
-+		uint32_t phase = 0, sofs = 0, need = skip, idle = 0;
++		uint32_t phase = skip == 0, sofs = 0, need = skip, idle = 0;
 +		while (got < n && idle < 1000 && cam_live_on) {
 +			const uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
 +			wr(cr_vfe, 0x064, s0);
@@ -136,9 +154,14 @@ index 246182c..ff80811 100644
 +				if (ovf != 0) {
 +					break;
 +				}
-+				got++;
 +				phase = 0;
 +				sofs = 0;
++				need = 0;
++				if (sh_mark(pa, sh_stride * sh_h, false)) {
++					lost++;                  /* once more */
++					continue;
++				}
++				got++;
 +				need = 2;
 +				idle = 0;
 +				if (got < n) {
@@ -155,6 +178,7 @@ index 246182c..ff80811 100644
 +					wr(cr_vfe, 0x4ac, 2);
 +					phase = 2;
 +				} else if (phase == 0 && sofs >= need && sh_state == 2) {
++					(void)sh_mark(pa, sh_stride * sh_h, true);
 +					wr(cr_vfe, 0x0c4, 0xffffffffu);
 +					wr(cr_vfe, 0x4ac, 2);
 +					phase = 1;
@@ -187,8 +211,8 @@ index 246182c..ff80811 100644
 +	absolutetime_to_nanoseconds(t1 - t0, &n1);
 +	absolutetime_to_nanoseconds(t2 - t1, &n2);
 +	absolutetime_to_nanoseconds(t3 - t2, &n3);
-+	printf("LV CAM: shot %ux%u at 0x%llx: %u of %u taken (overflow %u, errors %d, frame %u lines, the last one's exposure %u gain "
-+	    "0x%x); there %llu ms, stream %llu ms, back %llu ms\n", sh_w, sh_h, pa, got, n, ovf, bad, vts, known ? e : 0, known ? g : 0,
++	printf("LV CAM: shot %ux%u at 0x%llx: %u of %u taken (lost %u, overflow %u, errors %d, frame %u lines, the last one's exposure %u gain "
++	    "0x%x); there %llu ms, stream %llu ms, back %llu ms\n", sh_w, sh_h, pa, got, n, lost, ovf, bad, vts, known ? e : 0, known ? g : 0,
 +	    n1 / 1000000, n2 / 1000000, n3 / 1000000);
 +	return got == n;
 +}
@@ -284,7 +308,7 @@ index 246182c..ff80811 100644
  static void
  cam_live_run(void)
  {
-@@ -2067,7 +2332,7 @@ cam_live_run(void)
+@@ -2067,7 +2356,7 @@ cam_live_run(void)
  	bad += cam_write_table(&cam_start, "start");
  	printf("LV CAM: live: %s camera streaming %ux%u (%d table errors)\n", cam_front ? "front" : "main", RDI_W, RDI_H, bad);
  	uint64_t t0 = mach_absolute_time();
@@ -293,7 +317,7 @@ index 246182c..ff80811 100644
  	int werr = 0;
  	cam_live_up = 1;
  	(void)PE_parse_boot_argn("lv_vfe_pix", &vf_en, sizeof(vf_en));    /* lavender (mk_vfepix.py) */
-@@ -2080,9 +2345,14 @@ cam_live_run(void)
+@@ -2080,9 +2369,14 @@ cam_live_run(void)
  		wr(cr_ispif, 0x230, is);
  		wr(cr_ispif, 0x01c, 1);
  		vf_irq(s0);                     /* lavender (mk_vfepix.py) */

@@ -1,12 +1,12 @@
-From 69e0fd6e8371afe5ae0d304c50b8dadcbe8ec534 Mon Sep 17 00:00:00 2001
+From 31691dbb2a049b8d5d534b4a1d41f19550003458 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 00:42:31 +0000
+Date: Sat, 19 Dec 2026 00:54:02 +0000
 Subject: [PATCH] lavender: DIAG lv:still
 
 ---
  bsd/dev/sweet_usb.c              |  3 +++
- iokit/Kernel/arm/LavenderIsp.cpp | 36 ++++++++++++++++++++++++++++++++
- 2 files changed, 39 insertions(+)
+ iokit/Kernel/arm/LavenderIsp.cpp | 43 ++++++++++++++++++++++++++++++++
+ 2 files changed, 46 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index e7db846..abbb614 100644
@@ -23,7 +23,7 @@ index e7db846..abbb614 100644
  		extern void lv_cam_raw(const char *arg);        /* lavender (mk_camraw1.py): bsd/dev/sweet_cam.c */
  		lv_cam_raw(cmd + 9);
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 3b083ca..e5debe0 100644
+index 3b083ca..8b6ce7e 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -1910,6 +1910,39 @@ isp_take_img(uint32_t pi, struct isp_buf *bi)
@@ -76,6 +76,20 @@ index 3b083ca..e5debe0 100644
  		if (s_shot.raw != NULL) {
  			s_shot.raw = NULL;
  			if (!s_series.on || s_series.i + 1 == s_series.of) {
+@@ -2625,6 +2661,13 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 				memcpy(&ev, buf + 0xe + 2 * i, 2);
+ 				s_series.ev[i + 1] = ev;
+ 			}
++			int tev = 0;
++			if (PE_parse_boot_argn("lv_series_test", &tev, sizeof(tev)) && tev) {   /* DIAG */
++				static const int32_t te[5] = { 0, -512, 256, -256, 0 };
++				for (uint32_t i = 0; i <= n && i < 5; i++) {
++					s_series.ev[i] = te[i];
++				}
++			}
+ 			LOG("t=%u series of %u: %d %d %d %d (1/256 stops)", isp_ms(), n, s_series.ev[1], n > 1 ? s_series.ev[2] : 0,
+ 			    n > 2 ? s_series.ev[3] : 0, n > 3 ? s_series.ev[4] : 0);
+ 			OSMemoryBarrier();
 -- 
 2.53.0
 

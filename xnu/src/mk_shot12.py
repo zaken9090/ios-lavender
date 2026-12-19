@@ -11,7 +11,7 @@ through its two buffers. White balance, exposure and focus do not learn from thi
 
 In the dark (sensor gain over lv_shot_gain) the photo stays the 2000x1500 one: its pixels gather four times the light.
 
-boot-args: lv_shot=0 never; lv_shot_gain (32nds, 128 = 4x); lv_shot_skip: frames left out before the one taken (1);
+boot-args: lv_shot=0 never; lv_shot_gain (32nds, 128 = 4x); lv_shot_skip: frames left out before the first one taken (0);
 lv_shot_y, lv_shot_c: the noise reduction's widths, percent of the preview's.
 
 usage: python mk_shot12.py XNU_TREE
@@ -102,21 +102,38 @@ cam_ev(uint32_t exp, uint32_t gain, int32_t ev, uint32_t max, uint32_t *e, uint3
 static uint32_t sh_n;
 static int32_t sh_ev[SH_MAX];
 
+/* a marker in the frame's last bytes: still there at frame done: not written (whole) */
+static bool
+sh_mark(uint64_t pa, uint32_t bytes, bool set)
+{
+	static vm_offset_t va;
+	const uint64_t last = pa + bytes - 8, page = last & ~(uint64_t)PAGE_MASK;
+	if (va == 0) {
+		va = ml_io_map(page, PAGE_SIZE);
+	}
+	volatile uint64_t *p = (volatile uint64_t *)(va + (vm_offset_t)(last - page));
+	if (set) {
+		*p = RDI_MARK;
+		__asm__ volatile ("dsb sy" ::: "memory");
+	}
+	return *p == RDI_MARK;
+}
+
 /*
  * Frames of the stream go into the buffer one by one: the write master drops all others (its frame pattern, changed at a
- * start of frame, holds from the next one on). The exposure of the next frame is written when one is there.
+ * start of frame, holds from the next one on). The stream starts with the first frame wanted: a pattern that began with
+ * nothing to write left the first frame out. The exposure of the next frame is written when one is there.
  */
 static bool
 cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
 {
 	const uint64_t pa = sh_pa(), t0 = mach_absolute_time();
 	uint64_t t1, t2, t3, n1, n2, n3;
-	uint32_t vts = 0, got = 0, ovf = 0, skip = 1, e, g;
+	uint32_t vts = 0, got = 0, ovf = 0, lost = 0, skip = 0, e, g;
 	const uint32_t n = sh_n;
 	int bad = 0;
 
 	(void)PE_parse_boot_argn("lv_shot_skip", &skip, sizeof(skip));
-	skip = skip < 1 ? 1 : skip;
 	vf_stop();
 	vf_want_w = 0;                          /* starts again when LavenderIsp asks */
 	vf_gen = ~vf_want_gen;
@@ -137,12 +154,13 @@ cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
 		const uint32_t base = (uint32_t)((uint64_t)exp * vts / cam_live_vts);
 		cam_ev(base, gain, sh_ev[0], vts - 16, &e, &g);
 		(void)cam_live_expose(e, g);
-		wr(cr_vfe, 0x0c4, 0);
+		wr(cr_vfe, 0x0c4, skip == 0 ? 0xffffffffu : 0);
+		(void)sh_mark(pa, sh_stride * sh_h, true);
 		cam_wm0(pa);
 		cam_irq_clear();
 		bad += cam_write_table(&cam_start, "start");
 		t1 = mach_absolute_time();
-		uint32_t phase = 0, sofs = 0, need = skip, idle = 0;
+		uint32_t phase = skip == 0, sofs = 0, need = skip, idle = 0;
 		while (got < n && idle < 1000 && cam_live_on) {
 			const uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
 			wr(cr_vfe, 0x064, s0);
@@ -153,9 +171,14 @@ cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
 				if (ovf != 0) {
 					break;
 				}
-				got++;
 				phase = 0;
 				sofs = 0;
+				need = 0;
+				if (sh_mark(pa, sh_stride * sh_h, false)) {
+					lost++;                  /* once more */
+					continue;
+				}
+				got++;
 				need = 2;
 				idle = 0;
 				if (got < n) {
@@ -172,6 +195,7 @@ cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
 					wr(cr_vfe, 0x4ac, 2);
 					phase = 2;
 				} else if (phase == 0 && sofs >= need && sh_state == 2) {
+					(void)sh_mark(pa, sh_stride * sh_h, true);
 					wr(cr_vfe, 0x0c4, 0xffffffffu);
 					wr(cr_vfe, 0x4ac, 2);
 					phase = 1;
@@ -204,8 +228,8 @@ cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
 	absolutetime_to_nanoseconds(t1 - t0, &n1);
 	absolutetime_to_nanoseconds(t2 - t1, &n2);
 	absolutetime_to_nanoseconds(t3 - t2, &n3);
-	printf("LV CAM: shot %ux%u at 0x%llx: %u of %u taken (overflow %u, errors %d, frame %u lines, the last one's exposure %u gain "
-	    "0x%x); there %llu ms, stream %llu ms, back %llu ms\\n", sh_w, sh_h, pa, got, n, ovf, bad, vts, known ? e : 0, known ? g : 0,
+	printf("LV CAM: shot %ux%u at 0x%llx: %u of %u taken (lost %u, overflow %u, errors %d, frame %u lines, the last one's exposure %u gain "
+	    "0x%x); there %llu ms, stream %llu ms, back %llu ms\\n", sh_w, sh_h, pa, got, n, lost, ovf, bad, vts, known ? e : 0, known ? g : 0,
 	    n1 / 1000000, n2 / 1000000, n3 / 1000000);
 	return got == n;
 }

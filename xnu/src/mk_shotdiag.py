@@ -49,4 +49,12 @@ patch(U, '''	} else if (strncmp(cmd, "lv:camraw", 9) == 0) {''', '''	} else if (
 		extern void lv_still_send(void);          /* DIAG */
 		lv_still_send();
 	} else if (strncmp(cmd, "lv:camraw", 9) == 0) {''')
+patch(I, '''			LOG("t=%u series of %u: %d''', '''			int tev = 0;
+			if (PE_parse_boot_argn("lv_series_test", &tev, sizeof(tev)) && tev) {   /* DIAG */
+				static const int32_t te[5] = { 0, -512, 256, -256, 0 };
+				for (uint32_t i = 0; i <= n && i < 5; i++) {
+					s_series.ev[i] = te[i];
+				}
+			}
+			LOG("t=%u series of %u: %d''')
 print("ok")
