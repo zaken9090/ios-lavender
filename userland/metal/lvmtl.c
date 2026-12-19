@@ -40,10 +40,26 @@ extern struct pipe_screen *osmesa_create_screen(void);
 extern int fd_mesa_debug;
 #define LV_FD_DBG_SYSMEM (1u << 9)
 
+/*
+ * A buffer that has textures in its memory (lvmtl_texture_buffer): what was written there, by whom, since the last
+ * submission. The driver orders and flushes per resource and knows nothing of two resources on one memory: before a
+ * view is used whose bytes another one wrote, the work so far is submitted (submissions run in order, each with its
+ * caches flushed).
+ */
+struct lv_mem {
+   unsigned ref, n;
+   struct {
+      uint32_t off, end;
+      const struct lvmtl_res *who;
+   } w[24];
+};
+
 struct lvmtl_res {
    struct pipe_resource *pr;
    struct pipe_transfer *xfer;
    struct pipe_sampler_view *view;
+   struct lv_mem *mem;
+   uint32_t off, end;                  /* its bytes of mem */
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -719,11 +735,77 @@ lvmtl_texture_create(unsigned format, unsigned type, unsigned w, unsigned h, uns
    return r;
 }
 
+static bool
+mem_conflict(const lvmtl_res *r)
+{
+   if (!r || !r->mem)
+      return false;
+   for (unsigned i = 0; i < r->mem->n; i++) {
+      if (r->mem->w[i].who != r && r->mem->w[i].off < r->end && r->off < r->mem->w[i].end)
+         return true;
+   }
+   return r->mem->n == ARRAY_SIZE(r->mem->w);
+}
+
+/* the resources of one memory that a draw or a dispatch uses: submit first when one was written through another view */
+static void
+mem_order(lvmtl_res *const *r, unsigned n)
+{
+   struct lv_mem *all[8];
+   unsigned na = 0;
+   bool flush = false;
+   for (unsigned i = 0; i < n; i++) {
+      flush |= mem_conflict(r[i]);
+      if (r[i] && r[i]->mem) {
+         unsigned k = 0;
+         while (k < na && all[k] != r[i]->mem)
+            k++;
+         if (k == na && na < ARRAY_SIZE(all))
+            all[na++] = r[i]->mem;
+      }
+   }
+   if (!flush)
+      return;
+   pctx->flush(pctx, NULL, 0);
+   for (unsigned k = 0; k < na; k++)
+      all[k]->n = 0;
+}
+
+static void
+mem_written(const lvmtl_res *r)
+{
+   if (!r || !r->mem)
+      return;
+   struct lv_mem *m = r->mem;
+   for (unsigned i = 0; i < m->n; i++) {
+      if (m->w[i].who == r)
+         return;
+   }
+   if (m->n < ARRAY_SIZE(m->w)) {
+      m->w[m->n].off = r->off;
+      m->w[m->n].end = r->end;
+      m->w[m->n++].who = r;
+   }
+}
+
+static void
+mem_release(lvmtl_res *r)
+{
+   struct lv_mem *m = r->mem;
+   if (!m)
+      return;
+   for (unsigned i = 0; i < m->n; i++) {
+      if (m->w[i].who == r)
+         m->w[i].who = NULL;           /* (still a write, of nobody who could be asked again) */
+   }
+   if (--m->ref == 0)
+      free(m);
+}
+
 /*
  * lavender: a linear texture in a buffer's own memory, from offset with rows of row_bytes
  * (-[MTLBuffer newTextureWithDescriptor:offset:bytesPerRow:]). Views of one buffer share the bytes, as Metal has it:
- * Apple's HDR fusion writes a pyramid level as R16Float and reads it as R8 or RG8. The driver tracks writes per
- * resource, not per buffer object: the caller flushes between a write through one view and a read through another.
+ * Apple's HDR fusion writes a pyramid level as R16Float and reads it as R8 or RG8 (the order: mem_order).
  * NULL: not a buffer big enough to have a buffer object of its own (small ones are sub-allocated), or rows the GPU
  * cannot take.
  */
@@ -755,6 +837,16 @@ lvmtl_texture_buffer(lvmtl_res *buf, unsigned format, unsigned w, unsigned h, si
       hd.offset = offset;
       hd.modifier = 0;                 /* linear */
       r->pr = screen->resource_from_handle(screen, &t, &hd, 0);
+      if (r->pr && !buf->mem && (buf->mem = calloc(1, sizeof(*buf->mem)))) {
+         buf->mem->ref = 1;
+         buf->end = buf->pr->width0;
+      }
+      if (r->pr && buf->mem) {
+         r->mem = buf->mem;
+         r->mem->ref++;
+         r->off = offset;
+         r->end = offset + row_bytes * h;
+      }
    }
    UNLOCK;
    if (!r || !r->pr) {
@@ -940,6 +1032,7 @@ lvmtl_res_destroy(lvmtl_res *r)
       pipe_buffer_unmap(pctx, r->xfer);
    pipe_sampler_view_reference(&r->view, NULL);
    pipe_resource_reference(&r->pr, NULL);
+   mem_release(r);
    UNLOCK;
    free(r);
 }
@@ -963,12 +1056,19 @@ fb_release(void)
    memset(&fb, 0, sizeof(fb));
 }
 
+static lvmtl_res *pass_color[LVMTL_MAX_COLOR];
+
 LVMTL_EXPORT void
 lvmtl_pass_begin(const struct lvmtl_pass *p)
 {
    union pipe_color_union cc[LVMTL_MAX_COLOR];
    unsigned clear = 0;
    LOCK;
+   mem_order(p->color, LVMTL_MAX_COLOR);
+   for (int i = 0; i < LVMTL_MAX_COLOR; i++) {
+      pass_color[i] = p->color[i];
+      mem_written(p->color[i]);
+   }
    fb_release();
    fb.width = p->width;
    fb.height = p->height;
@@ -1116,6 +1216,48 @@ bind_stage(enum pipe_shader_type st, const struct lvmtl_stage *s)
    }
 }
 
+/* DIAG (boot-arg lv_gnrdiag=2): the values a draw or a dispatch read and wrote */
+LVMTL_EXPORT int lvmtl_stats;
+
+static void
+stat_res(const char *what, unsigned i, lvmtl_res *r)
+{
+   if (!r || !r->pr || r->pr->target == PIPE_BUFFER)
+      return;
+   struct pipe_resource *pr = r->pr;
+   struct pipe_transfer *x = NULL;
+   struct pipe_box box;
+   u_box_3d(0, 0, 0, pr->width0, pr->height0, 1, &box);
+   pctx->flush(pctx, NULL, 0);
+   const uint8_t *p = pctx->texture_map(pctx, pr, 0, PIPE_MAP_READ, &box, &x);
+   if (!p)
+      return;
+   float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f }, sum[2] = { 0, 0 };
+   char row[200];
+   int n = 0;
+   bool in = util_format_is_pure_integer(pr->format);
+   unsigned bb = util_format_get_blocksize(pr->format);
+   for (unsigned y = 0; y < 32; y++) {
+      for (unsigned k = 0; k < 32; k++) {
+         union { float f[4]; uint32_t u[4]; } v;
+         unsigned px = (2 * k + 1) * pr->width0 / 64, py = (2 * y + 1) * pr->height0 / 64;
+         util_format_read_4(pr->format, &v, 16, p + py * (size_t)x->stride + px * bb, x->stride, 0, 0, 1, 1);
+         for (int c = 0; c < 2; c++) {
+            float f = in ? (float)v.u[c] : v.f[c];
+            lo[c] = MIN2(lo[c], f);
+            hi[c] = MAX2(hi[c], f);
+            sum[c] += f;
+         }
+         if (k == 10 && y % 4 == 2)
+            n += snprintf(row + n, sizeof(row) - n, " %.3g", in ? (double)v.u[0] : (double)v.f[0]);
+      }
+   }
+   pctx->texture_unmap(pctx, x);
+   fprintf(stderr, "lvmtl: stat   %s%u %ux%u %s%s: %.3g..%.3g mean %.3g | %.3g..%.3g mean %.3g |%s\n", what, i, pr->width0,
+           pr->height0, util_format_short_name(pr->format), r->mem ? " in buffer" : "", lo[0], hi[0], sum[0] / 1024, lo[1],
+           hi[1], sum[1] / 1024, row);
+}
+
 static const enum mesa_prim prims[] = { MESA_PRIM_POINTS, MESA_PRIM_LINES, MESA_PRIM_LINE_STRIP, MESA_PRIM_TRIANGLES,
                                         MESA_PRIM_TRIANGLE_STRIP };
 
@@ -1144,6 +1286,11 @@ lvmtl_draw(const struct lvmtl_draw *d)
       UNLOCK;
       return;
    }
+   mem_order(d->vs.tex, d->vs.ntex);
+   mem_order(d->fs.tex, d->fs.ntex);
+   mem_order(d->ssbo, d->nssbo);
+   for (unsigned n = 0; n < LVMTL_MAX_COLOR; n++)
+      mem_written(pass_color[n]);      /* (again: a submission in the middle of the pass forgot it) */
    struct lvmtl_stage fs = d->fs;
    for (unsigned n = 0; n < LVMTL_MAX_COLOR; n++) {
       unsigned slot = d->fbtex[n];
@@ -1220,6 +1367,14 @@ lvmtl_draw(const struct lvmtl_draw *d)
       dc.index_bias = d->base_vertex;
    }
    pctx->draw_vbo(pctx, &info, 0, NULL, &dc, 1);
+   if (lvmtl_stats > 0) {
+      fprintf(stderr, "lvmtl: stat draw fs %p\n", d->fs.shader);
+      for (unsigned i = 0; i < d->fs.ntex; i++)
+         stat_res("in", i, d->fs.tex[i]);
+      for (unsigned i = 0; i < LVMTL_MAX_COLOR; i++)
+         stat_res("out", i, pass_color[i]);
+      lvmtl_stats--;
+   }
    if (ve) {               /* (the batch holds the buffers it reads; the context lets them go) */
       pctx->set_vertex_buffers(pctx, 0, NULL);
       pctx->bind_vertex_elements_state(pctx, velems);
@@ -1231,6 +1386,13 @@ lvmtl_draw(const struct lvmtl_draw *d)
 static void
 dispatch_locked(const struct lvmtl_dispatch *d)
 {
+   mem_order(d->cs.tex, d->cs.ntex);
+   mem_order(d->cs.img, MIN2(d->cs.nimg, 8));
+   mem_order(d->ssbo, d->nssbo);
+   for (unsigned i = 0; i < d->cs.nimg && i < 8; i++)
+      mem_written(d->cs.img[i]);
+   for (unsigned i = 0; i < d->nssbo; i++)
+      mem_written(d->ssbo[i]);          /* (which of them a kernel writes is not known here) */
    pctx->bind_compute_state(pctx, d->cs.shader);
    struct pipe_shader_buffer sb[LVMTL_MAX_BUF] = { 0 };
    for (unsigned i = 0; i < d->nssbo; i++) {
@@ -1281,6 +1443,14 @@ dispatch_locked(const struct lvmtl_dispatch *d)
       }
    }
    pctx->launch_grid(pctx, &g);
+   if (lvmtl_stats > 0) {
+      fprintf(stderr, "lvmtl: stat dispatch cs %p %ux%ux%u\n", d->cs.shader, d->grid[0], d->grid[1], d->grid[2]);
+      for (unsigned i = 0; i < d->cs.ntex; i++)
+         stat_res("in", i, d->cs.tex[i]);
+      for (unsigned i = 0; i < d->cs.nimg && i < 8; i++)
+         stat_res("img", i, d->cs.img[i]);
+      lvmtl_stats--;
+   }
    if (lv_dbg) {
       static int told;
       if (told++ < 24) {

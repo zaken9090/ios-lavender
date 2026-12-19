@@ -267,26 +267,7 @@ typedef struct {
 	}
 }
 
-- (lvmtl_res *)lv_gpuRes
-{
-	if (_viewed) {
-		[self lv_viewUse:(__bridge const void *)self];
-		_writer = (__bridge const void *)self;          /* (a kernel may write it: not known here) */
-	}
-	return _gpu;
-}
-
-/*
- * The GPU is about to use the memory through a view: work that wrote it through another one is submitted first (the
- * driver knows nothing of two resources on one memory; submissions run in order, each with its caches flushed).
- */
-- (void)lv_viewUse:(const void *)view
-{
-	const struct lvmtl_api *g = lv_gpu();
-	if (_writer != NULL && _writer != view && g != NULL) {
-		g->flush(0);
-	}
-}
+- (lvmtl_res *)lv_gpuRes { return _gpu; }
 
 /* the surface's bytes into the GPU's copy, when the surface changed since the copy was made or written back */
 - (void)lv_surfaceIn
@@ -381,6 +362,14 @@ static long
 gd_call(int i, id self, SEL c, long a, long b, long d, long e, long f, long g)
 {
 	fprintf(stderr, "LVMetal: GNR >%s %s (%lx %lx %lx %lx %lx)\n", gd_m[i].cls, gd_m[i].sel, a, b, d, e, f);
+	if (strcmp(gd_m[i].sel, "_multiFrameProcessing") == 0 && lv_bootarg("lv_gnrdiag", 0) > 1) {
+		int *st = dlsym(dlopen("/usr/lib/libOSMesa.8.dylib", RTLD_NOW | RTLD_LOCAL), "lvmtl_stats");
+		static int once;
+		if (st != NULL && once++ == 0) {
+			*st = 80;
+		}
+		fprintf(stderr, "LVMetal: GNR stats %p\n", (void *)st);
+	}
 	long r = gd_m[i].orig(self, c, a, b, d, e, f, g);
 	fprintf(stderr, "LVMetal: GNR <%s %s = %lx\n", gd_m[i].cls, gd_m[i].sel, r);
 	return r;
@@ -554,7 +543,6 @@ lv_gnrdiag(void)
 			    (_gpu = g->texture_buffer(((LVBuffer *)_memOwner)->_gpu, (unsigned)_pixelFormat, (unsigned)_width,
 			    (unsigned)_height, (size_t)(_mem - (uint8_t *)((LVBuffer *)_memOwner)->_mem), _rowBytes)) != NULL) {
 				_inBuffer = YES;
-				((LVBuffer *)_memOwner)->_viewed = YES;
 			} else {
 				if (_memOwner != nil) {
 					static int told;
@@ -606,7 +594,6 @@ lv_gnrdiag(void)
 		}
 		if (_inBuffer) {
 			_dirty = NO;
-			[(LVBuffer *)_memOwner lv_viewUse:(__bridge const void *)self];
 		}
 		if (_gpu != NULL && _dirty && _mem != NULL) {
 			_dirty = NO;
@@ -761,9 +748,6 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 - (void)lv_gpuWillWrite
 {
 	_gpuWritten = YES;
-	if (_inBuffer) {
-		((LVBuffer *)_memOwner)->_writer = (__bridge const void *)self;
-	}
 	if (!_staged && _iosurface != NULL && lv_bootarg("lv_mst", 0) > 0) {
 		@synchronized ([LVTexture class]) {
 			if (lv_written_seen == nil) {
