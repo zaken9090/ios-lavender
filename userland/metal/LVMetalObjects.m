@@ -667,33 +667,45 @@ lv_et_check(id enc, const struct lvmtl_api *g)
 		lvmtl_res *r = [(id)t respondsToSelector:@selector(lv_gpuRes)] ? [(id)t lv_gpuRes] : NULL;
 		size_t w = t.width, h = t.height;
 		uint8_t *px = r != NULL ? malloc(w * h) : NULL;
+		/* every source of the target's size against the target: rows whose mean difference is above 1.5, as ranges, value x 10 */
+		static uint8_t *rt;
+		static size_t rw, rh;
 		if (px != NULL) {
-			char line[2][120];
 			g->texture_download(r, 0, 0, 0, 0, (unsigned)w, (unsigned)h, px, w);
-			for (unsigned k = 0; k < 2; k++) {
+			if ([e[1] hasSuffix:@"RT0"]) {
+				free(rt);
+				rt = px;
+				rw = w;
+				rh = h;
+				size_t off = t.iosurface != NULL ? (size_t)((uint8_t *)IOSurfaceGetBaseAddressOfPlane(t.iosurface, 0) -
+				    (uint8_t *)IOSurfaceGetBaseAddress(t.iosurface)) : 0;
+				fprintf(stderr, "LVMetal: ER %s %zux%zu surface %u offset %zu row %zu\n", [e[1] UTF8String], w, h,
+				    t.iosurface != NULL ? IOSurfaceGetID(t.iosurface) : 0, off, t.iosurface != NULL ? IOSurfaceGetBytesPerRowOfPlane(t.iosurface, 0) : 0);
+				continue;
+			}
+			if (rt != NULL && rw == w && rh == h && [e[1] rangeOfString:@"source"].location != NSNotFound) {
+				char line[700];
 				int n = 0;
-				for (unsigned c = 0; c < 24; c++) {
-					size_t x = (2 * c + 1) * w / 48;
-					unsigned m = 255;
-					for (size_t y = h * (k ? 70 : 18) / 100; y < h * (k ? 82 : 30) / 100; y++) {
-						m = MIN(m, px[y * w + x]);
+				size_t from = 0;
+				unsigned top = 0;
+				for (size_t y = 0; y <= h; y++) {
+					unsigned long d = 0;
+					for (size_t x = 0; y < h && x < w; x++) {
+						d += (unsigned)abs((int)px[y * w + x] - (int)rt[y * w + x]);
 					}
-					n += snprintf(line[k] + n, sizeof(line[k]) - (size_t)n, " %u", m);
-				}
-			}
-			if (w <= 900) {                 /* the picture itself around the strip's beginning, every (w / 220)th pixel */
-				const size_t st = w / 220;
-				char row[200];
-				for (size_t y = h * 70 / 100; y < h * 82 / 100; y += st) {
-					int n = 0;
-					for (size_t x = w * 68 / 100; x < w * 95 / 100; x += 2 * st) {
-						n += snprintf(row + n, sizeof(row) - (size_t)n, " %u", px[y * w + x]);
+					unsigned v = (unsigned)(d * 10 / w);
+					if (v > 15) {
+						from = top == 0 ? y : from;
+						top = MAX(top, v);
+					} else if (top != 0) {
+						if (n < 660) {
+							n += snprintf(line + n, sizeof(line) - (size_t)n, " %zu-%zu(%u)", from, y - 1, top);
+						}
+						top = 0;
 					}
-					fprintf(stderr, "LVMetal: EP %s %zux%zu y %zu:%s\n", [e[1] UTF8String], w, h, y, row);
 				}
+				fprintf(stderr, "LVMetal: ER   %s:%s\n", [e[1] UTF8String], n != 0 ? line : " same");
 			}
-			fprintf(stderr, "LVMetal: ET %s %zux%zu surface %u |%s |%s\n", [e[1] UTF8String], w, h, t.iosurface != NULL ? IOSurfaceGetID(t.iosurface) : 0,
-			    line[0], line[1]);
 		}
 		free(px);
 	}
