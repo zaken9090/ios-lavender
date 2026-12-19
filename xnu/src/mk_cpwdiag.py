@@ -188,3 +188,24 @@ s = open(p, newline='').read()
 sub('	if (!lv_cam_cpp_enabled() || (W & 15) != 0', '	if ((vfw_mode & 0x20) != 0 || !lv_cam_cpp_enabled() || (W & 15) != 0')
 sub('| (vf_hot_on() ? 0x40 : 0));', '| (vf_hot_on() && !(vfw_mode & 0x40) ? 0x40 : 0));')
 open(p, 'w', newline='\n').write(s)
+# the bytes behind the frame in raw buffer 0 (0xa5 since the session's start): changed ones are writes past the end
+p = root + '/bsd/dev/sweet_cam.c'
+s = open(p, newline='').read()
+import re
+m = re.search(r'\n(\t+)printf\("LV CAM: live: %u s: start of frame', s)
+assert m
+s = s[:m.start() + 1] + '''			{
+				uint32_t past = 0;
+				for (uint32_t o = RDI_STRIDE * RDI_H; o + 8 <= RDI_BUF; o += 8) {
+					past += *(volatile uint64_t *)(cr_buf + o) != RDI_MARK;
+				}
+				printf("LV CAM: DIAG behind raw buffer 0's frame: %u of %u words changed\\n", past, (RDI_BUF - RDI_STRIDE * RDI_H) / 8);
+			}
+''' + s[m.start() + 1:]
+open(p, 'w', newline='\n').write(s)
+# lv:vfw f00 bits 100, 200, 400: grey from red, green, blue alone (the matrix' input)
+p = root + '/bsd/dev/sweet_cam.c'
+s = open(p, newline='').read()
+sub('(uint32_t)(vfw_mode & 2 ? (i % 4 == 0 ? 128 : 0) : vf_ccm[i]) & 0xfff);',
+    '(uint32_t)(vfw_mode & 0x700 ? (i % 3 == (vfw_mode & 0x100 ? 2 : vfw_mode & 0x200 ? 0 : 1) ? 128 : 0) : vfw_mode & 2 ? (i % 4 == 0 ? 128 : 0) : vf_ccm[i]) & 0xfff);')
+open(p, 'w', newline='\n').write(s)

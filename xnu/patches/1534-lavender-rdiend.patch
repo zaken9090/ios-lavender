@@ -1,0 +1,94 @@
+From 276893bea1c69e62276e7eae90656ef76962ec33 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 19 Dec 2026 05:27:38 +0000
+Subject: [PATCH] lavender: the raw output of the camera ends with its buffer
+
+---
+ bsd/dev/sweet_cam.c | 28 +++++++++++++++++-----------
+ 1 file changed, 17 insertions(+), 11 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 33c16ff..a0efb63 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -798,6 +798,16 @@ static unsigned cr_nb = 1;
+ static unsigned cr_path_up, cr_path_front;
+ static bool cam_rdi_off(void);
+ static volatile uint32_t cr_latest = ~0u, cr_hold = ~0u;
++
++/* lavender (mk_rdiend.py): where the raw output writes (ping = pong), and where it has to end */
++static void
++cam_wm0_addr(uint64_t pa, uint32_t size)
++{
++	wr(cr_vfe, 0x0a4, (uint32_t)pa);
++	wr(cr_vfe, 0x0a8, (uint32_t)pa + size);
++	wr(cr_vfe, 0x0ac, (uint32_t)pa);
++	wr(cr_vfe, 0x0b0, (uint32_t)pa + size);
++}
+ static unsigned cam_rdi = 1;
+ static uint32_t cr_gcc_vote_was;
+ 
+@@ -977,8 +987,7 @@ cam_rdi_on(void)
+ 		wr(cr_vfe, 0x064, 0xffffffffu);
+ 		wr(cr_vfe, 0x068, 0xffffffffu);
+ 		wr(cr_vfe, 0x058, 1);
+-		wr(cr_vfe, 0x0a4, (uint32_t)cr_buf_pa);
+-		wr(cr_vfe, 0x0ac, (uint32_t)cr_buf_pa);
++		cam_wm0_addr(cr_buf_pa, RDI_STRIDE * RDI_H);
+ 		wr(cr_vfe, 0x4ac, 2);
+ 		printf("LV CAM: rdi: the path is still set from the last session\n");
+ 		return true;
+@@ -1082,8 +1091,7 @@ cam_rdi_on(void)
+ 	wr(cr_vfe, 0x0b4, (rd(cr_vfe, 0x0b4) & ~0x7cu) | (31u << 2));
+ 	wr(cr_vfe, 0x0c4, 1);                                   /* one frame of 32 */
+ 	wr(cr_vfe, 0x4ac, rd(cr_vfe, 0x4ac) | 2);
+-	wr(cr_vfe, 0x0a4, (uint32_t)cr_buf_pa);
+-	wr(cr_vfe, 0x0ac, (uint32_t)cr_buf_pa);
++	cam_wm0_addr(cr_buf_pa, RDI_STRIDE * RDI_H);
+ 	wr(cr_vfe, 0x46c, rd(cr_vfe, 0x46c) | 0x3);
+ 	wr(cr_vfe, 0x46c, rd(cr_vfe, 0x46c) | 0x4);
+ 	wr(cr_vfe, 0x090, rd(cr_vfe, 0x090) | (0xcu << 8));
+@@ -2330,10 +2338,9 @@ sh_pa(void)
+ }
+ 
+ static void
+-cam_wm0(uint64_t pa)
++cam_wm0(uint64_t pa, uint32_t size)
+ {
+-	wr(cr_vfe, 0x0a4, (uint32_t)pa);
+-	wr(cr_vfe, 0x0ac, (uint32_t)pa);
++	cam_wm0_addr(pa, size);
+ 	wr(cr_vfe, 0x4ac, 2);
+ }
+ 
+@@ -2435,7 +2442,7 @@ cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
+ 		(void)cam_live_expose(e, g);
+ 		wr(cr_vfe, 0x0c4, skip == 0 ? 0xffffffffu : 0);
+ 		(void)sh_mark(pa, sh_stride * sh_h, true);
+-		cam_wm0(pa);
++		cam_wm0(pa, sh_stride * sh_h);
+ 		cam_irq_clear();
+ 		bad += cam_write_table(&cam_start, "start");
+ 		t1 = mach_absolute_time();
+@@ -2500,7 +2507,7 @@ cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
+ 	bad += cam_write_table(&cam_mode_tab, "mode");
+ 	(void)cam_live_expose(exp, gain);
+ 	wr(cr_vfe, 0x0c4, 0xffffffffu);
+-	cam_wm0(back);
++	cam_wm0(back, RDI_STRIDE * RDI_H);
+ 	cam_irq_clear();
+ 	bad += cam_write_table(&cam_start, "start");
+ 	t3 = mach_absolute_time();
+@@ -2689,8 +2696,7 @@ cam_live_run(void)
+ 			if (cr_nb > 1) {
+ 				cam_buf_mark(bprog);
+ 			}
+-			wr(cr_vfe, 0x0a4, (uint32_t)cr_bufs_pa[bprog]);
+-			wr(cr_vfe, 0x0ac, (uint32_t)cr_bufs_pa[bprog]);
++			cam_wm0_addr(cr_bufs_pa[bprog], RDI_STRIDE * RDI_H);
+ 			wr(cr_vfe, 0x4ac, 2);
+ 		}
+ 		if (ae && (exp != cam_live_want_exp || gain != cam_live_want_gain)) {
+-- 
+2.53.0
+
