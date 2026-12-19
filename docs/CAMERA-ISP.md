@@ -161,3 +161,9 @@ showed why:
 `mk_vfetint.py`, `lv_vfe_tint=0`: as before. Against the CPU's conversion of the same scene red and blue
 are within 1 level of green at all tones but the blackest (2). The framebuffer's own 4:2:0
 conversion (screenshots, pictures the CPU composes) rounds now too; it was one level greener.
+
+## Open (2026-12-19)
+
+- Dim light, hardware path (previews, video, the Live Photo movie): dark tones are purple by 4 to 17 of 255. Noise cannot go below
+  black and the white balance doubles what is left in red and blue. Photos fade chroma out near black (`mk_darkchroma.py`); the
+  hardware path does not yet.
