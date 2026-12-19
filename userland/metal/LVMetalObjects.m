@@ -680,6 +680,9 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 
 - (void)lv_gpuWillWrite
 {
+	if (!_gpuWritten && !_staged && _iosurface != NULL) {
+		IOSurfaceSetValue(_iosurface, CFSTR("lv-gpuw"), (__bridge CFNumberRef)@1);     /* the kernel makes it fresh for readers */
+	}
 	_gpuWritten = YES;
 	if (!_staged && _iosurface != NULL && lv_bootarg("lv_mst", 0) > 0) {
 		@synchronized ([LVTexture class]) {

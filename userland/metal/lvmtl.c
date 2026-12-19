@@ -48,6 +48,8 @@ extern int fd_mesa_debug;
  */
 struct lv_mem {
    unsigned ref, n;
+   uint32_t surface;                   /* an IOSurface's id, 0: a buffer's memory */
+   struct lv_mem *next;                /* (the surfaces' only) */
    struct {
       uint32_t off, end;
       const struct lvmtl_res *who;
@@ -735,6 +737,8 @@ lvmtl_texture_create(unsigned format, unsigned type, unsigned w, unsigned h, uns
    return r;
 }
 
+static struct lv_mem *surface_mems;
+
 static bool
 mem_conflict(const lvmtl_res *r)
 {
@@ -798,8 +802,36 @@ mem_release(lvmtl_res *r)
       if (m->w[i].who == r)
          m->w[i].who = NULL;           /* (still a write, of nobody who could be asked again) */
    }
-   if (--m->ref == 0)
+   if (--m->ref == 0) {
+      for (struct lv_mem **p = &surface_mems; *p; p = &(*p)->next) {
+         if (*p == m) {
+            *p = m->next;
+            break;
+         }
+      }
       free(m);
+   }
+}
+
+/* (locked) the planes of one surface are seen through several views too: R8, RG8 and R16Uint of the same bytes */
+static void
+mem_of_surface(lvmtl_res *r, uint32_t surface, uint32_t off, uint32_t end)
+{
+   struct lv_mem *m = surface_mems;
+   while (m && m->surface != surface)
+      m = m->next;
+   if (!m) {
+      m = calloc(1, sizeof(*m));
+      if (!m)
+         return;
+      m->surface = surface;
+      m->next = surface_mems;
+      surface_mems = m;
+   }
+   m->ref++;
+   r->mem = m;
+   r->off = off;
+   r->end = end;
 }
 
 /*
@@ -888,7 +920,7 @@ lvmtl_texture_iosurface_plane(uint32_t surface_id, unsigned format, unsigned w, 
    struct pipe_resource t = { 0 };
    t.target = PIPE_TEXTURE_2D;
    t.format = mtl_format(format);
-   if (t.format != PIPE_FORMAT_R8_UNORM && t.format != PIPE_FORMAT_R8G8_UNORM)
+   if (t.format != PIPE_FORMAT_R8_UNORM && t.format != PIPE_FORMAT_R8G8_UNORM && t.format != PIPE_FORMAT_R16_UINT)
       return NULL;
    t.width0 = w;
    t.height0 = h;
@@ -902,6 +934,8 @@ lvmtl_texture_iosurface_plane(uint32_t surface_id, unsigned format, unsigned w, 
    lvmtl_res *r = calloc(1, sizeof(*r));
    LOCK;
    r->pr = screen->resource_from_handle(screen, &t, &hd, 0);
+   if (r->pr)
+      mem_of_surface(r, surface_id, offset, offset + row_bytes * h);
    UNLOCK;
    if (!r->pr) {
       free(r);
