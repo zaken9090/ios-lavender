@@ -1,6 +1,6 @@
-From 77277b7c340a77e841bd07ff08e7a7be6ab07712 Mon Sep 17 00:00:00 2001
+From 3898f2f5f7ec4bfab8b1d01d0abe68e3aba63509 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 06:03:22 +0000
+Date: Sat, 19 Dec 2026 06:15:21 +0000
 Subject: [PATCH] lavender: CX keeps its level while the camera runs
 
 ---
