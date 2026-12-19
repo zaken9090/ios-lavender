@@ -814,7 +814,14 @@ lvmtl_texture_buffer(lvmtl_res *buf, unsigned format, unsigned w, unsigned h, si
 {
    if (!buf || !buf->pr || buf->pr->target != PIPE_BUFFER || buf->pr->width0 < (1u << 20) || !h)
       return NULL;
-   /* (64: the sampler drops 6 bits of the address, see deviceLinearTextureAlignmentBytes) */
+   /*
+    * Apple's noise reduction puts the levels of its pyramids at multiples of 32. The Adreno 512 writes a linear
+    * texture there, but samples it from the multiple of 64 below (each row began with the end of the row before: the
+    * fused photo had coloured stripes and every edge twice). Such a texture begins 32 bytes later: the rows are
+    * multiples of 64, so textures that did not overlap still do not, and all the views of a level move together.
+    */
+   if ((offset & 31) == 0)
+      offset = align(offset, 64);
    if ((row_bytes & 63) != 0 || (offset & 63) != 0 || (uint64_t)offset + (uint64_t)row_bytes * h > buf->pr->width0)
       return NULL;
    struct pipe_resource t = { 0 };

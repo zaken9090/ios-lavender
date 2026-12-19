@@ -226,7 +226,8 @@ typedef struct {
 		_resourceOptions = options;
 		size_t sz = (length + 16383) & ~(size_t)16383;
 		const struct lvmtl_api *g = lv_gpu();
-		if (g != NULL && (_gpu = g->buffer_create(sz ? sz : 16384, &_mem)) != NULL) {
+		/* (64 more: a texture in it may have to begin 32 bytes later, lvmtl_texture_buffer) */
+		if (g != NULL && (_gpu = g->buffer_create(sz >= 1u << 20 ? sz + 64 : sz ? sz : 16384, &_mem)) != NULL) {
 			_freeWhenDone = NO;
 		} else {
 			if (posix_memalign(&_mem, 16384, sz ? sz : 16384) != 0) {
