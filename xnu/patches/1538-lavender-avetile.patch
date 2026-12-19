@@ -1,0 +1,119 @@
+From e96b9763f0bb1161d2f0afd8ccd3be3ca4040e26 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 19 Dec 2026 10:46:51 +0000
+Subject: [PATCH] lavender: the edge tiles of a photo repeat their last row and
+ column
+
+---
+ iokit/Kernel/arm/LavenderAve.cpp | 64 ++++++++++++++++++++++++++++++--
+ 1 file changed, 61 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
+index c2fd7ea..9d64fea 100644
+--- a/iokit/Kernel/arm/LavenderAve.cpp
++++ b/iokit/Kernel/arm/LavenderAve.cpp
+@@ -119,6 +119,7 @@ class AppleAVE2UserClient : public IOUserClient {
+ 	uint64_t fBytes, fUs, fPts0, fPtsLast;
+ 	uint8_t *fPad;                          /* a picture padded to the session's size */
+ 	uint32_t fPadSize;
++	uint32_t fPicW, fPicH, fPicFirst;       /* (mk_avetile.py) the picture whose tiles come, and its first tile's number */
+ public:
+ 	bool initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties) APPLE_KEXT_OVERRIDE;
+ 	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
+@@ -477,6 +478,40 @@ ave_pad(uint8_t *dst, uint32_t w, uint32_t h, const uint8_t *sy, uint32_t ybpr,
+ 	}
+ }
+ 
++/*
++ * lavender (mk_avetile.py): tile n of a picture of pw x ph, in a w x h surface of its own: how much of it is picture. False: all
++ * of it, or what lies outside is not the black it should be.
++ */
++static bool
++ave_edge(const uint8_t *y, uint32_t ybpr, const uint8_t *uv, uint32_t uvbpr, uint32_t w, uint32_t h, uint32_t pw, uint32_t ph,
++    uint32_t n, uint32_t *vw, uint32_t *vh)
++{
++	const uint32_t cols = (pw + w - 1) / w, rows = (ph + h - 1) / h, col = n % cols, row = n / cols;
++	if (row >= rows) {
++		return false;
++	}
++	*vw = MIN(w, pw - col * w) & ~1u;
++	*vh = MIN(h, ph - row * h) & ~1u;
++	if ((*vw == w && *vh == h) || *vw < 2 || *vh < 2) {
++		return false;
++	}
++	if (*vh < h) {
++		for (uint32_t x = 0; x < w; x++) {
++			if (y[(size_t)*vh * ybpr + x] > 16 || uv[(size_t)(*vh / 2) * uvbpr + x] != 0x80) {
++				return false;
++			}
++		}
++	}
++	if (*vw < w) {
++		for (uint32_t r = 0; r < h; r++) {
++			if (y[(size_t)r * ybpr + *vw] > 16 || uv[(size_t)(r / 2) * uvbpr + *vw] != 0x80) {
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
+ /*
+  * The next NAL unit of an Annex-B buffer from *pos on: where its header byte is and its length. A start code is
+  * 00 00 01; a zero before it (the 4-byte form) and any other zero that trails a unit are not part of the unit
+@@ -655,6 +690,7 @@ AppleAVE2UserClient::sessionOpen(const struct ave_cfg *c, const uint8_t *hdr)
+ 		sessionEnd(true, "init failed");
+ 		return kIOReturnBadArgument;
+ 	}
++	fPicW = fPicH = fPicFirst = 0;
+ 	fNext = fTag = fSeen = fFrames = fDone = fDropped = fPadded = fSaid = 0;
+ 	fBytes = fUs = fPts0 = fPtsLast = 0;
+ 	fPsLen = fPsMask = 0;
+@@ -797,7 +833,28 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
+ 		fW = sw;
+ 		fH = sh;
+ 	}
+-	if (sw - tx >= fW && sh - ty >= fH && ty / 2 + (fH + 1) / 2 <= sch) {
++	static int tile = -1;                   /* lavender (mk_avetile.py) */
++	uint32_t vw = sw, vh = sh;
++	bool edge = false;
++	if (tile < 0) {
++		tile = 1;
++		PE_parse_boot_argn("lv_ave_tile", &tile, sizeof(tile));
++	}
++	if (tile != 0 && fTile) {
++		if (sw > fW || sh > fH) {
++			if (tx == 0 && ty == 0) {
++				fPicW = sw;
++				fPicH = sh;
++				fPicFirst = fno;
++			}
++		} else if (sw == fW && sh == fH && fPicW != 0 && fno > fPicFirst) {
++			const uint8_t *ey = base + p0->offset, *ec = base + p1->offset;
++			ave_fresh(ey, p0->bytesPerRow, sh, sw);
++			ave_fresh(ec, p1->bytesPerRow, sch, sw);
++			edge = ave_edge(ey, p0->bytesPerRow, ec, p1->bytesPerRow, fW, fH, fPicW, fPicH, fno - fPicFirst, &vw, &vh);
++		}
++	}
++	if (!edge && sw - tx >= fW && sh - ty >= fH && ty / 2 + (fH + 1) / 2 <= sch) {
+ 		y = base + p0->offset + (size_t)ty * p0->bytesPerRow + tx;
+ 		uv = base + p1->offset + (size_t)(ty / 2) * p1->bytesPerRow + tx;
+ 		ybpr = p0->bytesPerRow;
+@@ -818,11 +875,12 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
+ 			r = kIOReturnNoMemory;
+ 			goto out;
+ 		}
+-		ave_pad(fPad, fW, fH, base + p0->offset, p0->bytesPerRow, base + p1->offset, p1->bytesPerRow, sw, sh, sch, tx, ty);
++		ave_pad(fPad, fW, fH, base + p0->offset, p0->bytesPerRow, base + p1->offset, p1->bytesPerRow, vw, vh, edge ? vh / 2 : sch,
++		    tx, ty);
+ 		y = fPad;
+ 		uv = fPad + fW * fH;
+ 		ybpr = uvbpr = fW;
+-		path = "padded";
++		path = edge ? "edge" : "padded";
+ 		fPadded++;
+ 	}
+ 	/*
+-- 
+2.53.0
+
