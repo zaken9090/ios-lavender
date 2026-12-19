@@ -1,6 +1,6 @@
-From 4a69b4c5974660ae7909bbc8f2aa754554563acc Mon Sep 17 00:00:00 2001
+From e77186b864e027e7c48c21fac791b801cf652cf4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 04:19:38 +0000
+Date: Sat, 19 Dec 2026 04:33:42 +0000
 Subject: [PATCH] lavender: the focus settles on a scene with less detail
 
 ---

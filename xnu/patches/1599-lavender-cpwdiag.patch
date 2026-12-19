@@ -1,6 +1,6 @@
-From 8fc4b6279ed571935afbe904902e23b910349374 Mon Sep 17 00:00:00 2001
+From b0103cc288f5bc0663570baec3639ae6c6acfc14 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 04:19:38 +0000
+Date: Sat, 19 Dec 2026 04:33:43 +0000
 Subject: [PATCH] lavender: DIAG lv:cpw
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] lavender: DIAG lv:cpw
  2 files changed, 87 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 569a133..3abbd56 100644
+index e750489..8b2fbb5 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1953,6 +1953,11 @@ cam_lsc_load(void)
+@@ -1982,6 +1982,11 @@ cam_lsc_load(void)
  		printf("LV CAM: lens shading %s: corners %u %u %u %u, sides %u %u %u %u, centre %u\n", c == 0 ? "R" : c == 1 ? "Gr" : c == 2 ? "Gb" : "B",
  		    m[0], m[16], m[204], m[220], m[8], m[102], m[118], m[212], m[110]);
  	}
@@ -24,7 +24,7 @@ index 569a133..3abbd56 100644
  	OSMemoryBarrier();
  	cam_lsc_state[f] = ok ? 1 : 2;
  }
-@@ -2131,6 +2136,28 @@ vf_next(uint32_t cur)                   /* the next buffer: not the one written
+@@ -2160,6 +2165,28 @@ vf_next(uint32_t cur)                   /* the next buffer: not the one written
  	return 0;
  }
  
@@ -53,7 +53,7 @@ index 569a133..3abbd56 100644
  static void
  vf_irq(uint32_t s0)
  {
-@@ -2162,6 +2189,9 @@ vf_irq(uint32_t s0)
+@@ -2191,6 +2218,9 @@ vf_irq(uint32_t s0)
  			vf_col_done = vf_col_gen;
  			vf_colour();
  		}
@@ -63,7 +63,7 @@ index 569a133..3abbd56 100644
  		if (vf_lsc_done != lsc_gen && (rd(cr_vfe, 0x040) & 0x100) != 0) {       /* (mk_lsc.py) the light changed */
  			(void)vf_lsc(false);
  		}
-@@ -3484,6 +3514,29 @@ static uint32_t cp_gain;                /* the sharpening of the frame that is p
+@@ -3513,6 +3543,29 @@ static uint32_t cp_gain;                /* the sharpening of the frame that is p
  #define CP_STRIPES      12
  static uint32_t cp_msg[790 + 63 * CP_STRIPES + 1];
  
@@ -93,7 +93,7 @@ index 569a133..3abbd56 100644
  /* the message of a frame; pl: in y, in c, out y, out c (physical), st: the strides in, out. Its length, 0: not possible */
  static uint32_t
  cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t wy, const uint32_t wc[2], uint32_t ky, uint32_t kc)
-@@ -3545,6 +3598,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
+@@ -3574,6 +3627,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
  	m[2] = 6;
  	m[5] = 2;
  	m[9] = cnt[1] << 10 | cnt[0];
