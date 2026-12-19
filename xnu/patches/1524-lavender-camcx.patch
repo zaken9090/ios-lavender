@@ -1,6 +1,6 @@
-From 591e1c131c48b601f81a7c8b10af2dba05718cea Mon Sep 17 00:00:00 2001
+From 2aaeed1d5acfcb5c27e8da89ed483cf1bcb464cf Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 03:52:57 +0000
+Date: Sat, 19 Dec 2026 03:57:38 +0000
 Subject: [PATCH] lavender: CX keeps its level while the camera runs
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] lavender: CX keeps its level while the camera runs
  2 files changed, 11 insertions(+), 1 deletion(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index aae9555..f2ec397 100644
+index 9edad3e..a72d8a0 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -2085,6 +2085,13 @@ vf_service(void)
+@@ -2133,6 +2133,13 @@ vf_service(void)
  	}
  }
  

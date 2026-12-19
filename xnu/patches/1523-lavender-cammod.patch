@@ -1,6 +1,6 @@
-From e6456a7acb24d6e98c9580f6d5c6fca923874b55 Mon Sep 17 00:00:00 2001
+From 61357f22d53d81901c1d16279d941632f853b706 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 03:52:57 +0000
+Date: Sat, 19 Dec 2026 03:57:38 +0000
 Subject: [PATCH] lavender: the camera module's maker, the sensors at 400 kHz
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] lavender: the camera module's maker, the sensors at 400 kHz
  1 file changed, 47 insertions(+), 7 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 46806ab..aae9555 100644
+index 326aa09..9edad3e 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -129,9 +129,27 @@ cam_rcg(uint32_t off, uint32_t cfg, const char *name)
@@ -73,8 +73,8 @@ index 46806ab..aae9555 100644
  		}
  	}
  	if (cam_lib == NULL) {
-@@ -1787,6 +1809,29 @@ lv_cam_lsc(unsigned front)
- 	return cam_lsc_state[front & 1] == 1 ? &cam_lsc[front & 1][0][0] : NULL;
+@@ -1817,6 +1839,29 @@ lv_cam_lsc_light(uint32_t lin16, uint32_t total)
+ 	return (uint32_t)((uint64_t)lin16 * (1024 * 200 + (cam_lsc_mean[f] - 1024) * lsc_pct) / (1024 * 200));
  }
  
 +/* lavender (mk_cammod.py): the module's maker, from its memory; then that maker's colour matrices */
@@ -103,10 +103,10 @@ index 46806ab..aae9555 100644
  static void
  cam_lsc_load(void)
  {
-@@ -1803,17 +1848,11 @@ cam_lsc_load(void)
- 	if (pct == 0) {
- 		return;
+@@ -1836,17 +1881,11 @@ cam_lsc_load(void)
  	}
+ 	lsc_day = MIN(lsc_day, 100);
+ 	lsc_pct = lsc_day;
 -	/* 400 kHz for this memory */
 -	wr(cam_cci, CCI_M(1, 0x00), 0x0014001c);
 -	wr(cam_cci, CCI_M(1, 0x04), 0x00150015);
@@ -121,7 +121,7 @@ index 46806ab..aae9555 100644
  	for (uint32_t i = 1; i < LSC_LEN - 1; i++) {
  		sum += b[i];
  	}
-@@ -2438,6 +2477,7 @@ cam_live_run(void)
+@@ -2486,6 +2525,7 @@ cam_live_run(void)
  		return;
  	}
  	int bad = cam_write_table(&cam_init, "init") + cam_write_table(&cam_mode_tab, "mode");

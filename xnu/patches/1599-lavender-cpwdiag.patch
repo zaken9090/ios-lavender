@@ -1,6 +1,6 @@
-From d6b87c5c0ff4efbd3709d203ae67a2a4841954f5 Mon Sep 17 00:00:00 2001
+From 13a2b99073c9831c7b5f536fb9631f9033483812 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 03:52:58 +0000
+Date: Sat, 19 Dec 2026 03:57:38 +0000
 Subject: [PATCH] lavender: DIAG lv:cpw
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] lavender: DIAG lv:cpw
  2 files changed, 49 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index f2ec397..5258d14 100644
+index a72d8a0..b227af0 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1876,6 +1876,11 @@ cam_lsc_load(void)
+@@ -1911,6 +1911,11 @@ cam_lsc_load(void)
  		printf("LV CAM: lens shading %s: corners %u %u %u %u, sides %u %u %u %u, centre %u\n", c == 0 ? "R" : c == 1 ? "Gr" : c == 2 ? "Gb" : "B",
  		    m[0], m[16], m[204], m[220], m[8], m[102], m[118], m[212], m[110]);
  	}
@@ -24,7 +24,7 @@ index f2ec397..5258d14 100644
  	OSMemoryBarrier();
  	cam_lsc_state[f] = ok ? 1 : 2;
  }
-@@ -3357,6 +3362,29 @@ cp_stripe_w(uint32_t pw)
+@@ -3405,6 +3410,29 @@ cp_stripe_w(uint32_t pw)
  #define CP_STRIPES      12
  static uint32_t cp_msg[790 + 63 * CP_STRIPES + 1];
  
@@ -54,7 +54,7 @@ index f2ec397..5258d14 100644
  /* the message of a frame; pl: in y, in c, out y, out c (physical), st: the strides in, out. Its length, 0: not possible */
  static uint32_t
  cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t wy, const uint32_t wc[2], uint32_t ky, uint32_t kc)
-@@ -3415,6 +3443,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
+@@ -3463,6 +3491,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
  	m[2] = 6;
  	m[5] = 2;
  	m[9] = cnt[1] << 10 | cnt[0];

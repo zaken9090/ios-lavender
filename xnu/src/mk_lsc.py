@@ -5,7 +5,11 @@ The corners get 2.4 to 3.5 times less light than the centre, and differently per
 once a boot, at the camera's first start. The previews' hardware path gets it through VFE0's rolloff module, the photos'
 NEON path multiplies the raw samples by it.
 
-lv_lsc: per cent of the correction, default 100; 0: none.
+The whole correction would multiply the corners, their noise too, by up to 5.2, and leave a lens's natural look out. So it is
+lv_lsc per cent of it (default 70) while the total gain is up to 4x, falling to lv_lsc_dim (40) at 32x and more. The
+exposure is set by the raw picture: it takes half of the light the correction adds to the whole picture off again.
+
+lv_lsc=0: none.
 
 usage: python mk_lsc.py XNU_TREE (after mk_ispstamp.py)
 """
@@ -32,12 +36,42 @@ LOAD = r'''/*
 #define LSC_LEN         (0x770u - LSC_AT)
 static uint16_t cam_lsc[2][4][LSC_N];
 static uint32_t cam_lsc_state[2];       /* 0 not read, 1 good, 2 none */
+static uint32_t cam_lsc_mean[2];        /* the green's mean gain */
+static uint32_t lsc_day = 70, lsc_dim = 40;
+static volatile uint32_t lsc_pct = 70, lsc_gen;
 
-const uint16_t *lv_cam_lsc(unsigned front);
+/* the mesh, and how much of it is in force (1/256) */
+const uint16_t *lv_cam_lsc(unsigned front, uint32_t *part);
 const uint16_t *
-lv_cam_lsc(unsigned front)
+lv_cam_lsc(unsigned front, uint32_t *part)
 {
+	*part = lsc_pct * 256 / 100;
 	return cam_lsc_state[front & 1] == 1 ? &cam_lsc[front & 1][0][0] : NULL;
+}
+
+/* a raw picture's mean level as the exposure is to see it; total: the gain, 1/16 (the correction follows it slowly) */
+uint32_t lv_cam_lsc_light(uint32_t lin16, uint32_t total);
+uint32_t
+lv_cam_lsc_light(uint32_t lin16, uint32_t total)
+{
+	const unsigned f = cam_front & 1;
+	if (cam_lsc_state[f] != 1) {
+		return lin16;
+	}
+	uint32_t oct = 0, t = total / 64;       /* octaves above 4x, in quarters */
+	while (t > 1) {
+		oct += 4;
+		t >>= 1;
+	}
+	if (oct < 12 && total > 64) {
+		oct += (total * 4 / (64u << (oct / 4))) - 4;
+	}
+	const uint32_t want = lsc_day - (lsc_day > lsc_dim ? (lsc_day - lsc_dim) * MIN(oct, 12) / 12 : 0);
+	if (want + 2 < lsc_pct || want > lsc_pct + 2) {
+		lsc_pct += want > lsc_pct ? 1 : (uint32_t)-1;
+		lsc_gen++;
+	}
+	return (uint32_t)((uint64_t)lin16 * (1024 * 200 + (cam_lsc_mean[f] - 1024) * lsc_pct) / (1024 * 200));
 }
 
 static void
@@ -45,17 +79,20 @@ cam_lsc_load(void)
 {
 	static uint8_t b[LSC_LEN];
 	const unsigned f = cam_front & 1, addr = f ? 0x50 : 0x51;
-	uint32_t pct = 100, sum = 0, lo = 0xffff, hi = 0, bad = 0, top[4] = { 1, 1, 1, 1 };
+	uint32_t sum = 0, mean = 0, lo = 0xffff, hi = 0, bad = 0, top[4] = { 1, 1, 1, 1 };
 	uint64_t t0 = mach_absolute_time(), ns = 0;
 
 	if (cam_lsc_state[f] != 0) {
 		return;
 	}
 	cam_lsc_state[f] = 2;
-	(void)PE_parse_boot_argn("lv_lsc", &pct, sizeof(pct));
-	if (pct == 0) {
+	(void)PE_parse_boot_argn("lv_lsc", &lsc_day, sizeof(lsc_day));
+	(void)PE_parse_boot_argn("lv_lsc_dim", &lsc_dim, sizeof(lsc_dim));
+	if (lsc_day == 0) {
 		return;
 	}
+	lsc_day = MIN(lsc_day, 100);
+	lsc_pct = lsc_day;
 	/* 400 kHz for this memory */
 	wr(cam_cci, CCI_M(1, 0x00), 0x0014001c);
 	wr(cam_cci, CCI_M(1, 0x04), 0x00150015);
@@ -78,13 +115,15 @@ cam_lsc_load(void)
 	}
 	for (uint32_t i = 0; i < 4 * LSC_N; i++) {
 		const uint32_t v = (uint32_t)b[5 + 2 * i] << 8 | b[6 + 2 * i];
-		const uint32_t g = 1024 + (top[i & 3] * 1024 / (v == 0 ? 1 : v) - 1024) * pct / 100;
+		const uint32_t g = top[i & 3] * 1024 / (v == 0 ? 1 : v);
 		cam_lsc[f][i & 3][i / 4] = (uint16_t)(g > 8191 ? 8191 : g);
+		mean += (i & 3) == 1 ? cam_lsc[f][1][i / 4] : 0;
 	}
+	cam_lsc_mean[f] = mean / LSC_N;
 	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
 	const bool ok = bad == 0 && b[0] == 1 && sum % 255 + 1 == b[LSC_LEN - 1] && lo >= 64 && hi < 1024;
-	printf("LV CAM: lens shading of the %s module: %s (read %s, flag %u, sum %u of %u, levels %u..%u, %u %%, %llu ms)\n", f ? "front" : "main",
-	    ok ? "taken" : "not usable", bad ? "failed" : "ok", b[0], sum % 255 + 1, b[LSC_LEN - 1], lo, hi, pct, ns / 1000000);
+	printf("LV CAM: lens shading of the %s module: %s (read %s, flag %u, sum %u of %u, levels %u..%u, mean gain %u / 1024, %llu ms)\n", f ? "front" : "main",
+	    ok ? "taken" : "not usable", bad ? "failed" : "ok", b[0], sum % 255 + 1, b[LSC_LEN - 1], lo, hi, cam_lsc_mean[f], ns / 1000000);
 	for (uint32_t c = 0; ok && c < 4; c++) {                /* gains, 1/1024 */
 		const uint16_t *m = cam_lsc[f][c];
 		printf("LV CAM: lens shading %s: corners %u %u %u %u, sides %u %u %u %u, centre %u\n", c == 0 ? "R" : c == 1 ? "Gr" : c == 2 ? "Gb" : "B",
@@ -113,21 +152,28 @@ vf_lsc_at(const uint16_t *m, int32_t x, int32_t y)      /* 1/256 of a cell of th
 	const int32_t fx = x - i * 256, fy = y - j * 256;       /* (a little outside: the cell's slope goes on) */
 	const uint16_t *a = m + 17 * j + i, *b = a + 17;
 	const int32_t t = a[0] * 256 + (a[1] - a[0]) * fx, u = b[0] * 256 + (b[1] - b[0]) * fx;
-	const int32_t g = (int32_t)(((int64_t)t * 256 + (int64_t)(u - t) * fy) >> 16);
-	return g < 512 ? 512 : g > 8191 ? 8191 : g;
+	const int32_t g = 1024 + ((int32_t)(((int64_t)t * 256 + (int64_t)(u - t) * fy) >> 16) - 1024) * (int32_t)lsc_pct / 100;
+	return g < 1024 ? 1024 : g > 8191 ? 8191 : g;
 }
 
+static uint32_t vf_lsc_cx, vf_lsc_cy, vf_lsc_bank, vf_lsc_done;
+
+/* first: the whole set-up, before the pixels; else the other bank's tables, in force from the next frame on */
 static bool
-vf_lsc(uint32_t cx, uint32_t cy)
+vf_lsc(bool first)
 {
 	static const uint32_t rear[11] = { 0x0b3c0000, 0x003f003f, 0x4800001f, 0x0800001f, 0, 0, 0, 0x48000000, 0x0000900c, 0, 0 };
 	static const uint32_t front[11] = { 0x0b3c0000, 0x00410041, 0x47c1f020, 0x07c1f020, 0, 0, 0, 0x1f07c000, 0x00004000, 0, 0 };
 	static uint32_t t[2][LSC_N];
-	const uint16_t *m = lv_cam_lsc(cam_front);
+	uint32_t part;
+	const uint16_t *m = lv_cam_lsc(cam_front, &part);
+	const uint32_t cx = vf_lsc_cx, cy = vf_lsc_cy;
 	const int32_t cell = cam_front ? 66 : 64, ox = cam_front ? 0 : 12, oy = cam_front ? 4 : 9;
 	if (m == NULL) {
 		return false;
 	}
+	vf_lsc_done = lsc_gen;
+	vf_lsc_bank = first ? 0 : vf_lsc_bank ^ 1;
 	for (int32_t j = 0; j < 13; j++) {
 		for (int32_t i = 0; i < 17; i++) {
 			const int32_t x = ((int32_t)cx / 2 + cell * i - ox) * 16 * 256 / (int32_t)(cr_w / 2);
@@ -137,13 +183,14 @@ vf_lsc(uint32_t cx, uint32_t cy)
 			t[1][k] = (uint32_t)vf_lsc_at(m + 2 * LSC_N, x, y) << 13 | (uint32_t)vf_lsc_at(m + 3 * LSC_N, x, y);    /* Gb, B */
 		}
 	}
-	for (uint32_t i = 0; i < 11; i++) {
+	for (uint32_t i = 0; first && i < 11; i++) {
 		wr(cr_vfe, 0x6bc + 4 * i, cam_front ? front[i] : rear[i]);
 	}
 	wr(cr_vfe, 0x02c, 0x100);
-	vf_dmi32(0x10e, LSC_N, t[0], 0, 0);
-	vf_dmi32(0x10f, LSC_N, t[1], 0, 0);
+	vf_dmi32(0x10e + 4 * vf_lsc_bank, LSC_N, t[0], 0, 0);
+	vf_dmi32(0x10f + 4 * vf_lsc_bank, LSC_N, t[1], 0, 0);
 	wr(cr_vfe, 0x02c, 0);
+	wr(cr_vfe, 0x6bc, 0x0b3c0000 | vf_lsc_bank << 16);
 	return true;
 }
 
@@ -154,7 +201,18 @@ vf_start(void)
 
 edit('bsd/dev/sweet_cam.c', [
     ('static void\nvf_start(void)\n{\n', HW),
-    ('\twr(cr_vfe, 0x040, 0x606);\n', '\twr(cr_vfe, 0x040, vf_lsc(cx, cy) ? 0x706 : 0x606);      /* (mk_lsc.py) lens shading */\n'),
+    ('\twr(cr_vfe, 0x040, 0x606);\n', '\twr(cr_vfe, 0x040, vf_lsc(true) ? 0x706 : 0x606);      /* (mk_lsc.py) lens shading */\n'),
+    ('	vf_w = w;\n	vf_h = h;\n', '	vf_w = w;\n	vf_h = h;\n	vf_lsc_cx = cx;                         /* (mk_lsc.py) */\n	vf_lsc_cy = cy;\n'),
+    ("""			vf_colour();
+		}
+		wr(cr_vfe, 0x4ac, 1);
+""", """			vf_colour();
+		}
+		if (vf_lsc_done != lsc_gen && (rd(cr_vfe, 0x040) & 0x100) != 0) {       /* (mk_lsc.py) the light changed */
+			(void)vf_lsc(false);
+		}
+		wr(cr_vfe, 0x4ac, 1);
+"""),
     ('static void\ncam_live_run(void)\n{\n', LOAD),
     ('''	int bad = cam_write_table(&cam_init, "init") + cam_write_table(&cam_mode_tab, "mode");
 	uint32_t exp = cam_live_want_exp''', '''	int bad = cam_write_table(&cam_init, "init") + cam_write_table(&cam_mode_tab, "mode");
@@ -176,6 +234,7 @@ edit('iokit/Kernel/arm/LavenderIspNeon.h', [
     ('	uint32_t awr, awb;                      /* the white balance in force / 256 (the near-grey test) */\n',
      '''	uint32_t awr, awb;                      /* the white balance in force / 256 (the near-grey test) */
 	const uint16_t *lsc;                    /* (mk_lsc.py) R, Gr, Gb, B: 17 x 13 gains over the raw frame, 1024 = 1.0; or NULL */
+	uint32_t lscp;                          /* the part of them in force, 1/256 */
 '''),
     ('''/*
  * One raw line to gamma-coded bytes, each sample''', '''/*
@@ -192,7 +251,8 @@ ispn_shade(const struct ispn_job *j, uint32_t r, bool gfirst, int ix, int16_t (*
 		for (uint32_t x = 0; x <= j->rw; x += 16) {
 			const uint32_t u = x * 256 / (j->rw / 16), i = u >= 16 * 256 ? 15 : u >> 8, fx = u - i * 256;
 			const uint32_t p = a[i] * (256 - fx) + a[i + 1] * fx, q = b[i] * (256 - fx) + b[i + 1] * fx;
-			const uint32_t g = (p * (256 - fy) + q * fy) >> 13;
+			const uint32_t v = (p * (256 - fy) + q * fy) >> 13;     /* 8192 = 1.0 */
+			const uint32_t g = 8192 + (((v < 8192 ? 8192 : v) - 8192) * j->lscp >> 8);
 			d[x / 16][c] = (int16_t)(g > 32767 ? 32767 : g);
 		}
 	}
@@ -230,7 +290,14 @@ ispn_shade(const struct ispn_job *j, uint32_t r, bool gfirst, int ix, int16_t (*
 ])
 edit('iokit/Kernel/arm/LavenderNeon.cpp', [
     ('void lv_ispn_colour(const int32_t *m, bool full, bool m709, int16_t *col);\nvoid\n',
-     'void lv_ispn_colour(const int32_t *m, bool full, bool m709, int16_t *col);\nconst uint16_t *lv_cam_lsc(unsigned front);             /* lavender (mk_lsc.py) */\nvoid\n'),
-    ('	ispn_prepare(j);\n	return true;', '	j->lsc = lv_cam_lsc(front);             /* (mk_lsc.py) */\n	ispn_prepare(j);\n	return true;'),
+     'void lv_ispn_colour(const int32_t *m, bool full, bool m709, int16_t *col);\nconst uint16_t *lv_cam_lsc(unsigned front, uint32_t *part);             /* lavender (mk_lsc.py) */\nvoid\n'),
+    ('	ispn_prepare(j);\n	return true;', '	j->lsc = lv_cam_lsc(front, &j->lscp);   /* (mk_lsc.py) */\n	ispn_prepare(j);\n	return true;'),
+])
+edit('iokit/Kernel/arm/LavenderIsp.cpp', [
+    ('				uint64_t want = lv_cam_live_ae(s_cam_lin16);\n', """				uint32_t exp0 = 0, gain0 = 0x20, vts0 = 0;      /* (mk_lsc.py) */
+				lv_cam_live_exp(&exp0, &gain0, &vts0);
+				uint64_t want = lv_cam_live_ae(lv_cam_lsc_light(s_cam_lin16, gain0 * s_cam_dg / 512));
+"""),
+    ('extern "C" void lv_ispn_colour(', 'extern "C" uint32_t lv_cam_lsc_light(uint32_t lin16, uint32_t total);    /* (mk_lsc.py) */\nextern "C" void lv_ispn_colour('),
 ])
 print("ok")
