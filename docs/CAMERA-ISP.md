@@ -140,3 +140,9 @@ copying the whole surface to a buffer and back for every tile of a photo (12.7 m
 
 Known and left: the stabiliser's kernel that repeats the last rows into the padding below the picture leaves every second pair of
 them zero. The encoder gets the picture without the padding, so nothing of it is seen.
+
+## Time-lapse frames (xnu 1541)
+
+A time-lapse is made of stills of 4224 x 2376. The enlargement after the noise reduction stopped at 4096 pixels a row and refused; the
+log said "to 4224x2376 ...: FAILED", iOS got the buffer untouched, and the movie showed coloured stripes. The limit is 4608 now
+(`mk_wide.py`). A still that cannot be made shows up in the log only: look for "FAILED" after a change of sizes.
