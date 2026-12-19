@@ -1,0 +1,150 @@
+From bd4d6f5a8f40a87bd310052b7aa808ef37a3187e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 19 Dec 2026 02:00:52 +0000
+Subject: [PATCH] lavender: DIAG timeline of the preview
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp      |  5 +++
+ iokit/Kernel/arm/LavenderM2Scaler.cpp |  2 ++
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 46 +++++++++++++++++++++++++++
+ 3 files changed, 53 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index a996b56..9a5d592 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -16,6 +16,7 @@
+ 
+ extern "C" int proc_selfname(char *buf, int size);
+ extern "C" void lv_isp_start(void);
++extern "C" void lv_tl(char c, uint32_t v);
+ 
+ #define LOG(fmt, ...)       IOLog("LV ISP: " fmt "\n", ##__VA_ARGS__)
+ 
+@@ -2203,6 +2204,10 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)bi.refcon;
+ 		io_user_reference_t a[5] = { fno, 0, bm.sid, bi.sid, two ? b2.sid : 0 };
+ 		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvideo.py) */
++		if (fno == 1500) {
++			lv_tl('G', 0);
++		}
++		lv_tl('I', fno);
+ 		if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
+ 			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
+ 			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index ca93183..38f6063 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -20,6 +20,7 @@ extern "C" void lv_m2s_start(void);
+ extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);
+ extern "C" void iokit_release_port_send(mach_port_t port);
+ extern "C" void *topaz_gpu_pool_cached(uint64_t pa);      /* TopazAdreno.cpp (mk_fbyuv.py) */
++extern "C" void lv_tl(char c, uint32_t v);
+ extern "C" int lv_fb_holds(SweetSurface *s);    /* SweetFramebuffer.cpp (mk_m2sshown.py) */
+ static uint32_t s_m2s_shown = 1, s_m2s_shown_n;
+ 
+@@ -925,6 +926,7 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 				lazy = 1;
+ 				PE_parse_boot_argn("lv_m2s_lazy", &lazy, sizeof(lazy));
+ 			}
++			lv_tl('M', pk->id);
+ 			bool shown = false;
+ 			for (int i = 0; lazy != 0 && i < M2S_RING; i++) {
+ 				shown = shown || (s_ring[i] != NULL && s_ring[i] != d.s && (lv_fb_holds(s_ring[i]) & 7) != 0);
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index e51249f..0d25ee2 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -63,6 +63,45 @@ bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* Red
+  */
+ static uint64_t sweet_fps_tick;         /* mach time of the last vsync tick (SWEET FPS) */
+ 
++/* DIAG (mk_tldiag.py) */
++#define LV_TL_N 900
++static struct { uint64_t t; uint32_t v; char c; } lv_tl_ev[LV_TL_N];
++static volatile SInt32 lv_tl_n = -1;
++extern "C" void lv_tl(char c, uint32_t v);
++extern "C" void
++lv_tl(char c, uint32_t v)
++{
++	if (c == 'G') {
++		(void)OSCompareAndSwap((UInt32)-1, 0, (volatile UInt32 *)&lv_tl_n);
++		return;
++	}
++	if (lv_tl_n < 0 || lv_tl_n >= LV_TL_N) {
++		return;
++	}
++	SInt32 i = OSIncrementAtomic(&lv_tl_n);
++	if (i < LV_TL_N) {
++		lv_tl_ev[i].t = mach_absolute_time();
++		lv_tl_ev[i].v = v;
++		lv_tl_ev[i].c = c;
++	}
++}
++static void
++lv_tl_dump(void)
++{
++	static int at;
++	if (lv_tl_n < LV_TL_N || at >= LV_TL_N) {
++		return;
++	}
++	char line[400];
++	int p = 0;
++	for (int k = 0; k < 16 && at < LV_TL_N; k++, at++) {
++		uint64_t ns = 0;
++		absolutetime_to_nanoseconds(lv_tl_ev[at].t - lv_tl_ev[0].t, &ns);
++		p += snprintf(line + p, sizeof(line) - (size_t)p, " %c%u@%llu", lv_tl_ev[at].c, lv_tl_ev[at].v, ns / 1000);
++	}
++	IOLog("LVTL%s\n", line);
++}
++
+ /* boot-arg sweetfb_nohold=1 (a test): frames on the panel are not marked in use */
+ static bool
+ sweet_fb_nohold(void)
+@@ -1583,6 +1622,8 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	uint64_t now = mach_absolute_time();
+ 	uint64_t count = ++fb->fVsyncCount;
+ 	sweet_fps_tick = now;
++	lv_tl('T', 0);
++	lv_tl_dump();
+ 	/*
+ 	 * What QuartzCore reads (darwin-redwood MiniIOMobileFramebuffer): three 64-bit numbers as six
+ 	 * halves -- the time of this refresh, the time it was presented, a counter. The counter came
+@@ -2400,6 +2441,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+ 			}
+ 		}
+ 		uint64_t waited = mach_absolute_time(), wns = 0;  /* (present waits for the GPU too) */
++		lv_tl('P', 0);
+ 		present(rec);
+ 		/* lavender: sleep until the panel's frame is nearly over, then look (xnu/src/mk_latchsleep.py) */
+ 		static int latch_sleep = -1;
+@@ -2438,6 +2480,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+ 		}
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - waited, &wns);
+ 		sweet_fps_wait_ns += wns;
++		lv_tl('L', 0);
+ 		IOLockLock(fLock);
+ 		memcpy(shown, fShowHold, sizeof(shown));
+ 		memcpy(retired, fRetireHold, sizeof(retired));
+@@ -3913,6 +3956,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 	case kSweetFBSwapBegin:
+ 		IOLockLock(fFB->fLock);
+ 		out[0] = ++fFB->fSwapID;
++		lv_tl('B', 0);
+ 		IOLockUnlock(fFB->fLock);
+ 		outCount = 1;
+ 		break;
+@@ -3924,7 +3968,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 			break;
+ 		}
+ 		memcpy(rec, args->structureInput, sizeof(rec));
++		lv_tl('E', get32(rec, 0x104) << 24 | (get32(rec, 0x54) & 0xfff) << 12 | (get32(rec, 0x58) & 0xfff));
+ 		fFB->swap(rec);
++		lv_tl('R', 0);
+ 		break;
+ 	}
+ 	case kSweetFBGetID:
+-- 
+2.53.0
+

@@ -1,6 +1,6 @@
-From b7a85859c18f0694ea5ce2decb994a5fe695974b Mon Sep 17 00:00:00 2001
+From 781a8eacdc190c8f56be601941b80c73cd280f0b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 01:49:10 +0000
+Date: Sat, 19 Dec 2026 02:00:52 +0000
 Subject: [PATCH] lavender: the video preview without the trip to P3 and the
  packed copy
 
