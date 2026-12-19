@@ -147,6 +147,16 @@ A time-lapse is made of stills of 4224 x 2376. The enlargement after the noise r
 log said "to 4224x2376 ...: FAILED", iOS got the buffer untouched, and the movie showed coloured stripes. The limit is 4608 now
 (`mk_wide.py`). A still that cannot be made shows up in the log only: look for "FAILED" after a change of sizes.
 
-## Open (2026-12-19)
+## Greys without a tint (xnu 1542)
 
-- Front photos: the Live Photo movie's last frame, which the viewer shows, is a little greener than the photo (green +6 of 255).
+Previews, videos and the Live Photo movie were greener than the photo of the same scene: green 3 to 6 of 255 above red and blue. With
+the CPU's conversion (`lv_vfe_pix=0`) the difference was 0.8, without the CPP it stayed. The block's output fitted to its own RGB planes
+showed why:
+
+- Chroma is a x (d + k x e): the second weight is relative to the first. The registers held the product, so the second colour
+  difference counted half.
+- The block drops the fraction: greys came out at 127.4 and 127.3. The offset is 129 now, which is nearer.
+- The colour matrix has steps of 1/128; its rows' sums differed by up to 1 % after rounding. The diagonal takes the rest now.
+
+`mk_vfetint.py`, `lv_vfe_tint=0`: as before. Preview against photo at grey places: +3.5 before, -0.7 after. The framebuffer's own 4:2:0
+conversion (screenshots, pictures the CPU composes) rounds now too; it was one level greener.

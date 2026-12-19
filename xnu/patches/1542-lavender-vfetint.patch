@@ -1,18 +1,37 @@
-From 0607d0891b522f7f31cf5eddbc588ccfe93c077d Mon Sep 17 00:00:00 2001
+From 541343d61c9d85475dad46f860babaab83ac8e0b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 17:14:35 +0000
+Date: Sat, 19 Dec 2026 17:38:17 +0000
 Subject: [PATCH] lavender: the hardware ISP's greys without a green tint
 
 ---
- bsd/dev/sweet_cam.c                   | 16 +++++++++++++++-
+ bsd/dev/sweet_cam.c                   | 26 ++++++++++++++++++++++----
  iokit/Kernel/arm/SweetFramebuffer.cpp |  6 +++---
- 2 files changed, 18 insertions(+), 4 deletions(-)
+ 2 files changed, 25 insertions(+), 7 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 3f2a881..b835473 100644
+index 3f2a881..a064aa7 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1713,9 +1713,12 @@ vf_colour(void)
+@@ -1687,6 +1687,8 @@ lv_cam_hot(void)
+ 	return vf_hot_on() && cam_live_want_gain >= 0x100 ? 40 : 0;
+ }
+ 
++static uint32_t vf_dark;
++
+ static void
+ vf_colour(void)
+ {
+@@ -1707,15 +1709,20 @@ vf_colour(void)
+ 	for (uint32_t i = 0; i < 9; i++) {
+ 		wr(cr_vfe, 0x760 + 4 * i, (uint32_t)vf_ccm[i] & 0xfff);
+ 	}
+-	for (uint32_t i = 0; i < 4; i++) {
+-		wr(cr_vfe, 0x784 + 4 * i, 0);
+-	}
++	wr(cr_vfe, 0x784, 0);
++	wr(cr_vfe, 0x788, (0u - vf_dark) & 0xfff);
++	wr(cr_vfe, 0x78c, (0u - vf_dark) & 0xfff);
++	wr(cr_vfe, 0x790, 0);
  }
  
  /* RGB -> YCbCr (COLOR bit 5): full range BT.601 or video range BT.709 (luma weights Q8, chroma (B - G), (R - G) Q8) */
@@ -22,22 +41,23 @@ index 3f2a881..b835473 100644
  vf_convert(uint32_t full)
  {
 +	(void)PE_parse_boot_argn("lv_vfe_tint", &vf_tint, sizeof(vf_tint));
++	(void)PE_parse_boot_argn("lv_vfe_dark", &vf_dark, sizeof(vf_dark));
  	if (full) {
  		wr(cr_vfe, 0x7f4, 0x4d);
  		wr(cr_vfe, 0x7f8, 0x96);
-@@ -1736,6 +1739,11 @@ vf_convert(uint32_t full)
+@@ -1736,6 +1743,11 @@ vf_convert(uint32_t full)
  		wr(cr_vfe, 0x810, 0x0ff60ff6);
  	}
  	wr(cr_vfe, 0x814, 0x00800080);
 +	if (vf_tint) {                          /* (mk_vfetint.py) the second weight is relative to the first; the fraction is dropped */
 +		wr(cr_vfe, 0x808, full ? 0x0faa0faa : 0x0fc50fc5);      /* -86, -59 */
 +		wr(cr_vfe, 0x810, full ? 0x0fd60fd6 : 0x0fe90fe9);      /* -42, -23 */
-+		wr(cr_vfe, 0x814, 0x00810081);
++		wr(cr_vfe, 0x814, vf_tint == 2 ? 0x00810080 : 0x00800081);
 +	}
  }
  
  static uint32_t
-@@ -2281,8 +2289,14 @@ lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
+@@ -2281,8 +2293,14 @@ lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
  	static const unsigned p[3] = { 1, 2, 0 };       /* the VFE's order G B R */
  	bool ch = false;
  	for (unsigned i = 0; i < 3; i++) {
@@ -52,7 +72,7 @@ index 3f2a881..b835473 100644
  			v = v < -2048 ? -2048 : v > 2047 ? 2047 : v;
  			if (vf_ccm[3 * i + j] != v) {
  				vf_ccm[3 * i + j] = v;
-@@ -2290,7 +2304,7 @@ lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
+@@ -2290,7 +2308,7 @@ lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
  			}
  		}
  	}

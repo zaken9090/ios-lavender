@@ -38,13 +38,31 @@ static void
 vf_convert(uint32_t full)
 {
 	(void)PE_parse_boot_argn("lv_vfe_tint", &vf_tint, sizeof(vf_tint));
+	(void)PE_parse_boot_argn("lv_vfe_dark", &vf_dark, sizeof(vf_dark));
+'''),
+    ('''	for (uint32_t i = 0; i < 4; i++) {
+		wr(cr_vfe, 0x784 + 4 * i, 0);
+	}
+''', '''	wr(cr_vfe, 0x784, 0);
+	wr(cr_vfe, 0x788, (0u - vf_dark) & 0xfff);
+	wr(cr_vfe, 0x78c, (0u - vf_dark) & 0xfff);
+	wr(cr_vfe, 0x790, 0);
+'''),
+    ('''static void
+vf_colour(void)
+{
+''', '''static uint32_t vf_dark;
+
+static void
+vf_colour(void)
+{
 '''),
     ('''	wr(cr_vfe, 0x814, 0x00800080);
 ''', '''	wr(cr_vfe, 0x814, 0x00800080);
 	if (vf_tint) {                          /* (mk_vfetint.py) the second weight is relative to the first; the fraction is dropped */
 		wr(cr_vfe, 0x808, full ? 0x0faa0faa : 0x0fc50fc5);      /* -86, -59 */
 		wr(cr_vfe, 0x810, full ? 0x0fd60fd6 : 0x0fe90fe9);      /* -42, -23 */
-		wr(cr_vfe, 0x814, 0x00810081);
+		wr(cr_vfe, 0x814, vf_tint == 2 ? 0x00810080 : 0x00800081);
 	}
 '''),
     ('''	for (unsigned i = 0; i < 3; i++) {
