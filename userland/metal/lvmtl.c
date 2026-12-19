@@ -632,6 +632,11 @@ lvmtl_state_destroy(void *state, int kind)
 {
    LOCK;
    if (kind == 0) {
+      /* none stays bound (the next draw or kernel binds its own): a blit in between would read the freed one */
+      void *none[LVMTL_MAX_TEX] = { 0 };
+      pctx->bind_sampler_states(pctx, PIPE_SHADER_VERTEX, 0, LVMTL_MAX_TEX, none);
+      pctx->bind_sampler_states(pctx, PIPE_SHADER_FRAGMENT, 0, LVMTL_MAX_TEX, none);
+      pctx->bind_sampler_states(pctx, PIPE_SHADER_COMPUTE, 0, LVMTL_MAX_TEX, none);
       for (unsigned i = 0; i < ARRAY_SIZE(cs_samp_map); i++) {
          if (cs_samp_map[i].orig == state) {
             pctx->delete_sampler_state(pctx, cs_samp_map[i].cs);
@@ -1042,11 +1047,11 @@ bind_stage(enum pipe_shader_type st, const struct lvmtl_stage *s)
    for (unsigned i = 0; i < s->ntex; i++)
       v[i] = s->tex[i] ? view(s->tex[i]) : NULL;
    pctx->set_sampler_views(pctx, st, 0, s->ntex, LVMTL_MAX_TEX - s->ntex, false, v);
-   void *smp[LVMTL_MAX_TEX];
+   /* every slot: freedreno reads all the bound ones for the border colours, also those this shader does not use */
+   void *smp[LVMTL_MAX_TEX] = { 0 };
    for (unsigned i = 0; i < s->nsamp; i++)
       smp[i] = s->samp[i];
-   if (s->nsamp)
-      pctx->bind_sampler_states(pctx, st, 0, s->nsamp, smp);
+   pctx->bind_sampler_states(pctx, st, 0, LVMTL_MAX_TEX, smp);
    if (s->nimg) {
       struct pipe_image_view iv[8];
       memset(iv, 0, sizeof(iv));
