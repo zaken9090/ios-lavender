@@ -91,7 +91,8 @@ sensor 68 C. Preview and file: 30 and 60 frames/s.
 - Hot pixels: VFE0's defect block for previews, a look at both neighbours of the colour for photos from 8x gain (`lv_hotpix`).
 - The preview stands 0.16 s plus the exposures for a 12 megapixel photo, not 0.47: sensor tables at 400 kHz, the sensor stopped
   before the pixel path.
-- The CX rail keeps its level with the display off as long as the camera's blocks run on it: lowering it hung the phone.
+- The CX rail keeps its level with the display off as long as the camera's blocks run on it: lowering it hung the phone. The same holds for the
+  DRAM clock (xnu 1540, `mk_camddr.py`): at 200 MHz a still running camera overflowed, a frame took 78 ms, and the phone hung.
 
 ## One SMMU bank for Venus, JPEG and the raw outputs (xnu 1533)
 
