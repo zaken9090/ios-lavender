@@ -1,22 +1,24 @@
-From 8fba6a2f582a1a7bd5ef809a4e1da57015c9e377 Mon Sep 17 00:00:00 2001
+From c03330bf91d3986df9d7744efa09a3685410c109 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 14:16:00 +0000
+Date: Sat, 19 Dec 2026 14:16:14 +0000
 Subject: [PATCH] lavender: the DRAM clock stays up while the camera runs
 
 ---
- iokit/Kernel/arm/TopazRpm.cpp | 38 ++++++++++++++++++++++++++++-------
- 1 file changed, 31 insertions(+), 7 deletions(-)
+ iokit/Kernel/arm/TopazRpm.cpp | 40 +++++++++++++++++++++++++++++------
+ 1 file changed, 33 insertions(+), 7 deletions(-)
 
 diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
-index 9d699e5..1f4f6a9 100644
+index 9d699e5..2b4916e 100644
 --- a/iokit/Kernel/arm/TopazRpm.cpp
 +++ b/iokit/Kernel/arm/TopazRpm.cpp
-@@ -1403,6 +1403,22 @@ volatile uint32_t lv_gpu_ios_hot;
+@@ -1403,6 +1403,24 @@ volatile uint32_t lv_gpu_ios_hot;
  extern "C" int lv_pmic_byte(int write, unsigned addr, uint8_t *val);    /* bsd/dev/sweet_usb.c */
  
  extern "C" bool lv_cam_powered(void);             /* bsd/dev/sweet_cam.c (mk_camcx.py) */
 +static volatile UInt32 lv_ddr_waits;    /* lavender (mk_camddr.py): the display went off over a running camera */
 +static volatile UInt32 lv_ddr_loop;     /* the loop that looks after it runs */
++
++static uint32_t lv_cx_mv(void);
 +
 +static void
 +lv_ddr_vote(bool on)
@@ -34,7 +36,7 @@ index 9d699e5..1f4f6a9 100644
  
  /* CX's set point: PM660L S3 (the RPM's regulator: read only), mV; 0 = unreadable */
  static uint32_t
-@@ -1486,8 +1502,17 @@ lv_gpu_dvfs_loop(void)
+@@ -1486,8 +1504,17 @@ lv_gpu_dvfs_loop(void)
  	uint32_t ups = 0, downs = 0;
  	LOG("LVDVFS on: %u ms, up above %u %% at 300, down below %u %% at %u MHz (%s)", period, up, down,
  	    lv_gpu_pll_ok ? lv_gpu_hi_mhz : 600, lv_gpu_pll_ok ? "GPU PLL0" : "GPLL0");
@@ -52,7 +54,7 @@ index 9d699e5..1f4f6a9 100644
  		/* mk_gpurail.py: one look at the display a round; the clock goes up only with the votes up */
  		const bool scr_off = lv_gpu_off != 0 && lv_gpu_boot_lvl >= 0x180 && lv_gpu_scr_off != 0 &&
  		    !lv_cam_powered();              /* (mk_camcx.py) its blocks are on this rail */
-@@ -1600,16 +1625,15 @@ lavender_gpu_dvfs_start(void)
+@@ -1600,16 +1627,15 @@ lavender_gpu_dvfs_start(void)
  extern "C" void
  lavender_ddr_screen(bool on)
  {

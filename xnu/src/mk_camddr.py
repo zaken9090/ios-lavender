@@ -24,6 +24,8 @@ sub('''extern "C" bool lv_cam_powered(void);             /* bsd/dev/sweet_cam.c 
 static volatile UInt32 lv_ddr_waits;    /* lavender (mk_camddr.py): the display went off over a running camera */
 static volatile UInt32 lv_ddr_loop;     /* the loop that looks after it runs */
 
+static uint32_t lv_cx_mv(void);
+
 static void
 lv_ddr_vote(bool on)
 {
