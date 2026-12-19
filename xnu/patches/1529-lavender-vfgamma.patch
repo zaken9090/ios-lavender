@@ -1,6 +1,6 @@
-From 2481795d8a25b9f7c648fe90f632ad855357542d Mon Sep 17 00:00:00 2001
+From f8b0fee8b40ec7ad61a53a70eb321568303861a6 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 05:48:04 +0000
+Date: Sat, 19 Dec 2026 05:57:24 +0000
 Subject: [PATCH] lavender: no step in the darkest tones of the hardware path
 
 ---
