@@ -232,3 +232,23 @@ sub('''	wr(cr_vfe, 0x048, 0x2a);
 	wr(cr_vfe, 0x04c, 0x19);
 ''')
 open(p, 'w', newline='\n').write(s)
+# 40000: BUS_IO_FORMAT 0x1000 as the vendor, 80000: demux gain 4x (gamma straight x2 with bit 1), 100000: the gain in the linearization
+p = root + '/bsd/dev/sweet_cam.c'
+s = open(p, newline='').read()
+sub('''	wr(cr_vfe, 0x564, 0x04000400);
+	wr(cr_vfe, 0x568, 0x04000400);
+''', '''	wr(cr_vfe, 0x564, vfw_mode & 0x80000 ? 0x10001000 : 0x04000400);
+	wr(cr_vfe, 0x568, vfw_mode & 0x80000 ? 0x10001000 : 0x04000400);
+	wr(cr_vfe, 0x088, (rd(cr_vfe, 0x088) & ~0x3000u) | (vfw_mode & 0x40000 ? 0x1000 : 0));
+	printf("LV VFE: io format 0x%x, core 0x%x, camif 0x%x\\n", rd(cr_vfe, 0x088), rd(cr_vfe, 0x050), rd(cr_vfe, 0x47c));
+''')
+sub('''				y = x * 8;
+			}
+			y = y >''', '''				y = x * (vfw_mode & 0x180000 ? 2 : 8);
+			}
+			y = y >''')
+sub('''	uint64_t q = (uint64_t)g256 * 8 * 16383 / span; ''', '''	if (vfw_mode & 0x100000) {
+		g256 *= 4;
+	}
+	uint64_t q = (uint64_t)g256 * 8 * 16383 / span; ''')
+open(p, 'w', newline='\n').write(s)
