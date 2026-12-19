@@ -415,7 +415,7 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const 
 		vq_busy = 0;
 	} else {
 		/* it hangs: any order to it would be a bus error, a panic: left alone; photos go by the CPU from now on */
-		printf("LV VFE: VFE1 hangs (bus error status 0x%08x, ping-pong 0x%08x): not used any more\n", rd(v, 0xc94), rd(v, 0x338));
+		printf("LV VFE: VFE1 hangs: not used any more\n");
 		vq_dead = true;
 	}
 	uint64_t ns1;

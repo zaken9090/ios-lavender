@@ -1,6 +1,6 @@
-From ddbf335f6230a8b7620e599a9a246e066d3bb961 Mon Sep 17 00:00:00 2001
+From 7d5bfb3bbbaa2986c66c780acc60014250a59680 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 20:55:53 +0000
+Date: Sat, 19 Dec 2026 21:08:57 +0000
 Subject: [PATCH] lavender: photos developed by the second VFE out of memory
 
 ---
@@ -10,7 +10,7 @@ Subject: [PATCH] lavender: photos developed by the second VFE out of memory
  3 files changed, 667 insertions(+), 139 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 0326dc9..1b98c6f 100644
+index 0326dc9..ea857f6 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -903,9 +903,24 @@ cam_irq_wait(vm_offset_t b, uint32_t st, uint32_t bit, int ms)
@@ -707,7 +707,7 @@ index 0326dc9..1b98c6f 100644
 +		vq_busy = 0;
 +	} else {
 +		/* it hangs: any order to it would be a bus error, a panic: left alone; photos go by the CPU from now on */
-+		printf("LV VFE: VFE1 hangs (bus error status 0x%08x, ping-pong 0x%08x): not used any more\n", rd(v, 0xc94), rd(v, 0x338));
++		printf("LV VFE: VFE1 hangs: not used any more\n");
 +		vq_dead = true;
 +	}
 +	uint64_t ns1;

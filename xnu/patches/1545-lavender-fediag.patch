@@ -1,23 +1,47 @@
-From 8261ceedf5141c136f771366ee3f97a0297297b1 Mon Sep 17 00:00:00 2001
+From 7870674f7aaab1d3f0270a6c07303f13d4fc9fc4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 20:55:53 +0000
+Date: Sat, 19 Dec 2026 21:08:58 +0000
 Subject: [PATCH] lavender: DIAG lv:fe
 
 ---
- bsd/dev/sweet_cam.c | 53 ++++++++++++++++++++++++++++++++++++++++++---
+ bsd/dev/sweet_cam.c | 64 ++++++++++++++++++++++++++++++++++++++++++---
  bsd/dev/sweet_usb.c |  3 +++
- 2 files changed, 53 insertions(+), 3 deletions(-)
+ 2 files changed, 63 insertions(+), 4 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 1b98c6f..7fb2253 100644
+index ea857f6..75218f5 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -2434,22 +2434,26 @@ vq_on(vm_offset_t v)
- 	return true;
- }
+@@ -2401,9 +2401,19 @@ static const struct {
+ 	const char *name;
+ } vq_branches[] = { { 0x3678, "vfe1_ahb" }, { 0x36ac, "vfe1" }, { 0x3708, "csi_vfe1" }, { 0x3724, "vfe1_stream" } };
  
 +static uint32_t fe_how;
- /* an orderly end: its bus stops, then a reset; the power domain stays up as VFE0's does (off and on again, the next run hung) */
++#define FE_RST ((fe_how & 64) ? 0x3efu : (fe_how & 256) ? 0x3e3u : (fe_how & 512) ? 0x3ffu : 0x3e7u)
+ static bool
+ vq_on(vm_offset_t v)
+ {
++	static bool warm;
++	if (warm && (fe_how & 128)) {
++		wr(v, 0x064, 0xffffffffu);
++		wr(v, 0x068, 0xffffffffu);
++		wr(v, 0x058, 1);
++		return true;
++	}
++	warm = true;
+ 	bool ok = cam_rcg(0x3620, 0x603, "vfe1");               /* 300 MHz */
+ 	wr(cam_mmcc, 0x3674, rd(cam_mmcc, 0x3674) & ~1u);       /* its power domain */
+ 	for (int i = 0; i < 500 && !(rd(cam_mmcc, 0x3674) & (1u << 31)); i++) {
+@@ -2423,7 +2433,7 @@ vq_on(vm_offset_t v)
+ 	wr(v, 0x064, 0xffffffffu);
+ 	wr(v, 0x068, 0xffffffffu);
+ 	wr(v, 0x058, 1);
+-	wr(v, 0x018, 0x3e7);                    /* not what it shares with VFE0 */
++	wr(v, 0x018, FE_RST);                    /* not what it shares with VFE0 */
+ 	if (!cam_irq_wait(v, 0x06c, 1u << 31, 20)) {
+ 		printf("LV VFE: VFE1 does not answer its reset (version 0x%08x)\n", rd(v, 0));
+ 		return false;
+@@ -2438,18 +2448,21 @@ vq_on(vm_offset_t v)
  static void
  vq_off(vm_offset_t v)
  {
@@ -38,11 +62,11 @@ index 1b98c6f..7fb2253 100644
  		}
  		wr(v, 0x400, 0);
 -		wr(v, 0x018, 0x3e7);
-+		wr(v, 0x018, (fe_how & 2) ? 0 : 0x3e7);
++		wr(v, 0x018, (fe_how & 2) ? 0 : FE_RST);
  		(void)cam_irq_wait(v, 0x06c, 1u << 31, 20);
  		wr(v, 0x05c, 0);
  		wr(v, 0x060, 0);
-@@ -2457,6 +2461,12 @@ vq_off(vm_offset_t v)
+@@ -2457,6 +2470,12 @@ vq_off(vm_offset_t v)
  		wr(v, 0x068, 0xffffffffu);
  		wr(v, 0x058, 1);
  	}
@@ -55,7 +79,7 @@ index 1b98c6f..7fb2253 100644
  	if (v != 0) {
  		(void)rd(v, 0);                 /* every write has arrived: one on its way to a stopped unit is a bus error */
  		delay(5);
-@@ -2464,9 +2474,32 @@ vq_off(vm_offset_t v)
+@@ -2464,9 +2483,32 @@ vq_off(vm_offset_t v)
  	for (unsigned i = 4; i-- > 0;) {
  		(void)cam_branch(vq_branches[i].off, false, vq_branches[i].name);
  	}
@@ -88,7 +112,7 @@ index 1b98c6f..7fb2253 100644
  /* a: the raw frame's width, height, bytes a line; the picture's bytes a line; white balance R, B and digital gain, 256ths */
  bool lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const int32_t m[9]);
  bool
-@@ -2576,6 +2609,20 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const
+@@ -2576,6 +2618,20 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const
  	wr(v, 0xcec, 2u << 6);
  	wr(v, 0x080, 0x0c);
  	wr(v, 0x4ac, 1);

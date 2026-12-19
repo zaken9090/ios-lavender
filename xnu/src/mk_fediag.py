@@ -44,7 +44,7 @@ for a, b in (('''		wr(v, 0x400, 1);
 		if ((fe_how & 1) == 0 && !cam_irq_wait(v, 0x070, 1u << 8, 20)) {'''),
     ('''		wr(v, 0x400, 0);
 		wr(v, 0x018, 0x3e7);''', '''		wr(v, 0x400, 0);
-		wr(v, 0x018, (fe_how & 2) ? 0 : 0x3e7);'''),
+		wr(v, 0x018, (fe_how & 2) ? 0 : FE_RST);'''),
     ('''	if (v != 0) {
 		(void)rd(v, 0);                 /* every''', '''	if (fe_how & 8) {
 		wr(cr_vbif, 0x004, rd(cr_vbif, 0x004) & ~1u);
@@ -70,8 +70,24 @@ for a, b in (('''		wr(v, 0x400, 1);
 		wr(cam_mmcc, 0x3674, rd(cam_mmcc, 0x3674) | 1);
 	}
 	(void)cam_rcg(0x3620, 0, "vfe1");'''),
-    ('''/* an orderly end: its''', '''static uint32_t fe_how;
-/* an orderly end: its'''),
+    ('''static bool
+vq_on(vm_offset_t v)
+{
+''', '''static uint32_t fe_how;
+#define FE_RST ((fe_how & 64) ? 0x3efu : (fe_how & 256) ? 0x3e3u : (fe_how & 512) ? 0x3ffu : 0x3e7u)
+static bool
+vq_on(vm_offset_t v)
+{
+	static bool warm;
+	if (warm && (fe_how & 128)) {
+		wr(v, 0x064, 0xffffffffu);
+		wr(v, 0x068, 0xffffffffu);
+		wr(v, 0x058, 1);
+		return true;
+	}
+	warm = true;
+'''),
+    ('''	wr(v, 0x018, 0x3e7);                    /* not''', '''	wr(v, 0x018, FE_RST);                    /* not'''),
     ('''		fe_n = fe_camif = 0;''', '''		fe_n = fe_camif = fe_how = 0;
 	} else if (o == 3) {
 		fe_how = v;''')):
