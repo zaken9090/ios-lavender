@@ -180,8 +180,8 @@ All photos (12 megapixels, the HDR series, dim light, the front camera, a photo 
 with the preview's black level, shading, demosaic, colours and tones. `mk_vfefetch.py`, `lv_vfe_still=0`: by the CPU.
 
 - Not live: the 4000x3000 mode sends a line in 10.42 us, VFE0's pixel path at 300 MHz needs 13.3: a CAMIF error on every frame. VFE1 is
-  idle and its bus can read a stored raw frame (the fetch engine), so the sensor's speed does not matter. 12 megapixels take 50 ms,
-  2000x1500 13 ms. Done = the interrupt bits of both write masters.
+  idle and its bus can read a stored raw frame (the fetch engine), so the sensor's speed does not matter. 12 megapixels take 53 ms,
+  2000x1500 15 ms. Done = the interrupt bits of both write masters.
 - VFE1 is reset once, at its first use, and its clocks and power stay on after that (19 MHz between photos). A reset after each run,
   halted before or not, made it hang at the 11th photo; power or clocks off and on again without a reset, at the next one. A write to
   a hung VFE1 is a bus error and a panic, so after one timeout it is left alone and the CPU makes the photos.
