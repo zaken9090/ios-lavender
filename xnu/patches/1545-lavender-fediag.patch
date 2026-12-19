@@ -1,6 +1,6 @@
-From bd2fa7b88deee2fa57b78767802d046854ac6c87 Mon Sep 17 00:00:00 2001
+From 529339cefdbb0a94d8a7dfd767ac02198e6a94e6 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 21:34:24 +0000
+Date: Sat, 19 Dec 2026 21:56:48 +0000
 Subject: [PATCH] lavender: DIAG lv:fe
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] lavender: DIAG lv:fe
  2 files changed, 32 insertions(+)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 047f196..1c9bd57 100644
+index 0b6b368..a61725b 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -2446,6 +2446,24 @@ vq_on(vm_offset_t v)
+@@ -2448,6 +2448,24 @@ vq_on(vm_offset_t v, bool *fresh)
  	return true;
  }
  
@@ -37,7 +37,7 @@ index 047f196..1c9bd57 100644
  /* a: the raw frame's width, height, bytes a line; the picture's bytes a line; white balance R, B and digital gain, 256ths */
  bool lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const int32_t m[9]);
  bool
-@@ -2554,6 +2572,17 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const
+@@ -2559,6 +2577,17 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const
  	wr(v, 0xcec, 2u << 6);
  	wr(v, 0x080, 0x0c);
  	wr(v, 0x4ac, 1);

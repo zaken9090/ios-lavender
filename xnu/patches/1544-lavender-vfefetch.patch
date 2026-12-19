@@ -1,16 +1,16 @@
-From 6183c149ce581b8a2ae0bf45aece1855e7fb11bc Mon Sep 17 00:00:00 2001
+From 67bf840568ce7247968b39f06847186ac5fdd0a8 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 21:34:24 +0000
+Date: Sat, 19 Dec 2026 21:56:48 +0000
 Subject: [PATCH] lavender: photos developed by the second VFE out of memory
 
 ---
- bsd/dev/sweet_cam.c               | 529 ++++++++++++++++++++++--------
+ bsd/dev/sweet_cam.c               | 534 ++++++++++++++++++++++--------
  iokit/Kernel/arm/LavenderIsp.cpp  | 269 ++++++++++++++-
  iokit/Kernel/arm/LavenderNeon.cpp |  17 +-
- 3 files changed, 676 insertions(+), 139 deletions(-)
+ 3 files changed, 681 insertions(+), 139 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 0326dc9..047f196 100644
+index 0326dc9..0b6b368 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -903,9 +903,24 @@ cam_irq_wait(vm_offset_t b, uint32_t st, uint32_t bit, int ms)
@@ -492,7 +492,7 @@ index 0326dc9..047f196 100644
  		}
  	}
  	uint32_t r = (wr_ + (vf_tint ? 1 : 0)) / 2, b = (wb_ + (vf_tint ? 1 : 0)) / 2;
-@@ -2348,6 +2390,209 @@ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
+@@ -2348,6 +2390,214 @@ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
  	return 0;
  }
  
@@ -512,13 +512,14 @@ index 0326dc9..047f196 100644
 + * between, hung. Its clocks stay on (off and on again it was not itself), at the crystal's 19 MHz between the runs.
 + */
 +static bool
-+vq_on(vm_offset_t v)
++vq_on(vm_offset_t v, bool *fresh)
 +{
 +	static bool up;
 +	if (up) {
 +		wr(v, 0x064, 0xffffffffu);
 +		wr(v, 0x068, 0xffffffffu);
 +		wr(v, 0x058, 1);
++		*fresh = false;
 +		return cam_rcg(0x3620, 0x603, "vfe1");          /* 300 MHz */
 +	}
 +	bool ok = cam_rcg(0x3620, 0x603, "vfe1");
@@ -549,6 +550,7 @@ index 0326dc9..047f196 100644
 +	wr(v, 0x068, 0xffffffffu);
 +	wr(v, 0x058, 1);
 +	up = true;
++	*fresh = true;
 +	return true;
 +}
 +
@@ -584,7 +586,8 @@ index 0326dc9..047f196 100644
 +		vq_busy = 0;
 +		return false;
 +	}
-+	if (!vq_on(v)) {
++	bool fresh = true;
++	if (!vq_on(v, &fresh)) {
 +		vq_dead = true;
 +		return false;
 +	}
@@ -596,11 +599,11 @@ index 0326dc9..047f196 100644
 +		wr(v, 0x424 + 4 * i, 0xcccc1111);
 +	}
 +	wr(v, 0x464, 0x110);
-+	/* what comes in: the raw frame read by the bus; 128 clocks between the lines; the Bayer order */
++	/* what comes in: the raw frame read by the bus; 32 clocks between the lines; the Bayer order */
 +	wr(v, 0x03c, 1u << 16 | 0x0c);
 +	wr(v, 0x084, 0x103);
 +	wr(v, 0x088, 1u << 20 | 1u << 16 | 1u << 12);           /* 10 bits, packed as MIPI does */
-+	wr(v, 0x050, 128u << 8 | 2u << 5 | (cam_front ? 2 : 1));
++	wr(v, 0x050, 32u << 8 | 2u << 5 | (cam_front ? 2 : 1));
 +	wr(v, 0x308, h - 1);
 +	wr(v, 0x30c, (words - 1) << 16);
 +	wr(v, 0x310, words << 16 | (h - 1) << 2 | 3);
@@ -616,14 +619,16 @@ index 0326dc9..047f196 100644
 +	wr(v, 0x574, cam_front ? 0xca : 0x9c);
 +	wr(v, 0x578, cam_front ? 0x9c : 0xca);
 +	wr(v, 0x6f8, 0x100);
-+	wr(v, 0x034, 0x4);
-+	wr(v, 0x02c, 0x200);
-+	vf_dmi32(v, 0x116, 64, NULL, 0x40000, 16);
-+	vf_dmi32(v, 0x117, 64, NULL, 0x40000, 16);
-+	wr(v, 0x02c, 0);
-+	wr(v, 0x034, 0);
-+	vf_lin(v, 256);
-+	vf_gamma(v);
++	if (fresh) {                            /* the tables that never change stay there */
++		wr(v, 0x034, 0x4);
++		wr(v, 0x02c, 0x200);
++		vf_dmi32(v, 0x116, 64, NULL, 0x40000, 16);
++		vf_dmi32(v, 0x117, 64, NULL, 0x40000, 16);
++		wr(v, 0x02c, 0);
++		wr(v, 0x034, 0);
++		vf_lin(v, 256);
++		vf_gamma(v);
++	}
 +	vf_col_calc(m, a[6], ccm);
 +	vf_colour(v, ccm, (a[4] + (vf_tint ? 1 : 0)) / 2, 128, (a[5] + (vf_tint ? 1 : 0)) / 2);
 +	vf_convert(v, 1);
@@ -702,7 +707,7 @@ index 0326dc9..047f196 100644
  /*
   * lavender (mk_shot12.py): one raw frame of the back sensor's 4000x3000 mode. The camera thread takes it between two
   * frames of the preview.
-@@ -2367,6 +2612,13 @@ sh_pa(void)
+@@ -2367,6 +2617,13 @@ sh_pa(void)
  	return base - SH_BUF;
  }
  
@@ -716,7 +721,7 @@ index 0326dc9..047f196 100644
  static void
  cam_wm0(uint64_t pa)
  {
-@@ -2416,6 +2668,7 @@ cam_ev(uint32_t exp, uint32_t gain, int32_t ev, uint32_t max, uint32_t *e, uint3
+@@ -2416,6 +2673,7 @@ cam_ev(uint32_t exp, uint32_t gain, int32_t ev, uint32_t max, uint32_t *e, uint3
  
  #define SH_MAX          9
  static uint32_t sh_n;
@@ -724,7 +729,7 @@ index 0326dc9..047f196 100644
  static int32_t sh_ev[SH_MAX];
  
  /* a marker in the frame's last bytes: still there at frame done: not written (whole) */
-@@ -2595,16 +2848,28 @@ lv_cam_shot(uint32_t n, const int32_t *ev, uint64_t *pa, uint32_t *w, uint32_t *
+@@ -2595,16 +2853,28 @@ lv_cam_shot(uint32_t n, const int32_t *ev, uint64_t *pa, uint32_t *w, uint32_t *
  	for (uint32_t i = 0; i < n; i++) {
  		sh_ev[i] = ev[i];
  	}
@@ -755,7 +760,7 @@ index 0326dc9..047f196 100644
  
  void
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index bc5de0a..e4867b8 100644
+index bc5de0a..9f6a97e 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -1027,8 +1027,10 @@ isp_cpp_bufs(void)
@@ -974,15 +979,15 @@ index bc5de0a..e4867b8 100644
 +	if (p != NULL) {
 +		isp_flush(p, len);
 +		ok = lv_cam_develop(lv_cam_shot_pa(), pa, pa + at, a, s_isp_m);
++		if (ok && s_series.on && s_series.i + 1 < s_series.of) {
++			lv_cam_shot_free();
++		}
 +		isp_flush(p, len);
 +	} else {
 +		LOG("shot: no room for the hardware ISP's picture");
 +	}
 +	if (ok) {
 +		t1 = t2 = mach_absolute_time();
-+		if (s_series.on && s_series.i + 1 < s_series.of) {
-+			lv_cam_shot_free();
-+		}
 +		if (!s_series.on) {
 +			isp_shot_tiles(p, pa, g[0], h, at, g[3]);
 +			t2 = mach_absolute_time();

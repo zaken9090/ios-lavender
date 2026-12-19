@@ -220,13 +220,14 @@ static const struct {
  * between, hung. Its clocks stay on (off and on again it was not itself), at the crystal's 19 MHz between the runs.
  */
 static bool
-vq_on(vm_offset_t v)
+vq_on(vm_offset_t v, bool *fresh)
 {
 	static bool up;
 	if (up) {
 		wr(v, 0x064, 0xffffffffu);
 		wr(v, 0x068, 0xffffffffu);
 		wr(v, 0x058, 1);
+		*fresh = false;
 		return cam_rcg(0x3620, 0x603, "vfe1");          /* 300 MHz */
 	}
 	bool ok = cam_rcg(0x3620, 0x603, "vfe1");
@@ -257,6 +258,7 @@ vq_on(vm_offset_t v)
 	wr(v, 0x068, 0xffffffffu);
 	wr(v, 0x058, 1);
 	up = true;
+	*fresh = true;
 	return true;
 }
 
@@ -292,7 +294,8 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const 
 		vq_busy = 0;
 		return false;
 	}
-	if (!vq_on(v)) {
+	bool fresh = true;
+	if (!vq_on(v, &fresh)) {
 		vq_dead = true;
 		return false;
 	}
@@ -304,11 +307,11 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const 
 		wr(v, 0x424 + 4 * i, 0xcccc1111);
 	}
 	wr(v, 0x464, 0x110);
-	/* what comes in: the raw frame read by the bus; 128 clocks between the lines; the Bayer order */
+	/* what comes in: the raw frame read by the bus; 32 clocks between the lines; the Bayer order */
 	wr(v, 0x03c, 1u << 16 | 0x0c);
 	wr(v, 0x084, 0x103);
 	wr(v, 0x088, 1u << 20 | 1u << 16 | 1u << 12);           /* 10 bits, packed as MIPI does */
-	wr(v, 0x050, 128u << 8 | 2u << 5 | (cam_front ? 2 : 1));
+	wr(v, 0x050, 32u << 8 | 2u << 5 | (cam_front ? 2 : 1));
 	wr(v, 0x308, h - 1);
 	wr(v, 0x30c, (words - 1) << 16);
 	wr(v, 0x310, words << 16 | (h - 1) << 2 | 3);
@@ -324,14 +327,16 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const 
 	wr(v, 0x574, cam_front ? 0xca : 0x9c);
 	wr(v, 0x578, cam_front ? 0x9c : 0xca);
 	wr(v, 0x6f8, 0x100);
-	wr(v, 0x034, 0x4);
-	wr(v, 0x02c, 0x200);
-	vf_dmi32(v, 0x116, 64, NULL, 0x40000, 16);
-	vf_dmi32(v, 0x117, 64, NULL, 0x40000, 16);
-	wr(v, 0x02c, 0);
-	wr(v, 0x034, 0);
-	vf_lin(v, 256);
-	vf_gamma(v);
+	if (fresh) {                            /* the tables that never change stay there */
+		wr(v, 0x034, 0x4);
+		wr(v, 0x02c, 0x200);
+		vf_dmi32(v, 0x116, 64, NULL, 0x40000, 16);
+		vf_dmi32(v, 0x117, 64, NULL, 0x40000, 16);
+		wr(v, 0x02c, 0);
+		wr(v, 0x034, 0);
+		vf_lin(v, 256);
+		vf_gamma(v);
+	}
 	vf_col_calc(m, a[6], ccm);
 	vf_colour(v, ccm, (a[4] + (vf_tint ? 1 : 0)) / 2, 128, (a[5] + (vf_tint ? 1 : 0)) / 2);
 	vf_convert(v, 1);
@@ -664,15 +669,15 @@ isp_develop_shot(SweetSurface *s, const uint32_t g[8])
 	if (p != NULL) {
 		isp_flush(p, len);
 		ok = lv_cam_develop(lv_cam_shot_pa(), pa, pa + at, a, s_isp_m);
+		if (ok && s_series.on && s_series.i + 1 < s_series.of) {
+			lv_cam_shot_free();
+		}
 		isp_flush(p, len);
 	} else {
 		LOG("shot: no room for the hardware ISP's picture");
 	}
 	if (ok) {
 		t1 = t2 = mach_absolute_time();
-		if (s_series.on && s_series.i + 1 < s_series.of) {
-			lv_cam_shot_free();
-		}
 		if (!s_series.on) {
 			isp_shot_tiles(p, pa, g[0], h, at, g[3]);
 			t2 = mach_absolute_time();
