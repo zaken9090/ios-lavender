@@ -1,0 +1,81 @@
+From 748a4ad126c0b87e065df28f596d94eade281280 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 19 Dec 2026 00:25:40 +0000
+Subject: [PATCH] lavender: DIAG lv:still
+
+---
+ bsd/dev/sweet_usb.c              |  3 +++
+ iokit/Kernel/arm/LavenderIsp.cpp | 36 ++++++++++++++++++++++++++++++++
+ 2 files changed, 39 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index e7db846..abbb614 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1546,6 +1546,9 @@ ud_rx_done(void)
+ 	} else if (strncmp(cmd, "lv:torch ", 9) == 0) {
+ 		extern void lv_torch_cmd(const char *arg);      /* lavender (mk_torch.py): bsd/dev/sweet_torch.c */
+ 		lv_torch_cmd(cmd + 9);
++	} else if (strncmp(cmd, "lv:still", 8) == 0) {
++		extern void lv_still_send(void);          /* DIAG */
++		lv_still_send();
+ 	} else if (strncmp(cmd, "lv:camraw", 9) == 0) {
+ 		extern void lv_cam_raw(const char *arg);        /* lavender (mk_camraw1.py): bsd/dev/sweet_cam.c */
+ 		lv_cam_raw(cmd + 9);
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 891861d..680090a 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1896,6 +1896,39 @@ isp_take_img(uint32_t pi, struct isp_buf *bi)
+ 	return go;
+ }
+ 
++extern "C" void lv_usb_shot_raw(uint64_t pa, uint32_t w, uint32_t h, uint32_t stride);
++static uint32_t s_dy_w, s_dy_h;
++static void
++isp_diag_y(SweetSurface *s)                     /* DIAG: the luma into the 16 MB of the raw frame */
++{
++	static uint8_t *d;
++	const struct sweet_surface_plane *yp = &s->planes[0];
++	if (d == NULL) {
++		IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(0xB1000000ull, 16u << 20,
++		    kIODirectionInOut | (kIOCopybackCache << kIOMemoryBufferCacheShift), TASK_NULL);
++		IOMemoryMap *map = md != NULL ? md->map(kIOMapCopybackCache) : NULL;
++		d = map != NULL ? (uint8_t *)map->getVirtualAddress() : NULL;
++	}
++	if (d == NULL || (uint64_t)yp->width * yp->height > (16u << 20)) {
++		return;
++	}
++	for (uint32_t y = 0; y < yp->height; y++) {
++		memcpy(d + (uint64_t)y * yp->width, (uint8_t *)s->kernelAddress() + yp->offset + (uint64_t)y * yp->bytesPerRow, yp->width);
++	}
++	s_dy_w = yp->width;
++	s_dy_h = yp->height;
++	sweet_dcache_flush((vm_offset_t)d, s_dy_w * s_dy_h);
++}
++extern "C" void lv_still_send(void);
++extern "C" void
++lv_still_send(void)
++{
++	LOG("still: luma %ux%u", s_dy_w, s_dy_h);
++	if (s_dy_w != 0) {
++		lv_usb_shot_raw(0xB1000000ull, s_dy_w, s_dy_h, s_dy_w);
++	}
++}
++
+ /* (mk_ispstill.py) a still: the camera frame scaled into the still surface, metadata marking a one-frame bracket */
+ static void
+ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+@@ -1913,6 +1946,9 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+ 		if ((s_isp_frames == 2 ? isp_fill_camera(si) : -1) < 0) {
+ 			isp_fill_pattern(si, fno);
+ 		}
++		if (w > 2560) {
++			isp_diag_y(si);
++		}
+ 		if (s_shot.raw != NULL) {
+ 			s_shot.raw = NULL;
+ 			lv_cam_shot_done();
+-- 
+2.53.0
+
