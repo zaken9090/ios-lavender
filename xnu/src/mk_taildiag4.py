@@ -25,7 +25,7 @@ m2s_tail(const char *what, uint32_t n, SweetSurface *f, uint32_t r0, uint32_t ro
 	for (uint32_t r = r0; r < r0 + rows && r < c->height; r++) {
 		uint32_t z = 0, first = 0, last = 0;
 		for (uint32_t x = 0; x + 1 < f->width; x += 2) {
-			if (b[(size_t)r * c->bytesPerRow + x] == 0 && b[(size_t)r * c->bytesPerRow + x + 1] == 0) {
+			if (b[(size_t)r * c->bytesPerRow + x] < 60 && b[(size_t)r * c->bytesPerRow + x + 1] < 60) {
 				first = z++ == 0 ? x : first;
 				last = x;
 			}
@@ -47,6 +47,11 @@ sub('''		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through
 		if (dg && cva != NULL) {
 			extern bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);
 			m2s_tail("source before", n, s.s, 532, 10, cva);
+			for (uint32_t r = 534; r < 544; r++) {
+				const uint8_t *q = cva + s.s->planes[1].offset + (size_t)r * s.s->planes[1].bytesPerRow;
+				IOLog("LVT4 %u row %u: at 1296 %02x%02x 1312 %02x%02x 1344 %02x%02x 1400 %02x%02x 1420 %02x%02x 1422 %02x%02x 1424 %02x%02x 1436 %02x%02x\\n", n, r, q[1296],
+				    q[1297], q[1312], q[1313], q[1344], q[1345], q[1400], q[1401], q[1420], q[1421], q[1422], q[1423], q[1424], q[1425], q[1436], q[1437]);
+			}
 			const bool dr = topaz_surface_drawn(s.s, 0);
 			IOSleep(5);
 			m2s_tail(dr ? "drawn, cached +5 ms" : "NOT DRAWN, cached +5 ms", n, s.s, 532, 10, cva);
@@ -56,7 +61,7 @@ sub('''		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through
 ''')
 sub('''		t_in = t1 - t0;
 ''', '''		if (dg && d.s->planeCount == 2) {
-			m2s_tail("made", n, d.s, 600, 120, d.va);
+			m2s_tail("made", n, d.s, 640, 80, d.va);
 		}
 		t_in = t1 - t0;
 ''')

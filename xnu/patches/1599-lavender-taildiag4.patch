@@ -1,14 +1,14 @@
-From 8629b3fa9c6767b53b86c9a5701970049320a305 Mon Sep 17 00:00:00 2001
+From 27d4ef83cee96b490b8aed01d1a164ddfbe30796 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 12:41:44 +0000
+Date: Sat, 19 Dec 2026 12:54:09 +0000
 Subject: [PATCH] lavender: DIAG the source of the quick preview
 
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 37 +++++++++++++++++++++++++++
- 1 file changed, 37 insertions(+)
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 42 +++++++++++++++++++++++++++
+ 1 file changed, 42 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 5773a1a..cabc708 100644
+index 5773a1a..c0d46c3 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 @@ -740,6 +740,31 @@ m2s_rect_back(const struct m2pic *d, uint8_t *a, const uint8_t *b, uint32_t dx,
@@ -27,7 +27,7 @@ index 5773a1a..cabc708 100644
 +	for (uint32_t r = r0; r < r0 + rows && r < c->height; r++) {
 +		uint32_t z = 0, first = 0, last = 0;
 +		for (uint32_t x = 0; x + 1 < f->width; x += 2) {
-+			if (b[(size_t)r * c->bytesPerRow + x] == 0 && b[(size_t)r * c->bytesPerRow + x + 1] == 0) {
++			if (b[(size_t)r * c->bytesPerRow + x] < 60 && b[(size_t)r * c->bytesPerRow + x + 1] < 60) {
 +				first = z++ == 0 ? x : first;
 +				last = x;
 +			}
@@ -43,7 +43,7 @@ index 5773a1a..cabc708 100644
  static IOReturn
  m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  {
-@@ -860,6 +885,15 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+@@ -860,6 +885,20 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  				sweet_dcache_flush((vm_offset_t)cva, (unsigned)s.s->memory->getLength());
  			}
  		}
@@ -51,6 +51,11 @@ index 5773a1a..cabc708 100644
 +		if (dg && cva != NULL) {
 +			extern bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);
 +			m2s_tail("source before", n, s.s, 532, 10, cva);
++			for (uint32_t r = 534; r < 544; r++) {
++				const uint8_t *q = cva + s.s->planes[1].offset + (size_t)r * s.s->planes[1].bytesPerRow;
++				IOLog("LVT4 %u row %u: at 1296 %02x%02x 1312 %02x%02x 1344 %02x%02x 1400 %02x%02x 1420 %02x%02x 1422 %02x%02x 1424 %02x%02x 1436 %02x%02x\n", n, r, q[1296],
++				    q[1297], q[1312], q[1313], q[1344], q[1345], q[1400], q[1401], q[1420], q[1421], q[1422], q[1423], q[1424], q[1425], q[1436], q[1437]);
++			}
 +			const bool dr = topaz_surface_drawn(s.s, 0);
 +			IOSleep(5);
 +			m2s_tail(dr ? "drawn, cached +5 ms" : "NOT DRAWN, cached +5 ms", n, s.s, 532, 10, cva);
@@ -59,12 +64,12 @@ index 5773a1a..cabc708 100644
  		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
  			sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);
  		}
-@@ -988,6 +1022,9 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+@@ -988,6 +1027,9 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  		if (pk == NULL && s.kind != M2_BGRA && d.kind != M2_BGRA) {
  			sweet_surface_label(d.s, s.s);  /* (mk_vidsolo.py) */
  		}
 +		if (dg && d.s->planeCount == 2) {
-+			m2s_tail("made", n, d.s, 600, 120, d.va);
++			m2s_tail("made", n, d.s, 640, 80, d.va);
 +		}
  		t_in = t1 - t0;
  		t_work = t2 - t1;
