@@ -1,0 +1,58 @@
+From b23de0b700d9b6d70932b0aa3b0d5135cf6c36f9 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 19 Dec 2026 02:39:59 +0000
+Subject: [PATCH] lavender: the camera frames with even times
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index a996b56..ab5ae51 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -680,6 +680,32 @@ isp_arm(void)
+ 	thread_call_enter_delayed(s_isp_tc, next);
+ }
+ 
++/* lavender (mk_ispsteady.py): the time of a frame that is ready now, whole periods after the last one's */
++static uint64_t
++isp_steady(uint64_t now)
++{
++	static int on = -1;
++	static uint64_t last;
++	static uint32_t fps;
++	if (on < 0) {
++		int v = 1;
++		PE_parse_boot_argn("lv_isp_steady", &v, sizeof(v));
++		on = v;
++	}
++	uint64_t p = 0;
++	nanoseconds_to_absolutetime(1000000000ull / (s_isp_fps ? s_isp_fps : 30), &p);
++	if (on == 0 || last == 0 || fps != s_isp_fps || now <= last || now - last > 8 * p) {
++		fps = s_isp_fps;
++		last = now;
++		return now;
++	}
++	uint64_t n = (now - last + p / 2) / p;          /* frames since: 1, more when some were left out */
++	n = n == 0 ? 1 : n;
++	const uint64_t due = last + n * p;
++	last = due + (uint64_t)((int64_t)(now - due) / 16);
++	return last;
++}
++
+ /* a moving pattern: luma bands that move every frame, chroma bands (one memset per row: cheap at 4032x3024) */
+ static void
+ isp_fill_pattern(SweetSurface *s, uint32_t fno)
+@@ -2153,7 +2179,7 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 				s_isp_mean = (uint32_t)mean;    /* (mk_ispmeta.py) the AE section's scene brightness */
+ 			}
+ 			if (s_isp_stamp) {
+-				now = mach_absolute_time();    /* lavender (mk_ispfast.py): the time the frame is ready */
++				now = isp_steady(mach_absolute_time());        /* lavender (mk_ispfast.py): the time the frame is ready */
+ 			}
+ 			if (mean >= 0) {
+ 				/* (mk_af.py); lavender (mk_afrate.py): at 30 looks a second whatever the frame rate */
+-- 
+2.53.0
+
