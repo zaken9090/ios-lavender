@@ -6,10 +6,11 @@ two buffers (demosaic, colour, the front camera's turn), the CPP cleans it into 
 the surface. The CPU's own colour noise filter stays off then. Not cleaned in time: the picture as it is.
 
 At the sensor's size the colour noise is larger than in the preview, whose picture the VFE made smaller, and the blue one the
-largest (the white balance's gain): own widths for Cb and Cr.
+largest (the white balance's gain); the luma noise is smaller (the demosaic averages), and iOS filters a photo's luma itself
+afterwards. So a still has its own widths.
 
-boot-args: lv_cpp_still=0: a still by the CPU alone, as before; lv_cpp_stb, lv_cpp_str: a still's Cb and Cr widths, percent of
-lv_cpp_c.
+boot-args: lv_cpp_still=0: a still by the CPU alone, as before; lv_cpp_sty, lv_cpp_stb, lv_cpp_str: a still's Y, Cb and Cr
+widths, percent of the preview's.
 
 usage: python mk_cppstill.py XNU_TREE
 """
@@ -33,23 +34,24 @@ patch(C, """	cp_nr(m + 475, wc, kc);
 	cp_nr(m + 555, wc, kc);""", """	cp_nr(m + 475, wc[0], kc);
 	cp_nr(m + 555, wc[1], kc);""")
 patch(C, """const uint32_t wy = MAX(MIN(cp_y * g / 16, 400), 1), wc = MAX(MIN(cp_c * g / 16, 800), 1);""",
-    """const uint32_t wy = MAX(MIN(cp_y * g / 16, 400), 1);
-		const uint32_t wc[2] = { MAX(MIN(cp_c * g / 16 * cp_cpct[0] / 100, 2000), 1),
-			                 MAX(MIN(cp_c * g / 16 * cp_cpct[1] / 100, 2000), 1) };""")
+    """const uint32_t wy = MAX(MIN(cp_y * g / 16 * cp_pct[0] / 100, 400), 1);
+		const uint32_t wc[2] = { MAX(MIN(cp_c * g / 16 * cp_pct[1] / 100, 2000), 1),
+			                 MAX(MIN(cp_c * g / 16 * cp_pct[2] / 100, 2000), 1) };""")
 patch(C, "cp_cur[3] = wc;", "cp_cur[3] = wc[0];")
-patch(C, """bool lv_cam_cpp_begin(const uint64_t pl[4],""", """static uint32_t cp_cpct[2] = { 100, 100 };
+patch(C, """bool lv_cam_cpp_begin(const uint64_t pl[4],""", """static uint32_t cp_pct[3] = { 100, 100, 100 };
 
-/* (mk_cppstill.py) the colour widths of the frames that follow: Cb, Cr, percent */
-void lv_cam_cpp_colour(uint32_t cb, uint32_t cr);
+/* (mk_cppstill.py) the widths of the frames that follow: Y, Cb, Cr, percent */
+void lv_cam_cpp_strength(uint32_t y, uint32_t cb, uint32_t cr);
 void
-lv_cam_cpp_colour(uint32_t cb, uint32_t cr)
+lv_cam_cpp_strength(uint32_t y, uint32_t cb, uint32_t cr)
 {
-	cp_cpct[0] = cb;
-	cp_cpct[1] = cr;
+	cp_pct[0] = y;
+	cp_pct[1] = cb;
+	cp_pct[2] = cr;
 }
 
 bool lv_cam_cpp_begin(const uint64_t pl[4],""")
-patch(I, 'extern "C" bool lv_cam_cpp_end(void);', 'extern "C" bool lv_cam_cpp_end(void);\nextern "C" void lv_cam_cpp_colour(uint32_t cb, uint32_t cr);        /* (mk_cppstill.py) */')
+patch(I, 'extern "C" bool lv_cam_cpp_end(void);', 'extern "C" bool lv_cam_cpp_end(void);\nextern "C" void lv_cam_cpp_strength(uint32_t y, uint32_t cb, uint32_t cr);        /* (mk_cppstill.py) */')
 
 patch(I, '#define ISP_CPP_BUF     (3584u << 10)', '#define ISP_CPP_BUF     (5u << 20)      /* (mk_cppstill.py) the front sensor whole: 2112 x 1568 */')
 patch(I, '''	static bool bufs;
@@ -91,16 +93,18 @@ isp_still_out(uint32_t w, uint32_t h, uint8_t *va, const struct sweet_surface_pl
 	uint64_t t0 = mach_absolute_time(), t1, ns, ns1;
 	sweet_dcache_flush((vm_offset_t)s_cpp_va[0], n * 3 / 2);
 	sweet_dcache_flush((vm_offset_t)s_cpp_va[1], n * 3 / 2);
-	static uint32_t pct[2];
-	if (pct[0] == 0) {
-		pct[0] = 200;
-		pct[1] = 150;
-		PE_parse_boot_argn("lv_cpp_stb", &pct[0], sizeof(pct[0]));
-		PE_parse_boot_argn("lv_cpp_str", &pct[1], sizeof(pct[1]));
+	static uint32_t pct[3];
+	if (pct[1] == 0) {
+		pct[0] = 50;
+		pct[1] = 200;
+		pct[2] = 150;
+		PE_parse_boot_argn("lv_cpp_sty", &pct[0], sizeof(pct[0]));
+		PE_parse_boot_argn("lv_cpp_stb", &pct[1], sizeof(pct[1]));
+		PE_parse_boot_argn("lv_cpp_str", &pct[2], sizeof(pct[2]));
 	}
-	lv_cam_cpp_colour(pct[0], pct[1]);
+	lv_cam_cpp_strength(pct[0], pct[1], pct[2]);
 	const bool ok = lv_cam_cpp_begin(pl, st, w, h, s_cam_dg) && lv_cam_cpp_end();
-	lv_cam_cpp_colour(100, 100);
+	lv_cam_cpp_strength(100, 100, 100);
 	const uint8_t *p = s_cpp_va[ok ? 1 : 0];
 	if (ok) {
 		sweet_dcache_flush((vm_offset_t)p, n * 3 / 2);
