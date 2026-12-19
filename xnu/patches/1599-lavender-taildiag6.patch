@@ -1,0 +1,44 @@
+From ccb3c9676d13349bc29d0cf99afb552e3f48ab4c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 19 Dec 2026 13:34:43 +0000
+Subject: [PATCH] lavender: DIAG the first chroma row
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index a1375f4..ddcaa4c 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1436,6 +1436,27 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+ 			sweet_dcache_flush((vm_offset_t)srcc, fw * fh / 2);
+ 		}
+ 	}
++	{
++		static uint32_t told, at;
++		if (!direct && front && told < 12 && at++ % 60 == 30) {
++			told++;
++			sweet_dcache_flush((vm_offset_t)srcc, 4 * fw);
++			const uint8_t *const pl[3] = { srcc, pc, pc + (uint64_t)(sh / 2 - 2) * sw };
++			static const char *const nm[3] = { "VFE first", "CPP first", "CPP last" };
++			for (uint32_t i = 0; i < 3; i++) {
++				char line[240];
++				uint32_t n = 0;
++				for (uint32_t r = 0; r < 2; r++) {
++					const uint8_t *l = pl[i] + (uint64_t)r * sw;
++					for (uint32_t x = 0; x <= 160; x += 16) {
++						n += (uint32_t)snprintf(line + n, sizeof(line) - n, " %02x%02x", l[x], l[x + 1]);
++					}
++					n += (uint32_t)snprintf(line + n, sizeof(line) - n, " |");
++				}
++				LOG("LVT6 %ux%u %s rows:%s", sw, sh, nm[i], line);
++			}
++		}
++	}
+ 	for (int k = 0; !direct && k < (s_job.va2 != NULL ? 2 : 1); k++) {
+ 		uint8_t *dva = k ? s_job.va2 : va;
+ 		const struct sweet_surface_plane *dy = k ? s_job.yp2 : yp, *dc = k ? s_job.cp2 : cp;
+-- 
+2.53.0
+
