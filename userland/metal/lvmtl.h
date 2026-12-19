@@ -84,6 +84,7 @@ struct lvmtl_draw {
 	void *velems;
 	lvmtl_res *vb[LVMTL_MAX_VB];
 	uint32_t vb_offset[LVMTL_MAX_VB];
+	const char *name;                       /* DIAG */
 };
 
 /* one attribute of a MTLVertexDescriptor, by Metal attribute index */
@@ -129,6 +130,7 @@ struct lvmtl_dispatch {
 	lvmtl_res *ssbo[LVMTL_MAX_BUF];
 	unsigned nssbo;
 	unsigned grid[3], block[3];             /* threadgroups, threads per threadgroup */
+	const char *name;                       /* DIAG */
 };
 void lvmtl_dispatch(const struct lvmtl_dispatch *d);
 void lvmtl_shader_destroy(void *shader, int stage);

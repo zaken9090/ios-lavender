@@ -1235,6 +1235,7 @@ stat_res(const char *what, unsigned i, lvmtl_res *r)
    float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f }, sum[2] = { 0, 0 };
    char row[200];
    int n = 0;
+   unsigned ext = 0, x0 = ~0u, x1 = 0, y0 = ~0u, y1 = 0;
    bool in = util_format_is_pure_integer(pr->format);
    unsigned bb = util_format_get_blocksize(pr->format);
    for (unsigned y = 0; y < 32; y++) {
@@ -1252,10 +1253,61 @@ stat_res(const char *what, unsigned i, lvmtl_res *r)
             n += snprintf(row + n, sizeof(row) - n, " %.3g", in ? (double)v.u[0] : (double)v.f[0]);
       }
    }
+   if (util_format_short_name(pr->format)[0] == 'r' && bb <= 2 && !in && pr->format != PIPE_FORMAT_R16_FLOAT) {
+      for (unsigned y = 0; y < pr->height0; y += 4) {
+         for (unsigned k = 0; k < pr->width0; k += 2) {
+            uint8_t v = p[y * (size_t)x->stride + k * bb];
+            if (v < 8 || v > 247) {
+               ext++;
+               x0 = MIN2(x0, k);
+               x1 = MAX2(x1, k);
+               y0 = MIN2(y0, y);
+               y1 = MAX2(y1, y);
+            }
+         }
+      }
+   }
+   if (ext)
+      n += snprintf(row + n, sizeof(row) - n, " | EXT %u at %u-%u x %u-%u", ext, x0, x1, y0, y1);
    pctx->texture_unmap(pctx, x);
    fprintf(stderr, "lvmtl: stat   %s%u %ux%u %s%s: %.3g..%.3g mean %.3g | %.3g..%.3g mean %.3g |%s\n", what, i, pr->width0,
            pr->height0, util_format_short_name(pr->format), r->mem ? " in buffer" : "", lo[0], hi[0], sum[0] / 1024, lo[1],
            hi[1], sum[1] / 1024, row);
+}
+
+static void
+stat_buf(const struct lvmtl_stage *s, lvmtl_res *const *ssbo)
+{
+   for (unsigned i = 0; i < s->nbuf; i++) {
+      unsigned j = s->ptr[i] >> 32, off = (uint32_t)s->ptr[i];
+      if (j >= LVMTL_SSBO_SLOTS || !ssbo[j])
+         continue;
+      uint32_t w[92];
+      unsigned len = MIN2(sizeof(w), ssbo[j]->pr->width0 - off) & ~3u;
+      pipe_buffer_read(pctx, ssbo[j]->pr, off, len, w);
+      char t[1200];
+      int n = 0;
+      for (unsigned k = 0; k < len / 4; k++) {
+         float f;
+         memcpy(&f, &w[k], 4);
+         if (w[k] == 0)
+            n += snprintf(t + n, sizeof(t) - n, " 0");
+         else if (w[k] < 65536)
+            n += snprintf(t + n, sizeof(t) - n, " i%u", w[k]);
+         else
+            n += snprintf(t + n, sizeof(t) - n, " %.4g", f);
+         if (n > 1100)
+            break;
+      }
+      fprintf(stderr, "lvmtl: stat   buf%u (%u+%u):%s\n", i, j, off, t);
+   }
+}
+
+/* (the preview's noise reduction runs at the same time: its 1440 x 1080 pyramid is left out) */
+static bool
+stat_skip(const lvmtl_res *r)
+{
+   return !r || !r->pr || (r->pr->width0 <= 1440 && r->pr->width0 % 360 == 0);
 }
 
 static const enum mesa_prim prims[] = { MESA_PRIM_POINTS, MESA_PRIM_LINES, MESA_PRIM_LINE_STRIP, MESA_PRIM_TRIANGLES,
@@ -1367,8 +1419,11 @@ lvmtl_draw(const struct lvmtl_draw *d)
       dc.index_bias = d->base_vertex;
    }
    pctx->draw_vbo(pctx, &info, 0, NULL, &dc, 1);
-   if (lvmtl_stats > 0) {
-      fprintf(stderr, "lvmtl: stat draw fs %p\n", d->fs.shader);
+   if (lvmtl_stats > 0 && !stat_skip(pass_color[0])) {
+      fprintf(stderr, "lvmtl: stat draw %s vp %g %g %g %g n %u\n", d->name ? d->name : "?", d->viewport[0], d->viewport[1],
+              d->viewport[2], d->viewport[3], d->count);
+      stat_buf(&d->vs, d->ssbo);
+      stat_buf(&d->fs, d->ssbo);
       for (unsigned i = 0; i < d->fs.ntex; i++)
          stat_res("in", i, d->fs.tex[i]);
       for (unsigned i = 0; i < LVMTL_MAX_COLOR; i++)
@@ -1443,8 +1498,10 @@ dispatch_locked(const struct lvmtl_dispatch *d)
       }
    }
    pctx->launch_grid(pctx, &g);
-   if (lvmtl_stats > 0) {
-      fprintf(stderr, "lvmtl: stat dispatch cs %p %ux%ux%u\n", d->cs.shader, d->grid[0], d->grid[1], d->grid[2]);
+   if (lvmtl_stats > 0 && (d->cs.ntex + d->cs.nimg || d->nssbo > 1) &&
+       !(d->grid[0] == 23 && d->grid[1] == 1)) {
+      fprintf(stderr, "lvmtl: stat dispatch %s %ux%ux%u\n", d->name ? d->name : "?", d->grid[0], d->grid[1], d->grid[2]);
+      stat_buf(&d->cs, d->ssbo);
       for (unsigned i = 0; i < d->cs.ntex; i++)
          stat_res("in", i, d->cs.tex[i]);
       for (unsigned i = 0; i < d->cs.nimg && i < 8; i++)

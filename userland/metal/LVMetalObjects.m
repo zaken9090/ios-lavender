@@ -366,7 +366,7 @@ gd_call(int i, id self, SEL c, long a, long b, long d, long e, long f, long g)
 		int *st = dlsym(dlopen("/usr/lib/libOSMesa.8.dylib", RTLD_NOW | RTLD_LOCAL), "lvmtl_stats");
 		static int once;
 		if (st != NULL && once++ == 0) {
-			*st = 80;
+			*st = 250;
 		}
 		fprintf(stderr, "LVMetal: GNR stats %p\n", (void *)st);
 	}
@@ -1403,6 +1403,7 @@ lv_default_depth(void)
 	}
 	[_keep addObject:_pipe];
 	d.blend = _pipe->_blend;
+	d.name = _pipe->_names.UTF8String;
 	d.depth = _depth != nil && _depth->_cso != NULL ? _depth->_cso : lv_default_depth();
 	if (_depth != nil) {
 		[_keep addObject:_depth];
@@ -1918,6 +1919,7 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 		}
 	}
 	d.grid[0] = (unsigned)groups.width;
+	d.name = _pipe->_name.UTF8String;
 	d.grid[1] = (unsigned)groups.height;
 	d.grid[2] = (unsigned)groups.depth;
 	d.block[0] = (unsigned)block.width;
