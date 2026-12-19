@@ -73,6 +73,28 @@ about 58 (60 without the CPP); the dip in the first second of a recording is the
 Measured on 2026-12-19 (charger off): Photo preview 3.15 W; with the torch on, Video 4.0-4.1 W and Slo-mo 4.4-4.5 W, the hottest
 sensor 68 C. Preview and file: 30 and 60 frames/s.
 
+## Picture quality (xnu 1522-1532)
+
+- Lens shading: the module's memory (bus 1, 0x51 rear, 0x50 front) holds what each colour saw of an even grey at 17 x 13 places.
+  The gain is the highest of them over the local one. Previews use VFE0's mesh (two banks, the idle one is written and flipped at a
+  start of frame); photos the same gains on the CPU. `lv_lsc=70`: percent of the full correction, `lv_lsc_dim=40` from 32x gain on.
+- The same memory names the module's maker, and that maker's colour matrices are taken.
+- Focus: a scene with far less detail than the last one is accepted after one scan.
+- White balance: with almost no light from the mean of the whole picture, not from the few samples noise lifts above black.
+- Sharpness: the CPP's detail block with a kernel of our own (sample minus a Gaussian). `lv_sharp=100`; none from 64x gain.
+- Local tones: shadows up and lights down through the shading mesh. `lv_ltm=100`; none from 32x gain.
+- The hardware's gamma curve meets its linear foot without a step.
+- Hot pixels: VFE0's defect block for previews, a look at both neighbours of the colour for photos from 8x gain (`lv_hotpix`).
+- The preview stands 0.16 s plus the exposures for a 12 megapixel photo, not 0.47: sensor tables at 400 kHz, the sensor stopped
+  before the pixel path.
+- The CX rail keeps its level with the display off as long as the camera's blocks run on it: lowering it hung the phone.
+
+## One SMMU bank for Venus, JPEG and the raw outputs (xnu 1533)
+
+A recorded translation fault makes the bank drop every later access unless SCTLR.HUPCF is set. One failed write of Venus therefore
+stopped the JPEG block, the 12 megapixel frames and Venus' firmware until the next boot. HUPCF is set now, and the message pump logs
+and clears a fault.
+
 ## Rules of the VFE's pixel path (xnu 1512)
 
 - It starts after two raw frames of the session; started earlier the raw output gives none.
