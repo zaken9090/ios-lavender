@@ -14,7 +14,7 @@ def patch(path, old, new, count=1):
 F = f'{tree}/iokit/Kernel/arm/SweetFramebuffer.cpp'
 patch(F, '''/* boot-arg sweetfb_nohold=1 (a test): frames on the panel are not marked in use */
 ''', '''/* DIAG (mk_tldiag.py) */
-#define LV_TL_N 900
+#define LV_TL_N 1600
 static struct { uint64_t t; uint32_t v; char c; } lv_tl_ev[LV_TL_N];
 static volatile SInt32 lv_tl_n = -1;
 extern "C" void lv_tl(char c, uint32_t v);
@@ -99,4 +99,19 @@ patch(I, '''extern "C" void lv_isp_start(void);
 ''', '''extern "C" void lv_isp_start(void);
 extern "C" void lv_tl(char c, uint32_t v);
 ''')
+patch(F, '''			if (z != NULL && z->gpuPool && z->width''', '''			if (z != NULL) {
+				lv_tl('S', sid);
+			}
+			if (z != NULL && z->gpuPool && z->width''')
+U = f'{tree}/iokit/Kernel/arm/SweetSurface.cpp'
+patch(U, '''	IOLockUnlock(fLock);
+	if (odd && lv_use_told++ < 8) {''', '''	if (ref->surface->pixelFormat == 0x70343230u) {
+		lv_tl(delta > 0 ? 'u' : 'd', id * 10 + (uint32_t)*global + category * 5);
+	}
+	IOLockUnlock(fLock);
+	if (odd && lv_use_told++ < 8) {''')
+patch(U, '''IOReturn
+IOSurfaceRootUserClient::useCount(''', '''extern "C" void lv_tl(char c, uint32_t v);
+IOReturn
+IOSurfaceRootUserClient::useCount(''')
 print("ok")

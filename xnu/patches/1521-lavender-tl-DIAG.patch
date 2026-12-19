@@ -1,13 +1,14 @@
-From bd4d6f5a8f40a87bd310052b7aa808ef37a3187e Mon Sep 17 00:00:00 2001
+From 43a9c53444493c4e9f67aafe159cdeb21b64a65e Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 02:00:52 +0000
+Date: Sat, 19 Dec 2026 02:15:04 +0000
 Subject: [PATCH] lavender: DIAG timeline of the preview
 
 ---
  iokit/Kernel/arm/LavenderIsp.cpp      |  5 +++
  iokit/Kernel/arm/LavenderM2Scaler.cpp |  2 ++
- iokit/Kernel/arm/SweetFramebuffer.cpp | 46 +++++++++++++++++++++++++++
- 3 files changed, 53 insertions(+)
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 49 +++++++++++++++++++++++++++
+ iokit/Kernel/arm/SweetSurface.cpp     |  4 +++
+ 4 files changed, 60 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
 index a996b56..9a5d592 100644
@@ -53,7 +54,7 @@ index ca93183..38f6063 100644
  			for (int i = 0; lazy != 0 && i < M2S_RING; i++) {
  				shown = shown || (s_ring[i] != NULL && s_ring[i] != d.s && (lv_fb_holds(s_ring[i]) & 7) != 0);
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index e51249f..0d25ee2 100644
+index e51249f..06fc6c4 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
 @@ -63,6 +63,45 @@ bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* Red
@@ -61,7 +62,7 @@ index e51249f..0d25ee2 100644
  static uint64_t sweet_fps_tick;         /* mach time of the last vsync tick (SWEET FPS) */
  
 +/* DIAG (mk_tldiag.py) */
-+#define LV_TL_N 900
++#define LV_TL_N 1600
 +static struct { uint64_t t; uint32_t v; char c; } lv_tl_ev[LV_TL_N];
 +static volatile SInt32 lv_tl_n = -1;
 +extern "C" void lv_tl(char c, uint32_t v);
@@ -111,7 +112,17 @@ index e51249f..0d25ee2 100644
  	/*
  	 * What QuartzCore reads (darwin-redwood MiniIOMobileFramebuffer): three 64-bit numbers as six
  	 * halves -- the time of this refresh, the time it was presented, a counter. The counter came
-@@ -2400,6 +2441,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+@@ -2236,6 +2277,9 @@ AppleCLCD::swap(const uint8_t *rec)
+ 			SweetSurface *s = sid != 0 ? sweet_surface_copy(sid) : NULL;
+ 			uint32_t other = s != NULL ? s->showID : 0;
+ 			SweetSurface *z = other != 0 && other != sid ? sweet_surface_copy(other) : NULL;
++			if (z != NULL) {
++				lv_tl('S', sid);
++			}
+ 			if (z != NULL && z->gpuPool && z->width == s->width && z->height == s->height) {
+ 				static uint32_t told;
+ 				memcpy(&shownRec[0x54 + 4 * i], &other, sizeof(other));
+@@ -2400,6 +2444,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
  			}
  		}
  		uint64_t waited = mach_absolute_time(), wns = 0;  /* (present waits for the GPU too) */
@@ -119,7 +130,7 @@ index e51249f..0d25ee2 100644
  		present(rec);
  		/* lavender: sleep until the panel's frame is nearly over, then look (xnu/src/mk_latchsleep.py) */
  		static int latch_sleep = -1;
-@@ -2438,6 +2480,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+@@ -2438,6 +2483,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
  		}
  		absolutetime_to_nanoseconds(mach_absolute_time() - waited, &wns);
  		sweet_fps_wait_ns += wns;
@@ -127,7 +138,7 @@ index e51249f..0d25ee2 100644
  		IOLockLock(fLock);
  		memcpy(shown, fShowHold, sizeof(shown));
  		memcpy(retired, fRetireHold, sizeof(retired));
-@@ -3913,6 +3956,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -3913,6 +3959,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  	case kSweetFBSwapBegin:
  		IOLockLock(fFB->fLock);
  		out[0] = ++fFB->fSwapID;
@@ -135,7 +146,7 @@ index e51249f..0d25ee2 100644
  		IOLockUnlock(fFB->fLock);
  		outCount = 1;
  		break;
-@@ -3924,7 +3968,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+@@ -3924,7 +3971,9 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
  			break;
  		}
  		memcpy(rec, args->structureInput, sizeof(rec));
@@ -145,6 +156,28 @@ index e51249f..0d25ee2 100644
  		break;
  	}
  	case kSweetFBGetID:
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 62da299..ace230c 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -2091,6 +2091,7 @@ IOSurfaceRootUserClient::trapUseCount(__unused void *id, __unused void *category
+  */
+ static uint32_t lv_use_on = 99, lv_use_told;
+ 
++extern "C" void lv_tl(char c, uint32_t v);
+ IOReturn
+ IOSurfaceRootUserClient::useCount(uint32_t id, uint32_t category, int delta)
+ {
+@@ -2126,6 +2127,9 @@ IOSurfaceRootUserClient::useCount(uint32_t id, uint32_t category, int delta)
+ 	} else {
+ 		odd = true;
+ 	}
++	if (ref->surface->pixelFormat == 0x70343230u) {
++		lv_tl(delta > 0 ? 'u' : 'd', id * 10 + (uint32_t)*global + category * 5);
++	}
+ 	IOLockUnlock(fLock);
+ 	if (odd && lv_use_told++ < 8) {
+ 		IOLog("SWEET SURF: use count decrement without increment: surface %u category %u\n", id, category);
 -- 
 2.53.0
 
