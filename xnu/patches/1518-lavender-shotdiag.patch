@@ -1,6 +1,6 @@
-From 748a4ad126c0b87e065df28f596d94eade281280 Mon Sep 17 00:00:00 2001
+From 69e0fd6e8371afe5ae0d304c50b8dadcbe8ec534 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 00:25:40 +0000
+Date: Sat, 19 Dec 2026 00:42:31 +0000
 Subject: [PATCH] lavender: DIAG lv:still
 
 ---
@@ -23,10 +23,10 @@ index e7db846..abbb614 100644
  		extern void lv_cam_raw(const char *arg);        /* lavender (mk_camraw1.py): bsd/dev/sweet_cam.c */
  		lv_cam_raw(cmd + 9);
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 891861d..680090a 100644
+index 3b083ca..e5debe0 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -1896,6 +1896,39 @@ isp_take_img(uint32_t pi, struct isp_buf *bi)
+@@ -1910,6 +1910,39 @@ isp_take_img(uint32_t pi, struct isp_buf *bi)
  	return go;
  }
  
@@ -66,7 +66,7 @@ index 891861d..680090a 100644
  /* (mk_ispstill.py) a still: the camera frame scaled into the still surface, metadata marking a one-frame bracket */
  static void
  isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
-@@ -1913,6 +1946,9 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+@@ -1937,6 +1970,9 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
  		if ((s_isp_frames == 2 ? isp_fill_camera(si) : -1) < 0) {
  			isp_fill_pattern(si, fno);
  		}
@@ -75,7 +75,7 @@ index 891861d..680090a 100644
 +		}
  		if (s_shot.raw != NULL) {
  			s_shot.raw = NULL;
- 			lv_cam_shot_done();
+ 			if (!s_series.on || s_series.i + 1 == s_series.of) {
 -- 
 2.53.0
 

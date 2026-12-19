@@ -78,15 +78,45 @@ cam_quiet(uint32_t ms)
 	IOSleep(2);
 }
 
+/* exposure (lines) and analog gain (0x20 = 1x) of the preview changed by ev (1/256 stops), at most max lines */
+static void
+cam_ev(uint32_t exp, uint32_t gain, int32_t ev, uint32_t max, uint32_t *e, uint32_t *g)
+{
+	static const uint16_t frac[9] = { 256, 279, 304, 332, 362, 395, 431, 470, 512 };        /* 2^(n/8) */
+	int32_t whole = ev >> 8;
+	const uint32_t f = (uint32_t)ev & 255;
+	uint64_t t = (uint64_t)exp * gain * (frac[f / 32] + (frac[f / 32 + 1] - frac[f / 32]) * (f % 32) / 32u) / 256;
+	whole = whole > 5 ? 5 : whole < -8 ? -8 : whole;
+	t = whole >= 0 ? t << whole : t >> -whole;
+	uint64_t n = t / gain;
+	if (ev < 0 && gain > 0x20) {            /* darker: the gain goes first */
+		n = t / 0x20 < exp ? t / 0x20 : exp;
+	}
+	n = n < 4 ? 4 : n > max ? max : n;
+	t = t / n;
+	*e = (uint32_t)n;
+	*g = (uint32_t)(t < 0x20 ? 0x20 : t > 0x200 ? 0x200 : t);
+}
+
+#define SH_MAX          9
+static uint32_t sh_n;
+static int32_t sh_ev[SH_MAX];
+
+/*
+ * Frames of the stream go into the buffer one by one: the write master drops all others (its frame pattern, changed at a
+ * start of frame, holds from the next one on). The exposure of the next frame is written when one is there.
+ */
 static bool
 cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
 {
 	const uint64_t pa = sh_pa(), t0 = mach_absolute_time();
 	uint64_t t1, t2, t3, n1, n2, n3;
-	uint32_t vts = 0, done = 0, ovf = 0, skip = 1;
+	uint32_t vts = 0, got = 0, ovf = 0, skip = 1, e, g;
+	const uint32_t n = sh_n;
 	int bad = 0;
 
 	(void)PE_parse_boot_argn("lv_shot_skip", &skip, sizeof(skip));
+	skip = skip < 1 ? 1 : skip;
 	vf_stop();
 	vf_want_w = 0;                          /* starts again when LavenderIsp asks */
 	vf_gen = ~vf_want_gen;
@@ -97,45 +127,76 @@ cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
 	sh_h = le16(o + 2);
 	sh_stride = sh_w * 10 / 8;
 	const bool known = sh_w == 4000 && sh_h == 3000 && cam_mode_load(0);
+	t1 = mach_absolute_time();
 	if (known) {
 		bad += cam_write_table(&cam_mode_tab, "mode");
 		(void)cam_reg(1, cam_addr, 0x0340, 2, 2, &vts);
 		if (vts < 100 || vts >= 0x8000) {
 			vts = 3210;
 		}
-		uint32_t e = (uint32_t)((uint64_t)exp * vts / cam_live_vts);
-		e = e < 4 ? 4 : e > vts - 16 ? vts - 16 : e;
-		(void)cam_live_expose(e, gain);
+		const uint32_t base = (uint32_t)((uint64_t)exp * vts / cam_live_vts);
+		cam_ev(base, gain, sh_ev[0], vts - 16, &e, &g);
+		(void)cam_live_expose(e, g);
+		wr(cr_vfe, 0x0c4, 0);
 		cam_wm0(pa);
 		cam_irq_clear();
 		bad += cam_write_table(&cam_start, "start");
 		t1 = mach_absolute_time();
-		for (uint32_t t = 0; t < 400 && done <= skip; t++) {
+		uint32_t phase = 0, sofs = 0, need = skip, idle = 0;
+		while (got < n && idle < 1000 && cam_live_on) {
 			const uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
 			wr(cr_vfe, 0x064, s0);
 			wr(cr_vfe, 0x068, s1);
 			wr(cr_vfe, 0x058, 1);
 			ovf += (s1 >> 9) & 1;
-			done += (s0 >> 8) & 1;
-			if (s1 & (1u << 29)) {
-				wr(cr_vfe, 0x4ac, 2);
+			if (phase == 2 && ((s0 >> 8) & 1)) {    /* the frame is there */
+				if (ovf != 0) {
+					break;
+				}
+				got++;
+				phase = 0;
+				sofs = 0;
+				need = 2;
+				idle = 0;
+				if (got < n) {
+					cam_ev(base, gain, sh_ev[got], vts - 16, &e, &g);
+					(void)cam_live_expose(e, g);
+				}
+				OSMemoryBarrier();
+				sh_state = 3;
 			}
+			if (s1 & (1u << 29)) {
+				sofs++;
+				if (phase == 1) {                /* it is being written now; the ones after it are not */
+					wr(cr_vfe, 0x0c4, 0);
+					wr(cr_vfe, 0x4ac, 2);
+					phase = 2;
+				} else if (phase == 0 && sofs >= need && sh_state == 2) {
+					wr(cr_vfe, 0x0c4, 0xffffffffu);
+					wr(cr_vfe, 0x4ac, 2);
+					phase = 1;
+				}
+			}
+			if (sh_state == 0) {
+				break;                  /* nobody waits any more */
+			}
+			idle++;
 			IOSleep(1);
 		}
 		bad += cam_write_table(&cam_stop, "stop");
 		cam_quiet(60);
-	} else {
-		t1 = mach_absolute_time();
 	}
 	t2 = mach_absolute_time();
-	const bool ok = known && done > skip && ovf == 0;
-	OSMemoryBarrier();
-	sh_state = ok ? 3 : 4;                  /* the picture is converted while the preview comes back */
+	if (got < n) {
+		(void)OSCompareAndSwap(2, 4, &sh_state);
+	}
+	/* the last picture is converted while the preview comes back */
 	if (!cam_mode_load(lres)) {
 		printf("LV CAM: shot: mode %u has no table\\n", lres);
 	}
 	bad += cam_write_table(&cam_mode_tab, "mode");
 	(void)cam_live_expose(exp, gain);
+	wr(cr_vfe, 0x0c4, 0xffffffffu);
 	cam_wm0(back);
 	cam_irq_clear();
 	bad += cam_write_table(&cam_start, "start");
@@ -143,41 +204,23 @@ cam_shot(uint32_t lres, uint32_t exp, uint32_t gain, uint64_t back)
 	absolutetime_to_nanoseconds(t1 - t0, &n1);
 	absolutetime_to_nanoseconds(t2 - t1, &n2);
 	absolutetime_to_nanoseconds(t3 - t2, &n3);
-	printf("LV CAM: shot %ux%u at 0x%llx: %s (frames %u, overflow %u, errors %d, frame %u lines); there %llu ms, stream %llu ms, "
-	    "back %llu ms\\n", sh_w, sh_h, pa, ok ? "taken" : "FAILED", done, ovf, bad, vts, n1 / 1000000, n2 / 1000000, n3 / 1000000);
-	return ok;
+	printf("LV CAM: shot %ux%u at 0x%llx: %u of %u taken (overflow %u, errors %d, frame %u lines, the last one's exposure %u gain "
+	    "0x%x); there %llu ms, stream %llu ms, back %llu ms\\n", sh_w, sh_h, pa, got, n, ovf, bad, vts, known ? e : 0, known ? g : 0,
+	    n1 / 1000000, n2 / 1000000, n3 / 1000000);
+	return got == n;
 }
 
-/* asks for the frame and waits for it; lv_cam_shot_done gives the buffer back */
-bool lv_cam_shot(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride);
-void lv_cam_shot_done(void);
-bool
-lv_cam_shot(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride)
+static bool
+sh_wait(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride)
 {
-	static int32_t on = -1;
-	static uint32_t most = 128;
-	if (on < 0) {
-		on = 1;
-		(void)PE_parse_boot_argn("lv_shot", &on, sizeof(on));
-		(void)PE_parse_boot_argn("lv_shot_gain", &most, sizeof(most));
-	}
-	if (sh_state >= 3) {                    /* one that came after its caller had given up */
-		sh_state = 0;
-	}
-	if (!on || !cam_live_up || cam_front || cam_res != 2 || cam_live_want_gain > most || sh_pa() == 0 || cam_data == NULL ||
-	    !OSCompareAndSwap(0, 1, &sh_state)) {
-		return false;
-	}
-	for (uint32_t t = 0; t < 1000 && sh_state < 3; t += 2) {
-		if (t >= 200 && OSCompareAndSwap(1, 0, &sh_state)) {
+	for (uint32_t t = 0; t < 1200 && sh_state != 0 && sh_state < 3; t += 2) {
+		if (t >= 500 && OSCompareAndSwap(1, 0, &sh_state)) {
 			return false;           /* the camera thread did not take it on */
 		}
 		IOSleep(2);
 	}
 	if (sh_state != 3) {
-		if (sh_state == 4) {
-			sh_state = 0;
-		}
+		sh_state = 0;
 		return false;
 	}
 	*pa = sh_pa();
@@ -187,11 +230,72 @@ lv_cam_shot(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride)
 	return true;
 }
 
+/* asks for n frames, ev[] their exposure against the preview's (1/256 stops), and waits for the first; lv_cam_shot_next:
+ * the buffer is free, waits for the next one; lv_cam_shot_done: free, no more */
+bool lv_cam_shot(uint32_t n, const int32_t *ev, uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride);
+bool lv_cam_shot_next(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride);
+void lv_cam_shot_done(void);
+bool
+lv_cam_shot(uint32_t n, const int32_t *ev, uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride)
+{
+	static int32_t on = -1;
+	static uint32_t most = 128;
+	if (on < 0) {
+		on = 1;
+		(void)PE_parse_boot_argn("lv_shot", &on, sizeof(on));
+		(void)PE_parse_boot_argn("lv_shot_gain", &most, sizeof(most));
+	}
+	if (!on || !cam_live_up || cam_front || cam_res != 2 || cam_live_want_gain > most || sh_pa() == 0 || cam_data == NULL ||
+	    n == 0 || n > SH_MAX || sh_state != 0) {
+		return false;
+	}
+	sh_n = n;
+	for (uint32_t i = 0; i < n; i++) {
+		sh_ev[i] = ev[i];
+	}
+	OSMemoryBarrier();
+	sh_state = 1;
+	return sh_wait(pa, w, h, stride);
+}
+
+bool
+lv_cam_shot_next(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride)
+{
+	OSMemoryBarrier();
+	return OSCompareAndSwap(3, 2, &sh_state) && sh_wait(pa, w, h, stride);
+}
+
 void
 lv_cam_shot_done(void)
 {
 	OSMemoryBarrier();
 	sh_state = 0;
+}
+
+/* the preview's own frames at another exposure (a series where the 12 megapixels are not used); ev 0 ends it */
+void lv_cam_live_bias(int32_t ev);
+void
+lv_cam_live_bias(int32_t ev)
+{
+	static uint32_t exp, gain;
+	if (exp == 0) {
+		exp = cam_live_want_exp;
+		gain = cam_live_want_gain;
+	}
+	uint32_t e = exp, g = gain;
+	if (ev != 0) {
+		cam_ev(exp, gain, ev, cam_live_vts - 16, &e, &g);
+	} else {
+		exp = 0;
+	}
+	if (e != cam_live_want_exp || g != cam_live_want_gain) {
+		const uint32_t seq = cam_live_seq;
+		cam_live_want_exp = e;
+		cam_live_want_gain = g;
+		for (uint32_t t = 0; ev != 0 && t < 400 && cam_live_up && cam_live_seq - seq < 4; t += 2) {
+			IOSleep(2);
+		}
+	}
 }
 
 static void
@@ -218,21 +322,25 @@ patch(C, '''	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0;
 # ---------------------------------------------------------------- LavenderIsp
 patch(I, '''static void
 isp_vfe_copy(uint8_t *va,''', '''/* ---- lavender (mk_shot12.py): the back sensor's 12 megapixels */
-extern "C" bool lv_cam_shot(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride);
+extern "C" bool lv_cam_shot(uint32_t n, const int32_t *ev, uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride);
+extern "C" bool lv_cam_shot_next(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride);
 extern "C" void lv_cam_shot_done(void);
 static struct {
 	const uint8_t *raw;             /* NULL: none */
 	uint32_t w, h, stride;
 } s_shot;
 
+/* the only or the first one of n, then (n 0) the next one */
 static void
-isp_shot_take(uint32_t w, uint32_t h)
+isp_shot_take(uint32_t w, uint32_t h, uint32_t n, const int32_t *ev)
 {
 	static uint64_t mpa;
 	static const uint8_t *mva;
 	uint64_t pa = 0;
 	s_shot.raw = NULL;
-	if (w <= 2560 || w * 3 != h * 4 || s_cam_neon == 0 || !lv_cam_shot(&pa, &s_shot.w, &s_shot.h, &s_shot.stride)) {
+	if (w <= 2560 || w * 3 != h * 4 || s_cam_neon == 0 || 
+	    !(n != 0 ? lv_cam_shot(n, ev, &pa, &s_shot.w, &s_shot.h, &s_shot.stride) :
+	    lv_cam_shot_next(&pa, &s_shot.w, &s_shot.h, &s_shot.stride))) {
 		return;
 	}
 	if (mva == NULL) {
@@ -381,7 +489,8 @@ patch(I, '''		if ((s_isp_frames == 2 ? isp_fill_camera(si) : -1) < 0) {
 			isp_fill_pattern(si, fno);
 		}
 ''', '''		if (s_isp_frames == 2) {
-			isp_shot_take(w, h);            /* (mk_shot12.py) */
+			static const int32_t even = 0;
+			isp_shot_take(w, h, 1, &even);  /* (mk_shot12.py) */
 		}
 		if ((s_isp_frames == 2 ? isp_fill_camera(si) : -1) < 0) {
 			isp_fill_pattern(si, fno);
