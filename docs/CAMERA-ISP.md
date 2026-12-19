@@ -55,6 +55,18 @@ about 58 (60 without the CPP); the dip in the first second of a recording is the
   marked "prebracket". Marks in the AE section of the frame's metadata (see `mk_isphdr.py`). A command left unanswered loses the
   photo without any error on the screen.
 
+## Video and Slo-mo preview (xnu 1518-1521)
+
+- GPU pool 288 MB in chunks of 32 MB (dram-base 0xB4000000; the 12 megapixel frame uses the 16 MB below it). With 256 MB the
+  Video preview found no room for its pictures after an HDR photo and a burst.
+- Statistics above 30 frames/s come from every second frame, and only the raw lines they read are taken out of the caches.
+- VideoToolbox asks the scaler for a packed 10-bit P3 preview. The display shows the scaler's 8-bit picture instead, so that
+  picture stays BT.709 (the MDP's matrix does the colours) and the packed copy is written only while the display holds none of
+  the 8-bit pictures (`lv_m2s_lazy=0`: always). Recording Slo-mo went from 380 % of a core to 230-270 %.
+- A frame's time must be even and in the past. CMCapture leaves a preview frame out when it is stamped less than about 15.8 ms
+  after the last one (60 frames/s). Stamps of the moment a picture was ready shook by some ms and cost every third frame; a
+  frame now carries the time of the ISP's tick (`lv_isp_stamp=1`: the moment it is ready).
+
 ## Rules of the VFE's pixel path (xnu 1512)
 
 - It starts after two raw frames of the session; started earlier the raw output gives none.
