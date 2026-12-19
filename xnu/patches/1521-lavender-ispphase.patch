@@ -1,0 +1,79 @@
+From 3863a19b4e9a57a4fa0d9ad07c5043d92149324d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 19 Dec 2026 01:49:10 +0000
+Subject: [PATCH] lavender: a 60 frames/s camera keeps step with the display
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp      | 29 +++++++++++++++++++++++++++
+ iokit/Kernel/arm/SweetFramebuffer.cpp |  8 ++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index a996b56..ce05e17 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -16,6 +16,7 @@
+ 
+ extern "C" int proc_selfname(char *buf, int size);
+ extern "C" void lv_isp_start(void);
++extern "C" uint64_t lv_fb_tick(void);           /* SweetFramebuffer.cpp (mk_ispphase.py) */
+ 
+ #define LOG(fmt, ...)       IOLog("LV ISP: " fmt "\n", ##__VA_ARGS__)
+ 
+@@ -674,6 +675,34 @@ isp_arm(void)
+ 	uint64_t now = mach_absolute_time(), period = 0;
+ 	nanoseconds_to_absolutetime(1000000000ull / (s_isp_fps ? s_isp_fps : 30), &period);
+ 	next = (next != 0 && next + 2 * period > now && next < now + period) ? next + period : now;
++	/* lavender (mk_ispphase.py) */
++	static int32_t phase = -3;
++	if (phase == -3) {
++		phase = -1;
++		PE_parse_boot_argn("lv_isp_phase", &phase, sizeof(phase));
++	}
++	if (s_isp_fps == 60 && phase != -1) {
++		const uint64_t tick = lv_fb_tick();
++		uint64_t step = 0, at = 0;
++		uint32_t us = (uint32_t)phase;
++		if (phase == -2) {
++			us = isp_ms() / 2000 % 17 * 1000;
++			static uint32_t told = ~0u;
++			if (told != us) {
++				told = us;
++				LOG("phase %u us after the display's tick", us);
++			}
++		}
++		nanoseconds_to_absolutetime(400000, &step);
++		nanoseconds_to_absolutetime(us * 1000ull, &at);
++		if (tick != 0 && now - tick < 4 * period) {
++			const int64_t p = (int64_t)period;
++			int64_t e = (int64_t)(tick + at - next) % p;     /* how far the tick wanted is from this one */
++			e = e > p / 2 ? e - p : e < -p / 2 ? e + p : e;
++			e = e > (int64_t)step ? (int64_t)step : e < -(int64_t)step ? -(int64_t)step : e;
++			next += (uint64_t)e;
++		}
++	}
+ 	if (next <= now) {
+ 		next = now + 1;
+ 	}
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index e51249f..e642ea5 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -63,6 +63,14 @@ bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* Red
+  */
+ static uint64_t sweet_fps_tick;         /* mach time of the last vsync tick (SWEET FPS) */
+ 
++/* lavender (mk_ispphase.py): the display's last refresh, for the camera's frame clock */
++extern "C" uint64_t lv_fb_tick(void);
++extern "C" uint64_t
++lv_fb_tick(void)
++{
++	return sweet_fps_tick;
++}
++
+ /* boot-arg sweetfb_nohold=1 (a test): frames on the panel are not marked in use */
+ static bool
+ sweet_fb_nohold(void)
+-- 
+2.53.0
+
