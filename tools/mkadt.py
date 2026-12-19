@@ -27,7 +27,8 @@ import adt
 # 2026-12-13 (runs cf1213e/f): the camera's surfaces (preview 1504x1128 x ~20, stills, metadata) and the raw buffers
 # took the 128 MB pool to 125 MB; surfaces that no longer fit came from iOS's RAM, where the GPU does not read
 # them (black preview). Pool 256 MB (base 0xb2000000), 3.19 GB for iOS.
-PHYS_BASE, MEM_SIZE = 0xB2000000, 0x17E000000 - 0xB2000000
+# 2026-12-19 (xnu 1518): pool 288 MB + 16 MB for the 12 megapixel frame (base 0xb4000000), 3.16 GB for iOS.
+PHYS_BASE, MEM_SIZE = 0xB4000000, 0x17E000000 - 0xB4000000
 SOC_BASE = 0x01000000           # /arm-io children are relative to this; must not be 0
 GICD, GICD_SIZE = 0x17A00000, 0x10000
 GICR, GICR_SIZE = 0x17B00000, 0x100000
