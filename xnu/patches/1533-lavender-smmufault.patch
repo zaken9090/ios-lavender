@@ -1,6 +1,6 @@
-From 8d05068ef508ca7c6198d38875993bed93532c65 Mon Sep 17 00:00:00 2001
+From f2f01b943c3fe30d3e6f48f66b4f4df5a3b4ae11 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 05:58:03 +0000
+Date: Sat, 19 Dec 2026 06:02:04 +0000
 Subject: [PATCH] lavender: a fault of the video core does not stop the camera
 
 ---
