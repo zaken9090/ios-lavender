@@ -330,6 +330,23 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
     texture - ldib, never run on the A512 - so it is not in the cache); air.is_null_texture stays "unbound"
     (the remix functions' skin and sky masks are never used).
 
+- **The camera's HDR fusion runs (2026-12-19, cache all17, userland after 03e3930).** Until now an HDR photo was its
+  metered frame alone: iOS's still noise reduction failed while it got its memory, kept the failure, and every burst
+  after it came out green. Four causes, one behind the other:
+  1. `-[MTLTexture buffer]` was nil and a texture on a buffer was a copy. iOS writes a level as R16Float and reads the same
+     memory as R8 or RG8. Now such a texture is the buffer's own memory (`lvmtl_texture_buffer`, `lv_mtl_linear=0`: copies).
+     freedreno orders work per resource, not per memory: `mem_order` keeps what was written through which view and submits
+     before another view reads it. This must happen when the work runs; at recording time it was wrong (dark picture).
+  2. 43 of the noise reduction's 52 functions were not in the cache. Six needed `tools/irfix.py`: texture arguments kept in a
+     local array and indexed at run time, a select or phi of pointers, memset.
+  3. Atomics in device memory (6 functions): the SSBO slot in a register faults on the A512, a slot in the instruction
+     works. lvlower.c makes one atomic per slot, each behind a test.
+  4. The levels begin at multiples of 32. The A512 writes there, but samples from the multiple of 64 below: coloured stripes
+     and every edge twice. An odd level now begins 32 bytes later; rows are multiples of 64, so nothing overlaps that
+     did not before.
+  Method worth keeping: minimum, maximum, mean and the first bytes of two rows of every texture a pass reads and writes,
+  printed right after the pass. The fourth cause was plain from the rows: each began with the end of the row before.
+
 ## Stage 3 next: running the shaders (plan)
 
 - Iridium needs libLLVM at run time (bitcode reader), too big for the phone. So the translation runs on the host:

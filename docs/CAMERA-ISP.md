@@ -10,7 +10,7 @@ iOS's camera stack talks to an Apple ISP. The port answers it with the SoC's blo
 | Live Photo JPEGs | JPEG encoder | 1510, 1513 | `lv_jpeg_hw=0` |
 | Photo, dim light, burst, front camera | CPU (NEON) at the sensor's size, CPP, CPU enlarges | 1515 | `lv_cpp_still=0` |
 | Photo, good light, back camera | sensor at 4000x3000 for one frame, CPU (NEON), CPP in four tiles | 1516 | `lv_shot=0` |
-| HDR photo | five frames at 4000x3000, other exposures, CPU (NEON); iOS merges them | 1517 | `lv_isp_hdr=0` |
+| HDR photo | five frames at 4000x3000, other exposures, CPU (NEON); iOS fuses them on the GPU (METAL-PLAN.md, 2026-12-19) | 1517 | `lv_isp_hdr=0` |
 
 A frame: sensor -> CSID -> VFE0 -> one of three buffers -> CPP -> the iOS surface. The CPU reads the raw frame and the
 luma for the statistics while the CPP works, and copies nothing unless the picture must be turned (front camera),
