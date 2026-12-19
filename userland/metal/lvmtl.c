@@ -814,7 +814,8 @@ lvmtl_texture_buffer(lvmtl_res *buf, unsigned format, unsigned w, unsigned h, si
 {
    if (!buf || !buf->pr || buf->pr->target != PIPE_BUFFER || buf->pr->width0 < (1u << 20) || !h)
       return NULL;
-   if ((row_bytes & 63) != 0 || (offset & 31) != 0 /* (TEX_CONST_4 drops 5 bits) */ || (uint64_t)offset + (uint64_t)row_bytes * h > buf->pr->width0)
+   /* (64: the sampler drops 6 bits of the address, see deviceLinearTextureAlignmentBytes) */
+   if ((row_bytes & 63) != 0 || (offset & 63) != 0 || (uint64_t)offset + (uint64_t)row_bytes * h > buf->pr->width0)
       return NULL;
    struct pipe_resource t = { 0 };
    t.target = PIPE_TEXTURE_2D;

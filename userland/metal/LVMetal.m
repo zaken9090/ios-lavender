@@ -1212,6 +1212,14 @@ lv_mtl_new_library(id self, SEL cmd, id arg, NSError **error)
 	return 64;
 }
 
+/*
+ * The same for Apple's own frameworks (private, _MTLDevice answers 32): the camera's noise reduction lays the levels of
+ * its pyramids out in one buffer by it. The Adreno 512 writes a linear texture at any multiple of 32 and samples it
+ * from the multiple of 64 below: every level that began at an odd 32 was read shifted by 32 bytes.
+ */
+- (NSUInteger)deviceLinearTextureAlignmentBytes { return 64; }
+- (NSUInteger)deviceLinearReadOnlyTextureAlignmentBytes { return 64; }
+
 - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)f
 {
 	(void)f;
