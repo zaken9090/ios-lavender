@@ -5,7 +5,7 @@ iOS's camera stack talks to an Apple ISP. The port answers it with the SoC's blo
 | Step | Block | Patch | Off |
 |---|---|---|---|
 | Raw frame for the statistics (exposure, white balance) | VFE0, RDI output | camera patches before 1510 | - |
-| Raw to 4:2:0: black level, lens shading, demosaic, colour matrix, gamma, scaling | VFE0, pixel path | 1512 | `lv_vfe_pix=0` |
+| Raw to 4:2:0: black level, demosaic, colour matrix, gamma, scaling | VFE0, pixel path | 1512 | `lv_vfe_pix=0` |
 | Noise reduction | CPP | 1514 | `lv_cpp=0` |
 | Live Photo JPEGs | JPEG encoder | 1510, 1513 | `lv_jpeg_hw=0` |
 | Photo, dim light, burst, front camera | CPU (NEON) at the sensor's size, CPP, CPU enlarges | 1515 | `lv_cpp_still=0` |
@@ -15,6 +15,9 @@ iOS's camera stack talks to an Apple ISP. The port answers it with the SoC's blo
 A frame: sensor -> CSID -> VFE0 -> one of three buffers -> CPP -> the iOS surface. The CPU reads the raw frame and the
 luma for the statistics while the CPP works, and copies nothing unless the picture must be turned (front camera),
 enlarged (back camera's video, 2000 -> 2304 wide) or is wanted twice.
+
+Not done, neither in the blocks nor on the CPU: lens shading correction, defect pixels, local tone mapping, sharpening. On the CPU:
+the statistics, photos from raw, the quarter turn of the video preview.
 
 ## CPP (xnu 1514)
 
