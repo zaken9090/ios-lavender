@@ -1,6 +1,6 @@
-From 014ac5bcc1de281fe0d450b5bbeac538151d6fc0 Mon Sep 17 00:00:00 2001
+From 9c643254df7fafcbcc2133e68b52807b1390f46b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 06:15:22 +0000
+Date: Sat, 19 Dec 2026 06:38:21 +0000
 Subject: [PATCH] lavender: iOS gets the AE matrix and stops summing pixels
 
 ---

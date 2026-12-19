@@ -1,6 +1,6 @@
-From 2ee929f1147a77694231e10026c280c2ce7e0817 Mon Sep 17 00:00:00 2001
+From 36d70b74c4d31aecd18c70a8e6354325bb7e4dfd Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 06:15:22 +0000
+Date: Sat, 19 Dec 2026 06:38:21 +0000
 Subject: [PATCH] lavender: the pixel path gets all ten bits of the raw samples
 
 ---

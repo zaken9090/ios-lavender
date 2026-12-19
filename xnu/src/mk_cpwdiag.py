@@ -254,3 +254,50 @@ sub('''	uint64_t q = (uint64_t)g256 * 8 * 16383 / span; ''', '''	if (vfw_mode & 
 	}
 	uint64_t q = (uint64_t)g256 * 8 * 16383 / span; ''')
 open(p, 'w', newline='\n').write(s)
+# an empty picture (all zeros: green) on its way to a JPEG or through the scaler, and all the transfers of full photos
+p = root + '/iokit/Kernel/arm/LavenderM2Scaler.cpp'
+s = open(p, newline='').read()
+look = '''/* DIAG (mk_cpwdiag.py): how many of 64 samples of the first plane are not 0 */
+static uint32_t
+lv_look(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h)
+{
+	uint32_t k = 0;
+	for (uint32_t i = 0; y != NULL && i < 64; i++) {
+		k += y[(uint64_t)(h * (2 * (i / 8) + 1) / 16) * bpr + w * (2 * (i % 8) + 1) / 16] != 0;
+	}
+	return k;
+}
+
+'''
+i = s.index('out:\n	/* lavender (mk_m2slog.py)')
+f = s.rindex('\n}\n', 0, i) + 3
+s = s[:f] + '\n' + look + s[f:]
+sub('''	if (n < s_m2s_log || r != kIOReturnSuccess || newkind) {
+''', '''	if (s.s != NULL && d.s != NULL && s.va != NULL && d.va != NULL && s.s->pixelFormat != 'BGRA' && d.s->pixelFormat != 'BGRA') {
+		const uint32_t ks = lv_look((const uint8_t *)s.va + s.s->planes[0].offset, s.s->planes[0].bytesPerRow, s.s->width, s.s->height);
+		const uint32_t kd = lv_look((const uint8_t *)d.va + d.s->planes[0].offset, d.s->planes[0].bytesPerRow, d.s->width, d.s->height);
+		if (ks == 0 || kd == 0 || s.s->width >= 3000 || d.s->width >= 3000) {
+			LOG("DIAG%s transfer %u by %s: surface %u %ux%u pool %d (%u of 64) -> %u %ux%u pool %d (%u of 64)", ks == 0 || kd == 0 ? " EMPTY" : "",
+			    n, who, sid, s.s->width, s.s->height, s.s->gpuPool, ks, did, d.s->width, d.s->height, d.s->gpuPool, kd);
+		}
+	}
+	if (n < s_m2s_log || r != kIOReturnSuccess || newkind) {
+''')
+open(p, 'w', newline='\n').write(s)
+import glob
+for p in glob.glob(root + '/iokit/Kernel/arm/*.cpp'):
+    s = open(p, newline='').read()
+    if 'lvj_request(const uint8_t *rq, uint32_t *len, const char *who, uint32_t n)\n{' not in s:
+        continue
+    sub('static IOReturn\nlvj_request(const uint8_t *rq', look + 'static IOReturn\nlvj_request(const uint8_t *rq')
+    sub('''			bool hw = s_jpeg_hw != 0 && sub == 0''', '''			if (w >= 1000) {
+				const uint32_t k = lv_look(src.y, src.ybpr, w, h);
+				LOG("DIAG%s encode %u by %s: surface %u %ux%u pool %d (%u of 64)", k == 0 ? " EMPTY" : "", n, who, s->id, w, h, s->gpuPool, k);
+			}
+			bool hw = s_jpeg_hw != 0 && sub == 0''')
+    open(p, 'w', newline='\n').write(s)
+# longer lists of user return addresses in the profile
+p = root + '/osfmk/kern/exception.c'
+s = open(p, newline='').read()
+sub('lvp_top(name, "u stk", all, m, 60, map);', 'lvp_top(name, "u stk", all, m, 220, map);')
+open(p, 'w', newline='\n').write(s)

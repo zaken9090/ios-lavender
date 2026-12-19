@@ -1,13 +1,16 @@
-From e40008170023da3df8f13c4f1881b773b78d7e47 Mon Sep 17 00:00:00 2001
+From 4479480c7c00524f4d6c241b06a2f9d8b1f776a1 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 06:15:22 +0000
+Date: Sat, 19 Dec 2026 06:38:22 +0000
 Subject: [PATCH] lavender: DIAG lv:cpw
 
 ---
- bsd/dev/sweet_cam.c                | 112 +++++++++++++++++++++++++----
- bsd/dev/sweet_usb.c                |  31 ++++++++
- iokit/Kernel/arm/LavenderVenus.cpp |   7 ++
- 3 files changed, 137 insertions(+), 13 deletions(-)
+ bsd/dev/sweet_cam.c                   | 112 +++++++++++++++++++++++---
+ bsd/dev/sweet_usb.c                   |  31 +++++++
+ iokit/Kernel/arm/LavenderJpeg.cpp     |  15 ++++
+ iokit/Kernel/arm/LavenderM2Scaler.cpp |  20 +++++
+ iokit/Kernel/arm/LavenderVenus.cpp    |   7 ++
+ osfmk/kern/exception.c                |   2 +-
+ 6 files changed, 173 insertions(+), 14 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index cff9902..0fb2865 100644
@@ -287,6 +290,77 @@ index e7db846..55d9989 100644
  	} else if (strcmp(cmd, "lv:camid") == 0) {
  		extern void lv_cam_id(void);            /* lavender (mk_camid.py): bsd/dev/sweet_cam.c */
  		lv_cam_id();
+diff --git a/iokit/Kernel/arm/LavenderJpeg.cpp b/iokit/Kernel/arm/LavenderJpeg.cpp
+index cfe2284..40e8057 100644
+--- a/iokit/Kernel/arm/LavenderJpeg.cpp
++++ b/iokit/Kernel/arm/LavenderJpeg.cpp
+@@ -1389,6 +1389,17 @@ lvj_hw(struct lvj_out *o, const SweetSurface *s, const struct lvj_src *src, uint
+ 	return true;
+ }
+ 
++/* DIAG (mk_cpwdiag.py): how many of 64 samples of the first plane are not 0 */
++static uint32_t
++lv_look(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h)
++{
++	uint32_t k = 0;
++	for (uint32_t i = 0; y != NULL && i < 64; i++) {
++		k += y[(uint64_t)(h * (2 * (i / 8) + 1) / 16) * bpr + w * (2 * (i % 8) + 1) / 16] != 0;
++	}
++	return k;
++}
++
+ static IOReturn
+ lvj_request(const uint8_t *rq, uint32_t *len, const char *who, uint32_t n)
+ {
+@@ -1450,6 +1461,10 @@ lvj_request(const uint8_t *rq, uint32_t *len, const char *who, uint32_t n)
+ 				cx = cy = 0;
+ 			}
+ 			/* (mk_jpeghw.py) the SoC's JPEG block first, when the request fits it */
++			if (w >= 1000) {
++				const uint32_t k = lv_look(src.y, src.ybpr, w, h);
++				LOG("DIAG%s encode %u by %s: surface %u %ux%u pool %d (%u of 64)", k == 0 ? " EMPTY" : "", n, who, s->id, w, h, s->gpuPool, k);
++			}
+ 			bool hw = s_jpeg_hw != 0 && sub == 0 && cx == 0 && cy == 0 && !src.video && src.csy == 2 && w <= src.w &&
+ 			    h <= src.h && s->gpuPool && s->scanoutPhys != 0 && lvj_hw(&o, s, &src, w, h, ql, qc, n);
+ 			/* (mk_jpegpar.py) in strips on several cores when there are workers and rows enough; else on one */
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index ca93183..5adeeab 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -715,6 +715,18 @@ m2s_move420(const struct m2pic *s, const struct m2pic *d, int rot, uint32_t tf,
+ 	}
+ }
+ 
++/* DIAG (mk_cpwdiag.py): how many of 64 samples of the first plane are not 0 */
++static uint32_t
++lv_look(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h)
++{
++	uint32_t k = 0;
++	for (uint32_t i = 0; y != NULL && i < 64; i++) {
++		k += y[(uint64_t)(h * (2 * (i / 8) + 1) / 16) * bpr + w * (2 * (i % 8) + 1) / 16] != 0;
++	}
++	return k;
++}
++
++
+ static IOReturn
+ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ {
+@@ -972,6 +984,14 @@ out:
+ 			newkind = true;
+ 		}
+ 	}
++	if (s.s != NULL && d.s != NULL && s.va != NULL && d.va != NULL && s.s->pixelFormat != 'BGRA' && d.s->pixelFormat != 'BGRA') {
++		const uint32_t ks = lv_look((const uint8_t *)s.va + s.s->planes[0].offset, s.s->planes[0].bytesPerRow, s.s->width, s.s->height);
++		const uint32_t kd = lv_look((const uint8_t *)d.va + d.s->planes[0].offset, d.s->planes[0].bytesPerRow, d.s->width, d.s->height);
++		if (ks == 0 || kd == 0 || s.s->width >= 3000 || d.s->width >= 3000) {
++			LOG("DIAG%s transfer %u by %s: surface %u %ux%u pool %d (%u of 64) -> %u %ux%u pool %d (%u of 64)", ks == 0 || kd == 0 ? " EMPTY" : "",
++			    n, who, sid, s.s->width, s.s->height, s.s->gpuPool, ks, did, d.s->width, d.s->height, d.s->gpuPool, kd);
++		}
++	}
+ 	if (n < s_m2s_log || r != kIOReturnSuccess || newkind) {
+ 		uint64_t ns;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
 diff --git a/iokit/Kernel/arm/LavenderVenus.cpp b/iokit/Kernel/arm/LavenderVenus.cpp
 index 16a81a1..b12411c 100644
 --- a/iokit/Kernel/arm/LavenderVenus.cpp
@@ -311,6 +385,19 @@ index 16a81a1..b12411c 100644
 +	LOG("DIAG ENC %#x inputs %#x %#x outputs %#x %#x", e->sid, e->in[0].iova, e->in[1].iova, e->out[0].iova, e->out[1].iova);
  	for (unsigned i = 0; i < e->nout; i++) {
  		ve_ftb(e, i);
+ 	}
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 52bdbba..a8de97c 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1756,7 +1756,7 @@ lv_prof_run(const char *name, task_t task, uint32_t us, uint32_t secs)
+ 					}
+ 				}
+ 			}
+-			lvp_top(name, "u stk", all, m, 60, map);
++			lvp_top(name, "u stk", all, m, 220, map);
+ 			kfree_data(all, cap * sizeof(uint64_t));
+ 		}
  	}
 -- 
 2.53.0
