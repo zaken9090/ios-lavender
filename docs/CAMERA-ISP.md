@@ -191,3 +191,5 @@ with the preview's black level, shading, demosaic, colours and tones. `mk_vfefet
 
 Measured at 2.1x of gain, in iOS's finished HDR photo (CPU path -> VFE1): colour noise on paper 0.65 -> 0.14, detail (mean Laplacian) 7.7 -> 12.5,
 grain in luma 1.6 -> 2.8, lit area 191 -> 215 (the preview shows 210). The series of five takes 0.93 s instead of 0.77.
+VFE1 left on costs nothing measurable with the screen off (100 s on battery, one boot, the camera used before both): median 850 mW before the
+first photo and 850 after it; with `lv_panel_sleep=3` 581 and 582. Portrait: both cameras by VFE1.
