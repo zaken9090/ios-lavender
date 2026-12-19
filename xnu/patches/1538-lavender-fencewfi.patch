@@ -1,0 +1,40 @@
+From 59be35e54a67cd59f07eeae2487ab488801d2ee3 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sat, 19 Dec 2026 09:53:35 +0000
+Subject: [PATCH] lavender: the fence of the GPU waits for its last pixels
+
+---
+ iokit/Kernel/arm/TopazAdreno.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 100bafa..c07bf3f 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -1341,7 +1341,12 @@ redwood_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7]
+ uint32_t
+ redwood_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
+ {
+-	uint32_t need = 4 * count + 5;
++	uint32_t need = 4 * count + 6;
++	static uint32_t fwfi = 99;              /* lavender (mk_fencewfi.py) */
++	if (fwfi == 99) {
++		fwfi = 1;
++		(void)PE_parse_boot_argn("lv_gpu_fwfi", &fwfi, sizeof(fwfi));
++	}
+ 
+ 	if (!ready) {
+ 		return 0;
+@@ -1364,6 +1369,9 @@ redwood_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t co
+ 		seqno = 1;
+ 	}
+ 	uint32_t fence = seqno;
++	if (fwfi) {
++		emit(pkt7(0x26 /* CP_WAIT_FOR_IDLE */, 0));
++	}
+ 	emit(pkt7(CP_EVENT_WRITE, 4));
+ 	emit(CACHE_FLUSH_TS);
+ 	emit((uint32_t)mem.iova);
+-- 
+2.53.0
+

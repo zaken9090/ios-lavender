@@ -16,8 +16,12 @@ A frame: sensor -> CSID -> VFE0 -> one of three buffers -> CPP -> the iOS surfac
 luma for the statistics while the CPP works, and copies nothing unless the picture must be turned (front camera),
 enlarged (back camera's video, 2000 -> 2304 wide) or is wanted twice.
 
-Not done, neither in the blocks nor on the CPU: lens shading correction, defect pixels, local tone mapping, sharpening. On the CPU:
-the statistics, photos from raw, the quarter turn of the video preview.
+Lens shading, hot pixels, local tones and sharpening came with 1522-1536 (below): in the blocks for previews and video, in the raw
+conversion for photos, the sharpening in the CPP for both. Still on the CPU: the statistics, photos from raw, the quarter turn of the
+video preview.
+
+Photos while recording: iOS's own noise reduction keeps its pyramids in small two-plane surfaces and looks at one plane in three
+formats. The GPU takes such surfaces in place (xnu 1537, `lv_surf_planes=0`: copies, with vertical stripes in the photo).
 
 ## CPP (xnu 1514)
 
