@@ -89,7 +89,7 @@ void
 lv_vfw(uint32_t o, uint32_t v)
 {
 	uint32_t k = 0;
-	if ((o & 3) != 0 || !(o == 0x040 || (o >= 0x5c4 && o <= 0x648) || (o >= 0xcb4 && o <= 0xcdc))) {
+	if ((o & 3) != 0 || !(o == 0x040 || (o >= 0x4e0 && o <= 0x51c) || (o >= 0x5c4 && o <= 0x648) || (o >= 0xcb4 && o <= 0xcdc))) {
 		printf("LV VFE: DIAG vfw: not 0x%x\\n", o);
 		return;
 	}
