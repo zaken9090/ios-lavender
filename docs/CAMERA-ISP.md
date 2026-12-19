@@ -146,3 +146,10 @@ them zero. The encoder gets the picture without the padding, so nothing of it is
 A time-lapse is made of stills of 4224 x 2376. The enlargement after the noise reduction stopped at 4096 pixels a row and refused; the
 log said "to 4224x2376 ...: FAILED", iOS got the buffer untouched, and the movie showed coloured stripes. The limit is 4608 now
 (`mk_wide.py`). A still that cannot be made shows up in the log only: look for "FAILED" after a change of sizes.
+
+## Open (2026-12-19)
+
+- A photo taken while recording: from about a quarter of the picture's long side on, a hard edge between light and dark gets a thin
+  black strip that begins abruptly. Always at the same place; not in the movie of the same scene. Not the CPP (`lv_cpp_still=0`), not
+  the sharpening (`lv_sharp=0`), older than xnu 1537. Next to look at: the levels of iOS's noise reduction on the GPU (3520 x 1980).
+- Front photos: the Live Photo movie's last frame, which the viewer shows, is a little greener than the photo (green +6 of 255).
