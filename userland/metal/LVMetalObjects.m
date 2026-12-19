@@ -634,6 +634,94 @@ lv_diag_note(id enc, id<MTLTexture> t, NSString *label)
 	[a addObject:@[ t, label ]];
 }
 
+/* lv_vtail DIAG: low chroma (both under 60) in a plane's last rows */
+static void
+lv_vtail(const char *what, unsigned id, const uint8_t *px, size_t w, size_t h, size_t bpr)
+{
+	static int left = -1;
+	static unsigned all;
+	if (left < 0) {
+		left = (int)lv_bootarg("lv_vtail", 0);
+	}
+	if (left <= 0 || px == NULL || h < 12) {
+		return;
+	}
+	char line[400];
+	int n = 0;
+	for (size_t y = h - 12; y < h; y++) {
+		unsigned c = 0, a = 0, b = 0;
+		for (size_t x = 0; x < w; x++) {
+			const uint8_t *q = px + y * bpr + x * 2;
+			if (q[0] < 60 && q[1] < 60) {
+				a = c == 0 ? (unsigned)x : a;
+				b = (unsigned)x;
+				c++;
+			}
+		}
+		if (c != 0 && n < 340) {
+			n += snprintf(line + n, sizeof(line) - (size_t)n, " %zu:%u(%u-%u)", y, c, a, b);
+		}
+	}
+	if (n == 0 && all >= 40) {
+		return;
+	}
+	all += n == 0;
+	left--;
+	const uint8_t *q = px + (h - 1) * bpr;
+	fprintf(stderr, "LVMetal: VT %s surface %u %zux%zu last row %02x%02x %02x%02x %02x%02x %02x%02x:%s\n", what, id, w, h, q[0], q[1], q[w / 2 * 2],
+	    q[w / 2 * 2 + 1], q[(w - 30) * 2], q[(w - 30) * 2 + 1], q[(w - 1) * 2], q[(w - 1) * 2 + 1], n != 0 ? line : " clean");
+}
+
+static char lv_vt_key;
+
+static void
+lv_vt_note(id enc, id<MTLTexture> t, NSString *label)
+{
+	if (t == nil || t.pixelFormat != MTLPixelFormatRG8Unorm || t.height < 400 || t.height > 900 || lv_bootarg("lv_vtail", 0) <= 0) {
+		return;
+	}
+	NSMutableArray *a = objc_getAssociatedObject(enc, &lv_vt_key);
+	if (a == nil) {
+		a = [NSMutableArray array];
+		objc_setAssociatedObject(enc, &lv_vt_key, a, OBJC_ASSOCIATION_RETAIN);
+	}
+	NSArray *e = @[ t, label ];
+	if (![a containsObject:e]) {
+		[a addObject:e];
+	}
+}
+
+static void
+lv_vt_check(id enc, const struct lvmtl_api *g, const char *when)
+{
+	NSArray *a = objc_getAssociatedObject(enc, &lv_vt_key);
+	if (a.count == 0 || g->texture_download == NULL) {
+		return;
+	}
+	g->flush(1);
+	for (NSArray *e in a) {
+		id<MTLTexture> t = e[0];
+		lvmtl_res *r = [(id)t respondsToSelector:@selector(lv_gpuRes)] ? [(id)t lv_gpuRes] : NULL;
+		size_t w = t.width, h = t.height;
+		uint8_t *px = r != NULL ? malloc(w * h * 2) : NULL;
+		if (px != NULL) {
+			g->texture_download(r, 0, 0, 0, 0, (unsigned)w, (unsigned)h, px, w * 2);
+			lv_vtail([NSString stringWithFormat:@"%s %@", when, e[1]].UTF8String, t.iosurface != NULL ? IOSurfaceGetID(t.iosurface) : 0, px,
+			    w, h, w * 2);
+		}
+		free(px);
+	}
+}
+
+static void
+lv_vt_surface(const char *what, IOSurfaceRef f, const uint8_t *base)
+{
+	if (base != NULL && IOSurfaceGetPlaneCount(f) == 2 && IOSurfaceGetHeightOfPlane(f, 1) == 540) {
+		size_t off = (size_t)((uint8_t *)IOSurfaceGetBaseAddressOfPlane(f, 1) - (uint8_t *)IOSurfaceGetBaseAddress(f));
+		lv_vtail(what, IOSurfaceGetID(f), base + off, IOSurfaceGetWidthOfPlane(f, 1), 544, IOSurfaceGetBytesPerRowOfPlane(f, 1));
+	}
+}
+
 static void
 lv_diag_check(id enc, const struct lvmtl_api *g)
 {
@@ -1390,6 +1478,12 @@ lv_default_depth(void)
 			lv_diag_note(self, self.pass.colorAttachments[i].texture, [NSString stringWithFormat:@"%@ RT%lu",
 			    _pipe->_names, (unsigned long)i]);
 		}
+	}
+	for (NSUInteger i = 0; i < LVMTL_MAX_COLOR; i++) {
+		lv_vt_note(self, self.pass.colorAttachments[i].texture, [NSString stringWithFormat:@"%@ RT%lu", _pipe->_names, (unsigned long)i]);
+	}
+	for (NSUInteger i = 0; i < 31; i++) {
+		lv_vt_note(self, _tex[1][i], [NSString stringWithFormat:@"%@ source %lu", _pipe->_names, (unsigned long)i]);
 	}
 	if (mst > 0 && rt.width >= 1000) {
 		char line[900];
@@ -2176,6 +2270,7 @@ lv_thumb(id enc, unsigned commit)
 				surfaceBuffers = surfaceBuffers ?: [NSMutableArray array];
 				for (LVBuffer *b in mine) {
 					[b lv_surfaceIn];
+					lv_vt_surface("buffer in", b->_surface, b->_mem);
 					if (![surfaceBuffers containsObject:b]) {
 						[surfaceBuffers addObject:b];
 					}
@@ -2216,6 +2311,7 @@ lv_thumb(id enc, unsigned commit)
 		if (g != NULL) {
 			whole &= [self lv_runPass:e gpu:g];
 			lv_diag_check(e, g);
+			lv_vt_check(e, g, "after");
 			continue;
 		}
 		for (NSUInteger i = 0; i < 8; i++) {
@@ -2229,6 +2325,7 @@ lv_thumb(id enc, unsigned commit)
 		g->flush(1);
 		[LVTexture lv_stagedBack];
 		for (LVBuffer *b in surfaceBuffers) {
+			lv_vt_surface("buffer out", b->_surface, b->_mem);
 			[b lv_surfaceOut];
 		}
 	}
