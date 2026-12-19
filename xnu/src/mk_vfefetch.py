@@ -188,7 +188,7 @@ cam_rdi_clk_off(void)
  * lavender (mk_vfefetch.py): VFE1 is developing a frame: the camera's bus clocks wait for it
  */
 static volatile uint32_t vq_busy;
-static volatile bool vq_dead;
+static volatile bool vq_dead;                   /* it hung once */
 
 static void
 vq_gone(void)
@@ -215,10 +215,21 @@ static const struct {
 	const char *name;
 } vq_branches[] = { { 0x3678, "vfe1_ahb" }, { 0x36ac, "vfe1" }, { 0x3708, "csi_vfe1" }, { 0x3724, "vfe1_stream" } };
 
+/*
+ * One reset, at its first use. A reset after a run lost one read of the bus for good: the 17th run, the 11th with its clocks off in
+ * between, hung. Its clocks stay on (off and on again it was not itself), at the crystal's 19 MHz between the runs.
+ */
 static bool
 vq_on(vm_offset_t v)
 {
-	bool ok = cam_rcg(0x3620, 0x603, "vfe1");               /* 300 MHz */
+	static bool up;
+	if (up) {
+		wr(v, 0x064, 0xffffffffu);
+		wr(v, 0x068, 0xffffffffu);
+		wr(v, 0x058, 1);
+		return cam_rcg(0x3620, 0x603, "vfe1");          /* 300 MHz */
+	}
+	bool ok = cam_rcg(0x3620, 0x603, "vfe1");
 	wr(cam_mmcc, 0x3674, rd(cam_mmcc, 0x3674) & ~1u);       /* its power domain */
 	for (int i = 0; i < 500 && !(rd(cam_mmcc, 0x3674) & (1u << 31)); i++) {
 		delay(20);
@@ -245,40 +256,8 @@ vq_on(vm_offset_t v)
 	wr(v, 0x064, 0xffffffffu);
 	wr(v, 0x068, 0xffffffffu);
 	wr(v, 0x058, 1);
+	up = true;
 	return true;
-}
-
-/* an orderly end: its bus stops, then a reset; the power domain stays up as VFE0's does (off and on again, the next run hung) */
-static void
-vq_off(vm_offset_t v)
-{
-	if (v != 0) {
-		wr(v, 0x05c, 0x80000000u);
-		wr(v, 0x060, 1u << 8);
-		wr(v, 0x064, 0xffffffffu);
-		wr(v, 0x068, 0xffffffffu);
-		wr(v, 0x058, 1);
-		wr(v, 0x400, 1);
-		if (!cam_irq_wait(v, 0x070, 1u << 8, 20)) {
-			printf("LV VFE: VFE1's bus does not stop\n");
-		}
-		wr(v, 0x400, 0);
-		wr(v, 0x018, 0x3e7);
-		(void)cam_irq_wait(v, 0x06c, 1u << 31, 20);
-		wr(v, 0x05c, 0);
-		wr(v, 0x060, 0);
-		wr(v, 0x064, 0xffffffffu);
-		wr(v, 0x068, 0xffffffffu);
-		wr(v, 0x058, 1);
-	}
-	if (v != 0) {
-		(void)rd(v, 0);                 /* every write has arrived: one on its way to a stopped unit is a bus error */
-		delay(5);
-	}
-	for (unsigned i = 4; i-- > 0;) {
-		(void)cam_branch(vq_branches[i].off, false, vq_branches[i].name);
-	}
-	(void)cam_rcg(0x3620, 0, "vfe1");
 }
 
 /* a: the raw frame's width, height, bytes a line; the picture's bytes a line; white balance R, B and digital gain, 256ths */
@@ -309,13 +288,12 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const 
 		return false;
 	}
 	OSMemoryBarrier();
-	if (!cam_live_up || cam_mmcc == 0) {
+	if (vq_dead || !cam_live_up || cam_mmcc == 0) {
 		vq_busy = 0;
 		return false;
 	}
 	if (!vq_on(v)) {
-		vq_off(0);
-		vq_busy = 0;
+		vq_dead = true;
 		return false;
 	}
 	static const uint32_t qos[8] = { 0xaaa5aaa5, 0xaaa5aaa5, 0xaaa5aaa5, 0xaa55aaa5, 0xaa55aa55, 0xaa55aa55, 0xaa55aa55, 0x0005aa55 };
@@ -410,7 +388,10 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const 
 	if ((s0 & 0xc00) == 0xc00) {
 		wr(v, 0xcec, 1u << 4);
 		wr(v, 0xcec, 1u << 6);
-		vq_off(v);
+		wr(v, 0x05c, 0);
+		wr(v, 0x060, 0);
+		(void)rd(v, 0x06c);             /* (the writes have arrived) */
+		(void)cam_rcg(0x3620, 0, "vfe1");
 		OSMemoryBarrier();
 		vq_busy = 0;
 	} else {
@@ -493,7 +474,12 @@ save(F, subs(F, load(F), [
 {
 	uint64_t ns;
 	const uint64_t t0 = mach_absolute_time();
-	if (s_fit.on) {                         /* (mk_vfefetch.py) */
+	if (s_fit.on && s_fit.len != 0) {       /* (mk_vfefetch.py) */
+		const uint32_t n = s_job.bands, part = (s_fit.len / n + 63) & ~63u, at = MIN(part * k, s_fit.len);
+		sweet_dcache_flush((vm_offset_t)s_fit.s[0] + at, k + 1 == n ? s_fit.len - at : MIN(part, s_fit.len - at));
+		return;
+	}
+	if (s_fit.on) {
 		(void)lv_neon_fit_part(s_fit.s[0], s_fit.s[1], s_fit.d[0], s_fit.d[1], s_fit.g, k, s_job.bands);
 		return;
 	}
@@ -507,6 +493,7 @@ static struct {
 	const uint8_t *s[2];
 	uint8_t *d[2];
 	uint32_t g[8];
+	uint32_t len;                   /* not 0: s[0], so many bytes: out of the caches */
 } s_fit;
 
 /* ---- lavender (mk_shot12.py): the back sensor's 12 megapixels */
@@ -531,21 +518,11 @@ extern "C" uint64_t lv_cam_shot_pa(void);
 extern "C" void topaz_gpu_pool_free(uint64_t pa, uint64_t size);
 extern "C" void lv_cam_shot_free(void);
 
+/* the job in s_fit by this thread and the conversion's; false: one of them did not come */
 static bool
-isp_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8])
+isp_fit_run(void)
 {
 	const uint32_t workers = s_band_threads;
-	if (workers == 0 || g[7] < 1024) {
-		return lv_neon_fit(sy, sc, dy, dc, g);
-	}
-	if (!lv_neon_fit_part(sy, sc, dy, dc, g, 0, 0)) {       /* can it be done; the tables */
-		return false;
-	}
-	s_fit.s[0] = sy;
-	s_fit.s[1] = sc;
-	s_fit.d[0] = dy;
-	s_fit.d[1] = dc;
-	memcpy(s_fit.g, g, sizeof(s_fit.g));
 	s_fit.on = true;
 	s_job.bands = MIN(workers + 1, 8);
 	s_job_done = 0;
@@ -569,9 +546,41 @@ isp_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const ui
 	if (done < workers) {
 		LOG("camera: the band threads did not finish (%u of %u): one band from now on", done, workers);
 		s_band_threads = 0;
-		return lv_neon_fit(sy, sc, dy, dc, g);
+		return false;
 	}
 	return true;
+}
+
+static void
+isp_flush(const uint8_t *va, uint32_t len)
+{
+	if (s_band_threads != 0 && len >= (1u << 20)) {
+		s_fit.s[0] = va;
+		s_fit.len = len;
+		const bool ok = isp_fit_run();
+		s_fit.len = 0;
+		if (ok) {
+			return;
+		}
+	}
+	sweet_dcache_flush((vm_offset_t)va, len);
+}
+
+static bool
+isp_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8])
+{
+	if (s_band_threads == 0 || g[7] < 1024) {
+		return lv_neon_fit(sy, sc, dy, dc, g);
+	}
+	if (!lv_neon_fit_part(sy, sc, dy, dc, g, 0, 0)) {       /* can it be done; the tables */
+		return false;
+	}
+	s_fit.s[0] = sy;
+	s_fit.s[1] = sc;
+	s_fit.d[0] = dy;
+	s_fit.d[1] = dc;
+	memcpy(s_fit.g, g, sizeof(s_fit.g));
+	return isp_fit_run() || lv_neon_fit(sy, sc, dy, dc, g);
 }
 
 /*
@@ -653,9 +662,9 @@ isp_develop_shot(SweetSurface *s, const uint32_t g[8])
 	bool ok = false;
 	uint64_t t1 = t0, t2 = t0;
 	if (p != NULL) {
-		sweet_dcache_flush((vm_offset_t)p, len);
+		isp_flush(p, len);
 		ok = lv_cam_develop(lv_cam_shot_pa(), pa, pa + at, a, s_isp_m);
-		sweet_dcache_flush((vm_offset_t)p, len);
+		isp_flush(p, len);
 	} else {
 		LOG("shot: no room for the hardware ISP's picture");
 	}
@@ -670,7 +679,7 @@ isp_develop_shot(SweetSurface *s, const uint32_t g[8])
 		}
 		const uint32_t f[8] = { g[0], g[0], w, h, yp->bytesPerRow, cp->bytesPerRow, W, H };
 		ok = isp_fit(p + x, p + at + x, va + yp->offset, va + cp->offset, f);
-		sweet_dcache_flush((vm_offset_t)p, len);        /* nothing of ours is left in the caches */
+		isp_flush(p, len);        /* nothing of ours is left in the caches */
 	}
 	if (pa != 0) {
 		topaz_gpu_pool_free(pa, len);
@@ -678,7 +687,7 @@ isp_develop_shot(SweetSurface *s, const uint32_t g[8])
 	if (!ok) {
 		return false;
 	}
-	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
+	isp_flush(va + yp->offset, (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
 	sweet_surface_touch(s);
 	uint64_t ns0, ns1, ns2;
 	absolutetime_to_nanoseconds(t1 - t0, &ns0);
