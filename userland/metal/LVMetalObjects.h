@@ -26,7 +26,10 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	 * by the command buffer that uses it (lv_surfaceIn before its kernels, lv_surfaceOut after them) */
 	IOSurfaceRef _surface;
 	uint32_t _surfaceSeed;
+	BOOL _viewed;                   /* textures in its memory exist (lv_mtl_linear) */
+	const void *_writer;            /* the view (or the buffer itself) that wrote it last */
 }
+- (void)lv_viewUse:(const void *)view;
 @property (nonatomic, readonly) NSUInteger length;
 @property (nonatomic, readonly) MTLResourceOptions resourceOptions;
 - (instancetype)initWithDevice:(id<MTLDevice>)device length:(NSUInteger)length options:(MTLResourceOptions)options
@@ -48,6 +51,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	uint32_t _stagedSeed;
 	BOOL _stagedYUV;                /* a whole 4:2:0 two-plane surface (pixel format 540): a Y Cb Cr 1 RGBA8 copy */
 	id _memOwner;                   /* a texture on a buffer's memory (newTextureWithDescriptor:offset:bytesPerRow:): the buffer */
+	BOOL _inBuffer;                 /* _gpu is that memory itself, not a copy */
 }
 @property (nonatomic, readonly) MTLTextureType textureType;
 @property (nonatomic, readonly) MTLPixelFormat pixelFormat;

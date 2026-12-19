@@ -720,6 +720,51 @@ lvmtl_texture_create(unsigned format, unsigned type, unsigned w, unsigned h, uns
 }
 
 /*
+ * lavender: a linear texture in a buffer's own memory, from offset with rows of row_bytes
+ * (-[MTLBuffer newTextureWithDescriptor:offset:bytesPerRow:]). Views of one buffer share the bytes, as Metal has it:
+ * Apple's HDR fusion writes a pyramid level as R16Float and reads it as R8 or RG8. The driver tracks writes per
+ * resource, not per buffer object: the caller flushes between a write through one view and a read through another.
+ * NULL: not a buffer big enough to have a buffer object of its own (small ones are sub-allocated), or rows the GPU
+ * cannot take.
+ */
+LVMTL_EXPORT lvmtl_res *
+lvmtl_texture_buffer(lvmtl_res *buf, unsigned format, unsigned w, unsigned h, size_t offset, size_t row_bytes)
+{
+   if (!buf || !buf->pr || buf->pr->target != PIPE_BUFFER || buf->pr->width0 < (1u << 20) || !h)
+      return NULL;
+   if ((row_bytes & 63) != 0 || (offset & 63) != 0 || (uint64_t)offset + (uint64_t)row_bytes * h > buf->pr->width0)
+      return NULL;
+   struct pipe_resource t = { 0 };
+   t.target = PIPE_TEXTURE_2D;
+   t.format = mtl_format(format);
+   if (t.format == PIPE_FORMAT_NONE || util_format_is_compressed(t.format) || util_format_is_depth_or_stencil(t.format) ||
+       row_bytes < (size_t)util_format_get_blocksize(t.format) * w)
+      return NULL;
+   t.width0 = w;
+   t.height0 = h;
+   t.depth0 = t.array_size = 1;
+   t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_IMAGE;
+   lvmtl_res *r = calloc(1, sizeof(*r));
+   struct winsys_handle hd = { .type = WINSYS_HANDLE_TYPE_KMS };
+   LOCK;
+   if (screen->is_format_supported(screen, t.format, t.target, 0, 0, t.bind | PIPE_BIND_RENDER_TARGET))
+      t.bind |= PIPE_BIND_RENDER_TARGET;
+   if (r && screen->is_format_supported(screen, t.format, t.target, 0, 0, t.bind) &&
+       screen->resource_get_handle(screen, pctx, buf->pr, &hd, 0)) {
+      hd.stride = row_bytes;
+      hd.offset = offset;
+      hd.modifier = 0;                 /* linear */
+      r->pr = screen->resource_from_handle(screen, &t, &hd, 0);
+   }
+   UNLOCK;
+   if (!r || !r->pr) {
+      free(r);
+      return NULL;
+   }
+   return r;
+}
+
+/*
  * lavender: one plane of a two-plane 8-bit 4:2:0 IOSurface ('420f', '420v') as a texture in the surface's own memory:
  * luma R8, chroma pairs RG8, from offset (bytes from the surface's base) with rows of row_bytes. Without it every such
  * plane a Metal client used (the camera's video stabilisation in mediaserverd) was copied in by the CPU before and out

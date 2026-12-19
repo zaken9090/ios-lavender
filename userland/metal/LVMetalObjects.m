@@ -267,7 +267,26 @@ typedef struct {
 	}
 }
 
-- (lvmtl_res *)lv_gpuRes { return _gpu; }
+- (lvmtl_res *)lv_gpuRes
+{
+	if (_viewed) {
+		[self lv_viewUse:(__bridge const void *)self];
+		_writer = (__bridge const void *)self;          /* (a kernel may write it: not known here) */
+	}
+	return _gpu;
+}
+
+/*
+ * The GPU is about to use the memory through a view: work that wrote it through another one is submitted first (the
+ * driver knows nothing of two resources on one memory; submissions run in order, each with its caches flushed).
+ */
+- (void)lv_viewUse:(const void *)view
+{
+	const struct lvmtl_api *g = lv_gpu();
+	if (_writer != NULL && _writer != view && g != NULL) {
+		g->flush(0);
+	}
+}
 
 /* the surface's bytes into the GPU's copy, when the surface changed since the copy was made or written back */
 - (void)lv_surfaceIn
@@ -514,7 +533,20 @@ lv_gnrdiag(void)
 					    IOSurfaceGetID(_iosurface), (unsigned long)_width, (unsigned long)_height, (unsigned long)_pixelFormat,
 					    IOSurfaceGetBytesPerRow(_iosurface), _staged ? "yes" : "no");
 				}
+			} else if (_memOwner != nil && ((LVBuffer *)_memOwner)->_gpu != NULL && g->texture_buffer != NULL &&
+			    lv_bootarg("lv_mtl_linear", 1) > 0 &&
+			    (_gpu = g->texture_buffer(((LVBuffer *)_memOwner)->_gpu, (unsigned)_pixelFormat, (unsigned)_width,
+			    (unsigned)_height, (size_t)(_mem - (uint8_t *)((LVBuffer *)_memOwner)->_mem), _rowBytes)) != NULL) {
+				_inBuffer = YES;
+				((LVBuffer *)_memOwner)->_viewed = YES;
 			} else {
+				if (_memOwner != nil) {
+					static int told;
+					if (told++ < 8) {
+						fprintf(stderr, "LVMetal: texture %lux%lu fmt %lu on a buffer of %lu bytes: a copy\n", (unsigned long)_width,
+						    (unsigned long)_height, (unsigned long)_pixelFormat, (unsigned long)((LVBuffer *)_memOwner).length);
+					}
+				}
 				_gpu = g->texture_create((unsigned)_pixelFormat, (unsigned)_textureType, (unsigned)_width, (unsigned)_height,
 				    (unsigned)_depth, (unsigned)_arrayLength, 1, (unsigned)_usage);
 				_dirty = YES;
@@ -554,6 +586,10 @@ lv_gnrdiag(void)
 				IOSurfaceUnlock(_iosurface, kIOSurfaceLockReadOnly, NULL);
 			}
 			_stagedSeed = IOSurfaceGetSeed(_iosurface);
+		}
+		if (_inBuffer) {
+			_dirty = NO;
+			[(LVBuffer *)_memOwner lv_viewUse:(__bridge const void *)self];
 		}
 		if (_gpu != NULL && _dirty && _mem != NULL) {
 			_dirty = NO;
@@ -708,6 +744,9 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 - (void)lv_gpuWillWrite
 {
 	_gpuWritten = YES;
+	if (_inBuffer) {
+		((LVBuffer *)_memOwner)->_writer = (__bridge const void *)self;
+	}
 	if (!_staged && _iosurface != NULL && lv_bootarg("lv_mst", 0) > 0) {
 		@synchronized ([LVTexture class]) {
 			if (lv_written_seen == nil) {
@@ -792,7 +831,8 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 - (NSUInteger)allocatedSize { return _rowBytes * _height; }
 - (NSUInteger)bufferBytesPerRow { return _rowBytes; }
 - (id<MTLTexture>)parentTexture { return nil; }
-- (id<MTLBuffer>)buffer { return nil; }
+- (id<MTLBuffer>)buffer { return (id<MTLBuffer>)_memOwner; }
+- (NSUInteger)bufferOffset { return _memOwner != nil ? (NSUInteger)(_mem - (uint8_t *)((LVBuffer *)_memOwner)->_mem) : 0; }
 - (id<MTLResource>)rootResource { return nil; }
 - (MTLTextureSwizzleChannels)swizzle { return MTLTextureSwizzleChannelsDefault; }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { (void)state; return MTLPurgeableStateNonVolatile; }
