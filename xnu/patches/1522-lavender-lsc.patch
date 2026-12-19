@@ -1,6 +1,6 @@
-From ab916f21db2ab7018cac53016125b1fa69cc3c06 Mon Sep 17 00:00:00 2001
+From 94f8c8244069034a3510076f250b45073aaf66b0 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 03:43:15 +0000
+Date: Sat, 19 Dec 2026 03:52:57 +0000
 Subject: [PATCH] lavender: lens shading from the module's own calibration
 
 ---
