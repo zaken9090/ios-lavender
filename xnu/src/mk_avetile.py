@@ -69,8 +69,11 @@ ave_edge(const uint8_t *y, uint32_t ybpr, const uint8_t *uv, uint32_t uvbpr, uin
  * The next NAL unit of an Annex-B buffer from''')
 sub('''	if (sw - tx >= fW && sh - ty >= fH && ty / 2 + (fH + 1) / 2 <= sch) {
 ''', '''	static int tile = -1;                   /* lavender (mk_avetile.py) */
-	uint32_t vw = sw, vh = sh;
-	bool edge = false;
+	uint32_t vw, vh;
+	bool edge;
+	vw = sw;
+	vh = sh;
+	edge = false;
 	if (tile < 0) {
 		tile = 1;
 		PE_parse_boot_argn("lv_ave_tile", &tile, sizeof(tile));

@@ -1,15 +1,15 @@
-From e96b9763f0bb1161d2f0afd8ccd3be3ca4040e26 Mon Sep 17 00:00:00 2001
+From a8b3f0b84bb3903fa02aaa9ae49e41dc4a0b4af2 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 10:46:51 +0000
+Date: Sat, 19 Dec 2026 10:47:07 +0000
 Subject: [PATCH] lavender: the edge tiles of a photo repeat their last row and
  column
 
 ---
- iokit/Kernel/arm/LavenderAve.cpp | 64 ++++++++++++++++++++++++++++++--
- 1 file changed, 61 insertions(+), 3 deletions(-)
+ iokit/Kernel/arm/LavenderAve.cpp | 67 ++++++++++++++++++++++++++++++--
+ 1 file changed, 64 insertions(+), 3 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderAve.cpp b/iokit/Kernel/arm/LavenderAve.cpp
-index c2fd7ea..9d64fea 100644
+index c2fd7ea..c049872 100644
 --- a/iokit/Kernel/arm/LavenderAve.cpp
 +++ b/iokit/Kernel/arm/LavenderAve.cpp
 @@ -119,6 +119,7 @@ class AppleAVE2UserClient : public IOUserClient {
@@ -69,14 +69,17 @@ index c2fd7ea..9d64fea 100644
  	fNext = fTag = fSeen = fFrames = fDone = fDropped = fPadded = fSaid = 0;
  	fBytes = fUs = fPts0 = fPtsLast = 0;
  	fPsLen = fPsMask = 0;
-@@ -797,7 +833,28 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
+@@ -797,7 +833,31 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
  		fW = sw;
  		fH = sh;
  	}
 -	if (sw - tx >= fW && sh - ty >= fH && ty / 2 + (fH + 1) / 2 <= sch) {
 +	static int tile = -1;                   /* lavender (mk_avetile.py) */
-+	uint32_t vw = sw, vh = sh;
-+	bool edge = false;
++	uint32_t vw, vh;
++	bool edge;
++	vw = sw;
++	vh = sh;
++	edge = false;
 +	if (tile < 0) {
 +		tile = 1;
 +		PE_parse_boot_argn("lv_ave_tile", &tile, sizeof(tile));
@@ -99,7 +102,7 @@ index c2fd7ea..9d64fea 100644
  		y = base + p0->offset + (size_t)ty * p0->bytesPerRow + tx;
  		uv = base + p1->offset + (size_t)(ty / 2) * p1->bytesPerRow + tx;
  		ybpr = p0->bytesPerRow;
-@@ -818,11 +875,12 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
+@@ -818,11 +878,12 @@ AppleAVE2UserClient::encode(uint32_t seq, uint32_t fno, const uint8_t *s, bool s
  			r = kIOReturnNoMemory;
  			goto out;
  		}
