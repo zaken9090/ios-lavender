@@ -1,6 +1,6 @@
-From 15984118fc5086873d756a0cec3fa17f338f783d Mon Sep 17 00:00:00 2001
+From 7186500dcc002b7206a76e00566e677b6a157003 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 05:57:23 +0000
+Date: Sat, 19 Dec 2026 05:58:02 +0000
 Subject: [PATCH] lavender: the camera module's maker, the sensors at 400 kHz
 
 ---

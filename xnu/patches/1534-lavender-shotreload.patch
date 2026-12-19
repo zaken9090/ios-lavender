@@ -1,6 +1,6 @@
-From d540b6eafd57bfd134301d67a5ea99d8abd37d4c Mon Sep 17 00:00:00 2001
+From b83422c0aebd45a8448f7feda778557530cf9dbd Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 05:57:24 +0000
+Date: Sat, 19 Dec 2026 05:58:03 +0000
 Subject: [PATCH] lavender: the first frame of a photo goes to its own buffer
 
 ---

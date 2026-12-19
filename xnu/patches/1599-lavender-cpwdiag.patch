@@ -1,16 +1,16 @@
-From 03302e72ebf1b3796b790b7348ece36e04acbf0a Mon Sep 17 00:00:00 2001
+From 7f38c99a86929916204a5a608ac1e9be071156df Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 05:57:25 +0000
+Date: Sat, 19 Dec 2026 05:58:03 +0000
 Subject: [PATCH] lavender: DIAG lv:cpw
 
 ---
- bsd/dev/sweet_cam.c                | 97 ++++++++++++++++++++++++++----
- bsd/dev/sweet_usb.c                | 31 ++++++++++
- iokit/Kernel/arm/LavenderVenus.cpp |  7 +++
- 3 files changed, 124 insertions(+), 11 deletions(-)
+ bsd/dev/sweet_cam.c                | 101 +++++++++++++++++++++++++----
+ bsd/dev/sweet_usb.c                |  31 +++++++++
+ iokit/Kernel/arm/LavenderVenus.cpp |   7 ++
+ 3 files changed, 128 insertions(+), 11 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index a1575b0..1e82d48 100644
+index a1575b0..4d115c5 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -1594,6 +1594,7 @@ vf_dmi32(uint32_t bank, uint32_t n, const uint32_t *v, uint32_t v0, uint32_t ste
@@ -107,16 +107,20 @@ index a1575b0..1e82d48 100644
  	wr(cr_vfe, 0x02c, 0);
  	wr(cr_vfe, 0x034, 0);
  	vf_lin(256);
-@@ -2100,7 +2111,7 @@ vf_start(void)
+@@ -2100,7 +2111,11 @@ vf_start(void)
  	vf_col_done = vf_col_gen;
  	vf_convert(vf_want_full);
  	/* modules: linearization, demux, demosaic + its colour; matrix, gamma, YCbCr; the viewfinder scaler and crop */
 -	wr(cr_vfe, 0x040, (vf_lsc(true) ? 0x706 : 0x606) | (vf_hot_on() ? 0x40 : 0));      /* (mk_lsc.py) lens shading */
 +	wr(cr_vfe, 0x040, (!(vfw_mode & 8) && vf_lsc(true) ? 0x706 : 0x606) | (vf_hot_on() && !(vfw_mode & 0x40) ? 0x40 : 0));      /* (mk_lsc.py) lens shading */
++	wr(cr_vfe, 0x040, rd(cr_vfe, 0x040) & ~((vfw_mode >> 13) & 6));
++	wr(cr_vfe, 0x6e8, vfw_mode & 0x10000 ? 0x09a00321 : 0);
++	wr(cr_vfe, 0x71c, vfw_mode & 0x20000 ? 0x8000 : 0);
++	wr(cr_vfe, 0x720, vfw_mode & 0x20000 ? 0x8000066 : 0);
  	wr(cr_vfe, 0x048, 0x2a);
  	wr(cr_vfe, 0x04c, 0x19);
  	static const uint32_t ct[8] = { 0x400, 0, 0x4000000, 0, 0, 0x400, 0xffffff, 0 };    /* the output's transform: none */
-@@ -2162,6 +2173,34 @@ vf_next(uint32_t cur)                   /* the next buffer: not the one written
+@@ -2162,6 +2177,34 @@ vf_next(uint32_t cur)                   /* the next buffer: not the one written
  	return 0;
  }
  
@@ -151,7 +155,7 @@ index a1575b0..1e82d48 100644
  static void
  vf_irq(uint32_t s0)
  {
-@@ -2193,6 +2232,9 @@ vf_irq(uint32_t s0)
+@@ -2193,6 +2236,9 @@ vf_irq(uint32_t s0)
  			vf_col_done = vf_col_gen;
  			vf_colour();
  		}
@@ -161,7 +165,7 @@ index a1575b0..1e82d48 100644
  		if (vf_lsc_done != lsc_gen && (rd(cr_vfe, 0x040) & 0x100) != 0) {       /* (mk_lsc.py) the light changed */
  			(void)vf_lsc(false);
  		}
-@@ -2712,6 +2754,13 @@ cam_live_run(void)
+@@ -2712,6 +2758,13 @@ cam_live_run(void)
  			uint32_t re = 0, rg = 0;
  			(void)cam_reg(1, cam_addr, cam_front ? 0x3500 : 0x0202, 2, cam_front ? 3 : 2, &re);
  			(void)cam_reg(1, cam_addr, cam_front ? 0x3508 : 0x0204, 2, 2, &rg);
@@ -175,7 +179,7 @@ index a1575b0..1e82d48 100644
  			printf("LV CAM: live: %u s: start of frame %u, frames written %u (torn %u, %u buffers), overflow %u; exposure %u "
  			    "gain 0x%x (%u writes, errors 0x%x; the sensor has 0x%x 0x%x)\n", said, sof, done, torn, cr_nb, ovf, exp, gain,
  			    nset, werr, re, rg);
-@@ -3518,6 +3567,29 @@ static uint32_t cp_gain;                /* the sharpening of the frame that is p
+@@ -3518,6 +3571,29 @@ static uint32_t cp_gain;                /* the sharpening of the frame that is p
  #define CP_STRIPES      12
  static uint32_t cp_msg[790 + 63 * CP_STRIPES + 1];
  
@@ -205,7 +209,7 @@ index a1575b0..1e82d48 100644
  /* the message of a frame; pl: in y, in c, out y, out c (physical), st: the strides in, out. Its length, 0: not possible */
  static uint32_t
  cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t wy, const uint32_t wc[2], uint32_t ky, uint32_t kc)
-@@ -3579,6 +3651,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
+@@ -3579,6 +3655,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
  	m[2] = 6;
  	m[5] = 2;
  	m[9] = cnt[1] << 10 | cnt[0];
@@ -215,7 +219,7 @@ index a1575b0..1e82d48 100644
  	m[790 + 63 * n] = CP_TRAILER;
  	return 791 + 63 * n;
  }
-@@ -3636,7 +3711,7 @@ bool lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, ui
+@@ -3636,7 +3715,7 @@ bool lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, ui
  bool
  lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t dg)
  {

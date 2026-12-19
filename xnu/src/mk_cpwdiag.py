@@ -219,3 +219,16 @@ sub('	wr(cr_vfe, 0x560, 1);\n', '''	wr(cr_vfe, 0x560, vfw_mode & 0x1000 ? 0x0700
 	wr(cr_csid, 0x400 + 0x008, ((cam_front ? 2u : 1u) << 17) | (vfw_mode & 0x2000 ? 0xf : 9));
 ''')
 open(p, 'w', newline='\n').write(s)
+# lv:vfw f00 bits 4000: no linearization, 8000: no demux, 10000: the vendor's demosaic configuration, 20000: the vendor's 0x71c, 0x720
+p = root + '/bsd/dev/sweet_cam.c'
+s = open(p, newline='').read()
+sub('''	wr(cr_vfe, 0x048, 0x2a);
+	wr(cr_vfe, 0x04c, 0x19);
+''', '''	wr(cr_vfe, 0x040, rd(cr_vfe, 0x040) & ~((vfw_mode >> 13) & 6));
+	wr(cr_vfe, 0x6e8, vfw_mode & 0x10000 ? 0x09a00321 : 0);
+	wr(cr_vfe, 0x71c, vfw_mode & 0x20000 ? 0x8000 : 0);
+	wr(cr_vfe, 0x720, vfw_mode & 0x20000 ? 0x8000066 : 0);
+	wr(cr_vfe, 0x048, 0x2a);
+	wr(cr_vfe, 0x04c, 0x19);
+''')
+open(p, 'w', newline='\n').write(s)
