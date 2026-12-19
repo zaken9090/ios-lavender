@@ -246,13 +246,32 @@ vq_on(vm_offset_t v)
 	return true;
 }
 
+/* an orderly end: its bus stops, then a reset; the power domain stays up as VFE0's does (off and on again, the next run hung) */
 static void
-vq_off(void)
+vq_off(vm_offset_t v)
 {
+	if (v != 0) {
+		wr(v, 0x05c, 0x80000000u);
+		wr(v, 0x060, 1u << 8);
+		wr(v, 0x064, 0xffffffffu);
+		wr(v, 0x068, 0xffffffffu);
+		wr(v, 0x058, 1);
+		wr(v, 0x400, 1);
+		if (!cam_irq_wait(v, 0x070, 1u << 8, 20)) {
+			printf("LV VFE: VFE1's bus does not stop\n");
+		}
+		wr(v, 0x400, 0);
+		wr(v, 0x018, 0x3e7);
+		(void)cam_irq_wait(v, 0x06c, 1u << 31, 20);
+		wr(v, 0x05c, 0);
+		wr(v, 0x060, 0);
+		wr(v, 0x064, 0xffffffffu);
+		wr(v, 0x068, 0xffffffffu);
+		wr(v, 0x058, 1);
+	}
 	for (unsigned i = 4; i-- > 0;) {
 		(void)cam_branch(vq_branches[i].off, false, vq_branches[i].name);
 	}
-	wr(cam_mmcc, 0x3674, rd(cam_mmcc, 0x3674) | 1);
 	(void)cam_rcg(0x3620, 0, "vfe1");
 }
 
@@ -289,7 +308,7 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const 
 		return false;
 	}
 	if (!vq_on(v)) {
-		vq_off();
+		vq_off(0);
 		vq_busy = 0;
 		return false;
 	}
@@ -383,9 +402,7 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const 
 	const uint64_t t2 = mach_absolute_time();
 	wr(v, 0xcec, 1u << 4);
 	wr(v, 0xcec, 1u << 6);
-	wr(v, 0x05c, 0);
-	wr(v, 0x060, 0);
-	vq_off();
+	vq_off(v);
 	OSMemoryBarrier();
 	vq_busy = 0;
 	const bool ok = (s0 & 0xc00) == 0xc00 && (s1 & 0xfe00) == 0;    /* both planes written, no overflow */

@@ -39,6 +39,23 @@ lv_fe_cmd(const char *arg)
 }
 
 ''' + a)
+for a, b in (('''		wr(v, 0x400, 1);
+		if (!cam_irq_wait(v, 0x070, 1u << 8, 20)) {''', '''		wr(v, 0x400, (fe_how & 1) == 0);
+		if ((fe_how & 1) == 0 && !cam_irq_wait(v, 0x070, 1u << 8, 20)) {'''),
+    ('''		wr(v, 0x400, 0);
+		wr(v, 0x018, 0x3e7);''', '''		wr(v, 0x400, 0);
+		wr(v, 0x018, (fe_how & 2) ? 0 : 0x3e7);'''),
+    ('''	(void)cam_rcg(0x3620, 0, "vfe1");''', '''	if (fe_how & 4) {
+		wr(cam_mmcc, 0x3674, rd(cam_mmcc, 0x3674) | 1);
+	}
+	(void)cam_rcg(0x3620, 0, "vfe1");'''),
+    ('''/* an orderly end: its''', '''static uint32_t fe_how;
+/* an orderly end: its'''),
+    ('''		fe_n = fe_camif = 0;''', '''		fe_n = fe_camif = fe_how = 0;
+	} else if (o == 3) {
+		fe_how = v;''')):
+    assert s.count(a) == 1, a
+    s = s.replace(a, b)
 open(p, 'w', newline='\n').write(s)
 p = sys.argv[1] + '/bsd/dev/sweet_usb.c'
 s = open(p, newline='').read()

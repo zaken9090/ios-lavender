@@ -1,18 +1,48 @@
-From 76e3a88e6a46a493b8d83b4bfc52fc0bba1c9385 Mon Sep 17 00:00:00 2001
+From e500b8997b505357c3c06621fcc678e57a74de0f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 20:10:25 +0000
+Date: Sat, 19 Dec 2026 20:20:06 +0000
 Subject: [PATCH] lavender: DIAG lv:fe
 
 ---
- bsd/dev/sweet_cam.c | 29 +++++++++++++++++++++++++++++
+ bsd/dev/sweet_cam.c | 41 ++++++++++++++++++++++++++++++++++++++---
  bsd/dev/sweet_usb.c |  3 +++
- 2 files changed, 32 insertions(+)
+ 2 files changed, 41 insertions(+), 3 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 205db19..ff021f4 100644
+index e94e233..ca30daa 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -2442,6 +2442,24 @@ vq_off(void)
+@@ -2432,6 +2432,7 @@ vq_on(vm_offset_t v)
+ 	return true;
+ }
+ 
++static uint32_t fe_how;
+ /* an orderly end: its bus stops, then a reset; the power domain stays up as VFE0's does (off and on again, the next run hung) */
+ static void
+ vq_off(vm_offset_t v)
+@@ -2442,12 +2443,12 @@ vq_off(vm_offset_t v)
+ 		wr(v, 0x064, 0xffffffffu);
+ 		wr(v, 0x068, 0xffffffffu);
+ 		wr(v, 0x058, 1);
+-		wr(v, 0x400, 1);
+-		if (!cam_irq_wait(v, 0x070, 1u << 8, 20)) {
++		wr(v, 0x400, (fe_how & 1) == 0);
++		if ((fe_how & 1) == 0 && !cam_irq_wait(v, 0x070, 1u << 8, 20)) {
+ 			printf("LV VFE: VFE1's bus does not stop\n");
+ 		}
+ 		wr(v, 0x400, 0);
+-		wr(v, 0x018, 0x3e7);
++		wr(v, 0x018, (fe_how & 2) ? 0 : 0x3e7);
+ 		(void)cam_irq_wait(v, 0x06c, 1u << 31, 20);
+ 		wr(v, 0x05c, 0);
+ 		wr(v, 0x060, 0);
+@@ -2458,9 +2459,32 @@ vq_off(vm_offset_t v)
+ 	for (unsigned i = 4; i-- > 0;) {
+ 		(void)cam_branch(vq_branches[i].off, false, vq_branches[i].name);
+ 	}
++	if (fe_how & 4) {
++		wr(cam_mmcc, 0x3674, rd(cam_mmcc, 0x3674) | 1);
++	}
  	(void)cam_rcg(0x3620, 0, "vfe1");
  }
  
@@ -24,7 +54,9 @@ index 205db19..ff021f4 100644
 +	char *e = NULL;
 +	const uint32_t o = (uint32_t)strtoul(arg, &e, 16), v = (uint32_t)strtoul(e, NULL, 16);
 +	if (o == 1) {
-+		fe_n = fe_camif = 0;
++		fe_n = fe_camif = fe_how = 0;
++	} else if (o == 3) {
++		fe_how = v;
 +	} else if (o == 2) {
 +		fe_camif = v;
 +	} else if ((o & 3) == 0 && o < 0x1000 && fe_n < 32) {
@@ -37,7 +69,7 @@ index 205db19..ff021f4 100644
  /* a: the raw frame's width, height, bytes a line; the picture's bytes a line; white balance R, B and digital gain, 256ths */
  bool lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const int32_t m[9]);
  bool
-@@ -2551,6 +2569,17 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const
+@@ -2570,6 +2594,17 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const
  	wr(v, 0xcec, 2u << 6);
  	wr(v, 0x080, 0x0c);
  	wr(v, 0x4ac, 1);

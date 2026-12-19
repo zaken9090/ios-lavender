@@ -1,15 +1,15 @@
-From 3733964dc9e5cf27a273d33af5f1465946c0819a Mon Sep 17 00:00:00 2001
+From 7a101860b39b2a0af88585cc244e63037254321d Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 20:10:25 +0000
+Date: Sat, 19 Dec 2026 20:20:06 +0000
 Subject: [PATCH] lavender: photos developed by the second VFE out of memory
 
 ---
- bsd/dev/sweet_cam.c              | 504 +++++++++++++++++++++++--------
+ bsd/dev/sweet_cam.c              | 521 +++++++++++++++++++++++--------
  iokit/Kernel/arm/LavenderIsp.cpp | 147 ++++++++-
- 2 files changed, 510 insertions(+), 141 deletions(-)
+ 2 files changed, 527 insertions(+), 141 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 0326dc9..205db19 100644
+index 0326dc9..e94e233 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
 @@ -903,9 +903,23 @@ cam_irq_wait(vm_offset_t b, uint32_t st, uint32_t bit, int ms)
@@ -490,7 +490,7 @@ index 0326dc9..205db19 100644
  		}
  	}
  	uint32_t r = (wr_ + (vf_tint ? 1 : 0)) / 2, b = (wb_ + (vf_tint ? 1 : 0)) / 2;
-@@ -2348,6 +2389,200 @@ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
+@@ -2348,6 +2389,217 @@ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
  	return 0;
  }
  
@@ -537,13 +537,32 @@ index 0326dc9..205db19 100644
 +	return true;
 +}
 +
++/* an orderly end: its bus stops, then a reset; the power domain stays up as VFE0's does (off and on again, the next run hung) */
 +static void
-+vq_off(void)
++vq_off(vm_offset_t v)
 +{
++	if (v != 0) {
++		wr(v, 0x05c, 0x80000000u);
++		wr(v, 0x060, 1u << 8);
++		wr(v, 0x064, 0xffffffffu);
++		wr(v, 0x068, 0xffffffffu);
++		wr(v, 0x058, 1);
++		wr(v, 0x400, 1);
++		if (!cam_irq_wait(v, 0x070, 1u << 8, 20)) {
++			printf("LV VFE: VFE1's bus does not stop\n");
++		}
++		wr(v, 0x400, 0);
++		wr(v, 0x018, 0x3e7);
++		(void)cam_irq_wait(v, 0x06c, 1u << 31, 20);
++		wr(v, 0x05c, 0);
++		wr(v, 0x060, 0);
++		wr(v, 0x064, 0xffffffffu);
++		wr(v, 0x068, 0xffffffffu);
++		wr(v, 0x058, 1);
++	}
 +	for (unsigned i = 4; i-- > 0;) {
 +		(void)cam_branch(vq_branches[i].off, false, vq_branches[i].name);
 +	}
-+	wr(cam_mmcc, 0x3674, rd(cam_mmcc, 0x3674) | 1);
 +	(void)cam_rcg(0x3620, 0, "vfe1");
 +}
 +
@@ -580,7 +599,7 @@ index 0326dc9..205db19 100644
 +		return false;
 +	}
 +	if (!vq_on(v)) {
-+		vq_off();
++		vq_off(0);
 +		vq_busy = 0;
 +		return false;
 +	}
@@ -674,9 +693,7 @@ index 0326dc9..205db19 100644
 +	const uint64_t t2 = mach_absolute_time();
 +	wr(v, 0xcec, 1u << 4);
 +	wr(v, 0xcec, 1u << 6);
-+	wr(v, 0x05c, 0);
-+	wr(v, 0x060, 0);
-+	vq_off();
++	vq_off(v);
 +	OSMemoryBarrier();
 +	vq_busy = 0;
 +	const bool ok = (s0 & 0xc00) == 0xc00 && (s1 & 0xfe00) == 0;    /* both planes written, no overflow */
@@ -691,7 +708,7 @@ index 0326dc9..205db19 100644
  /*
   * lavender (mk_shot12.py): one raw frame of the back sensor's 4000x3000 mode. The camera thread takes it between two
   * frames of the preview.
-@@ -2367,6 +2602,13 @@ sh_pa(void)
+@@ -2367,6 +2619,13 @@ sh_pa(void)
  	return base - SH_BUF;
  }
  
