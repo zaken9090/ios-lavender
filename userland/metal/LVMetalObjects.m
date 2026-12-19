@@ -330,6 +330,50 @@ typedef struct {
 @end
 
 /* ---- MTLTexture ---- */
+/* DIAG lv_gnrdiag: what the steps of the camera's still noise reduction return */
+#define GD_N 14
+static struct { const char *cls, *sel; long (*orig)(id, SEL, long, long, long, long, long, long); } gd_m[GD_N] = {
+	{ "PyramidStage", "runWithFilters:", 0 }, { "PyramidStage", "runGPUWithFilters:doShift:", 0 },
+	{ "PyramidStage", "useM2M", 0 }, { "DenoiseRemixStage", "setUniforms:", 0 },
+	{ "DenoiseRemixStage", "run:gainPixelBuffer:ltmBuffers:", 0 },
+	{ "DenoiseRemixStage", "runShader:shader:desc:uniforms:uniforms2:", 0 },
+	{ "DenoiseRemixStageShared", "getShaders:lumaFP16:chromaFP16:lGAAlgorithm:", 0 },
+	{ "GNRProcessor", "_perFrameProcessing:input:cfp:", 0 }, { "GNRProcessor", "processSampleBuffer:", 0 },
+	{ "GNRProcessor", "processSequence", 0 }, { "GNRProcessor", "_prepareOutput:params:", 0 },
+	{ "DenoiseFusePipeline", "resizeBuffersIfNeededWithWidth:height:", 0 },
+	{ "AMBNRStage", "setResourcesWithPyramid:laplacianPyramid:denoisedPyramid:", 0 },
+	{ "PyramidStage", "isEqual:", 0 },
+};
+static long
+gd_call(int i, id self, SEL c, long a, long b, long d, long e, long f, long g)
+{
+	fprintf(stderr, "LVMetal: GNR >%s %s (%lx %lx %lx %lx %lx)\n", gd_m[i].cls, gd_m[i].sel, a, b, d, e, f);
+	long r = gd_m[i].orig(self, c, a, b, d, e, f, g);
+	fprintf(stderr, "LVMetal: GNR <%s %s = %lx\n", gd_m[i].cls, gd_m[i].sel, r);
+	return r;
+}
+#define GD(n) static long gd_##n(id s, SEL c, long a, long b, long d, long e, long f, long g) { return gd_call(n, s, c, a, b, d, e, f, g); }
+GD(0) GD(1) GD(2) GD(3) GD(4) GD(5) GD(6) GD(7) GD(8) GD(9) GD(10) GD(11) GD(12) GD(13)
+static void
+lv_gnrdiag(void)
+{
+	static bool done;
+	void *const w[GD_N] = { gd_0, gd_1, gd_2, gd_3, gd_4, gd_5, gd_6, gd_7, gd_8, gd_9, gd_10, gd_11, gd_12, gd_13 };
+	if (done || lv_bootarg("lv_gnrdiag", 0) == 0) {
+		return;
+	}
+	done = true;
+	for (int i = 0; i < GD_N - 1; i++) {
+		Class c = objc_getClass(gd_m[i].cls);
+		Method m = c != Nil ? class_getInstanceMethod(c, sel_registerName(gd_m[i].sel)) : NULL;
+		if (m != NULL) {
+			gd_m[i].orig = (void *)method_getImplementation(m);
+			method_setImplementation(m, (IMP)w[i]);
+		}
+		fprintf(stderr, "LVMetal: GNR hook %s %s: %s\n", gd_m[i].cls, gd_m[i].sel, m != NULL ? "yes" : "no");
+	}
+}
+
 @implementation LVTexture
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface
                          plane:(NSUInteger)plane
@@ -1514,6 +1558,9 @@ lv_default_depth(void)
 					.lod_min = _rec->emb[e].lod_min, .lod_max = _rec->emb[e].lod_max };
 				_emb[e] = g->sampler_create(&sd);
 			}
+		}
+		if ([_name isEqualToString:@"pyramid_downsample"]) {
+			lv_gnrdiag();
 		}
 		fprintf(stderr, "LVMetal: compute pipeline %s: %s\n", _name.UTF8String, _rec != NULL ? "cached" : "not in the cache");
 	}
