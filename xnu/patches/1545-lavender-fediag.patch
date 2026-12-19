@@ -1,6 +1,6 @@
-From e500b8997b505357c3c06621fcc678e57a74de0f Mon Sep 17 00:00:00 2001
+From 40759a91ad6938e075ea740ea5a64c3809411086 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 20:20:06 +0000
+Date: Sat, 19 Dec 2026 20:34:56 +0000
 Subject: [PATCH] lavender: DIAG lv:fe
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] lavender: DIAG lv:fe
  2 files changed, 41 insertions(+), 3 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index e94e233..ca30daa 100644
+index 0ed121b..4b3a4bc 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -2432,6 +2432,7 @@ vq_on(vm_offset_t v)
+@@ -2433,6 +2433,7 @@ vq_on(vm_offset_t v)
  	return true;
  }
  
@@ -20,7 +20,7 @@ index e94e233..ca30daa 100644
  /* an orderly end: its bus stops, then a reset; the power domain stays up as VFE0's does (off and on again, the next run hung) */
  static void
  vq_off(vm_offset_t v)
-@@ -2442,12 +2443,12 @@ vq_off(vm_offset_t v)
+@@ -2443,12 +2444,12 @@ vq_off(vm_offset_t v)
  		wr(v, 0x064, 0xffffffffu);
  		wr(v, 0x068, 0xffffffffu);
  		wr(v, 0x058, 1);
@@ -36,7 +36,7 @@ index e94e233..ca30daa 100644
  		(void)cam_irq_wait(v, 0x06c, 1u << 31, 20);
  		wr(v, 0x05c, 0);
  		wr(v, 0x060, 0);
-@@ -2458,9 +2459,32 @@ vq_off(vm_offset_t v)
+@@ -2463,9 +2464,32 @@ vq_off(vm_offset_t v)
  	for (unsigned i = 4; i-- > 0;) {
  		(void)cam_branch(vq_branches[i].off, false, vq_branches[i].name);
  	}
@@ -69,7 +69,7 @@ index e94e233..ca30daa 100644
  /* a: the raw frame's width, height, bytes a line; the picture's bytes a line; white balance R, B and digital gain, 256ths */
  bool lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const int32_t m[9]);
  bool
-@@ -2570,6 +2594,17 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const
+@@ -2575,6 +2599,17 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const
  	wr(v, 0xcec, 2u << 6);
  	wr(v, 0x080, 0x0c);
  	wr(v, 0x4ac, 1);
