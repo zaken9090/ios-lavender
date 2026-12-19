@@ -1,19 +1,19 @@
-From 919239913d9e530a72dd3f2dc6be5f6ec8afb535 Mon Sep 17 00:00:00 2001
+From ddbf335f6230a8b7620e599a9a246e066d3bb961 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 20:34:56 +0000
+Date: Sat, 19 Dec 2026 20:55:53 +0000
 Subject: [PATCH] lavender: photos developed by the second VFE out of memory
 
 ---
- bsd/dev/sweet_cam.c               | 541 ++++++++++++++++++++++--------
+ bsd/dev/sweet_cam.c               | 548 +++++++++++++++++++++++-------
  iokit/Kernel/arm/LavenderIsp.cpp  | 241 ++++++++++++-
  iokit/Kernel/arm/LavenderNeon.cpp |  17 +-
- 3 files changed, 660 insertions(+), 139 deletions(-)
+ 3 files changed, 667 insertions(+), 139 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 0326dc9..0ed121b 100644
+index 0326dc9..1b98c6f 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -903,9 +903,23 @@ cam_irq_wait(vm_offset_t b, uint32_t st, uint32_t bit, int ms)
+@@ -903,9 +903,24 @@ cam_irq_wait(vm_offset_t b, uint32_t st, uint32_t bit, int ms)
  	return false;
  }
  
@@ -21,11 +21,12 @@ index 0326dc9..0ed121b 100644
 + * lavender (mk_vfefetch.py): VFE1 is developing a frame: the camera's bus clocks wait for it
 + */
 +static volatile uint32_t vq_busy;
++static volatile bool vq_dead;
 +
 +static void
 +vq_gone(void)
 +{
-+	for (uint32_t t = 0; vq_busy != 0 && t < 400; t++) {
++	for (uint32_t t = 0; vq_busy != 0 && !vq_dead && t < 400; t++) {
 +		IOSleep(1);
 +	}
 +}
@@ -37,7 +38,7 @@ index 0326dc9..0ed121b 100644
  	for (unsigned i = CR_NBR; i-- > 0;) {
  		(void)cam_branch(cr_branches[i].off, false, cr_branches[i].name);
  	}
-@@ -1584,20 +1598,20 @@ static volatile int32_t vf_ccm[9] = { 128, 0, 0, 0, 128, 0, 0, 0, 128 };   /* Q7
+@@ -1584,20 +1599,20 @@ static volatile int32_t vf_ccm[9] = { 128, 0, 0, 0, 128, 0, 0, 0, 128 };   /* Q7
  static volatile uint32_t vf_gain_g = 128, vf_gain_b = 128, vf_gain_r = 128, vf_col_gen;
  
  static void
@@ -65,7 +66,7 @@ index 0326dc9..0ed121b 100644
  {
  	const uint32_t black = 1024, span = 16383 - black, d = span / 8;
  	uint64_t q = (uint64_t)g256 * 8 * 16383 / span;         /* Q11 slope, full scale to 16383 at 1.0 */
-@@ -1613,29 +1627,29 @@ vf_lin(uint32_t g256)
+@@ -1613,29 +1628,29 @@ vf_lin(uint32_t g256)
  			t[4 * sg + c] = sg == 0 ? 0 : (gq11 << 14 | (uint32_t)base);
  		}
  	}
@@ -106,7 +107,7 @@ index 0326dc9..0ed121b 100644
  {
  	static uint32_t e[512];
  	if (e[511] == 0) {
-@@ -1658,12 +1672,12 @@ vf_gamma(void)
+@@ -1658,12 +1673,12 @@ vf_gamma(void)
  			prev = y;
  		}
  	}
@@ -125,7 +126,7 @@ index 0326dc9..0ed121b 100644
  }
  
  /* white balance (demosaic gains, Q7: G B | R, twice) and the colour matrix (Q7, 12-bit fields, G B R order) */
-@@ -1696,27 +1710,27 @@ lv_cam_gain32(void)
+@@ -1696,27 +1711,27 @@ lv_cam_gain32(void)
  }
  
  static void
@@ -171,7 +172,7 @@ index 0326dc9..0ed121b 100644
  	}
  }
  
-@@ -1724,33 +1738,33 @@ vf_colour(void)
+@@ -1724,33 +1739,33 @@ vf_colour(void)
  static uint32_t vf_tint = 1;                    /* lavender (mk_vfetint.py): lv_vfe_tint */
  
  static void
@@ -227,7 +228,7 @@ index 0326dc9..0ed121b 100644
  	}
  }
  
-@@ -1767,26 +1781,26 @@ vf_step(uint32_t in, uint32_t out)       /* phase step: (in / out) in Q(14 + k),
+@@ -1767,26 +1782,26 @@ vf_step(uint32_t in, uint32_t out)       /* phase step: (in / out) in Q(14 + k),
   * left over went into the top of the next frame).
   */
  static void
@@ -271,7 +272,7 @@ index 0326dc9..0ed121b 100644
  }
  
  /* lavender (mk_vfegap.py): where the chroma plane begins */
-@@ -1805,26 +1819,26 @@ lv_cam_vfe_chroma(uint32_t w, uint32_t h)
+@@ -1805,26 +1820,26 @@ lv_cam_vfe_chroma(uint32_t w, uint32_t h)
  
  /* write master n: frame based, a w x h plane at pa (ping = pong) */
  static void
@@ -311,7 +312,7 @@ index 0326dc9..0ed121b 100644
  }
  
  static bool vf_empty;                   /* lavender (mk_shotfast.py): no frame is in the path */
-@@ -2041,23 +2055,31 @@ static uint32_t vf_lsc_cx, vf_lsc_cy, vf_lsc_bank, vf_lsc_done;
+@@ -2041,23 +2056,31 @@ static uint32_t vf_lsc_cx, vf_lsc_cy, vf_lsc_bank, vf_lsc_done;
  
  /* first: the whole set-up, before the pixels; else the other bank's tables, in force from the next frame on */
  static bool
@@ -351,7 +352,7 @@ index 0326dc9..0ed121b 100644
  			const uint32_t k = (uint32_t)(17 * j + i);
  			uint32_t g[4];
  			const uint32_t tone = (uint32_t)vf_lsc_at(lsc_tone, x, y);
-@@ -2069,16 +2091,26 @@ vf_lsc(bool first)
+@@ -2069,16 +2092,26 @@ vf_lsc(bool first)
  		}
  	}
  	for (uint32_t i = 0; first && i < 11; i++) {
@@ -384,7 +385,7 @@ index 0326dc9..0ed121b 100644
  static void
  vf_start(void)
  {
-@@ -2122,17 +2154,17 @@ vf_start(void)
+@@ -2122,17 +2155,17 @@ vf_start(void)
  	wr(cr_vfe, 0x6f8, 0x100);
  	wr(cr_vfe, 0x034, 0x4);
  	wr(cr_vfe, 0x02c, 0x200);
@@ -409,7 +410,7 @@ index 0326dc9..0ed121b 100644
  	wr(cr_vfe, 0x048, 0x2a);
  	wr(cr_vfe, 0x04c, 0x19);
  	static const uint32_t ct[8] = { 0x400, 0, 0x4000000, 0, 0, 0x400, 0xffffff, 0 };    /* the output's transform: none */
-@@ -2141,7 +2173,7 @@ vf_start(void)
+@@ -2141,7 +2174,7 @@ vf_start(void)
  	}
  	wr(cr_vfe, 0xa14, 0xffffff);
  	wr(cr_vfe, 0xa18, 0);
@@ -418,7 +419,7 @@ index 0326dc9..0ed121b 100644
  	/* CAMIF: the whole frame in, the crop out */
  	wr(cr_vfe, 0x484, (cr_h - 1) << 16 | (cr_w - 1));
  	wr(cr_vfe, 0x488, cx << 16 | (cx + cw - 1));
-@@ -2155,8 +2187,8 @@ vf_start(void)
+@@ -2155,8 +2188,8 @@ vf_start(void)
  	vf_cur = ~0u;
  	vf_latest = ~0u;
  	vf_hold = ~0u;
@@ -429,7 +430,7 @@ index 0326dc9..0ed121b 100644
  	wr(cr_vfe, 0x094, 0x0035u << 16 | 0x0001);
  	wr(cr_vfe, 0x05c, rd(cr_vfe, 0x05c) | 0x0c13);
  	wr(cr_vfe, 0x060, 0xffffffffu);
-@@ -2219,14 +2251,14 @@ vf_irq(uint32_t s0)
+@@ -2219,14 +2252,14 @@ vf_irq(uint32_t s0)
  	if (s0 & 1u) {                                  /* start of frame: it writes the buffer given before */
  		vf_cur = vf_prog;
  		vf_prog = vf_next(vf_cur);
@@ -448,7 +449,7 @@ index 0326dc9..0ed121b 100644
  		}
  		wr(cr_vfe, 0x4ac, 1);
  	}
-@@ -2290,12 +2322,10 @@ lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uin
+@@ -2290,12 +2323,10 @@ lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uin
   * m: the colour matrix, 4096ths, rows and columns R G B; wr, wb: white balance 256ths; dg: digital gain 256ths. The gain
   * goes into the matrix: its registers change between frames, the linearization's table did in the middle of one.
   */
@@ -463,7 +464,7 @@ index 0326dc9..0ed121b 100644
  	for (unsigned i = 0; i < 3; i++) {
  		const int32_t *row = m + 3 * p[i];
  		const int32_t sum = (int32_t)(((int64_t)(row[0] + row[1] + row[2]) * dg + 4096) >> 13);
-@@ -2305,11 +2335,22 @@ lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
+@@ -2305,11 +2336,22 @@ lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
  				const unsigned a = p[(j + 1) % 3], b = p[(j + 2) % 3];
  				v = sum - (int32_t)(((int64_t)row[a] * dg + 4096) >> 13) - (int32_t)(((int64_t)row[b] * dg + 4096) >> 13);
  			}
@@ -491,7 +492,7 @@ index 0326dc9..0ed121b 100644
  		}
  	}
  	uint32_t r = (wr_ + (vf_tint ? 1 : 0)) / 2, b = (wb_ + (vf_tint ? 1 : 0)) / 2;
-@@ -2348,6 +2389,222 @@ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
+@@ -2348,6 +2390,228 @@ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
  	return 0;
  }
  
@@ -697,12 +698,18 @@ index 0326dc9..0ed121b 100644
 +	}
 +	const uint32_t viol = (s1 >> 7) & 1 ? rd(v, 0x07c) : 0;
 +	const uint64_t t2 = mach_absolute_time();
-+	wr(v, 0xcec, 1u << 4);
-+	wr(v, 0xcec, 1u << 6);
-+	vq_off(v);
-+	OSMemoryBarrier();
-+	vq_busy = 0;
 +	const bool ok = (s0 & 0xc00) == 0xc00 && (s1 & 0xfe00) == 0;    /* both planes written, no overflow */
++	if ((s0 & 0xc00) == 0xc00) {
++		wr(v, 0xcec, 1u << 4);
++		wr(v, 0xcec, 1u << 6);
++		vq_off(v);
++		OSMemoryBarrier();
++		vq_busy = 0;
++	} else {
++		/* it hangs: any order to it would be a bus error, a panic: left alone; photos go by the CPU from now on */
++		printf("LV VFE: VFE1 hangs (bus error status 0x%08x, ping-pong 0x%08x): not used any more\n", rd(v, 0xc94), rd(v, 0x338));
++		vq_dead = true;
++	}
 +	uint64_t ns1;
 +	absolutetime_to_nanoseconds(t1 - t0, &ns);
 +	absolutetime_to_nanoseconds(t2 - t1, &ns1);
@@ -714,7 +721,7 @@ index 0326dc9..0ed121b 100644
  /*
   * lavender (mk_shot12.py): one raw frame of the back sensor's 4000x3000 mode. The camera thread takes it between two
   * frames of the preview.
-@@ -2367,6 +2624,13 @@ sh_pa(void)
+@@ -2367,6 +2631,13 @@ sh_pa(void)
  	return base - SH_BUF;
  }
  
@@ -728,7 +735,7 @@ index 0326dc9..0ed121b 100644
  static void
  cam_wm0(uint64_t pa)
  {
-@@ -2416,6 +2680,7 @@ cam_ev(uint32_t exp, uint32_t gain, int32_t ev, uint32_t max, uint32_t *e, uint3
+@@ -2416,6 +2687,7 @@ cam_ev(uint32_t exp, uint32_t gain, int32_t ev, uint32_t max, uint32_t *e, uint3
  
  #define SH_MAX          9
  static uint32_t sh_n;
@@ -736,7 +743,7 @@ index 0326dc9..0ed121b 100644
  static int32_t sh_ev[SH_MAX];
  
  /* a marker in the frame's last bytes: still there at frame done: not written (whole) */
-@@ -2595,16 +2860,28 @@ lv_cam_shot(uint32_t n, const int32_t *ev, uint64_t *pa, uint32_t *w, uint32_t *
+@@ -2595,16 +2867,28 @@ lv_cam_shot(uint32_t n, const int32_t *ev, uint64_t *pa, uint32_t *w, uint32_t *
  	for (uint32_t i = 0; i < n; i++) {
  		sh_ev[i] = ev[i];
  	}

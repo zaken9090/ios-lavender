@@ -188,11 +188,12 @@ cam_rdi_clk_off(void)
  * lavender (mk_vfefetch.py): VFE1 is developing a frame: the camera's bus clocks wait for it
  */
 static volatile uint32_t vq_busy;
+static volatile bool vq_dead;
 
 static void
 vq_gone(void)
 {
-	for (uint32_t t = 0; vq_busy != 0 && t < 400; t++) {
+	for (uint32_t t = 0; vq_busy != 0 && !vq_dead && t < 400; t++) {
 		IOSleep(1);
 	}
 }
@@ -405,12 +406,18 @@ lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const 
 	}
 	const uint32_t viol = (s1 >> 7) & 1 ? rd(v, 0x07c) : 0;
 	const uint64_t t2 = mach_absolute_time();
-	wr(v, 0xcec, 1u << 4);
-	wr(v, 0xcec, 1u << 6);
-	vq_off(v);
-	OSMemoryBarrier();
-	vq_busy = 0;
 	const bool ok = (s0 & 0xc00) == 0xc00 && (s1 & 0xfe00) == 0;    /* both planes written, no overflow */
+	if ((s0 & 0xc00) == 0xc00) {
+		wr(v, 0xcec, 1u << 4);
+		wr(v, 0xcec, 1u << 6);
+		vq_off(v);
+		OSMemoryBarrier();
+		vq_busy = 0;
+	} else {
+		/* it hangs: any order to it would be a bus error, a panic: left alone; photos go by the CPU from now on */
+		printf("LV VFE: VFE1 hangs (bus error status 0x%08x, ping-pong 0x%08x): not used any more\n", rd(v, 0xc94), rd(v, 0x338));
+		vq_dead = true;
+	}
 	uint64_t ns1;
 	absolutetime_to_nanoseconds(t1 - t0, &ns);
 	absolutetime_to_nanoseconds(t2 - t1, &ns1);

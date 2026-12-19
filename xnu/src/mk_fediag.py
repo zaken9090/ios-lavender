@@ -45,6 +45,27 @@ for a, b in (('''		wr(v, 0x400, 1);
     ('''		wr(v, 0x400, 0);
 		wr(v, 0x018, 0x3e7);''', '''		wr(v, 0x400, 0);
 		wr(v, 0x018, (fe_how & 2) ? 0 : 0x3e7);'''),
+    ('''	if (v != 0) {
+		(void)rd(v, 0);                 /* every''', '''	if (fe_how & 8) {
+		wr(cr_vbif, 0x004, rd(cr_vbif, 0x004) & ~1u);
+	}
+	if (fe_how & 16) {
+		return;
+	}
+	if (v != 0) {
+		(void)rd(v, 0);                 /* every'''),
+    ('''	if (v != 0) {
+		wr(v, 0x05c, 0x80000000u);''', '''	if (fe_how & 32) {
+		IOSleep(4);
+	}
+	if (v != 0) {
+		wr(v, 0x05c, 0x80000000u);'''),
+    ('''	/* go */
+''', '''	if (fe_how & 8) {
+		wr(cr_vbif, 0x004, rd(cr_vbif, 0x004) | 1u);
+	}
+	/* go */
+'''),
     ('''	(void)cam_rcg(0x3620, 0, "vfe1");''', '''	if (fe_how & 4) {
 		wr(cam_mmcc, 0x3674, rd(cam_mmcc, 0x3674) | 1);
 	}

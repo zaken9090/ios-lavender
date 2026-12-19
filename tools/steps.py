@@ -89,6 +89,9 @@ def main():
                 # the kernel moves the finger inside the USB handler: the next command waits for it
                 held = (int(w[5]) + int(w[6] if len(w) > 6 else 0)) / 1000.0 if w[0] == "swipe" else 0
                 bench.cmd(phone, "lv:" + step, 0.6 + held)
+            elif w[0] == "dtap":                # dtap X Y: a double tap
+                bench.cmd(phone, "lv:tap " + " ".join(w[1:]), 0.08)
+                bench.cmd(phone, "lv:tap " + " ".join(w[1:]), 0.6)
             elif w[0] == "swshot":
                 # swshot NAME X1 Y1 X2 Y2 MS HOLD AT: a screenshot AT ms into the hold (xnu 1375)
                 rd.shot_done.clear()
