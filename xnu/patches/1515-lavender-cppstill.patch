@@ -1,6 +1,6 @@
-From f0a3487d0dcf7c03e9c3a5623a72f849a162cca3 Mon Sep 17 00:00:00 2001
+From 48117ec838b1cdf134128c8c1dfcd4b7f58712a5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Fri, 18 Dec 2026 23:49:07 +0000
+Date: Sat, 19 Dec 2026 00:09:04 +0000
 Subject: [PATCH] lavender: photos through the CPP's noise reduction
 
 ---
@@ -66,7 +66,7 @@ index 2f84800..a4955b6 100644
  			if (cp_send(6, cp_msg, n)) {
  				cp_flight = true;
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index f9187ec..3a30e25 100644
+index f9187ec..84c28ab 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -871,13 +871,14 @@ extern "C" int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t
@@ -118,8 +118,8 @@ index f9187ec..3a30e25 100644
 +	sweet_dcache_flush((vm_offset_t)s_cpp_va[1], n * 3 / 2);
 +	static uint32_t pct[2];
 +	if (pct[0] == 0) {
-+		pct[0] = 250;
-+		pct[1] = 200;
++		pct[0] = 200;
++		pct[1] = 150;
 +		PE_parse_boot_argn("lv_cpp_stb", &pct[0], sizeof(pct[0]));
 +		PE_parse_boot_argn("lv_cpp_str", &pct[1], sizeof(pct[1]));
 +	}

@@ -93,8 +93,8 @@ isp_still_out(uint32_t w, uint32_t h, uint8_t *va, const struct sweet_surface_pl
 	sweet_dcache_flush((vm_offset_t)s_cpp_va[1], n * 3 / 2);
 	static uint32_t pct[2];
 	if (pct[0] == 0) {
-		pct[0] = 250;
-		pct[1] = 200;
+		pct[0] = 200;
+		pct[1] = 150;
 		PE_parse_boot_argn("lv_cpp_stb", &pct[0], sizeof(pct[0]));
 		PE_parse_boot_argn("lv_cpp_str", &pct[1], sizeof(pct[1]));
 	}
