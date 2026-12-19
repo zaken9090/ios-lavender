@@ -209,3 +209,13 @@ s = open(p, newline='').read()
 sub('(uint32_t)(vfw_mode & 2 ? (i % 4 == 0 ? 128 : 0) : vf_ccm[i]) & 0xfff);',
     '(uint32_t)(vfw_mode & 0x700 ? (i % 3 == (vfw_mode & 0x100 ? 2 : vfw_mode & 0x200 ? 0 : 1) ? 128 : 0) : vfw_mode & 2 ? (i % 4 == 0 ? 128 : 0) : vf_ccm[i]) & 0xfff);')
 open(p, 'w', newline='\n').write(s)
+# lv:vfw f00 bits 800: linearization cfg 0; 1000: demux cfg as the vendor's; 2000: CSID core control with bits 1, 2
+p = root + '/bsd/dev/sweet_cam.c'
+s = open(p, newline='').read()
+sub('	wr(cr_vfe, 0x4dc, 1);\n', '	wr(cr_vfe, 0x4dc, vfw_mode & 0x800 ? 0 : 1);\n')
+sub('static volatile uint32_t vfw_mode;\n', '')
+sub('/* linearization (LENS bit 1)', 'static volatile uint32_t vfw_mode;\n/* linearization (LENS bit 1)')
+sub('	wr(cr_vfe, 0x560, 1);\n', '''	wr(cr_vfe, 0x560, vfw_mode & 0x1000 ? 0x07000701 : 1);
+	wr(cr_csid, 0x400 + 0x008, ((cam_front ? 2u : 1u) << 17) | (vfw_mode & 0x2000 ? 0xf : 9));
+''')
+open(p, 'w', newline='\n').write(s)
