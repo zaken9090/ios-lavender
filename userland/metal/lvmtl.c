@@ -1267,6 +1267,14 @@ stat_res(const char *what, unsigned i, lvmtl_res *r)
          }
       }
    }
+   if (r->mem || ext)
+      for (unsigned y = pr->height0 / 2; y < pr->height0 / 2 + 2; y++) {
+         char hx[200];
+         int m = 0;
+         for (unsigned k = 0; k < 48 && k < x->stride; k++)
+            m += snprintf(hx + m, sizeof(hx) - m, "%02x%s", p[y * (size_t)x->stride + k], k % 8 == 7 ? " " : "");
+         fprintf(stderr, "lvmtl: stat      row %u (stride %u, at %u): %s\n", y, x->stride, r->off, hx);
+      }
    if (ext)
       n += snprintf(row + n, sizeof(row) - n, " | EXT %u at %u-%u x %u-%u", ext, x0, x1, y0, y1);
    pctx->texture_unmap(pctx, x);
