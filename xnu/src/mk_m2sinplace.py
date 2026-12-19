@@ -2,7 +2,7 @@
 
 The destination was copied to a buffer, the rectangle drawn there and the whole surface copied back. The photo viewer puts a picture
 together from HEIC tiles in several threads: most through the scaler, the narrow ones at the edge by the CPU. What the CPU wrote
-between the two copies was lost: a green line (zero chroma) at the edge of most front photos in the viewer. The files were right.
+between the two copies could be lost, and the two copies of a whole surface for every tile cost time: 12.7 ms a tile, 3.9 ms now.
 
 The buffer is there for the display's and the GPU pool's surfaces, whose kernel view is slow to read. An ordinary surface's kernel view
 is cached like the program's own: it needs no copy at all. Where the buffer stays, a partial rectangle goes back row by row.

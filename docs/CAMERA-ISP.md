@@ -121,3 +121,21 @@ picture down and summed pixels on the CPU: mediaserverd 115 -> 93 % of a core in
 - No table writes while pixels flow: digital gain is in the colour matrix, which changes between frames.
 - The scaler only makes smaller and must take every line; the last line written is garbage (4 lines more than used).
 - Only outputs with a write master behind them may be enabled.
+
+## The planes' borders (xnu 1538-1539)
+
+Front photos showed a short green line at the picture's edge in the viewer (5 to 12 of 16). The photo files were right. The viewer
+plays the Live Photo movie when a photo comes up and keeps its last frame on the screen, and the movie had the line:
+
+- The VFE's luma writer goes 128 bytes past its plane's end. The chroma plane began right there: its first 64 pairs were always
+  the same foreign value.
+- The front camera's frame is turned by 180 degrees into iOS's surface, so these pairs were the last ones of the last row, and the
+  movie's stabiliser brought them into view.
+
+xnu 1539 (`mk_vfegap.py`, `lv_vfe_gap=0`: as before) begins the chroma plane 4 KB after the luma's end: 0 of 16 photos have the line.
+
+xnu 1538 (`mk_m2sinplace.py`, `lv_m2s_inplace=0`) was found on the way: the scaler draws into ordinary surfaces in place instead of
+copying the whole surface to a buffer and back for every tile of a photo (12.7 ms -> 3.9 ms a tile).
+
+Known and left: the stabiliser's kernel that repeats the last rows into the padding below the picture leaves every second pair of
+them zero. The encoder gets the picture without the padding, so nothing of it is seen.
