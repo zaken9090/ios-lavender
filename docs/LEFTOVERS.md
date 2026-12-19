@@ -469,3 +469,4 @@ real fix is found, such patches are taken out (or put behind a boot-arg) in a cl
 | Mesa: no output map entry for an input nothing reads (2026-12-19, ir3_link_shaders) | Metal | Looked like the cause of the doubled edges in the fused photo; no change (run fu4). Removed; the cause was the levels at odd multiples of 32. |
 | LVMetal: deviceLinearTextureAlignmentBytes = 64 (2026-12-19) | Metal | iOS lays the fusion's levels out at multiples of 32 all the same (run fu5). Removed. |
 | The picture for iOS's detectors, scaled on the CPU (2026-12-19, not tried) | Camera | VideoToolbox scales it in software, ~22 % of a core in Photo. Our scaler for it would be NEON on the CPU too, so handing it over saves almost nothing. Left as it is. |
+| xnu 1538 (mk_fencewfi.py): the ring waits for idle before the GPU's fence | Camera | 2026-12-19: meant for zero chroma in the last rows of front photos; 10 of 16 with it, 12 of 16 without. Removed. |
