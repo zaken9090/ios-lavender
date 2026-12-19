@@ -1,13 +1,13 @@
-From 67bf840568ce7247968b39f06847186ac5fdd0a8 Mon Sep 17 00:00:00 2001
+From 0568b0407e368da1ab8a37b8be52382980a103b7 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 21:56:48 +0000
+Date: Sat, 19 Dec 2026 22:14:02 +0000
 Subject: [PATCH] lavender: photos developed by the second VFE out of memory
 
 ---
  bsd/dev/sweet_cam.c               | 534 ++++++++++++++++++++++--------
- iokit/Kernel/arm/LavenderIsp.cpp  | 269 ++++++++++++++-
+ iokit/Kernel/arm/LavenderIsp.cpp  | 267 ++++++++++++++-
  iokit/Kernel/arm/LavenderNeon.cpp |  17 +-
- 3 files changed, 681 insertions(+), 139 deletions(-)
+ 3 files changed, 679 insertions(+), 139 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index 0326dc9..0b6b368 100644
@@ -760,7 +760,7 @@ index 0326dc9..0b6b368 100644
  
  void
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index bc5de0a..9f6a97e 100644
+index bc5de0a..b066611 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -1027,8 +1027,10 @@ isp_cpp_bufs(void)
@@ -820,7 +820,7 @@ index bc5de0a..9f6a97e 100644
  	isp_band(k);
  	absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
  	s_band_us[k] = (uint32_t)(ns / 1000);
-@@ -1732,6 +1754,238 @@ isp_bands_start(void)
+@@ -1732,6 +1754,236 @@ isp_bands_start(void)
  	}
  }
  
@@ -935,8 +935,8 @@ index bc5de0a..9f6a97e 100644
 +			const uint32_t x0 = (k & 1) ? w - tw : 0, y0 = (k & 2) ? h - th : 0, st[2] = { w, tw };
 +			const uint64_t o = s_cpp_pa[k & 1];
 +			const uint64_t pl[4] = { pa + (uint64_t)y0 * w + x0, pa + at + (uint64_t)(y0 / 2) * w + x0, o, o + n };
-+			sweet_dcache_flush((vm_offset_t)(p + (uint64_t)y0 * w), th * w);
-+			sweet_dcache_flush((vm_offset_t)(p + at + (uint64_t)(y0 / 2) * w), th / 2 * w);
++			isp_flush(p + (uint64_t)y0 * w, th * w);
++			isp_flush(p + at + (uint64_t)(y0 / 2) * w, th / 2 * w);
 +			on = lv_cam_cpp_begin(pl, st, tw, th, dg);
 +		}
 +		if (!got) {
@@ -987,11 +987,9 @@ index bc5de0a..9f6a97e 100644
 +		LOG("shot: no room for the hardware ISP's picture");
 +	}
 +	if (ok) {
-+		t1 = t2 = mach_absolute_time();
-+		if (!s_series.on) {
-+			isp_shot_tiles(p, pa, g[0], h, at, g[3]);
-+			t2 = mach_absolute_time();
-+		}
++		t1 = mach_absolute_time();
++		isp_shot_tiles(p, pa, g[0], h, at, g[3]);
++		t2 = mach_absolute_time();
 +		const uint32_t f[8] = { g[0], g[0], w, h, yp->bytesPerRow, cp->bytesPerRow, W, H };
 +		ok = isp_fit(p + x, p + at + x, va + yp->offset, va + cp->offset, f);
 +		isp_flush(p, len);        /* nothing of ours is left in the caches */
@@ -1059,7 +1057,7 @@ index bc5de0a..9f6a97e 100644
  static int
  isp_fill_camera(SweetSurface *s)
  {
-@@ -1868,6 +2122,13 @@ isp_fill_camera(SweetSurface *s)
+@@ -1868,6 +2120,13 @@ isp_fill_camera(SweetSurface *s)
  		s_cam_wb_r = s_awb_r[s_awb_cam];
  		s_cam_wb_b = s_awb_b[s_awb_cam];
  	}
@@ -1073,7 +1071,7 @@ index bc5de0a..9f6a97e 100644
  	int64_t gg = (int64_t)dgain << 8, gr = (int64_t)dgain * s_cam_wb_r, gb = (int64_t)dgain * s_cam_wb_b;
  	/* lavender (mk_ispfast.py): black level, gain and gamma of a 10-bit value per colour, one table each */
  	static int64_t lutFor[3] = { -1, -1, -1 };
-@@ -2044,7 +2305,7 @@ isp_fill_camera(SweetSurface *s)
+@@ -2044,7 +2303,7 @@ isp_fill_camera(SweetSurface *s)
  		isp_shot_clean(va, yp, cp, W, H, dgain);
  	}
  	if (still) {                            /* (mk_cppstill.py) */

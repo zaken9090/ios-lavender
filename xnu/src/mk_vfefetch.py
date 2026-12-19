@@ -625,8 +625,8 @@ isp_shot_tiles(uint8_t *p, uint64_t pa, uint32_t w, uint32_t h, uint32_t at, uin
 			const uint32_t x0 = (k & 1) ? w - tw : 0, y0 = (k & 2) ? h - th : 0, st[2] = { w, tw };
 			const uint64_t o = s_cpp_pa[k & 1];
 			const uint64_t pl[4] = { pa + (uint64_t)y0 * w + x0, pa + at + (uint64_t)(y0 / 2) * w + x0, o, o + n };
-			sweet_dcache_flush((vm_offset_t)(p + (uint64_t)y0 * w), th * w);
-			sweet_dcache_flush((vm_offset_t)(p + at + (uint64_t)(y0 / 2) * w), th / 2 * w);
+			isp_flush(p + (uint64_t)y0 * w, th * w);
+			isp_flush(p + at + (uint64_t)(y0 / 2) * w, th / 2 * w);
 			on = lv_cam_cpp_begin(pl, st, tw, th, dg);
 		}
 		if (!got) {
@@ -677,11 +677,9 @@ isp_develop_shot(SweetSurface *s, const uint32_t g[8])
 		LOG("shot: no room for the hardware ISP's picture");
 	}
 	if (ok) {
-		t1 = t2 = mach_absolute_time();
-		if (!s_series.on) {
-			isp_shot_tiles(p, pa, g[0], h, at, g[3]);
-			t2 = mach_absolute_time();
-		}
+		t1 = mach_absolute_time();
+		isp_shot_tiles(p, pa, g[0], h, at, g[3]);
+		t2 = mach_absolute_time();
 		const uint32_t f[8] = { g[0], g[0], w, h, yp->bytesPerRow, cp->bytesPerRow, W, H };
 		ok = isp_fit(p + x, p + at + x, va + yp->offset, va + cp->offset, f);
 		isp_flush(p, len);        /* nothing of ours is left in the caches */
