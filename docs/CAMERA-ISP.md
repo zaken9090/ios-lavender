@@ -9,7 +9,7 @@ iOS's camera stack talks to an Apple ISP. The port answers it with the SoC's blo
 | Noise reduction | CPP | 1514 | `lv_cpp=0` |
 | Live Photo JPEGs | JPEG encoder | 1510, 1513 | `lv_jpeg_hw=0` |
 | Photo, dim light, burst, front camera | CPU (NEON) at the sensor's size, CPP, CPU enlarges | 1515 | `lv_cpp_still=0` |
-| Photo, good light, back camera | sensor at 4000x3000 for one frame, CPU (NEON), CPP in four tiles | 1516 | `lv_shot=0` |
+| Photo, good light, back camera | sensor at 4000x3000 for one frame, VFE1 out of memory, CPP in four tiles | 1516, 1544 | `lv_shot=0`; `lv_vfe_still=0`: by the CPU |
 | HDR photo | five frames at 4000x3000, other exposures, CPU (NEON); iOS fuses them on the GPU (METAL-PLAN.md, 2026-12-19) | 1517 | `lv_isp_hdr=0` |
 
 A frame: sensor -> CSID -> VFE0 -> one of three buffers -> CPP -> the iOS surface. The CPU reads the raw frame and the
@@ -173,3 +173,21 @@ nothing below a sixth of a limit, all from the limit on, 32 of 255 at 8x to 96 f
 Measured on a black surface in a dim room (red and blue above green, of 255): photo preview +10/+6 -> +4/+2, video +5/+8 -> +1/+3,
 Slo-mo +12/+11 -> +3/+2, the same in the files. In good light nothing runs and nothing changes. It takes 2 ms a frame at 1504x1128 and
 3.4 at 1920x1080; Slo-mo's frame 12.7 instead of 9.1 ms, still 60 frames/s.
+
+## Photos by the second VFE (xnu 1544)
+
+All photos (12 megapixels, the HDR series, dim light, the front camera, a photo while recording) are made from their raw frame by VFE1,
+with the preview's black level, shading, demosaic, colours and tones. `mk_vfefetch.py`, `lv_vfe_still=0`: by the CPU.
+
+- Not live: the 4000x3000 mode sends a line in 10.42 us, VFE0's pixel path at 300 MHz needs 13.3: a CAMIF error on every frame. VFE1 is
+  idle and its bus can read a stored raw frame (the fetch engine), so the sensor's speed does not matter. 12 megapixels take 50 ms,
+  2000x1500 13 ms. Done = the interrupt bits of both write masters.
+- VFE1 is reset once, at its first use, and its clocks and power stay on after that (19 MHz between photos). A reset after each run,
+  halted before or not, made it hang at the 11th photo; power or clocks off and on again without a reset, at the next one. A write to
+  a hung VFE1 is a bus error and a panic, so after one timeout it is left alone and the CPU makes the photos.
+- The demosaic keeps the last 8 lines and the last one written is not good: 12 lines less, the width in proportion, then enlarged.
+- iOS's photo surfaces are not contiguous. The picture goes into 18 MB of the GPU pool that are taken for this photo only; no room: the CPU.
+- The frames of the HDR series go through the CPP too; without it their colour noise at 2x of gain was four times the CPU path's.
+
+Measured at 2.1x of gain, in iOS's finished HDR photo (CPU path -> VFE1): colour noise on paper 0.65 -> 0.14, detail (mean Laplacian) 7.7 -> 12.5,
+grain in luma 1.6 -> 2.8, lit area 191 -> 215 (the preview shows 210). The series of five takes 0.93 s instead of 0.77.
