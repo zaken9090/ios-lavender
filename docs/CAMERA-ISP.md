@@ -67,6 +67,9 @@ about 58 (60 without the CPP); the dip in the first second of a recording is the
   after the last one (60 frames/s). Stamps of the moment a picture was ready shook by some ms and cost every third frame; a
   frame now carries the time of the ISP's tick (`lv_isp_stamp=1`: the moment it is ready).
 
+Measured on 2026-12-19 (charger off): Photo preview 3.15 W; with the torch on, Video 4.0-4.1 W and Slo-mo 4.4-4.5 W, the hottest
+sensor 68 C. Preview and file: 30 and 60 frames/s.
+
 ## Rules of the VFE's pixel path (xnu 1512)
 
 - It starts after two raw frames of the session; started earlier the raw output gives none.
