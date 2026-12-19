@@ -126,3 +126,40 @@ s = s.replace(o, '''	} else if (strncmp(cmd, "lv:vfw ", 7) == 0) {
 		lv_vfw(n[0], n[1]);
 ''' + o)
 open(p, 'w', newline='\n').write(s)
+# lv:vfw f00 BITS: 1 gamma straight (x 8), 2 no colour matrix, 4 no white balance, 8 no shading mesh, 10 demosaic tables zero; the path starts anew
+p = root + '/bsd/dev/sweet_cam.c'
+s = open(p, newline='').read()
+def sub(o, n):
+    global s
+    assert s.count(o) == 1, o[:60]
+    s = s.replace(o, n)
+sub('''	uint32_t k = 0;
+	if ((o & 3) != 0 ||''', '''	uint32_t k = 0;
+	if (o == 0xf00) {
+		vfw_mode = v;
+		OSMemoryBarrier();
+		vf_gen = ~vf_want_gen;
+		return;
+	}
+	if ((o & 3) != 0 ||''')
+sub('''/* gamma (COLOR bit 3): the NEON path's curve''', '''static volatile uint32_t vfw_mode;
+/* gamma (COLOR bit 3): the NEON path's curve''')
+sub('''	if (e[511] == 0) {
+		uint32_t prev = 0;''', '''	if (e[511] == 0 || 1) {
+		uint32_t prev = 0;''')
+sub('''			y = y > 16383 ? 16383 : y;
+			if (i > 0) {''', '''			if (vfw_mode & 1) {
+				y = x * 8;
+			}
+			y = y > 16383 ? 16383 : y;
+			if (i > 0) {''')
+sub('''	const uint32_t gb = vf_gain_b << 16 | vf_gain_g;
+	if (vf_hot_on()''', '''	const uint32_t gr = vfw_mode & 4 ? 128 : vf_gain_r;
+	const uint32_t gb = vfw_mode & 4 ? 128 << 16 | 128 : vf_gain_b << 16 | vf_gain_g;
+	if (vf_hot_on()''')
+s = s.replace('	wr(cr_vfe, 0x700, vf_gain_r);\n', '	wr(cr_vfe, 0x700, gr);\n').replace('	wr(cr_vfe, 0x710, vf_gain_r);\n', '	wr(cr_vfe, 0x710, gr);\n')
+sub('(uint32_t)vf_ccm[i] & 0xfff);', '(uint32_t)(vfw_mode & 2 ? (i % 4 == 0 ? 128 : 0) : vf_ccm[i]) & 0xfff);')
+sub('(vf_lsc(true) ? 0x706 : 0x606)', '(!(vfw_mode & 8) && vf_lsc(true) ? 0x706 : 0x606)')
+sub('	vf_dmi32(0x116, 64, NULL, 0x40000, 16);\n', '	vf_dmi32(0x116, 64, NULL, vfw_mode & 16 ? 0 : 0x40000, vfw_mode & 16 ? 0 : 16);\n')
+sub('	vf_dmi32(0x117, 64, NULL, 0x40000, 16);\n', '	vf_dmi32(0x117, 64, NULL, vfw_mode & 16 ? 0 : 0x40000, vfw_mode & 16 ? 0 : 16);\n')
+open(p, 'w', newline='\n').write(s)

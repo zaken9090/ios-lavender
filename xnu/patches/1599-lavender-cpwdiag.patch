@@ -1,18 +1,68 @@
-From 2b4cdf3dfe2eb5b9469ceb1328714a15952c3781 Mon Sep 17 00:00:00 2001
+From 9b72474e61c70d5fbfe3b5afeb80cd5b5738fc8f Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 04:45:22 +0000
+Date: Sat, 19 Dec 2026 04:56:28 +0000
 Subject: [PATCH] lavender: DIAG lv:cpw
 
 ---
- bsd/dev/sweet_cam.c | 56 +++++++++++++++++++++++++++++++++++++++++++++
- bsd/dev/sweet_usb.c | 31 +++++++++++++++++++++++++
- 2 files changed, 87 insertions(+)
+ bsd/dev/sweet_cam.c | 83 ++++++++++++++++++++++++++++++++++++++++-----
+ bsd/dev/sweet_usb.c | 31 +++++++++++++++++
+ 2 files changed, 106 insertions(+), 8 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 33c16ff..c226499 100644
+index 33c16ff..6b9f56c 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -1984,6 +1984,11 @@ cam_lsc_load(void)
+@@ -1632,12 +1632,13 @@ vf_lin(uint32_t g256)
+ 	}
+ }
+ 
++static volatile uint32_t vfw_mode;
+ /* gamma (COLOR bit 3): the NEON path's curve, a square root with a linear foot; 512 entries of 14 bits */
+ static void
+ vf_gamma(void)
+ {
+ 	static uint32_t e[512];
+-	if (e[511] == 0) {
++	if (e[511] == 0 || 1) {
+ 		uint32_t prev = 0;
+ 		for (uint32_t i = 0; i <= 512; i++) {
+ 			uint32_t x = i * 16383 / 512, y;
+@@ -1650,6 +1651,9 @@ vf_gamma(void)
+ 				}
+ 				y = r;
+ 			}
++			if (vfw_mode & 1) {
++				y = x * 8;
++			}
+ 			y = y > 16383 ? 16383 : y;
+ 			if (i > 0) {
+ 				e[i - 1] = (y - prev) << 14 | prev;
+@@ -1689,7 +1693,8 @@ lv_cam_hot(void)
+ static void
+ vf_colour(void)
+ {
+-	const uint32_t gb = vf_gain_b << 16 | vf_gain_g;
++	const uint32_t gr = vfw_mode & 4 ? 128 : vf_gain_r;
++	const uint32_t gb = vfw_mode & 4 ? 128 << 16 | 128 : vf_gain_b << 16 | vf_gain_g;
+ 	if (vf_hot_on() && vf_gain_g != 0 && vf_gain_r != 0 && vf_gain_b != 0) {        /* (mk_hotpix.py) the ratios, Q12 */
+ 		wr(cr_vfe, 0x5c4, 0x384);
+ 		wr(cr_vfe, 0x5c8, vf_gain_r * 4096 / vf_gain_g);
+@@ -1700,11 +1705,11 @@ vf_colour(void)
+ 		wr(cr_vfe, 0x5dc, 0x01002040);
+ 	}
+ 	wr(cr_vfe, 0x6fc, gb);
+-	wr(cr_vfe, 0x700, vf_gain_r);
++	wr(cr_vfe, 0x700, gr);
+ 	wr(cr_vfe, 0x70c, gb);
+-	wr(cr_vfe, 0x710, vf_gain_r);
++	wr(cr_vfe, 0x710, gr);
+ 	for (uint32_t i = 0; i < 9; i++) {
+-		wr(cr_vfe, 0x760 + 4 * i, (uint32_t)vf_ccm[i] & 0xfff);
++		wr(cr_vfe, 0x760 + 4 * i, (uint32_t)(vfw_mode & 2 ? (i % 4 == 0 ? 128 : 0) : vf_ccm[i]) & 0xfff);
+ 	}
+ 	for (uint32_t i = 0; i < 4; i++) {
+ 		wr(cr_vfe, 0x784 + 4 * i, 0);
+@@ -1984,6 +1989,11 @@ cam_lsc_load(void)
  		printf("LV CAM: lens shading %s: corners %u %u %u %u, sides %u %u %u %u, centre %u\n", c == 0 ? "R" : c == 1 ? "Gr" : c == 2 ? "Gb" : "B",
  		    m[0], m[16], m[204], m[220], m[8], m[102], m[118], m[212], m[110]);
  	}
@@ -24,7 +74,27 @@ index 33c16ff..c226499 100644
  	OSMemoryBarrier();
  	cam_lsc_state[f] = ok ? 1 : 2;
  }
-@@ -2162,6 +2167,28 @@ vf_next(uint32_t cur)                   /* the next buffer: not the one written
+@@ -2090,8 +2100,8 @@ vf_start(void)
+ 	wr(cr_vfe, 0x6f8, 0x100);
+ 	wr(cr_vfe, 0x034, 0x4);
+ 	wr(cr_vfe, 0x02c, 0x200);
+-	vf_dmi32(0x116, 64, NULL, 0x40000, 16);
+-	vf_dmi32(0x117, 64, NULL, 0x40000, 16);
++	vf_dmi32(0x116, 64, NULL, vfw_mode & 16 ? 0 : 0x40000, vfw_mode & 16 ? 0 : 16);
++	vf_dmi32(0x117, 64, NULL, vfw_mode & 16 ? 0 : 0x40000, vfw_mode & 16 ? 0 : 16);
+ 	wr(cr_vfe, 0x02c, 0);
+ 	wr(cr_vfe, 0x034, 0);
+ 	vf_lin(256);
+@@ -2100,7 +2110,7 @@ vf_start(void)
+ 	vf_col_done = vf_col_gen;
+ 	vf_convert(vf_want_full);
+ 	/* modules: linearization, demux, demosaic + its colour; matrix, gamma, YCbCr; the viewfinder scaler and crop */
+-	wr(cr_vfe, 0x040, (vf_lsc(true) ? 0x706 : 0x606) | (vf_hot_on() ? 0x40 : 0));      /* (mk_lsc.py) lens shading */
++	wr(cr_vfe, 0x040, (!(vfw_mode & 8) && vf_lsc(true) ? 0x706 : 0x606) | (vf_hot_on() ? 0x40 : 0));      /* (mk_lsc.py) lens shading */
+ 	wr(cr_vfe, 0x048, 0x2a);
+ 	wr(cr_vfe, 0x04c, 0x19);
+ 	static const uint32_t ct[8] = { 0x400, 0, 0x4000000, 0, 0, 0x400, 0xffffff, 0 };    /* the output's transform: none */
+@@ -2162,6 +2172,34 @@ vf_next(uint32_t cur)                   /* the next buffer: not the one written
  	return 0;
  }
  
@@ -34,6 +104,12 @@ index 33c16ff..c226499 100644
 +lv_vfw(uint32_t o, uint32_t v)
 +{
 +	uint32_t k = 0;
++	if (o == 0xf00) {
++		vfw_mode = v;
++		OSMemoryBarrier();
++		vf_gen = ~vf_want_gen;
++		return;
++	}
 +	if ((o & 3) != 0 || !(o == 0x040 || (o >= 0x4e0 && o <= 0x51c) || (o >= 0x5c4 && o <= 0x648) || (o >= 0xcb4 && o <= 0xcdc))) {
 +		printf("LV VFE: DIAG vfw: not 0x%x\n", o);
 +		return;
@@ -53,7 +129,7 @@ index 33c16ff..c226499 100644
  static void
  vf_irq(uint32_t s0)
  {
-@@ -2193,6 +2220,9 @@ vf_irq(uint32_t s0)
+@@ -2193,6 +2231,9 @@ vf_irq(uint32_t s0)
  			vf_col_done = vf_col_gen;
  			vf_colour();
  		}
@@ -63,7 +139,7 @@ index 33c16ff..c226499 100644
  		if (vf_lsc_done != lsc_gen && (rd(cr_vfe, 0x040) & 0x100) != 0) {       /* (mk_lsc.py) the light changed */
  			(void)vf_lsc(false);
  		}
-@@ -3517,6 +3547,29 @@ static uint32_t cp_gain;                /* the sharpening of the frame that is p
+@@ -3517,6 +3558,29 @@ static uint32_t cp_gain;                /* the sharpening of the frame that is p
  #define CP_STRIPES      12
  static uint32_t cp_msg[790 + 63 * CP_STRIPES + 1];
  
@@ -93,7 +169,7 @@ index 33c16ff..c226499 100644
  /* the message of a frame; pl: in y, in c, out y, out c (physical), st: the strides in, out. Its length, 0: not possible */
  static uint32_t
  cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t wy, const uint32_t wc[2], uint32_t ky, uint32_t kc)
-@@ -3578,6 +3631,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
+@@ -3578,6 +3642,9 @@ cp_packet(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, ui
  	m[2] = 6;
  	m[5] = 2;
  	m[9] = cnt[1] << 10 | cnt[0];
