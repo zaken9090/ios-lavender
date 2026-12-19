@@ -8,7 +8,9 @@ iOS's camera stack talks to an Apple ISP. The port answers it with the SoC's blo
 | Raw to 4:2:0: black level, lens shading, demosaic, colour matrix, gamma, scaling | VFE0, pixel path | 1512 | `lv_vfe_pix=0` |
 | Noise reduction | CPP | 1514 | `lv_cpp=0` |
 | Live Photo JPEGs | JPEG encoder | 1510, 1513 | `lv_jpeg_hw=0` |
-| Stills 4032x3024 | CPU (NEON) | - | - |
+| Photo, dim light, burst, front camera | CPU (NEON) at the sensor's size, CPP, CPU enlarges | 1515 | `lv_cpp_still=0` |
+| Photo, good light, back camera | sensor at 4000x3000 for one frame, CPU (NEON), CPP in four tiles | 1516 | `lv_shot=0` |
+| HDR photo | five frames at 4000x3000, other exposures, CPU (NEON); iOS merges them | 1517 | `lv_isp_hdr=0` |
 
 A frame: sensor -> CSID -> VFE0 -> one of three buffers -> CPP -> the iOS surface. The CPU reads the raw frame and the
 luma for the statistics while the CPP works, and copies nothing unless the picture must be turned (front camera),
@@ -39,6 +41,19 @@ A filter and scaler from memory to memory, run by a microcontroller.
 Measured (Photo preview, gain 8x): luma noise 2.3 -> 1.0-1.7 levels with edges kept (24 -> 23), chroma 1.7 -> 0.3.
 Power +0.03-0.05 W, CPU +5-10 % of a core. Photo and Video stay at 30 frames/s, the slo-mo preview at 60. While slo-mo records,
 about 58 (60 without the CPP); the dip in the first second of a recording is there without it too.
+
+## Photos (xnu 1515-1517)
+
+* 12 megapixels: the preview's sensor mode is 2000x1500. For a photo the camera thread stops the stream, writes the 4000x3000
+  table, takes the frame through the RDI output, goes back. Same data lanes, same clocks; the preview stands for about 0.6 s.
+  The exposure carries over in lines (both modes 30 frames/s); measured brightness differs by 1 %.
+* The raw frame's 15,000,000 bytes lie in the 16 MB between the GPU pool and iOS's RAM. The pool takes whole 64 MB chunks, so
+  this stays free as long as dram-base is 16 MB above a chunk's end; `sh_pa()` checks it and the photo falls back otherwise.
+* One frame out of a running stream: the write master's frame pattern, changed at a start of frame. Frame done also came for a
+  frame that was not written, so a marker in the buffer's last bytes decides.
+* HDR: command 0x222 = number of frames and their exposures. One buffer more than that is queued: the metered frame goes first,
+  marked "prebracket". Marks in the AE section of the frame's metadata (see `mk_isphdr.py`). A command left unanswered loses the
+  photo without any error on the screen.
 
 ## Rules of the VFE's pixel path (xnu 1512)
 
