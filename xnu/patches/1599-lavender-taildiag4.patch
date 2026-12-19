@@ -1,14 +1,14 @@
-From 59c0da03d633157fa84ed6450e84619733d584b4 Mon Sep 17 00:00:00 2001
+From 8629b3fa9c6767b53b86c9a5701970049320a305 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 12:28:38 +0000
+Date: Sat, 19 Dec 2026 12:41:44 +0000
 Subject: [PATCH] lavender: DIAG the source of the quick preview
 
 ---
- iokit/Kernel/arm/LavenderM2Scaler.cpp | 38 +++++++++++++++++++++++++++
- 1 file changed, 38 insertions(+)
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 37 +++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 5773a1a..23b39ea 100644
+index 5773a1a..cabc708 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 @@ -740,6 +740,31 @@ m2s_rect_back(const struct m2pic *d, uint8_t *a, const uint8_t *b, uint32_t dx,
@@ -47,25 +47,24 @@ index 5773a1a..23b39ea 100644
  				sweet_dcache_flush((vm_offset_t)cva, (unsigned)s.s->memory->getLength());
  			}
  		}
-+		const bool dg = s.s->width == 3088 && s.s->height == 2320;
++		const bool dg = s.s->width == 1440 && s.s->height == 1080 && strcmp(who, "backboardd") == 0;
 +		if (dg && cva != NULL) {
 +			extern bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);
-+			m2s_tail("source before", n, s.s, 1150, 10, cva);
++			m2s_tail("source before", n, s.s, 532, 10, cva);
 +			const bool dr = topaz_surface_drawn(s.s, 0);
 +			IOSleep(5);
-+			m2s_tail(dr ? "drawn, cached +5 ms" : "NOT DRAWN, cached +5 ms", n, s.s, 1150, 10, cva);
-+			m2s_tail("memory +5 ms", n, s.s, 1150, 10, (const uint8_t *)s.s->kernelAddress());
++			m2s_tail(dr ? "drawn, cached +5 ms" : "NOT DRAWN, cached +5 ms", n, s.s, 532, 10, cva);
++			m2s_tail("memory +5 ms", n, s.s, 532, 10, (const uint8_t *)s.s->kernelAddress());
 +		}
  		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
  			sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);
  		}
-@@ -988,6 +1022,10 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+@@ -988,6 +1022,9 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  		if (pk == NULL && s.kind != M2_BGRA && d.kind != M2_BGRA) {
  			sweet_surface_label(d.s, s.s);  /* (mk_vidsolo.py) */
  		}
 +		if (dg && d.s->planeCount == 2) {
-+			m2s_tail("made", n, d.s, d.s->planes[1].height - 10, 10, d.va);
-+			m2s_tail("made, kernel view", n, d.s, d.s->planes[1].height - 10, 10, (const uint8_t *)d.s->kernelAddress());
++			m2s_tail("made", n, d.s, 600, 120, d.va);
 +		}
  		t_in = t1 - t0;
  		t_work = t2 - t1;

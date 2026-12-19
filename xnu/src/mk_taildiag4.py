@@ -43,21 +43,20 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
 {
 ''')
 sub('''		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
-''', '''		const bool dg = s.s->width == 3088 && s.s->height == 2320;
+''', '''		const bool dg = s.s->width == 1440 && s.s->height == 1080 && strcmp(who, "backboardd") == 0;
 		if (dg && cva != NULL) {
 			extern bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);
-			m2s_tail("source before", n, s.s, 1150, 10, cva);
+			m2s_tail("source before", n, s.s, 532, 10, cva);
 			const bool dr = topaz_surface_drawn(s.s, 0);
 			IOSleep(5);
-			m2s_tail(dr ? "drawn, cached +5 ms" : "NOT DRAWN, cached +5 ms", n, s.s, 1150, 10, cva);
-			m2s_tail("memory +5 ms", n, s.s, 1150, 10, (const uint8_t *)s.s->kernelAddress());
+			m2s_tail(dr ? "drawn, cached +5 ms" : "NOT DRAWN, cached +5 ms", n, s.s, 532, 10, cva);
+			m2s_tail("memory +5 ms", n, s.s, 532, 10, (const uint8_t *)s.s->kernelAddress());
 		}
 		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
 ''')
 sub('''		t_in = t1 - t0;
 ''', '''		if (dg && d.s->planeCount == 2) {
-			m2s_tail("made", n, d.s, d.s->planes[1].height - 10, 10, d.va);
-			m2s_tail("made, kernel view", n, d.s, d.s->planes[1].height - 10, 10, (const uint8_t *)d.s->kernelAddress());
+			m2s_tail("made", n, d.s, 600, 120, d.va);
 		}
 		t_in = t1 - t0;
 ''')
