@@ -63,14 +63,12 @@ patch(I, '''		if (s_isp_frames == 2) {
 patch(I, '''			s_shot.raw = NULL;
 			lv_cam_shot_done();
 		}
-	}
-''', '''			s_shot.raw = NULL;
+		s_shot_last''', '''			s_shot.raw = NULL;
 			if (!s_series.on || s_series.i + 1 == s_series.of) {
 				lv_cam_shot_done();
 			}
 		}
-	}
-''')
+		s_shot_last''')
 patch(I, '''		m[sec2 + 0xf] = 0;                      /* pre-bracketing */
 ''', '''		m[sec2 + 0xf] = 0;                      /* pre-bracketing */
 		if (s_series.on) {                      /* (mk_isphdr.py) the frame's place in the series */

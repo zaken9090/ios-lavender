@@ -9,6 +9,8 @@ The raw frame (15,000,000 bytes) goes into the 16 MB between the GPU pool (whole
 else uses. The picture is converted by the CPU as any other, into the surface; the CPP cleans it in four overlapping tiles
 through its two buffers. White balance, exposure and focus do not learn from this frame.
 
+A photo within half a second of the one before (the Camera app's burst) is the 2000x1500 one too: it takes 40 ms, not 600.
+
 In the dark (sensor gain over lv_shot_gain) the photo stays the 2000x1500 one: its pixels gather four times the light.
 
 boot-args: lv_shot=0 never; lv_shot_gain (32nds, 128 = 4x); lv_shot_skip: frames left out before the first one taken (0);
@@ -353,6 +355,7 @@ static struct {
 	const uint8_t *raw;             /* NULL: none */
 	uint32_t w, h, stride;
 } s_shot;
+static uint64_t s_shot_last;            /* the last still's end */
 
 /* the only or the first one of n, then (n 0) the next one */
 static void
@@ -362,6 +365,13 @@ isp_shot_take(uint32_t w, uint32_t h, uint32_t n, const int32_t *ev)
 	static const uint8_t *mva;
 	uint64_t pa = 0;
 	s_shot.raw = NULL;
+	if (n == 1 && s_shot_last != 0) {
+		uint64_t ns;
+		absolutetime_to_nanoseconds(mach_absolute_time() - s_shot_last, &ns);
+		if (ns < 500000000ull) {        /* a burst */
+			return;
+		}
+	}
 	if (w <= 2560 || w * 3 != h * 4 || s_cam_neon == 0 || 
 	    !(n != 0 ? lv_cam_shot(n, ev, &pa, &s_shot.w, &s_shot.h, &s_shot.stride) :
 	    lv_cam_shot_next(&pa, &s_shot.w, &s_shot.h, &s_shot.stride))) {
@@ -523,5 +533,6 @@ patch(I, '''		if ((s_isp_frames == 2 ? isp_fill_camera(si) : -1) < 0) {
 			s_shot.raw = NULL;
 			lv_cam_shot_done();
 		}
+		s_shot_last = mach_absolute_time();
 ''')
 print("ok")

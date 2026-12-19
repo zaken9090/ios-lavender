@@ -1,6 +1,6 @@
-From 5d4bcb0e6dc80536af117fb553dba5f275c11540 Mon Sep 17 00:00:00 2001
+From 245b94fdce6f03d5bddbe8ebefaa0fd056d7c899 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 00:54:02 +0000
+Date: Sat, 19 Dec 2026 01:03:11 +0000
 Subject: [PATCH] lavender: the HDR photo's series of frames
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] lavender: the HDR photo's series of frames
  1 file changed, 102 insertions(+), 8 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 4b1ada9..3b083ca 100644
+index c025b10..003a041 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -945,6 +945,15 @@ isp_still_out(uint32_t w, uint32_t h, uint8_t *va, const struct sweet_surface_pl
@@ -27,7 +27,7 @@ index 4b1ada9..3b083ca 100644
  static struct {
  	const uint8_t *raw;             /* NULL: none */
  	uint32_t w, h, stride;
-@@ -1539,7 +1548,7 @@ isp_fill_camera(SweetSurface *s)
+@@ -1547,7 +1556,7 @@ isp_fill_camera(SweetSurface *s)
  	uint32_t dgain = s_cam_dg;
  	if (shot) {
  		const uint32_t a = isp_raw_mean(raw, rw, rh, rs), b = isp_raw_mean(s_shot.raw, s_shot.w, s_shot.h, s_shot.stride);
@@ -36,7 +36,7 @@ index 4b1ada9..3b083ca 100644
  			const uint64_t g = (uint64_t)s_cam_dg * a / b;
  			dgain = (uint32_t)MAX(MIN(g, s_cam_dg * 4ull), 256ull);
  		}
-@@ -1706,7 +1715,7 @@ isp_fill_camera(SweetSurface *s)
+@@ -1714,7 +1723,7 @@ isp_fill_camera(SweetSurface *s)
  		isp_colours(front != 0, full);          /* (mk_ispccm.py) */
  		static const int16_t nonr[2] = { 0, 0 };        /* (mk_cppstill.py) the CPP does it */
  		s_job.neon = s_cam_neon != 0 && lv_ispn_begin(raw, geo, g3, af, s_cam_wb_r, s_cam_wb_b, front != 0, full, s_isp_col,
@@ -45,7 +45,7 @@ index 4b1ada9..3b083ca 100644
  	}
  	/* lavender (mk_vfepix.py): the hardware ISP's picture when it has one of this size */
  	s_cpp_dst = s;                          /* (mk_cpp.py) */
-@@ -1758,16 +1767,17 @@ isp_fill_camera(SweetSurface *s)
+@@ -1766,16 +1775,17 @@ isp_fill_camera(SweetSurface *s)
  		gsum += s_band_out[k].gsum;
  		gn += s_band_out[k].gn;
  	}
@@ -66,7 +66,7 @@ index 4b1ada9..3b083ca 100644
  		awb_grey = ann * 50 >= awn && ann >= 64;
  		uint64_t sr = awb_grey ? anr : awr, sg = awb_grey ? ang : awg, sb = awb_grey ? anb : awb;
  		if (sr != 0 && sb != 0 && sg != 0) {
-@@ -1784,7 +1794,7 @@ isp_fill_camera(SweetSurface *s)
+@@ -1792,7 +1802,7 @@ isp_fill_camera(SweetSurface *s)
  		}
  	}
  	const int mean = (int)(ysum / ((uint64_t)W * H));
@@ -75,7 +75,7 @@ index 4b1ada9..3b083ca 100644
  		isp_shot_clean(va, yp, cp, W, H, dgain);
  	}
  	if (still) {                            /* (mk_cppstill.py) */
-@@ -1911,7 +1921,16 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+@@ -1919,7 +1929,16 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
  	if (si != NULL) {
  		w = si->width;
  		h = si->height;
@@ -93,7 +93,7 @@ index 4b1ada9..3b083ca 100644
  			static const int32_t even = 0;
  			isp_shot_take(w, h, 1, &even);  /* (mk_shot12.py) */
  		}
-@@ -1920,7 +1939,9 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+@@ -1928,7 +1947,9 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
  		}
  		if (s_shot.raw != NULL) {
  			s_shot.raw = NULL;
@@ -102,9 +102,9 @@ index 4b1ada9..3b083ca 100644
 +				lv_cam_shot_done();
 +			}
  		}
+ 		s_shot_last = mach_absolute_time();
  	}
- 	uint64_t now = mach_absolute_time();
-@@ -1946,6 +1967,22 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+@@ -1955,6 +1976,22 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
  		m[sec2 + 0xd] = 1;                      /* count */
  		m[sec2 + 0xe] = 1;                      /* last */
  		m[sec2 + 0xf] = 0;                      /* pre-bracketing */
@@ -127,7 +127,7 @@ index 4b1ada9..3b083ca 100644
  		/* lavender (mk_ispflash.py): taken with the display flash: the flash fired (H10ISP takes its layer
  		 * off the display for this) */
  		if (s_isp_flash_still && offs[0] != 0) {
-@@ -1973,6 +2010,33 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+@@ -1982,6 +2019,33 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
  	    bi->pool, bm->sid, bm->pool, r, ns / 1000000);
  }
  
@@ -161,7 +161,7 @@ index 4b1ada9..3b083ca 100644
  /* lavender (mk_ispwait.py): lv_isp_wait = how long (ms) the first frame waits for the sensor's first one */
  static uint32_t s_isp_wait = 3000, s_isp_seen, s_isp_waited;
  
-@@ -2001,6 +2065,10 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -2010,6 +2074,10 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  	struct isp_buf bi, bm;
  	/* (mk_ispstill.py) a still asked for (pools 2 + 3) goes first; lavender (mk_ispstillreq.py): once H10ISP sent
  	 * the capture command - the front camera's buffers come on the prepare command, before it */
@@ -172,7 +172,7 @@ index 4b1ada9..3b083ca 100644
  	bool still = s_isp_still_wait == 0 || s_isp_still_req != 0;
  	if (!still && isp_has_pair(2, 3)) {
  		uint64_t now = mach_absolute_time(), ns = 0;
-@@ -2539,6 +2607,32 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -2548,6 +2616,32 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  			what = "still capture: one still, display flash";
  		}
  		break;
