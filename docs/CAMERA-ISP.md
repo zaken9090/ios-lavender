@@ -95,6 +95,22 @@ A recorded translation fault makes the bank drop every later access unless SCTLR
 stopped the JPEG block, the 12 megapixel frames and Venus' firmware until the next boot. HUPCF is set now, and the message pump logs
 and clears a fault.
 
+The fault itself was ours (xnu 1534). A new address of a write master acts only from the second start of frame after the register
+update, so the first 12 megapixel frame of every photo went into the 4 MB preview buffer and over what lies behind it, sometimes the
+bank's own page tables. The reload command (0x080) makes the address act at once. That frame counted as lost before; a photo is a
+frame (130 ms) quicker now. Checked: 16 HDR photos in a row, no frame lost, no byte changed behind the buffer.
+
+## Ten bits, not eight (xnu 1536)
+
+Bits 13:12 of 0x088 say how wide the raw samples are. At the reset value the pixel path sees 8 bits: steps of four raw counts, and
+in the darkest parts green passes the first step before red and blue do, which gave green rings. The value is 1 now (10 bits).
+
+## The AE matrix (xnu 1535)
+
+iOS switches it on with command 0x820b and expects 16 x 16 levels of 16 bits in the AE section (+0x250 width, +0x251 height, +0x252
+valid, +0x254 data). It compares their row and column sums to see whether the scene stands still. Without the matrix it scaled the
+picture down and summed pixels on the CPU: mediaserverd 115 -> 93 % of a core in Photo.
+
 ## Rules of the VFE's pixel path (xnu 1512)
 
 - It starts after two raw frames of the session; started earlier the raw output gives none.
