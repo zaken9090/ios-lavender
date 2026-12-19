@@ -254,6 +254,11 @@ vs_find(void *cso)
 static void *
 make_cso(int stage, nir_shader *nir)
 {
+   static int nudge = -1;
+   if (nudge < 0)
+      nudge = lower_arg("lv_tg4_nudge=");
+   if (nudge)
+      NIR_PASS_V(nir, nir_shader_instructions_pass, tg4_nudge, nir_metadata_control_flow, NULL);
    char *err = screen->finalize_nir(screen, nir);
    if (err) {
       fprintf(stderr, "lvmtl: finalize: %s\n", err);

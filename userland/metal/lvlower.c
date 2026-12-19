@@ -16,6 +16,7 @@
 #include "compiler/spirv/nir_spirv.h"
 #include "compiler/nir/nir.h"
 #include "compiler/nir/nir_builder.h"
+#include "compiler/nir/nir_builtin_builder.h"
 
 #ifndef LVMTL_SSBO_SLOTS
 #define LVMTL_SSBO_SLOTS 8      /* (as lvmtl.h) */
@@ -117,23 +118,60 @@ half32_unround(nir_builder *b, nir_alu_instr *a, void *data)
 }
 
 static int
+lower_arg(const char *name)     /* the boot-arg NAME= (1 without it); 1 off the phone */
+{
+   int on = 1;
+#ifdef __APPLE__
+   char ba[1024];
+   size_t n = sizeof(ba) - 1;
+   if (sysctlbyname("kern.bootargs", ba, &n, NULL, 0) == 0) {
+      ba[n] = 0;
+      const char *p = strstr(ba, name);
+      if (p != NULL && (p == ba || p[-1] == ' '))
+         on = atoi(p + strlen(name)) != 0;
+   }
+#endif
+   return on;
+}
+
+static int
 half32_on(void)
 {
    static int on = -1;
-   if (on < 0) {
-      on = 1;
-#ifdef __APPLE__
-      char ba[1024];
-      size_t n = sizeof(ba) - 1;
-      if (sysctlbyname("kern.bootargs", ba, &n, NULL, 0) == 0) {
-         ba[n] = 0;
-         const char *p = strstr(ba, "lv_half32=");
-         if (p != NULL && (p == ba || p[-1] == ' '))
-            on = atoi(p + 10) != 0;
-      }
-#endif
-   }
+   if (on < 0)
+      on = lower_arg("lv_half32=");
    return on;
+}
+
+/*
+ * A gather's 2x2 footprint begins at floor(u * width - 0.5). Metal's shaders gather from texel centres, where that is a whole
+ * number: an error in the last bit of the coordinate takes the footprint one texel back. The camera's noise reduction then got a
+ * few rows of its coarse levels shifted by a row: black strips along hard edges in the photo. The coordinate goes 1/64 of a texel
+ * on: far more than the error, far less than any shader can mean.
+ * Applied where the driver's shader is made (lvmtl.c), so for the cached NIR too. Boot-arg lv_tg4_nudge=0: off.
+ */
+static bool
+tg4_nudge(nir_builder *b, nir_instr *instr, void *data)
+{
+   if (instr->type != nir_instr_type_tex)
+      return false;
+   nir_tex_instr *t = nir_instr_as_tex(instr);
+   int i = nir_tex_instr_src_index(t, nir_tex_src_coord);
+   if (t->op != nir_texop_tg4 || t->sampler_dim != GLSL_SAMPLER_DIM_2D || i < 0)
+      return false;
+   b->cursor = nir_before_instr(instr);
+   nir_def *c = t->src[i].src.ssa;
+   nir_def *size = nir_build_texture_query(b, t, nir_texop_txs, t->coord_components, nir_type_int32, false, true);
+   nir_def *n[4];
+   for (unsigned k = 0; k < t->coord_components; k++) {
+      n[k] = nir_channel(b, c, k);
+      if (k < 2) {
+         nir_def *f = nir_fdiv(b, nir_imm_float(b, 1.0f / 64), nir_i2f32(b, nir_channel(b, size, k)));
+         n[k] = nir_fadd(b, n[k], c->bit_size == 32 ? f : nir_f2fN(b, f, c->bit_size));
+      }
+   }
+   nir_src_rewrite(&t->src[i].src, nir_vec(b, n, t->coord_components));
+   return true;
 }
 
 /* a5xx has no 16-bit varyings (ldlv/bary half dst fails validation): pass them as 32-bit */
