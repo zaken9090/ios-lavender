@@ -1,6 +1,6 @@
-From d0b153b65c3aa42e7433b7c9b4ad5c16c294d52a Mon Sep 17 00:00:00 2001
+From 72c28ad053a5855ec9e70fff5daa8e06bd404735 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 02:15:04 +0000
+Date: Sat, 19 Dec 2026 02:29:58 +0000
 Subject: [PATCH] lavender: less CPU work for a hardware ISP frame
 
 ---
