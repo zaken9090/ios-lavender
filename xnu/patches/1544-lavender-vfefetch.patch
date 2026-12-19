@@ -1,13 +1,12 @@
-From 90b4e3ffa390c776449e16767f7f64d8f5aa4334 Mon Sep 17 00:00:00 2001
+From 3733964dc9e5cf27a273d33af5f1465946c0819a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 19:59:49 +0000
+Date: Sat, 19 Dec 2026 20:10:25 +0000
 Subject: [PATCH] lavender: photos developed by the second VFE out of memory
 
 ---
- bsd/dev/sweet_cam.c               | 504 ++++++++++++++++++++++--------
- iokit/Kernel/arm/LavenderIsp.cpp  | 104 +++++-
- iokit/Kernel/arm/LavenderNeon.cpp |   6 +-
- 3 files changed, 478 insertions(+), 136 deletions(-)
+ bsd/dev/sweet_cam.c              | 504 +++++++++++++++++++++++--------
+ iokit/Kernel/arm/LavenderIsp.cpp | 147 ++++++++-
+ 2 files changed, 510 insertions(+), 141 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index 0326dc9..205db19 100644
@@ -707,7 +706,7 @@ index 0326dc9..205db19 100644
  cam_wm0(uint64_t pa)
  {
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index bc5de0a..e443990 100644
+index bc5de0a..3b9ed75 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -1028,7 +1028,7 @@ isp_cpp_bufs(void)
@@ -731,7 +730,47 @@ index bc5de0a..e443990 100644
  	absolutetime_to_nanoseconds(t1 - t0, &ns);
  	absolutetime_to_nanoseconds(mach_absolute_time() - t1, &ns1);
  	LOG("still %ux%u: %s the CPP in %llu us, to %ux%u in %llu us%s", w, h, ok ? "through" : "WITHOUT", ns / 1000, W, H,
-@@ -1732,6 +1733,94 @@ isp_bands_start(void)
+@@ -1143,7 +1144,7 @@ isp_raw_mean(const uint8_t *raw, uint32_t w, uint32_t h, uint32_t stride)
+ /* the finished picture through the noise reduction, four tiles that overlap by at least 32 */
+ static void
+ isp_shot_clean(uint8_t *va, const struct sweet_surface_plane *yp, const struct sweet_surface_plane *cp, uint32_t W, uint32_t H,
+-    uint32_t dg)
++    uint32_t dg, uint64_t pa)
+ {
+ 	static uint32_t py, pc;
+ 	if (py == 0) {
+@@ -1171,15 +1172,26 @@ isp_shot_clean(uint8_t *va, const struct sweet_surface_plane *yp, const struct s
+ 	/* a tile's input is read before its neighbour's result is written over the shared strip: the strip's outer half stays */
+ 	for (uint32_t k = 0; k < 4; k++) {
+ 		const uint32_t x0 = (k & 1) ? W - tw : 0, y0 = (k & 2) ? H - th : 0;
+-		for (uint32_t y = 0; y < th; y++) {
++		uint64_t q[4] = { pl[0], pl[1], pl[2], pl[3] };
++		uint32_t qs[2] = { st[0], st[1] };
++		if (pa != 0) {                          /* (mk_vfefetch.py) the picture is in one piece: read there */
++			q[0] = pa + yp->offset + (uint64_t)y0 * yp->bytesPerRow + x0;
++			q[1] = pa + cp->offset + (uint64_t)(y0 / 2) * cp->bytesPerRow + x0;
++			qs[0] = yp->bytesPerRow;
++			sweet_dcache_flush((vm_offset_t)(va + yp->offset + (uint64_t)y0 * yp->bytesPerRow), th * yp->bytesPerRow);
++			sweet_dcache_flush((vm_offset_t)(va + cp->offset + (uint64_t)(y0 / 2) * cp->bytesPerRow), th / 2 * cp->bytesPerRow);
++		}
++		for (uint32_t y = 0; pa == 0 && y < th; y++) {
+ 			memcpy(in + y * tw, va + yp->offset + (uint64_t)(y0 + y) * yp->bytesPerRow + x0, tw);
+ 		}
+-		for (uint32_t y = 0; y < th / 2; y++) {
++		for (uint32_t y = 0; pa == 0 && y < th / 2; y++) {
+ 			memcpy(in + n + y * tw, va + cp->offset + (uint64_t)(y0 / 2 + y) * cp->bytesPerRow + x0, tw);
+ 		}
+-		sweet_dcache_flush((vm_offset_t)in, n * 3 / 2);
++		if (pa == 0) {
++			sweet_dcache_flush((vm_offset_t)in, n * 3 / 2);
++		}
+ 		sweet_dcache_flush((vm_offset_t)out, n * 3 / 2);
+-		if (!lv_cam_cpp_begin(pl, st, tw, th, dg) || !lv_cam_cpp_end()) {
++		if (!lv_cam_cpp_begin(q, qs, tw, th, dg) || !lv_cam_cpp_end()) {
+ 			continue;                       /* this quarter stays as it is */
+ 		}
+ 		good++;
+@@ -1732,6 +1744,114 @@ isp_bands_start(void)
  	}
  }
  
@@ -741,41 +780,61 @@ index bc5de0a..e443990 100644
 + */
 +extern "C" bool lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const int32_t m[9]);
 +extern "C" uint64_t lv_cam_shot_pa(void);
++extern "C" void topaz_gpu_pool_free(uint64_t pa, uint64_t size);
 +
 +static bool
 +isp_develop_shot(SweetSurface *s, const uint32_t g[8])
 +{
 +	const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
 +	const uint32_t W = yp->width & ~15u, H = yp->height & ~1u, h = g[1] - 12, w = (uint32_t)((uint64_t)h * W / H) & ~1u;
-+	uint8_t *va = s->gpuPool && s->scanoutPhys != 0 ? (uint8_t *)topaz_gpu_pool_cached(s->scanoutPhys) : NULL;
-+	if (va == NULL || yp->bytesPerRow != cp->bytesPerRow || yp->bytesPerRow < g[0] || W < g[0] || H < g[1] || w > g[0] ||
-+	    s->pixelFormat != 0x34323066u) {
++	const uint32_t at = g[0] * (g[1] - 8) + 4096, len = at + g[0] * (g[1] - 8) / 2 + 4096, x = ((g[0] - w) / 2) & ~1u;
++	uint8_t *va = (uint8_t *)s->kernelAddress();
++	if (va == NULL || w > g[0] || s->pixelFormat != 0x34323066u) {
 +		return false;
 +	}
-+	const uint32_t len = (uint32_t)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset), x = ((g[0] - w) / 2) & ~1u;
-+	const uint32_t a[7] = { g[0], g[1], g[2], yp->bytesPerRow, s_cam_wb_r, s_cam_wb_b, g[3] };
-+	const uint64_t t0 = mach_absolute_time();
-+	sweet_dcache_flush((vm_offset_t)(va + yp->offset), len);
-+	if (!lv_cam_develop(lv_cam_shot_pa(), s->scanoutPhys + yp->offset, s->scanoutPhys + cp->offset, a, s_isp_m)) {
++	void *nc = NULL;
++	const uint64_t t0 = mach_absolute_time(), pa = topaz_gpu_pool_alloc(len, &nc);
++	uint8_t *p = pa != 0 ? (uint8_t *)topaz_gpu_pool_cached(pa) : NULL;
++	const uint32_t a[7] = { g[0], g[1], g[2], g[0], s_cam_wb_r, s_cam_wb_b, g[3] };
++	bool ok = false;
++	uint64_t t1 = t0, t2 = t0;
++	if (p != NULL) {
++		sweet_dcache_flush((vm_offset_t)p, len);
++		ok = lv_cam_develop(lv_cam_shot_pa(), pa, pa + at, a, s_isp_m);
++		sweet_dcache_flush((vm_offset_t)p, len);
++	} else {
++		LOG("shot: no room for the hardware ISP's picture");
++	}
++	if (ok) {
++		t1 = t2 = mach_absolute_time();
++		if (!s_series.on) {
++			struct sweet_surface_plane np[2];
++			bzero(np, sizeof(np));
++			np[0].width = np[0].bytesPerRow = np[1].bytesPerRow = g[0];
++			np[0].height = h;
++			np[1].width = g[0] / 2;
++			np[1].height = h / 2;
++			np[1].offset = at;
++			isp_shot_clean(p, &np[0], &np[1], g[0], h, g[3], pa);
++			t2 = mach_absolute_time();
++		}
++		const uint32_t f[8] = { g[0], g[0], w, h, yp->bytesPerRow, cp->bytesPerRow, W, H };
++		ok = lv_neon_fit(p + x, p + at + x, va + yp->offset, va + cp->offset, f);
++		sweet_dcache_flush((vm_offset_t)p, len);        /* nothing of ours is left in the caches */
++	}
++	if (pa != 0) {
++		topaz_gpu_pool_free(pa, len);
++	}
++	if (!ok) {
 +		return false;
 +	}
-+	const uint64_t t1 = mach_absolute_time();
-+	sweet_dcache_flush((vm_offset_t)(va + yp->offset), len);
-+	const uint32_t f[8] = { yp->bytesPerRow, cp->bytesPerRow, w, h, yp->bytesPerRow, cp->bytesPerRow, W, H };
-+	if (!lv_neon_fit(va + yp->offset + x, va + cp->offset + x, va + yp->offset, va + cp->offset, f)) {
-+		return false;
-+	}
-+	const uint64_t t2 = mach_absolute_time();
-+	if (!s_series.on) {
-+		isp_shot_clean(va, yp, cp, W, H, g[3]);
-+	}
-+	sweet_dcache_flush((vm_offset_t)(va + yp->offset), len);
++	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
 +	sweet_surface_touch(s);
 +	uint64_t ns0, ns1, ns2;
 +	absolutetime_to_nanoseconds(t1 - t0, &ns0);
 +	absolutetime_to_nanoseconds(t2 - t1, &ns1);
 +	absolutetime_to_nanoseconds(mach_absolute_time() - t2, &ns2);
-+	LOG("shot by the hardware ISP: developed in %llu us, enlarged in %llu us, the rest %llu us", ns0 / 1000, ns1 / 1000, ns2 / 1000);
++	LOG("shot by the hardware ISP: developed in %llu us, the noise reduction %llu us, enlarged in %llu us", ns0 / 1000, ns1 / 1000, ns2 / 1000);
 +	return true;
 +}
 +
@@ -826,7 +885,7 @@ index bc5de0a..e443990 100644
  static int
  isp_fill_camera(SweetSurface *s)
  {
-@@ -1868,6 +1957,13 @@ isp_fill_camera(SweetSurface *s)
+@@ -1868,6 +1988,13 @@ isp_fill_camera(SweetSurface *s)
  		s_cam_wb_r = s_awb_r[s_awb_cam];
  		s_cam_wb_b = s_awb_b[s_awb_cam];
  	}
@@ -840,8 +899,12 @@ index bc5de0a..e443990 100644
  	int64_t gg = (int64_t)dgain << 8, gr = (int64_t)dgain * s_cam_wb_r, gb = (int64_t)dgain * s_cam_wb_b;
  	/* lavender (mk_ispfast.py): black level, gain and gamma of a 10-bit value per colour, one table each */
  	static int64_t lutFor[3] = { -1, -1, -1 };
-@@ -2044,7 +2140,7 @@ isp_fill_camera(SweetSurface *s)
- 		isp_shot_clean(va, yp, cp, W, H, dgain);
+@@ -2041,10 +2168,10 @@ isp_fill_camera(SweetSurface *s)
+ 	}
+ 	const int mean = (int)(ysum / ((uint64_t)W * H));
+ 	if (shot && !s_series.on) {             /* (mk_shot12.py) */
+-		isp_shot_clean(va, yp, cp, W, H, dgain);
++		isp_shot_clean(va, yp, cp, W, H, dgain, 0);
  	}
  	if (still) {                            /* (mk_cppstill.py) */
 -		if (!isp_still_out(W, H, fva, fyp, fcp)) {
@@ -849,24 +912,6 @@ index bc5de0a..e443990 100644
  			return -1;
  		}
  		va = fva;
-diff --git a/iokit/Kernel/arm/LavenderNeon.cpp b/iokit/Kernel/arm/LavenderNeon.cpp
-index fe22a0e..fef22c3 100644
---- a/iokit/Kernel/arm/LavenderNeon.cpp
-+++ b/iokit/Kernel/arm/LavenderNeon.cpp
-@@ -123,8 +123,12 @@ lv_neon_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, cons
- 		const uint32_t rows = c ? j.dh / 2 : j.dh, srows = c ? j.sh / 2 : j.sh;
- 		uint32_t at[2] = { ~0u, ~0u };
- 		uint8_t *d = c ? dc : dy;
--		for (uint32_t v = 0; v < rows; v++, d += dbpr) {
-+		/* (mk_vfefetch.py) enlarged in place: from the bottom up, a line is read before its place is written */
-+		const bool up = d <= s && s < d + dbpr;
-+		for (uint32_t n = 0; n < rows; n++) {
-+			const uint32_t v = up ? rows - 1 - n : n;
- 			uint32_t w;
-+			d = (c ? dc : dy) + (uint64_t)v * dbpr;
- 			const uint32_t y = scn_pos(0, j.stepy, v, c, srows, &w);
- 			for (uint32_t k = 0; k < (w != 0 ? 2u : 1u); k++) {
- 				if (at[(y + k) & 1] != y + k) {
 -- 
 2.53.0
 

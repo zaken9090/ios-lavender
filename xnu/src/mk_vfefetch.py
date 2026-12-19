@@ -7,7 +7,8 @@ idle VFE, and its bus can read a raw frame from memory (the stock driver's fetch
 while the preview goes on. Same black level, lens shading, hot pixels, demosaic, colours and tones as the preview's.
 
 The demosaic keeps the last 8 lines, the last one written is not good: the picture lacks 12 lines and as much of its width.
-- 12 megapixels: written into iOS's surface itself (4000 x 2992 of 4032 x 3024), then enlarged in place from the bottom up.
+- 12 megapixels: into a buffer of the GPU pool that is there for this picture only; the noise reduction reads its four tiles
+  straight from it; then enlarged into iOS's surface (4032 x 3024). No room in the pool: by the CPU.
 - smaller ones: into a buffer, through the noise reduction and enlarged as before; turned for the front camera on the way.
 Anything that does not fit, or a run that fails, goes by the CPU as before.
 
@@ -403,19 +404,6 @@ s = s.replace('''	vq_gone();                              /* (mk_vfefetch.py) */
 	(void)cam_rcg(0x3600, 0, "vfe0");''', '''	(void)cam_rcg(0x3600, 0, "vfe0");''')
 save(F, s)
 
-F = '/iokit/Kernel/arm/LavenderNeon.cpp'
-save(F, subs(F, load(F), [
-    ('''		for (uint32_t v = 0; v < rows; v++, d += dbpr) {
-			uint32_t w;
-''', '''		/* (mk_vfefetch.py) enlarged in place: from the bottom up, a line is read before its place is written */
-		const bool up = d <= s && s < d + dbpr;
-		for (uint32_t n = 0; n < rows; n++) {
-			const uint32_t v = up ? rows - 1 - n : n;
-			uint32_t w;
-			d = (c ? dc : dy) + (uint64_t)v * dbpr;
-'''),
-]))
-
 F = '/iokit/Kernel/arm/LavenderIsp.cpp'
 save(F, subs(F, load(F), [
     ('''isp_still_out(uint32_t w, uint32_t h, uint8_t *va, const struct sweet_surface_plane *yp, const struct sweet_surface_plane *cp)
@@ -430,6 +418,39 @@ save(F, subs(F, load(F), [
     ('''		if (!isp_still_out(W, H, fva, fyp, fcp)) {
 ''', '''		if (!isp_still_out(W, H, fva, fyp, fcp, W)) {
 '''),
+    # the tiles straight from the buffer the picture is in
+    ('''    uint32_t dg)
+{
+	static uint32_t py, pc;
+''', '''    uint32_t dg, uint64_t pa)
+{
+	static uint32_t py, pc;
+'''),
+    ('''		for (uint32_t y = 0; y < th; y++) {
+			memcpy(in + y * tw, va + yp->offset''', '''		uint64_t q[4] = { pl[0], pl[1], pl[2], pl[3] };
+		uint32_t qs[2] = { st[0], st[1] };
+		if (pa != 0) {                          /* (mk_vfefetch.py) the picture is in one piece: read there */
+			q[0] = pa + yp->offset + (uint64_t)y0 * yp->bytesPerRow + x0;
+			q[1] = pa + cp->offset + (uint64_t)(y0 / 2) * cp->bytesPerRow + x0;
+			qs[0] = yp->bytesPerRow;
+			sweet_dcache_flush((vm_offset_t)(va + yp->offset + (uint64_t)y0 * yp->bytesPerRow), th * yp->bytesPerRow);
+			sweet_dcache_flush((vm_offset_t)(va + cp->offset + (uint64_t)(y0 / 2) * cp->bytesPerRow), th / 2 * cp->bytesPerRow);
+		}
+		for (uint32_t y = 0; pa == 0 && y < th; y++) {
+			memcpy(in + y * tw, va + yp->offset'''),
+    ('''		for (uint32_t y = 0; y < th / 2; y++) {
+			memcpy(in + n + y * tw, va''', '''		for (uint32_t y = 0; pa == 0 && y < th / 2; y++) {
+			memcpy(in + n + y * tw, va'''),
+    ('''		sweet_dcache_flush((vm_offset_t)in, n * 3 / 2);
+		sweet_dcache_flush((vm_offset_t)out, n * 3 / 2);
+		if (!lv_cam_cpp_begin(pl, st, tw, th, dg)''', '''		if (pa == 0) {
+			sweet_dcache_flush((vm_offset_t)in, n * 3 / 2);
+		}
+		sweet_dcache_flush((vm_offset_t)out, n * 3 / 2);
+		if (!lv_cam_cpp_begin(q, qs, tw, th, dg)'''),
+    ('''		isp_shot_clean(va, yp, cp, W, H, dgain);
+''', '''		isp_shot_clean(va, yp, cp, W, H, dgain, 0);
+'''),
     ('''static int
 isp_fill_camera(SweetSurface *s)
 {
@@ -439,41 +460,61 @@ isp_fill_camera(SweetSurface *s)
  */
 extern "C" bool lv_cam_develop(uint64_t raw, uint64_t y, uint64_t c, const uint32_t a[7], const int32_t m[9]);
 extern "C" uint64_t lv_cam_shot_pa(void);
+extern "C" void topaz_gpu_pool_free(uint64_t pa, uint64_t size);
 
 static bool
 isp_develop_shot(SweetSurface *s, const uint32_t g[8])
 {
 	const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
 	const uint32_t W = yp->width & ~15u, H = yp->height & ~1u, h = g[1] - 12, w = (uint32_t)((uint64_t)h * W / H) & ~1u;
-	uint8_t *va = s->gpuPool && s->scanoutPhys != 0 ? (uint8_t *)topaz_gpu_pool_cached(s->scanoutPhys) : NULL;
-	if (va == NULL || yp->bytesPerRow != cp->bytesPerRow || yp->bytesPerRow < g[0] || W < g[0] || H < g[1] || w > g[0] ||
-	    s->pixelFormat != 0x34323066u) {
+	const uint32_t at = g[0] * (g[1] - 8) + 4096, len = at + g[0] * (g[1] - 8) / 2 + 4096, x = ((g[0] - w) / 2) & ~1u;
+	uint8_t *va = (uint8_t *)s->kernelAddress();
+	if (va == NULL || w > g[0] || s->pixelFormat != 0x34323066u) {
 		return false;
 	}
-	const uint32_t len = (uint32_t)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset), x = ((g[0] - w) / 2) & ~1u;
-	const uint32_t a[7] = { g[0], g[1], g[2], yp->bytesPerRow, s_cam_wb_r, s_cam_wb_b, g[3] };
-	const uint64_t t0 = mach_absolute_time();
-	sweet_dcache_flush((vm_offset_t)(va + yp->offset), len);
-	if (!lv_cam_develop(lv_cam_shot_pa(), s->scanoutPhys + yp->offset, s->scanoutPhys + cp->offset, a, s_isp_m)) {
+	void *nc = NULL;
+	const uint64_t t0 = mach_absolute_time(), pa = topaz_gpu_pool_alloc(len, &nc);
+	uint8_t *p = pa != 0 ? (uint8_t *)topaz_gpu_pool_cached(pa) : NULL;
+	const uint32_t a[7] = { g[0], g[1], g[2], g[0], s_cam_wb_r, s_cam_wb_b, g[3] };
+	bool ok = false;
+	uint64_t t1 = t0, t2 = t0;
+	if (p != NULL) {
+		sweet_dcache_flush((vm_offset_t)p, len);
+		ok = lv_cam_develop(lv_cam_shot_pa(), pa, pa + at, a, s_isp_m);
+		sweet_dcache_flush((vm_offset_t)p, len);
+	} else {
+		LOG("shot: no room for the hardware ISP's picture");
+	}
+	if (ok) {
+		t1 = t2 = mach_absolute_time();
+		if (!s_series.on) {
+			struct sweet_surface_plane np[2];
+			bzero(np, sizeof(np));
+			np[0].width = np[0].bytesPerRow = np[1].bytesPerRow = g[0];
+			np[0].height = h;
+			np[1].width = g[0] / 2;
+			np[1].height = h / 2;
+			np[1].offset = at;
+			isp_shot_clean(p, &np[0], &np[1], g[0], h, g[3], pa);
+			t2 = mach_absolute_time();
+		}
+		const uint32_t f[8] = { g[0], g[0], w, h, yp->bytesPerRow, cp->bytesPerRow, W, H };
+		ok = lv_neon_fit(p + x, p + at + x, va + yp->offset, va + cp->offset, f);
+		sweet_dcache_flush((vm_offset_t)p, len);        /* nothing of ours is left in the caches */
+	}
+	if (pa != 0) {
+		topaz_gpu_pool_free(pa, len);
+	}
+	if (!ok) {
 		return false;
 	}
-	const uint64_t t1 = mach_absolute_time();
-	sweet_dcache_flush((vm_offset_t)(va + yp->offset), len);
-	const uint32_t f[8] = { yp->bytesPerRow, cp->bytesPerRow, w, h, yp->bytesPerRow, cp->bytesPerRow, W, H };
-	if (!lv_neon_fit(va + yp->offset + x, va + cp->offset + x, va + yp->offset, va + cp->offset, f)) {
-		return false;
-	}
-	const uint64_t t2 = mach_absolute_time();
-	if (!s_series.on) {
-		isp_shot_clean(va, yp, cp, W, H, g[3]);
-	}
-	sweet_dcache_flush((vm_offset_t)(va + yp->offset), len);
+	sweet_dcache_flush((vm_offset_t)(va + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
 	sweet_surface_touch(s);
 	uint64_t ns0, ns1, ns2;
 	absolutetime_to_nanoseconds(t1 - t0, &ns0);
 	absolutetime_to_nanoseconds(t2 - t1, &ns1);
 	absolutetime_to_nanoseconds(mach_absolute_time() - t2, &ns2);
-	LOG("shot by the hardware ISP: developed in %llu us, enlarged in %llu us, the rest %llu us", ns0 / 1000, ns1 / 1000, ns2 / 1000);
+	LOG("shot by the hardware ISP: developed in %llu us, the noise reduction %llu us, enlarged in %llu us", ns0 / 1000, ns1 / 1000, ns2 / 1000);
 	return true;
 }
 
