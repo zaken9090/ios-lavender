@@ -223,6 +223,39 @@ unatomic(nir_builder *b, nir_intrinsic_instr *in, void *data)
    return true;
 }
 
+/*
+ * Metal's atomics in device memory. The slot of a device pointer is in a register; the Adreno 512 takes an SSBO atomic
+ * with the slot in a register for one on a 64-bit address (the fault of T18: data | next register << 32), and does the
+ * same atomic with the slot in the instruction (T3). So one atomic per slot, each behind a test of the pointer's.
+ */
+static bool
+global_atomic(nir_builder *b, nir_intrinsic_instr *in, void *data)
+{
+   (void)data;
+   if (in->intrinsic != nir_intrinsic_global_atomic && in->intrinsic != nir_intrinsic_global_atomic_swap)
+      return false;
+   bool swap = in->intrinsic == nir_intrinsic_global_atomic_swap, used = !nir_def_is_unused(&in->def);
+   b->cursor = nir_before_instr(&in->instr);
+   nir_def *slot = nir_unpack_64_2x32_split_y(b, in->src[0].ssa);
+   nir_def *off = nir_unpack_64_2x32_split_x(b, in->src[0].ssa);
+   nir_def *res = used ? nir_imm_intN_t(b, 0, in->def.bit_size) : NULL;
+   for (unsigned i = 0; i < LVMTL_SSBO_SLOTS; i++) {
+      nir_if *nif = nir_push_if(b, nir_ieq_imm(b, slot, i));
+      nir_def *v = swap
+         ? nir_ssbo_atomic_swap(b, in->def.bit_size, nir_imm_int(b, i), off, in->src[1].ssa, in->src[2].ssa,
+                                .atomic_op = nir_intrinsic_atomic_op(in))
+         : nir_ssbo_atomic(b, in->def.bit_size, nir_imm_int(b, i), off, in->src[1].ssa,
+                           .atomic_op = nir_intrinsic_atomic_op(in));
+      nir_pop_if(b, nif);
+      if (used)
+         res = nir_if_phi(b, v, res);
+   }
+   if (used)
+      nir_def_rewrite_uses(&in->def, res);
+   nir_instr_remove(&in->instr);
+   return true;
+}
+
 /* writable textures (Metal access::write / read_write): image_deref_* -> image_* with the gallium image slot =
  * Iridium's internal binding (LVMetal binds them with set_shader_images) */
 static bool
@@ -416,6 +449,7 @@ mem:
    NIR_PASS_V(s, nir_lower_explicit_io, nir_var_mem_push_const, nir_address_format_32bit_offset);
    NIR_PASS_V(s, nir_lower_explicit_io, nir_var_mem_ubo | nir_var_mem_ssbo, nir_address_format_32bit_index_offset);
    NIR_PASS_V(s, nir_lower_explicit_io, nir_var_mem_global, nir_address_format_64bit_global);
+   NIR_PASS_V(s, nir_shader_intrinsics_pass, global_atomic, nir_metadata_none, NULL);
    NIR_PASS_V(s, nir_shader_intrinsics_pass, lower_res, nir_metadata_control_flow, NULL);
    NIR_PASS_V(s, nir_shader_intrinsics_pass, widen_io, nir_metadata_control_flow, NULL);
    const nir_lower_mem_access_bit_sizes_options mo = { .callback = mem32, .modes = nir_var_mem_ssbo | nir_var_mem_ubo | nir_var_mem_shared,
