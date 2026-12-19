@@ -162,8 +162,14 @@ showed why:
 are within 1 level of green at all tones but the blackest (2). The framebuffer's own 4:2:0
 conversion (screenshots, pictures the CPU composes) rounds now too; it was one level greener.
 
-## Open (2026-12-19)
+## Dark tones in dim light (xnu 1543)
 
-- Dim light, hardware path (previews, video, the Live Photo movie): dark tones are purple by 4 to 17 of 255. Noise cannot go below
-  black and the white balance doubles what is left in red and blue. Photos fade chroma out near black (`mk_darkchroma.py`); the
-  hardware path does not yet.
+At 8x of gain and more the dark tones of previews, videos and the Live Photo movie were purple: noise cannot go below black, the
+colour matrix spreads it and is cut off at zero again, and the white balance has doubled red and blue. The hardware has no block
+known for this (the stock system leaves the chroma suppression off), so the CPU fades chroma by the luma before the noise reduction:
+nothing below a sixth of a limit, all from the limit on, 32 of 255 at 8x to 96 from 32x on. `mk_darkfade.py`, `lv_vfe_fade=100`
+(percent of the limit, 0: off).
+
+Measured on a black surface in a dim room (red and blue above green, of 255): photo preview +10/+6 -> +4/+2, video +5/+8 -> +1/+3,
+Slo-mo +12/+11 -> +3/+2, the same in the files. In good light nothing runs and nothing changes. It takes 2 ms a frame at 1504x1128 and
+3.4 at 1920x1080; Slo-mo's frame 12.7 instead of 9.1 ms, still 60 frames/s.
