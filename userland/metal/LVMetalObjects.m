@@ -1906,6 +1906,11 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	if (_pipe == nil || _pipe->_rec == NULL || lv_gpu() == NULL) {
 		return;
 	}
+	if ([_pipe->_name isEqualToString:@"kernelNccMatch"]) {
+		/* (ours, kernels/kernelNccMatch.comp: only the first row of a group works; 16 x 7 threads, a wave and three
+		 * quarters, stopped the GPU now and then) */
+		groups.height = block.height = 1;
+	}
 	const struct lvmc_rec *rec = _pipe->_rec;
 	struct lvmtl_dispatch d;
 	memset(&d, 0, sizeof(d));
