@@ -243,12 +243,6 @@ lv_gpu(void)
 		if (lv_bootarg("lv_kmark", 0) == 3) {
 			setenv("LVMTL_SYNC", "1", 1);           /* DIAG */
 		}
-		if (lv_bootarg("lv_gpu_bstack", -100) != -100) {
-			/* the branch stack told to an a5xx: reconvergence points + N; -1 half of them, as upstream (freedreno-a5xx-branchstack.patch) */
-			char v[16];
-			snprintf(v, sizeof(v), "%d", lv_bootarg("lv_gpu_bstack", -100));
-			setenv("FD_A5XX_BRANCHSTACK", v, 1);
-		}
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {

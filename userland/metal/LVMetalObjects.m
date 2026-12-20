@@ -2517,6 +2517,28 @@ lv_thumb(id enc, unsigned commit)
 							fprintf(stderr, "LVMetal: run %s\n", pk.UTF8String);
 							m0 = CFAbsoluteTimeGetCurrent();
 						}
+						/* DIAG lv_krep=N (with lv_kmark=3): the pyramid step N more times, each waited for: how often it stands */
+						static int krep = -1;
+						if (krep < 0) {
+							krep = lv_bootarg("lv_krep", 0);
+						}
+						if (krep > 0 && [pk hasPrefix:@"ksepGP7x7"]) {
+							static _Atomic unsigned runs, bads;
+							unsigned bad = 0;
+							for (int i = 0; i < krep; i++) {
+								const CFAbsoluteTime a0 = CFAbsoluteTimeGetCurrent();
+								g->dispatch(r.bytes);
+								g->flush(1);
+								bad += CFAbsoluteTimeGetCurrent() - a0 > 0.6;
+							}
+							runs += (unsigned)krep;
+							bads += bad;
+							const struct lvmtl_dispatch *kd = r.bytes;
+							if (bad != 0 || runs % ((unsigned)krep * 25) == 0) {
+								fprintf(stderr, "LVMetal: krep: %u of %d stood (groups %ux%u of %ux%u); %u of %u in all\n", bad, krep,
+								    kd->grid[0], kd->grid[1], kd->block[0], kd->block[1], (unsigned)bads, (unsigned)runs);
+							}
+						}
 						const bool slow = lv_bootarg("lv_kmark", 0) == 2;       /* DIAG: each alone, the slow ones told */
 						if (slow) {
 							m0 = CFAbsoluteTimeGetCurrent();
