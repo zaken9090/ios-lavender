@@ -1,0 +1,61 @@
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
+@@ -16,6 +16,20 @@
+ 
+ int fd5_lv_shared = 0;        /* not 0: that value instead (lvmtl's self-test) */
+ 
++/*
++ * lavender: FD_A5XX_CS_WAVES - how a compute program's register footprint is told to the A512, which takes in as many
++ * waves (32 threads) at once as it thinks fit its 48 vec4 of registers. 1: one wave at a time (25 full vec4 told at
++ * least); 2: the half registers told once more as full ones. FD_A5XX_CS_ALONE=1: the other stages are switched off
++ * for a compute batch, as a draw switches the compute stage off.
++ */
++#include <stdlib.h>
++static int
++fd5_lv_env(const char *name)
++{
++   const char *e = getenv(name);
++   return e ? atoi(e) : 0;
++}
++
+ /* maybe move to fd5_program? */
+ static void
+ cs_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring, struct ir3_shader_variant *v) assert_dt
+@@ -30,6 +44,28 @@
+    if (instrlen > 32)
+       instrlen = 0;
+ 
++   unsigned lv_full = i->max_reg + 1, lv_half = i->max_half_reg + 1;
++   static int lv_waves = -1, lv_alone;
++   if (lv_waves < 0) {
++      lv_alone = fd5_lv_env("FD_A5XX_CS_ALONE");
++      lv_waves = fd5_lv_env("FD_A5XX_CS_WAVES");
++   }
++   if (lv_waves == 1 && thrsz == TWO_QUADS)
++      lv_full = MAX2(lv_full, 25);
++   else if (lv_waves == 2 && lv_full < 48)
++      lv_full = MIN2(lv_full + (lv_half + 1) / 2, 48);
++   if (lv_alone) {
++      OUT_PKT4(ring, REG_A5XX_HLSQ_VS_CONFIG, 5);
++      for (unsigned n = 0; n < 5; n++)
++         OUT_RING(ring, 0x00000000);
++      OUT_PKT4(ring, REG_A5XX_HLSQ_VS_CNTL, 5);
++      for (unsigned n = 0; n < 5; n++)
++         OUT_RING(ring, 0x00000000);
++      OUT_PKT4(ring, REG_A5XX_SP_VS_CONFIG, 5);
++      for (unsigned n = 0; n < 5; n++)
++         OUT_RING(ring, 0x00000000);
++   }
++
+    OUT_PKT4(ring, REG_A5XX_SP_SP_CNTL, 1);
+    OUT_RING(ring, 0x00000000); /* SP_SP_CNTL */
+ 
+@@ -42,7 +78,7 @@
+    OUT_RING(ring,
+             A5XX_SP_CS_CTRL_REG0_THREADSIZE(thrsz) |
+                A5XX_SP_CS_CTRL_REG0_HALFREGFOOTPRINT(i->max_half_reg + 1) |
+-               A5XX_SP_CS_CTRL_REG0_FULLREGFOOTPRINT(i->max_reg + 1) |
++               A5XX_SP_CS_CTRL_REG0_FULLREGFOOTPRINT(lv_full) |
+                A5XX_SP_CS_CTRL_REG0_BRANCHSTACK(ir3_shader_branchstack_hw(v)) |
+                COND(instrlen != 0, A5XX_SP_CS_CTRL_REG0_BUFFER) |
+                0x2 /* XXX */);

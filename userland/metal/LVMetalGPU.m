@@ -243,6 +243,16 @@ lv_gpu(void)
 		if (lv_bootarg("lv_kmark", 0) == 3) {
 			setenv("LVMTL_SYNC", "1", 1);           /* DIAG */
 		}
+		/* TRY (freedreno-a5xx-waves.patch): lv_gpu_cswaves=1 one wave of a kernel at a time, 2 half registers told as
+		 * full ones; lv_gpu_csalone=1 the other stages off for a compute batch */
+		if (lv_bootarg("lv_gpu_cswaves", 0) != 0) {
+			char v[16];
+			snprintf(v, sizeof(v), "%d", lv_bootarg("lv_gpu_cswaves", 0));
+			setenv("FD_A5XX_CS_WAVES", v, 1);
+		}
+		if (lv_bootarg("lv_gpu_csalone", 0) != 0) {
+			setenv("FD_A5XX_CS_ALONE", "1", 1);
+		}
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {
