@@ -218,22 +218,6 @@ typedef struct {
 @end
 
 /* ---- MTLBuffer ---- */
-static _Atomic int lv_nbuf, lv_nbacked;  /* DIAG lv_mtl_memlog=1 */
-static _Atomic long lv_kbacked;
-
-static void
-lv_memlog(void)
-{
-	static int on = -1;
-	static _Atomic int k;
-	if (on < 0) {
-		on = lv_bootarg("lv_mtl_memlog", 0);
-	}
-	if (on && (++k & 127) == 0) {
-		fprintf(stderr, "LVMetal: memlog: %d buffers, %d with memory, %ld KB\n", (int)lv_nbuf, (int)lv_nbacked, (long)lv_kbacked);
-	}
-}
-
 /*
  * The memory comes with the first use (-lv_back: the CPU asks for the contents, the GPU for the buffer, a texture is
  * made on it), as on a device where an untouched page costs nothing. iOS makes whole sets of effects it only wants
@@ -251,8 +235,6 @@ lv_memlog(void)
 		}
 		_length = length;
 		_resourceOptions = options;
-		lv_nbuf++;
-		lv_memlog();
 		if (bytes != NULL || !lazy) {
 			if ([self lv_back] == NULL) {
 				return nil;
@@ -286,8 +268,6 @@ lv_memlog(void)
 				_freeWhenDone = YES;
 			}
 			memset(_mem, 0, sz ? sz : 16384);
-			lv_nbacked++;
-			lv_kbacked += (long)(sz ? sz : 16384) / 1024;
 			atomic_store_explicit(&_backed, _mem, memory_order_release);
 		}
 	}
@@ -308,12 +288,6 @@ lv_memlog(void)
 
 - (void)dealloc
 {
-	lv_nbuf--;
-	if (_mem != NULL) {
-		lv_nbacked--;
-		lv_kbacked -= (long)(((_length + 16383) & ~(size_t)16383) ?: 16384) / 1024;
-	}
-	lv_memlog();
 	if (_freeWhenDone) {
 		free(_mem);
 	}
