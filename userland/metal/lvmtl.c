@@ -65,6 +65,7 @@ struct lvmtl_res {
    /* a view of one level and slice on (lvmtl_texture_view): its first ones, and how many (levels 0: no view) */
    uint8_t level, levels;
    uint16_t slice, slices;
+   enum pipe_format as;                /* a view that reads the same bits in another format, else NONE (0) */
    bool mips;                          /* the levels after the first hold something (a view of one was made) */
 };
 
@@ -1151,11 +1152,11 @@ lvmtl_res_destroy(lvmtl_res *r)
 
 /*
  * -[MTLTexture newTextureViewWithPixelFormat:textureType:levels:slices:] past the first level or slice: the same memory,
- * bound from there on (MPS makes its pyramids so: each level is drawn from the one before it). The format is the
- * texture's own.
+ * bound from there on (MPS makes its pyramids so: each level is drawn from the one before it). format: another one of as
+ * many bytes a pixel, 0 the texture's own.
  */
 LVMTL_EXPORT lvmtl_res *
-lvmtl_texture_view(lvmtl_res *tex, unsigned level, unsigned levels, unsigned slice, unsigned slices)
+lvmtl_texture_view(lvmtl_res *tex, unsigned level, unsigned levels, unsigned slice, unsigned slices, unsigned format)
 {
    if (!tex || !levels || !slices || level + levels > tex->pr->last_level + 1u || slice + slices > tex->pr->array_size)
       return NULL;
@@ -1168,6 +1169,7 @@ lvmtl_texture_view(lvmtl_res *tex, unsigned level, unsigned levels, unsigned sli
    r->levels = levels;
    r->slice = slice;
    r->slices = slices;
+   r->as = format ? mtl_format(format) : PIPE_FORMAT_NONE;
    if (level && !tex->mips) {
       tex->mips = true;
       pipe_sampler_view_reference(&tex->view, NULL);
@@ -1180,7 +1182,7 @@ static struct pipe_surface *
 surface(lvmtl_res *r, unsigned level, unsigned slice)
 {
    struct pipe_surface t = { 0 };
-   t.format = r->pr->format;
+   t.format = r->as ? r->as : r->pr->format;
    t.u.tex.level = r->level + level;
    t.u.tex.first_layer = t.u.tex.last_layer = r->slice + slice;
    return pctx->create_surface(pctx, r->pr, &t);
@@ -1248,7 +1250,7 @@ view(lvmtl_res *r)
 {
    if (!r->view) {
       struct pipe_sampler_view t;
-      u_sampler_view_default_template(&t, r->pr, r->pr->format);
+      u_sampler_view_default_template(&t, r->pr, r->as ? r->as : r->pr->format);
       if (r->levels) {
          t.u.tex.first_level = r->level;
          t.u.tex.last_level = r->level + r->levels - 1;
@@ -1358,7 +1360,7 @@ bind_stage(enum pipe_shader_type st, const struct lvmtl_stage *s)
          if (!s->img[i])
             continue;
          iv[i].resource = s->img[i]->pr;
-         iv[i].format = s->img[i]->pr->format;
+         iv[i].format = s->img[i]->as ? s->img[i]->as : s->img[i]->pr->format;
          iv[i].access = iv[i].shader_access = PIPE_IMAGE_ACCESS_READ_WRITE;
          iv[i].u.tex.last_layer = s->img[i]->pr->array_size - 1;
          if (s->img[i]->levels) {

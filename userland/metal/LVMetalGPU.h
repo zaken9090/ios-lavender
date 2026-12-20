@@ -39,7 +39,7 @@ struct lvmtl_api {
 	void (*pass_end)(void);
 	void (*flush)(int);
 	void (*dispatch)(const struct lvmtl_dispatch *);
-	lvmtl_res *(*texture_view)(lvmtl_res *, unsigned, unsigned, unsigned, unsigned);
+	lvmtl_res *(*texture_view)(lvmtl_res *, unsigned, unsigned, unsigned, unsigned, unsigned);
 	void (*note)(lvmtl_res *, char *, size_t);
 	void (*buffer_copy)(lvmtl_res *, size_t, lvmtl_res *, size_t, size_t);
 	void (*texture_download)(lvmtl_res *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, size_t);

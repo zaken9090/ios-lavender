@@ -449,14 +449,15 @@ typedef struct {
 
 /* a view of levels and slices of another texture (not from its first ones: those are the texture itself, see
  * newTextureViewWithPixelFormat:) */
-- (instancetype)initViewOf:(LVTexture *)t type:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices
+- (instancetype)initViewOf:(LVTexture *)t format:(MTLPixelFormat)format type:(MTLTextureType)type levels:(NSRange)levels
+                    slices:(NSRange)slices
 {
 	if ((self = [super initWithDevice:t.device])) {
 		_parent = t->_parent ?: t;
 		_viewLevel = t->_viewLevel + levels.location;
 		_viewSlice = t->_viewSlice + slices.location;
 		_textureType = type;
-		_pixelFormat = t->_pixelFormat;
+		_pixelFormat = format;
 		_width = MAX(t->_width >> levels.location, 1u);
 		_height = MAX(t->_height >> levels.location, 1u);
 		_depth = 1;
@@ -530,7 +531,8 @@ typedef struct {
 		@synchronized (self) {
 			if (_gpu == NULL && !_gpuTried && whole != NULL && g->texture_view != NULL) {
 				_gpuTried = YES;
-				_gpu = g->texture_view(whole, (unsigned)_viewLevel, (unsigned)_mipmapLevelCount, (unsigned)_viewSlice, (unsigned)_slices);
+				_gpu = g->texture_view(whole, (unsigned)_viewLevel, (unsigned)_mipmapLevelCount, (unsigned)_viewSlice, (unsigned)_slices,
+				    _pixelFormat != _parent->_pixelFormat ? (unsigned)_pixelFormat : 0);
 				if (_gpu == NULL) {
 					fprintf(stderr, "LVMetal: no view of %lux%lu fmt %lu, level %lu, slice %lu\n", (unsigned long)_parent->_width,
 					    (unsigned long)_parent->_height, (unsigned long)_pixelFormat, (unsigned long)_viewLevel, (unsigned long)_viewSlice);
@@ -972,8 +974,21 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat
 {
-	(void)pixelFormat;
-	return self;
+	return [self newTextureViewWithPixelFormat:pixelFormat textureType:_textureType levels:NSMakeRange(0, _mipmapLevelCount)
+	    slices:NSMakeRange(0, _slices)];
+}
+
+/* formats of whole numbers: a kernel reads the bits as they are (the photo's depth: RGBA8 pixels as R32Uint) */
+static bool
+lv_integer(MTLPixelFormat f)
+{
+	switch ((NSUInteger)f) {
+	case 13: case 14: case 23: case 24: case 33: case 34: case 53: case 54: case 63: case 64: case 73: case 74: case 91:
+	case 103: case 104: case 113: case 114: case 123: case 124:
+		return true;
+	default:
+		return false;
+	}
 }
 
 /*
@@ -983,20 +998,23 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)type
                                          levels:(NSRange)levels slices:(NSRange)slices
 {
-	(void)pixelFormat;
+	/* (other formats than those of whole numbers are still the texture's own: an sRGB view is not one) */
+	const bool bits = pixelFormat != _pixelFormat && lv_integer(pixelFormat) != lv_integer(_pixelFormat) &&
+	    lv_bpp(pixelFormat) == lv_bpp(_pixelFormat);
 	const bool can = _iosurface == NULL && _memOwner == nil && levels.length != 0 && slices.length != 0 &&
 	    NSMaxRange(levels) <= _mipmapLevelCount && NSMaxRange(slices) <= _slices && _textureType != MTLTextureType3D &&
-	    (levels.location == 0 || (_usage & MTLTextureUsageShaderWrite));
-	if (levels.location == 0 && slices.location == 0) {
+	    ((levels.location == 0 && !bits) || (_usage & MTLTextureUsageShaderWrite));
+	if (levels.location == 0 && slices.location == 0 && !bits) {
 		return self;
 	}
 	static int told;
 	if (told++ < 8) {
-		fprintf(stderr, "LVMetal: texture view type %lu -> %lu, levels %lu+%lu, slices %lu+%lu: %s\n",
-		    (unsigned long)_textureType, (unsigned long)type, (unsigned long)levels.location, (unsigned long)levels.length,
+		fprintf(stderr, "LVMetal: texture view format %lu -> %lu, type %lu -> %lu, levels %lu+%lu, slices %lu+%lu: %s\n",
+		    (unsigned long)_pixelFormat, (unsigned long)pixelFormat, (unsigned long)_textureType, (unsigned long)type,
+		    (unsigned long)levels.location, (unsigned long)levels.length,
 		    (unsigned long)slices.location, (unsigned long)slices.length, can ? "a view" : "the whole texture");
 	}
-	return can ? [[LVTexture alloc] initViewOf:self type:type levels:levels slices:slices] : self;
+	return can ? [[LVTexture alloc] initViewOf:self format:bits ? pixelFormat : _pixelFormat type:type levels:levels slices:slices] : self;
 }
 
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)type

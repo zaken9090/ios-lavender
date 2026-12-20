@@ -160,7 +160,9 @@ void lvmtl_texture_upload(lvmtl_res *tex, unsigned level, unsigned slice, unsign
                           unsigned w, unsigned h, unsigned d, const void *data, size_t row_bytes, size_t image_bytes);
 /* read a texture back (after the GPU drew into it): waits for the GPU work that writes it */
 /* a view of levels and slices of a texture (the memory is shared; NULL: it has not got them) */
-lvmtl_res *lvmtl_texture_view(lvmtl_res *tex, unsigned level, unsigned levels, unsigned slice, unsigned slices);
+/* format: how its bits are read, 0 as the texture's */
+lvmtl_res *lvmtl_texture_view(lvmtl_res *tex, unsigned level, unsigned levels, unsigned slice, unsigned slices,
+                              unsigned format);
 void lvmtl_note(lvmtl_res *tex, char *out, size_t n);
 void lvmtl_texture_download(lvmtl_res *tex, unsigned level, unsigned slice, unsigned x, unsigned y, unsigned w,
                             unsigned h, void *data, size_t row_bytes);
