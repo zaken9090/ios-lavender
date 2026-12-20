@@ -210,6 +210,17 @@ The pair: the main's 2000x1500 is 0.5413 of its size in the second's 1296x972, t
 The telephoto channel (xnu 1550, `lv_cam_tele=1`, off by default): iOS joins channel 0 (wide) and channel 1 (telephoto) in its dual
 camera. Channel 1 is the middle half of the main camera's picture, what the user sees in Portrait; channel 0 then is the second camera's
 (xnu 1553, `lv_cam_duo`), only there to measure the depth. The pair's calibration is answered by command 0x7002 (xnu 1552).
+The ISP's platform number decides which modules H10ISP looks for. Ours had a rear and a front one only; with it iOS refuses the whole
+camera as soon as a telephoto shows up. With `lv_cam_tele=1` the kernel answers 0xa1: rear, rear telephoto, front, no infrared.
+
+While both channels run, H10ISP holds a frame until its partner is there (`H10ISPGraphFrameSyncNode`). It finds partners by a word in
+section 0 of the metadata, +0x1f8: bit 31 valid, four bits how many belong together, 24 bits the tick's number. Without it the preview
+stays black. Section 0's +0x1ca names the channel. Portrait's photo is command 0x247: the layout of 0x222, sent to the telephoto alone,
+but each still is expected of both channels, again with one tag.
+
+After a run of both cameras the ISPIF must be reset with CSID0's clocks on (its RDI1 takes them), and RDI1 is switched off before the
+second sensor stops. Otherwise the reset never ends and the main camera gives no frames.
+
 With the telephoto present iOS prepares Portrait's renderer at mediaserverd's start: 86-104 MB, over its limit of 75 (xnu 1551).
 
 The live depth (xnu 1554, `lv_cam_depth`): iOS asks the ISP for the buffer pools of its depth engine (command 0x116) and expects one more
