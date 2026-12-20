@@ -1,32 +1,55 @@
-From 98aff40fb0ae6832782eebcdf1c54901988a9738 Mon Sep 17 00:00:00 2001
+From 20babf3b668d2e626539423471fbffd2e2abd887 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 01:48:18 +0000
+Date: Sun, 20 Dec 2026 01:56:46 +0000
 Subject: [PATCH] lavender: mediaserverd has room for the GPU driver that lives
  in it
 
 ---
- bsd/kern/kern_memorystatus.c | 8 ++++++++
- 1 file changed, 8 insertions(+)
+ bsd/kern/kern_memorystatus.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
 
 diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
-index 24ecbf3..2086f31 100644
+index 24ecbf3..4585ede 100644
 --- a/bsd/kern/kern_memorystatus.c
 +++ b/bsd/kern/kern_memorystatus.c
-@@ -2375,6 +2375,14 @@ memorystatus_update(proc_t p, int priority, uint64_t user_data, boolean_t is_ass
+@@ -2358,6 +2358,15 @@ current_task_can_use_entitled_range()
+  *		non-0	Failure
+  */
+ 
++/* lavender (mk_msdlimit.py): the GPU driver's memory is in mediaserverd here: no limit under 75 + lv_msd_extra (60) MB */
++static int32_t
++lv_msd_limit(int32_t mb)
++{
++	uint32_t extra = 60;
++	(void)PE_parse_boot_argn("lv_msd_extra", &extra, sizeof(extra));
++	return mb > 0 && mb < 75 + (int32_t)extra ? 75 + (int32_t)extra : mb;
++}
++
+ int
+ memorystatus_update(proc_t p, int priority, uint64_t user_data, boolean_t is_assertion, boolean_t effective, boolean_t update_memlimit,
+     int32_t memlimit_active, boolean_t memlimit_active_is_fatal,
+@@ -2375,6 +2384,10 @@ memorystatus_update(proc_t p, int priority, uint64_t user_data, boolean_t is_ass
  		memlimit_active = memlimit_inactive = -1;
  		memlimit_active_is_fatal = memlimit_inactive_is_fatal = FALSE;
  	}
-+	/* lavender (mk_msdlimit.py): the GPU driver's memory is in the process here */
 +	if (update_memlimit && strcmp(p->p_name, "mediaserverd") == 0) {
-+		uint32_t extra = 60;
-+		(void)PE_parse_boot_argn("lv_msd_extra", &extra, sizeof(extra));
-+		memlimit_active += memlimit_active > 0 ? (int32_t)extra : 0;
-+		memlimit_inactive += memlimit_inactive > 0 ? (int32_t)extra : 0;
-+		printf("LV: mediaserverd's memory limit: %d MB active, %d inactive\n", memlimit_active, memlimit_inactive);
++		memlimit_active = lv_msd_limit(memlimit_active);
++		memlimit_inactive = lv_msd_limit(memlimit_inactive);
 +	}
  #endif
  
  	memorystatus_log_info("memorystatus_update: changing (%s) pid %d: priority %d, user_data 0x%llx\n",
+@@ -7699,6 +7712,10 @@ memorystatus_set_memlimit_properties_internal(proc_t p, memorystatus_memlimit_pr
+ 		p_entry->memlimit_active = p_entry->memlimit_inactive = -1;
+ 		p_entry->memlimit_active_attr = p_entry->memlimit_inactive_attr = 0;
+ 	}
++	if (strcmp(p->p_name, "mediaserverd") == 0) {
++		p_entry->memlimit_active = lv_msd_limit(p_entry->memlimit_active);
++		p_entry->memlimit_inactive = lv_msd_limit(p_entry->memlimit_inactive);
++	}
+ #endif
+ 	int error = 0;
+ 
 -- 
 2.53.0
 
