@@ -1,6 +1,6 @@
-From 58018e685e3c8646fbbdb1df6feaef1778b84b68 Mon Sep 17 00:00:00 2001
+From 38317a324f2e324f931a8df1580c8a069518a7b6 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 03:16:54 +0000
+Date: Sun, 20 Dec 2026 03:29:15 +0000
 Subject: [PATCH] lavender: the telephoto channel (lv_cam_tele=1)
 
 ---
