@@ -211,3 +211,12 @@ The telephoto channel (xnu 1550, `lv_cam_tele=1`, off by default): iOS joins cha
 camera. Channel 1 is the middle half of the main camera's picture, what the user sees in Portrait; channel 0 then is the second camera's
 (xnu 1553, `lv_cam_duo`), only there to measure the depth. The pair's calibration is answered by command 0x7002 (xnu 1552).
 With the telephoto present iOS prepares Portrait's renderer at mediaserverd's start: 86-104 MB, over its limit of 75 (xnu 1551).
+
+The live depth (xnu 1554, `lv_cam_depth`): iOS asks the ISP for the buffer pools of its depth engine (command 0x116) and expects one more
+surface in a frame's completion, plus the scale and the offset of its values in the frame's metadata. The kernel computes the map: both
+pictures at 320x240, block matching of their gradients over 40 shifts in NEON on a thread of its own, unsure places marked invalid;
+iOS fills and filters it along the picture. `lv_cam_dfake=1` sends a round foreground instead, `lv_cam_dx` / `lv_cam_dy` (512 = 0) move
+the second picture.
+
+The renderer's shaders (five of iOS's libraries, 179 kernels) came into the local cache on 2026-12-20. Two are left out: one step of the
+photo depth filter (a buffer Iridium cannot type) and the colour cubes of the lighting effects.
