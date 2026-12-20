@@ -1,6 +1,6 @@
-From eb6c124a18a95e2bb1cc8c8fe20c463523e4adba Mon Sep 17 00:00:00 2001
+From abb6a74a9ccb742c7a06042cc49744aea988a0c0 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 02:47:14 +0000
+Date: Sun, 20 Dec 2026 02:50:31 +0000
 Subject: [PATCH] lavender: The calibration of the two back cameras
 
 ---
@@ -8,10 +8,10 @@ Subject: [PATCH] lavender: The calibration of the two back cameras
  1 file changed, 17 insertions(+), 1 deletion(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 8ca2a70..9df02e2 100644
+index ff74237..6debae3 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -3314,6 +3314,22 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -3323,6 +3323,22 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  		isp_put32(buf, len, 12, s_isp_ch);
  		what = "config: timestamp clock rate, channels";
  		break;
@@ -34,7 +34,7 @@ index 8ca2a70..9df02e2 100644
  	case 0x10d:
  		if (isp_present(a0)) {
  			isp_put32(buf, len, 0x20, a0 == 0 ? s_isp_sensor : a0 == 1 ? 0x353 : 0x354);
-@@ -3338,7 +3354,7 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -3347,7 +3363,7 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  			(void)PE_parse_boot_argn("lv_cam_afcap", &afcap, sizeof(afcap));
  			isp_put32(buf, len, 0x30, a0 <= 1 && afcap ? 1 : 0);
  		}

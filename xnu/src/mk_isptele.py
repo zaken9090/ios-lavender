@@ -282,13 +282,28 @@ sub('''	if (s_series.n != 0 && isp_has_pair(po + 2, po + 3)) {    /* (mk_isphdr.
 ''', '''	if (s_series.n != 0 && s_series_tele && isp_has_pair(ISP_TP + 2, ISP_TP + 3)) { /* lavender (mk_isptele.py) */
 		s_isp_po = ISP_TP;
 		s_isp_crop2 = true;
-		s_sync_tag++;
-		s_sync_of = 1;
 		isp_series();
 		s_isp_po = po;
 		s_isp_crop2 = po != 0;
 	}
 	if (s_series.n != 0 && !s_series_tele && isp_has_pair(po + 2, po + 3)) {  /* (mk_isphdr.py) */
+''')
+# the series of a synchronized pair: H10ISP expects each of its frames of both channels, the two of a pair with one tag
+sub('''		isp_still(&bi, &bm);
+		s_series.i++;
+''', '''		struct isp_buf wi, wm;          /* lavender (mk_isptele.py) */
+		const bool pair = s_series_tele && s_isp_po != 0 && isp_take_pair(2, 3, &wi, &wm);
+		s_sync_tag++;
+		s_sync_of = pair ? 2 : 1;
+		isp_still(&bi, &bm);
+		if (pair) {
+			s_isp_po = 0;
+			s_isp_crop2 = false;
+			isp_still(&wi, &wm);
+			s_isp_po = ISP_TP;
+			s_isp_crop2 = true;
+		}
+		s_series.i++;
 ''')
 # each channel's own first calls in the buffers' log
 sub('			if (s_isp_sess_sends < 3 && i < 2) {', '			if ((s_isp_sess_sends < 3 || (b.pool >= 4 && s_isp_sess_sends < 40)) && i < 1 + (s_isp_sess_sends < 3)) {      /* (mk_isptele.py) */')
