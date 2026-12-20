@@ -1,0 +1,50 @@
+From 1ab9db3c681b08e888f02b948edb3b2b929923f5 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 20 Dec 2026 05:05:50 +0000
+Subject: [PATCH] lavender: DIAG the panic names both sides
+
+---
+ iokit/Kernel/arm/RedwoodGPU.cpp | 5 +++++
+ osfmk/arm/pmap/pmap.c           | 6 ++++--
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index a971aae..f81699e 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -203,9 +203,14 @@ static struct {
+ 	uint32_t lets, held, most;
+ } gLvGB;
+ 
++extern "C" { uint64_t lv_free_va, lv_free_size, lv_free_info; }
+ static void
+ lv_gb_release(IOMemoryDescriptor * memory, uint64_t size, bool own)
+ {
++	IOBufferMemoryDescriptor * lv_b = OSDynamicCast(IOBufferMemoryDescriptor, memory);
++	lv_free_va = lv_b != NULL ? (uint64_t)lv_b->getBytesNoCopy() : 0;
++	lv_free_size = size;
++	lv_free_info = ((uint64_t)memory->getRetainCount() << 32) | (uint64_t)proc_selfpid();
+ 	if (own) {
+ 		int rc = memory->getRetainCount();
+ 
+diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
+index 3e082c2..b4443bb 100644
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2816,9 +2816,11 @@ pmap_assert_free(ppnum_t ppnum)
+ 		pmap_t pmap = ptep_get_pmap(first_ptep);
+ 		const char *type = (pmap == kernel_pmap) ? "Kernel" : "User";
+ 
++		extern uint64_t lv_free_va, lv_free_size, lv_free_info;
+ 		panic("%s: Found at least one mapping to %#llx. First PTEP (%p) is a "
+-		    "%s CPU mapping (pmap: %p)",
+-		    __func__, (uint64_t)pa, first_ptep, type, pmap);
++		    "%s CPU mapping (pmap: %p) va %#llx pte %#llx; GPU buffer freed: %#llx + %#llx info %#llx",
++		    __func__, (uint64_t)pa, first_ptep, type, pmap, (uint64_t)ptep_get_va(first_ptep),
++		    (uint64_t)*first_ptep, lv_free_va, lv_free_size, lv_free_info);
+ 	}
+ }
+ #endif
+-- 
+2.53.0
+
