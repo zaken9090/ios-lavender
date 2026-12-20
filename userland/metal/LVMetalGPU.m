@@ -243,8 +243,8 @@ lv_gpu(void)
 		if (lv_bootarg("lv_kmark", 0) == 3) {
 			setenv("LVMTL_SYNC", "1", 1);           /* DIAG */
 		}
-		/* TRY (freedreno-a5xx-waves.patch): lv_gpu_cswaves=1 one wave of a kernel at a time, 2 half registers told as
-		 * full ones; lv_gpu_csalone=1 the other stages off for a compute batch */
+		/* TRY (freedreno-a5xx-waves.patch): lv_gpu_cswaves=1 one wave of a kernel at a time, 3 a fifth more registers told than
+		 * used; lv_gpu_csalone=1 the other stages off for a compute batch */
 		if (lv_bootarg("lv_gpu_cswaves", 0) != 0) {
 			char v[16];
 			snprintf(v, sizeof(v), "%d", lv_bootarg("lv_gpu_cswaves", 0));

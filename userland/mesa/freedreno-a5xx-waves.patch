@@ -7,7 +7,7 @@
 +/*
 + * lavender: FD_A5XX_CS_WAVES - how a compute program's register footprint is told to the A512, which takes in as many
 + * waves (32 threads) at once as it thinks fit its 48 vec4 of registers. 1: one wave at a time (25 full vec4 told at
-+ * least); 2: the half registers told once more as full ones. FD_A5XX_CS_ALONE=1: the other stages are switched off
++ * least); 3: a fifth more told, so that the waves taken in fill 40 vec4 at most. FD_A5XX_CS_ALONE=1: the other stages are switched off
 + * for a compute batch, as a draw switches the compute stage off.
 + */
 +#include <stdlib.h>
@@ -31,10 +31,14 @@
 +      lv_alone = fd5_lv_env("FD_A5XX_CS_ALONE");
 +      lv_waves = fd5_lv_env("FD_A5XX_CS_WAVES");
 +   }
-+   if (lv_waves == 1 && thrsz == TWO_QUADS)
++   if (v->has_barrier || thrsz != TWO_QUADS || lv_full >= 48) {
++      /* (a group that meets at a barrier needs all its waves at once: ir3_ra.c keeps those small) */
++   } else if (lv_waves == 1) {
 +      lv_full = MAX2(lv_full, 25);
-+   else if (lv_waves == 2 && lv_full < 48)
-+      lv_full = MIN2(lv_full + (lv_half + 1) / 2, 48);
++   } else if (lv_waves == 3) {
++      unsigned h = (lv_half + 1) / 2, f = lv_full + h;
++      lv_full = MIN2(MAX2(lv_full, (f * 48 + 39) / 40 - h), 48);
++   }
 +   if (lv_alone) {
 +      OUT_PKT4(ring, REG_A5XX_HLSQ_VS_CONFIG, 5);
 +      for (unsigned n = 0; n < 5; n++)
