@@ -29,7 +29,15 @@ static uint32_t s_isp_tele;             /* lv_cam_tele */
 static uint32_t s_isp_po;               /* the pools the camera's frames go to: 0, or ISP_TP when the telephoto runs alone */
 static volatile uint32_t s_isp_still_req2;      /* stills asked for on the telephoto while both run */
 static uint32_t s_isp_meta_ch = ~0u;
+static bool s_isp_crop2;                /* the picture is the middle half of the sensor's: the telephoto's field */
 ''')
+sub('''	const uint32_t rx0 = ((rw - rwu) / 2) & ~1u, ry0 = ((rh - rhu) / 2) & ~1u;
+	/* lavender (mk_cppstill.py)''', '''	if (s_isp_crop2) {                      /* lavender (mk_isptele.py) */
+		rwu = (rwu / 2) & ~1u;
+		rhu = (rhu / 2) & ~1u;
+	}
+	const uint32_t rx0 = ((rw - rwu) / 2) & ~1u, ry0 = ((rh - rhu) / 2) & ~1u;
+	/* lavender (mk_cppstill.py)''')
 sub('static volatile uint32_t s_isp_run;     /* streaming: sel 58 .. sel 59 */',
     'static volatile uint32_t s_isp_run;     /* streaming: sel 58 .. sel 59; bit 1: the telephoto (mk_isptele.py) */')
 sub('	while (s_series.i < s_series.of && isp_take_pair(2, 3, &bi, &bm)) {',
@@ -46,6 +54,7 @@ sub('''isp_frame_tick(thread_call_param_t, thread_call_param_t)
 	}
 	const uint32_t po = s_isp_run == 2 ? ISP_TP : 0;        /* lavender (mk_isptele.py) */
 	s_isp_po = po;
+	s_isp_crop2 = po != 0;
 ''')
 a = s.index('	if (s_series.n != 0 && isp_has_pair(2, 3)) {    /* (mk_isphdr.py) */')
 b = s.index('	/* lavender (mk_ispsesslog.py): no pair for 30 ticks', a)
@@ -59,14 +68,38 @@ s = s[:a] + seg + s[b:]
 sub('''		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvideo.py) */
 ''', '''		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvideo.py) */
 		if (s_isp_run == 3) {
-			isp_second(fno, now);           /* lavender (mk_isptele.py) */
+			isp_second(fno, now, bi.sid);   /* lavender (mk_isptele.py) */
 		}
 ''')
 sub('''static void
 isp_frame_tick(thread_call_param_t, thread_call_param_t)
-{''', '''/* lavender (mk_isptele.py): the telephoto's frame beside the back camera's: the same time stamp */
+{''', '''/* lavender (mk_isptele.py): the telephoto's frame beside the back camera's: the same time stamp, the middle half of its picture */
 static void
-isp_second(uint32_t fno, uint64_t now)
+isp_tele_fill(SweetSurface *d, SweetSurface *w, uint32_t fno)
+{
+	const struct sweet_surface_plane *dy = &d->planes[0], *dc = &d->planes[1], *y = NULL, *c = NULL;
+	const uint8_t *sv = w != NULL ? (const uint8_t *)w->kernelAddress() : NULL;
+	uint8_t *dv = (uint8_t *)d->kernelAddress();
+	if (s_isp_seen && sv != NULL && dv != NULL && w->planeCount >= 2 && d->planeCount >= 2 && w->pixelFormat == d->pixelFormat) {
+		y = &w->planes[0];
+		c = &w->planes[1];
+		const uint32_t x0 = (y->width / 4) & ~1u, y0 = (y->height / 4) & ~1u;
+		const uint32_t g[8] = { y->bytesPerRow, c->bytesPerRow, (y->width / 2) & ~1u, (y->height / 2) & ~1u, dy->bytesPerRow,
+			                dc->bytesPerRow, dy->width & ~15u, dy->height & ~1u };
+		if (isp_fit(sv + y->offset + (uint64_t)y0 * y->bytesPerRow + x0, sv + c->offset + (uint64_t)(y0 / 2) * c->bytesPerRow + x0,
+		    dv + dy->offset, dv + dc->offset, g)) {
+			sweet_dcache_flush((vm_offset_t)(dv + dy->offset), (unsigned)(dc->offset + (uint64_t)dc->bytesPerRow * dc->height -
+			    dy->offset));
+			sweet_surface_touch(d);
+			return;
+		}
+	}
+	isp_fill_pattern(d, fno);
+}
+
+/* wide: the back camera's picture of this tick */
+static void
+isp_second(uint32_t fno, uint64_t now, uint32_t wide)
 {
 	struct isp_buf bi, bm, b2;
 	static uint32_t sent;
@@ -74,7 +107,9 @@ isp_second(uint32_t fno, uint64_t now)
 	if (s_isp_still_req2 != 0 && isp_take_pair(ISP_TP + 2, ISP_TP + 3, &bi, &bm)) {
 		s_isp_still_req2--;
 		LOG("t=%u telephoto still: image %u", isp_ms(), bi.sid);
+		s_isp_crop2 = true;
 		isp_still(&bi, &bm);
+		s_isp_crop2 = false;
 	}
 	bool go = isp_take_pair(ISP_TP + 1, ISP_TP, &bi, &bm);
 	const bool two = go && isp_take_img(ISP_TP + 4, &b2);
@@ -82,12 +117,14 @@ isp_second(uint32_t fno, uint64_t now)
 		return;
 	}
 	SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid), *s2 = two ? sweet_surface_copy(b2.sid) : NULL;
+	SweetSurface *sw = sweet_surface_copy(wide);
 	if (si != NULL) {
-		isp_fill_pattern(si, fno);
+		isp_tele_fill(si, sw, fno);
 	}
 	if (s2 != NULL) {
-		isp_fill_pattern(s2, fno);
+		isp_tele_fill(s2, sw, fno);
 	}
+	OSSafeReleaseNULL(sw);
 	uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
 	if (m != NULL) {
 		memcpy(m + 4, &now, 8);
