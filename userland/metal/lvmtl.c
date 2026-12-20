@@ -70,6 +70,10 @@ struct lvmtl_res {
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+/* from lvmtl_pass_begin to lvmtl_pass_end: there is one context, and its targets are the pass's. Command buffers are committed on
+ * several threads at once (a photo's fusion beside Portrait's preview): without it one drew into the other's targets, and
+ * a photo came out green or black in parts. */
+static pthread_mutex_t pass_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct pipe_screen *screen;
 static struct pipe_context *pctx;
 static int query_fd = -1, inited;
@@ -1204,6 +1208,7 @@ lvmtl_pass_begin(const struct lvmtl_pass *p)
 {
    union pipe_color_union cc[LVMTL_MAX_COLOR];
    unsigned clear = 0;
+   pthread_mutex_lock(&pass_lock);
    LOCK;
    mem_order(p->color, LVMTL_MAX_COLOR);
    for (int i = 0; i < LVMTL_MAX_COLOR; i++) {
@@ -1243,6 +1248,7 @@ lvmtl_pass_begin(const struct lvmtl_pass *p)
 LVMTL_EXPORT void
 lvmtl_pass_end(void)
 {
+   pthread_mutex_unlock(&pass_lock);
 }
 
 static struct pipe_sampler_view *
