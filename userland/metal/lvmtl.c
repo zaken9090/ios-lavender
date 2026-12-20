@@ -322,6 +322,27 @@ lvmtl_set_atomic(int n)
 }
 static unsigned lv_dbg;        /* bit 31: after a dispatch, wait and read its SSBOs back through the driver */
 
+/* DIAG */
+static void *lv_last_fs;
+static int
+lv_sync(void)
+{
+   static int on = -1;
+   if (on < 0)
+      on = getenv("LVMTL_SYNC") != NULL;
+   return on;
+}
+static void
+flush_wait_locked(void)
+{
+   struct pipe_fence_handle *f = NULL;
+   pctx->flush(pctx, &f, 0);
+   if (f) {
+      screen->fence_finish(screen, NULL, f, OS_TIMEOUT_INFINITE);
+      screen->fence_reference(screen, &f, NULL);
+   }
+}
+
 LVMTL_EXPORT void
 lvmtl_set_debug(unsigned ir3_flags)
 {
@@ -1273,6 +1294,15 @@ lvmtl_pass_begin(const struct lvmtl_pass *p)
 LVMTL_EXPORT void
 lvmtl_pass_end(void)
 {
+   if (lv_sync()) {
+      LOCK;
+      const int64_t t0 = os_time_get_nano();
+      flush_wait_locked();
+      const int64_t t1 = os_time_get_nano();
+      if (t1 - t0 > 600000000)
+         fprintf(stderr, "lvmtl: SLOW pass: %lld ms, %ux%u, last fs %p\n", (long long)(t1 - t0) / 1000000, fb.width, fb.height, lv_last_fs);
+      UNLOCK;
+   }
    pthread_mutex_unlock(&pass_lock);
 }
 
@@ -1413,6 +1443,7 @@ lvmtl_draw(const struct lvmtl_draw *d)
    if (!d->vs.shader || !d->fs.shader || d->prim > 4)
       return;
    LOCK;
+   lv_last_fs = d->fs.shader;
    /* a [[stage_in]] function draws only with its vertex elements and every buffer they read: the driver takes the
     * buffer of each input it fetches without a check (mediaserverd fell there, run ph1213zk) */
    const struct lv_velems *ve = d->velems;
@@ -1699,7 +1730,20 @@ lvmtl_dispatch(const struct lvmtl_dispatch *d)
    if (!d->cs.shader || !d->grid[0] || !d->grid[1] || !d->grid[2])
       return;
    LOCK;
-   dispatch_locked(d);
+   if (lv_sync()) {                     /* DIAG: alone and waited for under the lock: whose kernel a slow one is */
+      const int64_t t0 = os_time_get_nano();
+      flush_wait_locked();
+      const int64_t t1 = os_time_get_nano();
+      dispatch_locked(d);
+      flush_wait_locked();
+      const int64_t t2 = os_time_get_nano();
+      if (t2 - t1 > 600000000 || t1 - t0 > 600000000)
+         fprintf(stderr, "lvmtl: SLOW kernel %p: %lld ms (what was before it %lld ms), groups %ux%ux%u of %ux%ux%u, last fs %p\n",
+                 d->cs.shader, (long long)(t2 - t1) / 1000000, (long long)(t1 - t0) / 1000000, d->grid[0], d->grid[1], d->grid[2],
+                 d->block[0], d->block[1], d->block[2], lv_last_fs);
+   } else {
+      dispatch_locked(d);
+   }
    UNLOCK;
 }
 

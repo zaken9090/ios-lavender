@@ -240,6 +240,9 @@ lv_gpu(void)
 		if (!lv_bootarg("glhwastc", 1)) {
 			setenv("FD_A5XX_ASTC", "0", 1);         /* as eagl (userland/gpu/patch_hwastc.py): no ASTC from the GPU */
 		}
+		if (lv_bootarg("lv_kmark", 0) == 3) {
+			setenv("LVMTL_SYNC", "1", 1);           /* DIAG */
+		}
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {
