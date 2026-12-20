@@ -1,0 +1,97 @@
+From 04ae77d707d7a056da72b2453e97cd112e6c8c18 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 20 Dec 2026 09:17:04 +0000
+Subject: [PATCH] lavender: each frame of the pair says what its lens is
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 50 ++++++++++++++++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index bb4c312..4234e3d 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -2442,6 +2442,8 @@ static uint32_t s_duo;          /* lavender (mk_ispduo.py) lv_cam_duo */
+ static uint32_t s_dep_asked;    /* iOS asked for the depth pools: Portrait; else the wide view stays the main camera's */
+ static bool isp_duo_fill(SweetSurface *d);
+ 
++static uint32_t isp_lens_meta(uint8_t *m, uint32_t size, uint32_t end);
++
+ static void
+ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+ {
+@@ -2523,6 +2525,9 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+ 		if (s_isp_flash_still && offs[0] != 0) {
+ 			m[offs[0] + 0x2a] = 1;
+ 		}
++		if (s_isp_run == 3 && offs[0] != 0) {
++			end = isp_lens_meta(m, (uint32_t)sm->allocSize, end);   /* (mk_isplens.py) */
++		}
+ 		sweet_dcache_flush((vm_offset_t)m, end);
+ 		sweet_surface_touch(sm);
+ 	}
+@@ -2947,9 +2952,53 @@ isp_distance(void)
+ 	return MIN(25600u * s_af_dpt / (code - s_af_inf), 150u << 8);
+ }
+ 
++/* lavender (mk_isplens.py): the frame's lens: in section 0, and section 30 */
++static uint32_t s_cam_fpx = 2986;
++
++static uint32_t
++isp_lens_meta(uint8_t *m, uint32_t size, uint32_t end)
++{
++	uint32_t n = 0, zero = 0;
++	uint16_t ch = 0, dim[2];
++	const uint32_t at = (end + 15) & ~15u, want = 31, len = 0x60;
++	memcpy(&n, m + 0x10, 4);
++	memcpy(&zero, m + 0x14, 4);
++	if (s_cam_fpx == 0 || at + len > size || n < 1 || n > want || zero == 0) {
++		return end;
++	}
++	uint8_t *f = m + zero;
++	memcpy(&ch, f + 0x1ca, 2);
++	memcpy(dim, f + 0x2bc, 4);
++	if (ch > 1 || dim[0] == 0 || dim[0] > 4096 || dim[1] == 0 || dim[1] > 4096) {
++		return end;
++	}
++	/* pixels times the pixel's nanometres: 1e-6 mm */
++	const uint32_t mm = (uint32_t)(((uint64_t)s_cam_fpx * (ch == 1 ? 2 * 1000 : 1220) << 16) / 1000000), one = 0x10000, yes = 1;
++	memcpy(f + 0x260, &mm, 4);
++	f[0x2f4] = 1;
++	memcpy(f + 0x20c, &mm, 4);
++	memcpy(f + 0x210, &mm, 4);
++	memcpy(f + 0x218, &one, 4);
++	memcpy(f + 0x27c, &yes, 4);
++	const uint32_t lens = MIN(s_isp_focus, 255u) << 8, dist = isp_distance();       /* (the same flag lets these through) */
++	memcpy(f + 0x204, &lens, 4);
++	memcpy(f + 0x208, &dist, 4);
++	bzero(m + 0x14 + 4 * n, 4 * (want - n));
++	uint8_t *e = m + at;
++	bzero(e, len);
++	memcpy(e + 0x10, dim, 4);
++	const uint32_t mid[2] = { (dim[0] - 1u) * 500000u, (dim[1] - 1u) * 500000u };
++	memcpy(e + 0x20, mid, 8);
++	memcpy(e + 0x4c, mid, 8);
++	memcpy(m + 0x14 + 4 * 30, &at, 4);
++	memcpy(m + 0x10, &want, 4);
++	return at + len;
++}
++
+ static uint32_t
+ isp_ports_meta(uint8_t *m, uint32_t size, uint32_t end)
+ {
++	end = isp_lens_meta(m, size, end);
+ 	uint32_t n = 0, o[4];
+ 	const uint32_t at = (end + 15) & ~15u, want = 35, len = 0x4e8;
+ 	memcpy(&n, m + 0x10, 4);
+@@ -4221,6 +4270,7 @@ lv_isp_start(void)
+ 	s_afs.cont = 1;                         /* (mk_afios.py) continuous AF until iOS switches it off */
+ 	PE_parse_boot_argn("lv_af_lo", &s_af_lo, sizeof(s_af_lo));
+ 	PE_parse_boot_argn("lv_af_inf", &s_af_inf, sizeof(s_af_inf));   /* (mk_ispports.py) */
++	PE_parse_boot_argn("lv_cam_fpx", &s_cam_fpx, sizeof(s_cam_fpx));        /* (mk_isplens.py) */
+ 	PE_parse_boot_argn("lv_af_dpt", &s_af_dpt, sizeof(s_af_dpt));
+ 	PE_parse_boot_argn("lv_cam_dist", &s_dist_fake, sizeof(s_dist_fake));   /* test: always so many cm */
+ 	PE_parse_boot_argn("lv_af_hi", &s_af_hi, sizeof(s_af_hi));
+-- 
+2.53.0
+
