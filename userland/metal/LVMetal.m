@@ -706,6 +706,51 @@ lv_cva_install(void)
 			((void (*)(id, SEL, id, id))co)(me, cf, f, an);
 		}));
 	}
+	/* what AppleCVAPhoto says about the pipeline's properties */
+	SEL pp = sel_registerName("portraitVideoPipelineWithProperties:error:");
+	unsigned na = 0;
+	Class *al = objc_copyClassList(&na);
+	for (unsigned k = 0; k < na; k++) {
+		if (strncmp(class_getName(al[k]), "CVA", 3) != 0) {
+			continue;
+		}
+		unsigned nm = 0;
+		Method *ms = class_copyMethodList(object_getClass(al[k]), &nm);
+		for (unsigned q = 0; q < nm; q++) {
+			if (method_getName(ms[q]) != pp) {
+				continue;
+			}
+			IMP o = method_getImplementation(ms[q]);
+			fprintf(stderr, "LVMetal: cva %s makes the pipelines\n", class_getName(al[k]));
+			method_setImplementation(ms[q], imp_implementationWithBlock(^id(id me, id pr, NSError **err) {
+				static const char *g[] = { "colorPixelBufferWidth", "colorPixelBufferHeight", "inputDisparityPixelBufferWidth",
+				    "inputDisparityPixelBufferHeight", "outputDisparityPixelBufferWidth", "outputDisparityPixelBufferHeight",
+				    "inputToOutputDisparityPixelBufferRotation", "depthPixelBufferXPadding", "depthPixelBufferYPadding",
+				    "depthPixelBufferXReplication", "depthPixelBufferYReplication", "alphaMattePixelBufferWidth", "alphaMattePixelBufferHeight" };
+				NSError *e = nil;
+				id r = ((id (*)(id, SEL, id, NSError **))o)(me, pp, pr, &e);
+				for (unsigned i = 0; i < sizeof(g) / sizeof(g[0]); i++) {
+					if ([pr respondsToSelector:sel_registerName(g[i])]) {
+						fprintf(stderr, "LVMetal: cva property %s = %ld\n", g[i],
+						    ((long (*)(id, SEL))objc_msgSend)(pr, sel_registerName(g[i])));
+					}
+				}
+				for (id key in e.userInfo) {
+					const char *t = [[e.userInfo[key] description] UTF8String];
+					for (size_t l = strlen(t), at = 0; at < l; at += 180) {
+						fprintf(stderr, "LVMetal: cva pipeline error: %.180s\n", t + at);
+					}
+				}
+				fprintf(stderr, "LVMetal: cva pipeline %s\n", r != nil ? "made" : "refused");
+				if (err != NULL) {
+					*err = e;
+				}
+				return r;
+			}));
+		}
+		free(ms);
+	}
+	free(al);
 	SEL ru = sel_registerName("renderUsingParameters:inputPixelBuffer:inputSampleBuffer:originalPixelBuffer:processedPixelBuffer:completionHandler:");
 	Method um = class_getInstanceMethod(c, ru);
 	if (um != NULL) {
