@@ -776,6 +776,50 @@ lv_disp_install(void)
 		}
 		fprintf(stderr, "LVMetal: disp pixels %g %g, keypoints now %d\n", *(const float *)(const void *)(o + 0xc0), *(const float *)(const void *)(o + 0xc4), *(const int *)(const void *)(o + 0x48));
 		fprintf(stderr, "LVMetal: disp wants %ux%u, out %ux%u\n", *(const unsigned *)(const void *)(o + 0x68), *(const unsigned *)(const void *)(o + 0x6c), *(const unsigned *)(const void *)(o + 0x28), *(const unsigned *)(const void *)(o + 0x2c));
+		const float *kp = *(const float *const *)(const void *)(o + 0x38);
+		const unsigned gw = *(const unsigned *)(const void *)(o + 0x40), gh = *(const unsigned *)(const void *)(o + 0x44);
+		unsigned pos = 0;
+		for (unsigned i = 0; kp != NULL && gw < 200 && gh < 200 && i < gw * gh; i++) {
+			pos += kp[6 * i + 4] > 0;
+			if (i % (gw * gh / 24 + 1) == 0) {
+				fprintf(stderr, "LVMetal: disp point %u: %g %g -> %g %g, %g %g\n", i, kp[6 * i], kp[6 * i + 1], kp[6 * i + 2], kp[6 * i + 3], kp[6 * i + 4], kp[6 * i + 5]);
+			}
+		}
+		fprintf(stderr, "LVMetal: disp grid %ux%u: %u points over 0\n", gw, gh, pos);
+		size_t (*pq)(void *) = (size_t (*)(void *))dlsym(RTLD_DEFAULT, "CVPixelBufferGetBytesPerRow");
+		void *(*pa)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CVPixelBufferGetBaseAddress");
+		int (*pl)(void *, uint64_t) = (int (*)(void *, uint64_t))dlsym(RTLD_DEFAULT, "CVPixelBufferLockBaseAddress"), (*pu)(void *, uint64_t) = (int (*)(void *, uint64_t))dlsym(RTLD_DEFAULT, "CVPixelBufferUnlockBaseAddress");
+		/* the two pictures it compares (green of the second's BGRA) and the result, 80 wide, a byte a pixel */
+		void *const bs[3] = { *(void *const *)(const void *)(o + 0x70), *(void *const *)(const void *)(o + 0x88),
+		    ((void *(*)(id, SEL))objc_msgSend)(me, sel_registerName("outputShiftmap")) };
+		for (unsigned q = 0; q < 3; q++) {
+			void *b = bs[q];
+			if (b == NULL || pl(b, 1) != 0) {
+				continue;
+			}
+			const size_t w = pw(b), h = ph(b), row = pq(b);
+			const uint8_t *px = pa(b);
+			float lo = 1e9f, hi = -1e9f;
+			for (size_t y = 0; q == 2 && px != NULL && y < h; y += 4) {
+				for (size_t x = 0; x < w; x += 4) {
+					const float v = ((const __fp16 *)(const void *)(px + y * row))[x];
+					lo = v < lo ? v : lo;
+					hi = v > hi ? v : hi;
+				}
+			}
+			fprintf(stderr, "LVMetal: disp picture %u: %zux%zu fmt %08x %zu a row, values %g..%g\n", q, w, h, pf(b), row, lo, hi);
+			for (unsigned y = 0; px != NULL && y < 80 * h / w; y++) {
+				char l[161];
+				for (unsigned x = 0; x < 80; x++) {
+					const size_t sx = x * w / 80, sy = y * w / 80;
+					const unsigned v = q < 2 ? px[sy * row + 4 * sx + 1] : (unsigned)(255 * (((const __fp16 *)(const void *)(px + sy * row))[sx] - lo) / (hi > lo ? hi - lo : 1));
+					snprintf(l + 2 * x, 3, "%02x", v & 255);
+				}
+				fprintf(stderr, "LVMetal: disp row %u %03u %s\n", q, y, l);
+				usleep(4000);
+			}
+			pu(b, 1);
+		}
 		NSString *t = [[((id (*)(id, SEL))objc_msgSend)(me, ds) description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
 		while ([t rangeOfString:@"  "].location != NSNotFound) {
 			t = [t stringByReplacingOccurrencesOfString:@"  " withString:@" "];
