@@ -8,7 +8,7 @@ Everything runs in the main camera's live thread (the CCI block's status registe
 The register tables come from the maker's library in the vendor partition, read at run time like the main camera's.
 The main camera's power-up already feeds this one (AVDD, DVDD, VIO, reset, mclk0); mclk0 goes from the crystal to 24 MHz here.
 
-lv:cam2 1 | 0 starts / stops it while the main camera streams, lv:cam2 e EXP GAIN sets exposure, lv:cam2 sends the newest frame.
+lv:cam2 1 | 0 starts / stops it while the main camera streams, lv:cam2 e EXP GAIN sets a fixed exposure (e 0: its own again), lv:cam2 sends the newest frame.
 lv_cam2_frame() gives the newest frame to the ISP emulation. Nothing starts it by itself yet.
 
 usage: python mk_cam2.py XNU_TREE
@@ -37,13 +37,13 @@ cam_live_run(void)
 
 static struct {
 	volatile uint32_t want, on, exp, gain, set, seq;
-	uint32_t w, h, stride, failed, last, n_frames;
+	uint32_t w, h, stride, failed, last, n_frames, ae, ae_at, vts;
 	vm_offset_t phy, buf[2];
 	uint64_t pa[2], t0;
 	uint8_t *lib;
 	uint64_t lib_size;
 	struct cam_table init, mode, start, stop;
-} c2 = { .exp = 900, .gain = 0x100 };
+} c2 = { .exp = 900, .gain = 0x40, .ae = 1 };
 
 static const struct {
 	uint32_t off;
@@ -92,6 +92,7 @@ c2_load(void)
 	c2.w = le16(o);
 	c2.h = le16(o + 2);
 	c2.stride = (c2.w * 10 / 8 + 7) & ~7u;
+	c2.vts = le16(o + 6);
 	return c2.w != 0 && c2.stride * c2.h <= C2_BUF;
 }
 
@@ -121,6 +122,40 @@ c2_reg16(uint16_t reg, uint32_t v)
 {
 	const uint8_t b[4] = { (uint8_t)(reg >> 8), (uint8_t)reg, (uint8_t)(v >> 8), (uint8_t)v };
 	return cci_write(0, C2_ADDR, b, 4);
+}
+
+/* the sensor's own exposure: green's mean of a sparse grid to a sixth of the range; lines first, then analog gain (0x20 = 1x) */
+static void
+c2_expose(void)
+{
+	const uint8_t *raw = (const uint8_t *)c2.buf[c2.last ^ C2_DONE_XOR];
+	uint32_t sum = 0, n = 0;
+
+	for (uint32_t y = 16; y + 16 < c2.h; y += 32) {
+		for (uint32_t x = 16; x + 16 < c2.w; x += 32) {
+			const uint8_t *p = raw + y * c2.stride + x / 4 * 5;     /* first and second pixel of a row: one is green */
+			const uint32_t r0 = p[0], r1 = p[1], q0 = p[c2.stride], q1 = p[c2.stride + 1];
+			sum += r0 + q1 < r1 + q0 ? r1 + q0 : r0 + q1;   /* the brighter diagonal is green's */
+			n += 2;
+		}
+	}
+	const uint32_t m16 = n != 0 ? sum * 16 / n : 0, black = 16 * 16, want = 42 * 16;
+	const uint32_t lin = m16 > black + 8 ? m16 - black : 8;
+	uint64_t eg = (uint64_t)c2.exp * c2.gain * want / lin;
+	const uint64_t now = (uint64_t)c2.exp * c2.gain;
+	if (eg * 100 > now * 92 && eg * 100 < now * 108) {
+		return;
+	}
+	eg = (eg + now) / 2;
+	const uint32_t top = c2.vts > 100 ? c2.vts - 16 : 1000;
+	uint32_t e = (uint32_t)(eg / 0x20), g = 0x20;
+	if (e > top) {
+		e = top;
+		g = (uint32_t)(eg / top);
+	}
+	c2.exp = e < 4 ? 4 : e;
+	c2.gain = g > 0x200 ? 0x200 : g < 0x20 ? 0x20 : g;
+	c2.set = 1;
 }
 
 static void
@@ -303,6 +338,10 @@ c2_service(void)
 		OSMemoryBarrier();
 		c2.seq++;
 	}
+	if (c2.ae && c2.n_frames != c2.ae_at && c2.n_frames % 6 == 0) {        /* (the last setting is in the picture since three) */
+		c2.ae_at = c2.n_frames;
+		c2_expose();
+	}
 	if (c2.set) {
 		c2.set = 0;
 		(void)c2_reg16(0x0202, c2.exp);
@@ -347,13 +386,15 @@ lv_cam2_cmd(const char *a)
 			}
 			k++;
 		}
-		c2.exp = v[0];
-		c2.gain = v[1];
+		c2.ae = v[0] == 0;                      /* "e 0": by itself again */
+		c2.exp = v[0] != 0 ? v[0] : c2.exp;
+		c2.gain = v[0] != 0 ? v[1] : c2.gain;
 		c2.set = 1;
 	} else {
 		uint64_t pa;
 		const uint8_t *raw;
 		uint32_t w, h, st, n = lv_cam2_frame(&pa, &raw, &w, &h, &st);
+		printf("LV CAM2: exposure %u lines, gain 0x%x\n", c2.exp, c2.gain);
 		printf("LV CAM2: frame %u; CSID0 0x%08x ISPIF rdi1 0x%08x 0x%08x\n", n, c2.on ? rd(cr_csid, 0x06c) : 0,
 		    c2.on ? rd(cr_ispif, 0x2d4) : 0, c2.on ? rd(cr_ispif, 0x220) : 0);
 		if (n != 0) {
