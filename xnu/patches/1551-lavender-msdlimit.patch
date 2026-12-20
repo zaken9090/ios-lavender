@@ -1,13 +1,13 @@
-From 5bef7e2a527530b510637a661d95f2e9794f4918 Mon Sep 17 00:00:00 2001
+From 5702a59a65729437a40b9f43021baba3ca595dfa Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 02:10:16 +0000
+Date: Sun, 20 Dec 2026 02:19:57 +0000
 Subject: [PATCH] lavender: mediaserverd has room for the GPU driver that lives
  in it
 
 ---
  bsd/kern/kern_memorystatus.c | 18 ++++++++++++++++++
- osfmk/kern/task.c            |  9 +++++++++
- 2 files changed, 27 insertions(+)
+ osfmk/kern/task.c            | 19 +++++++++++++++++++
+ 2 files changed, 37 insertions(+)
 
 diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
 index 24ecbf3..b1dcfb3 100644
@@ -53,10 +53,27 @@ index 24ecbf3..b1dcfb3 100644
  	int error = 0;
  
 diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
-index 67c5f79..97a290d 100644
+index 67c5f79..1ef918c 100644
 --- a/osfmk/kern/task.c
 +++ b/osfmk/kern/task.c
-@@ -6933,6 +6933,15 @@ task_set_phys_footprint_limit_internal(
+@@ -6840,6 +6840,16 @@ task_footprint_exceeded(int warning, __unused const void *param0, __unused const
+ 	task = current_task();
+ 
+ 	ledger_get_limit(task->ledger, task_ledgers.phys_footprint, &max_footprint);
++	if (get_bsdtask_info(task) != NULL && strcmp(proc_name_address(get_bsdtask_info(task)), "mediaserverd") == 0) {
++		/* lavender (mk_msdlimit.py): a limit that came by another way */
++		extern int32_t lv_msd_limit(int32_t mb);
++		const int had = (int)(max_footprint >> 20), want = lv_msd_limit(had);
++		printf("LV: mediaserverd %s its memory limit: %d MB, ours %d\n", is_warning ? "nears" : "is over", had, want);
++		if (want > had) {
++			ledger_set_limit(task->ledger, task_ledgers.phys_footprint, (ledger_amount_t)want << 20, PHYS_FOOTPRINT_WARNING_LEVEL);
++			return;
++		}
++	}
+ #if CONFIG_DEFERRED_RECLAIM
+ 	if (task->deferred_reclamation_metadata != NULL) {
+ 		/*
+@@ -6933,6 +6943,15 @@ task_set_phys_footprint_limit_internal(
  	ledger_amount_t old;
  	kern_return_t ret;
  

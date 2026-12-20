@@ -83,5 +83,22 @@ sub('''	ledger_amount_t old;
 		return ret;
 	}
 ''')
+sub('''	task = current_task();
+
+	ledger_get_limit(task->ledger, task_ledgers.phys_footprint, &max_footprint);
+''', '''	task = current_task();
+
+	ledger_get_limit(task->ledger, task_ledgers.phys_footprint, &max_footprint);
+	if (get_bsdtask_info(task) != NULL && strcmp(proc_name_address(get_bsdtask_info(task)), "mediaserverd") == 0) {
+		/* lavender (mk_msdlimit.py): a limit that came by another way */
+		extern int32_t lv_msd_limit(int32_t mb);
+		const int had = (int)(max_footprint >> 20), want = lv_msd_limit(had);
+		printf("LV: mediaserverd %s its memory limit: %d MB, ours %d\\n", is_warning ? "nears" : "is over", had, want);
+		if (want > had) {
+			ledger_set_limit(task->ledger, task_ledgers.phys_footprint, (ledger_amount_t)want << 20, PHYS_FOOTPRINT_WARNING_LEVEL);
+			return;
+		}
+	}
+''')
 open(p, 'w', newline='\n').write(s)
 print('mk_msdlimit: ok')
