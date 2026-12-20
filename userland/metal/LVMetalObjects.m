@@ -2177,11 +2177,29 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	if (!any) {
 		return all;
 	}
+	/* DIAG lv_ktime=1: passes of 5 ms and more */
+	static int ptimed = -1;
+	CFAbsoluteTime p0 = 0;
+	if (ptimed < 0) {
+		ptimed = lv_bootarg("lv_ktime", 0);
+	}
+	if (ptimed > 0) {
+		g->flush(1);
+		p0 = CFAbsoluteTimeGetCurrent();
+	}
 	g->pass_begin(&p);
 	for (NSData *r in e->_records) {
 		g->draw(r.bytes);
 	}
 	g->pass_end();
+	if (ptimed > 0) {
+		g->flush(1);
+		const double ms = (CFAbsoluteTimeGetCurrent() - p0) * 1e3;
+		if (ms >= 5) {
+			fprintf(stderr, "LVMetal: ptime %.1f ms %ux%u, %lu draws, %s\n", ms, p.width, p.height, (unsigned long)e->_records.count,
+			    e->_pipe != nil ? e->_pipe->_names.UTF8String : "-");
+		}
+	}
 	/*
 	 * resolveTexture (storeAction MultisampleResolve / StoreAndMultisampleResolve): the pass draws into a memoryless
 	 * (multisampled) target and the picture goes to the resolve texture - PridePoster's IOSurface (run prdc). Our
