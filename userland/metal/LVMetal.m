@@ -419,6 +419,42 @@ lv_flow_install(void)
 				if (lv_flow_sum) {
 					lv_flow_tally(cn, 0);
 				}
+				if (strcmp(cn, "BWPreviewStitcherNode") == 0 && (*cnt)++ % 45 == 3) {   /* (DIAG) the stitcher's choice */
+					unsigned ni = 0;
+					Ivar *iv = class_copyIvarList(object_getClass(me), &ni);
+					NSMutableString *o = [NSMutableString string];
+					for (unsigned q = 0; q < ni; q++) {
+						const char *in = ivar_getName(iv[q]), *te = ivar_getTypeEncoding(iv[q]);
+						const uint8_t *v = (const uint8_t *)(__bridge void *)me + ivar_getOffset(iv[q]);
+						if (in == NULL || te == NULL) {
+							continue;
+						}
+						if (te[0] == 'f') {
+							[o appendFormat:@"%s %g; ", in + 1, *(const float *)(const void *)v];
+						} else if (te[0] == 'B' && *v != 0) {
+							[o appendFormat:@"%s; ", in + 1];
+						} else if (te[0] == 'i') {
+							[o appendFormat:@"%s %d; ", in + 1, *(const int *)(const void *)v];
+						}
+					}
+					free(iv);
+					for (NSUInteger q = 0; q < o.length; q += 400) {
+						fprintf(stderr, "LVMetal: stitcher %s\n", [[o substringWithRange:NSMakeRange(q, MIN((NSUInteger)400, o.length - q))] UTF8String]);
+					}
+					static CFStringRef names[] = { CFSTR("TotalZoomFactor"), CFSTR("RecommendedMasterPortType"), CFSTR("PreferredMasterPortType"),
+					    CFSTR("SynchronizedSlaveFrame"), CFSTR("LastRecommendedMasterSelectionReason"), CFSTR("OverCaptureSlaveStreamStatus") };
+					for (unsigned q = 0; q < 6 && att != NULL; q++) {
+						id a = (__bridge id)att(sb, names[q], NULL);
+						fprintf(stderr, "LVMetal: stitcher %s = %.160s\n", [(__bridge NSString *)names[q] UTF8String],
+						    a != nil ? [[a description] UTF8String] : "-");
+					}
+					CFDictionaryRef (*all)(CFAllocatorRef, void *, uint32_t) = (CFDictionaryRef (*)(CFAllocatorRef, void *, uint32_t))
+					    dlsym(RTLD_DEFAULT, "CMCopyDictionaryOfAttachments");
+					for (uint32_t md = 0; md < 2 && all != NULL; md++) {
+						NSDictionary *d = (__bridge_transfer NSDictionary *)all(NULL, sb, md);
+						fprintf(stderr, "LVMetal: stitcher keys %u: %.700s\n", md, [[[d allKeys] componentsJoinedByString:@" "] UTF8String]);
+					}
+				}
 				if (lv_flow_on && *cnt < 300) {
 					(*cnt)++;
 					lv_cmtime t = sb != NULL && pts != NULL ? pts(sb) : (lv_cmtime){ 0, 1, 0, 0 };
