@@ -970,7 +970,7 @@ lvmtl_texture_iosurface_plane(uint32_t surface_id, unsigned format, unsigned w, 
 }
 
 LVMTL_EXPORT lvmtl_res *
-lvmtl_texture_iosurface(uint32_t surface_id, unsigned format, unsigned w, unsigned h)
+lvmtl_texture_iosurface(uint32_t surface_id, unsigned format, unsigned width, unsigned height)
 {
    struct redwood_drm_surface s = { .surface = surface_id };
    if (query_fd < 0 || redwood_drm_surface(query_fd, &s) != 0 || s.planes > 1)
@@ -979,8 +979,8 @@ lvmtl_texture_iosurface(uint32_t surface_id, unsigned format, unsigned w, unsign
    t.target = PIPE_TEXTURE_2D;
    t.format = mtl_format(format);
    /* a texture may be smaller than its surface (the depth solver keeps one surface for all the levels of its pyramid) */
-   t.width0 = w && w < s.width ? w : s.width;
-   t.height0 = h && h < s.height ? h : s.height;
+   t.width0 = width && width < s.width ? width : s.width;
+   t.height0 = height && height < s.height ? height : s.height;
    t.depth0 = t.array_size = 1;
    t.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET | PIPE_BIND_SHADER_IMAGE;
    struct winsys_handle h = { .type = WINSYS_HANDLE_TYPE_FD };
