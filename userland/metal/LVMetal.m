@@ -419,6 +419,15 @@ lv_flow_install(void)
 				if (lv_flow_sum) {
 					lv_flow_tally(cn, 0);
 				}
+				static char seen[200][40];
+				static unsigned nseen;
+				unsigned z = 0;
+				for (; z < nseen && strncmp(seen[z], cn, 39) != 0; z++) {
+				}
+				if (z == nseen && nseen < 200) {
+					strlcpy(seen[nseen++], cn, 40);
+					fprintf(stderr, "LVMetal: node %s runs\n", cn);
+				}
 				if (strcmp(cn, "BWPreviewStitcherNode") == 0 && (*cnt)++ % 45 == 3) {   /* (DIAG) the stitcher's choice */
 					unsigned ni = 0;
 					Ivar *iv = class_copyIvarList(object_getClass(me), &ni);
@@ -569,6 +578,130 @@ lv_sideband_install(void)
 }
 
 static void
+lv_pb_say(const char *what, CFTypeRef pb)
+{
+	size_t (*pw)(CFTypeRef) = (size_t (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "CVPixelBufferGetWidth");
+	size_t (*ph)(CFTypeRef) = (size_t (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "CVPixelBufferGetHeight");
+	size_t (*pb_)(CFTypeRef) = (size_t (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "CVPixelBufferGetBytesPerRow");
+	uint32_t (*pf)(CFTypeRef) = (uint32_t (*)(CFTypeRef))dlsym(RTLD_DEFAULT, "CVPixelBufferGetPixelFormatType");
+	void *(*ba)(CFTypeRef) = (void *(*)(CFTypeRef))dlsym(RTLD_DEFAULT, "CVPixelBufferGetBaseAddress");
+	int (*lk)(CFTypeRef, uint64_t) = (int (*)(CFTypeRef, uint64_t))dlsym(RTLD_DEFAULT, "CVPixelBufferLockBaseAddress");
+	int (*ul)(CFTypeRef, uint64_t) = (int (*)(CFTypeRef, uint64_t))dlsym(RTLD_DEFAULT, "CVPixelBufferUnlockBaseAddress");
+	if (pb == NULL) {
+		fprintf(stderr, "LVMetal: cva %s: none\n", what);
+		return;
+	}
+	size_t w = pw(pb), h = ph(pb), r = pb_(pb);
+	uint32_t f = pf(pb);
+	lk(pb, 1);
+	const uint8_t *v = ba(pb);
+	char o[400];
+	int n = 0;
+	for (unsigned j = 0; j < 5 && v != NULL; j++) {
+		for (unsigned i = 0; i < 5; i++) {
+			const uint8_t *q = v + (h * (2 * j + 1) / 10) * r;
+			size_t x = w * (2 * i + 1) / 10;
+			if (f == 'hdis' || f == 'hdep' || f == 'L00h') {
+				n += snprintf(o + n, sizeof(o) - n, "%.3f ", (double)((const __fp16 *)(const void *)q)[x]);
+			} else if (f == '11.5' || f == 'L016') {
+				n += snprintf(o + n, sizeof(o) - n, "%u ", ((const uint16_t *)(const void *)q)[x]);
+			} else {
+				n += snprintf(o + n, sizeof(o) - n, "%u ", q[x]);
+			}
+		}
+		n += snprintf(o + n, sizeof(o) - n, "| ");
+	}
+	o[n < 399 ? n : 399] = 0;
+	ul(pb, 1);
+	fprintf(stderr, "LVMetal: cva %s: %zux%zu %c%c%c%c %s\n", what, w, h, f >> 24, (f >> 16) & 255, (f >> 8) & 255, f & 255, o);
+}
+
+static void
+lv_cva_req(id req, const char *who)
+{
+	static const char *g[] = { "fixedPointDisparityPixelBuffer", "disparityPixelBuffer", "destinationDisparityPixelBuffer",
+	    "segmentationPixelBuffer", "destinationAlphaMattePixelBuffer", "destinationColorPixelBuffer" };
+	for (unsigned i = 0; i < 6; i++) {
+		SEL q = sel_registerName(g[i]);
+		if ([req respondsToSelector:q]) {
+			char l[120];
+			snprintf(l, sizeof(l), "%s %s", who, g[i]);
+			lv_pb_say(l, ((CFTypeRef (*)(id, SEL))objc_msgSend)(req, q));
+		}
+	}
+	for (Class c = object_getClass(req); c != Nil && c != [NSObject class]; c = class_getSuperclass(c)) {
+		unsigned ni = 0;
+		Ivar *iv = class_copyIvarList(c, &ni);
+		for (unsigned k = 0; k < ni; k++) {
+			const char *te = ivar_getTypeEncoding(iv[k]);
+			if (te != NULL && te[0] == 'f') {
+				fprintf(stderr, "LVMetal: cva %s %s %g\n", who, ivar_getName(iv[k]),
+				    *(const float *)(const void *)((const uint8_t *)(__bridge void *)req + ivar_getOffset(iv[k])));
+			}
+		}
+		free(iv);
+	}
+}
+
+static void
+lv_cva_install(void)
+{
+	static int done;
+	Class c = objc_getClass("BWStreamingCVAFilterRenderer");
+	if (done || c == Nil) {
+		return;
+	}
+	done = 1;
+	static const char *const sels[] = { "disparityPostprocessingRequest:didCompleteDisparityPostprocessingWithResult:",
+	    "mattingRequest:didCompleteMattingWithResult:" };
+	for (unsigned i = 0; i < 2; i++) {
+		SEL s = sel_registerName(sels[i]);
+		Method m = class_getInstanceMethod(c, s);
+		if (m == NULL) {
+			continue;
+		}
+		IMP o = method_getImplementation(m);
+		const char *who = i ? "matting" : "disparity";
+		method_setImplementation(m, imp_implementationWithBlock(^(id me, id req, id res) {
+			static unsigned n[2];
+			if (n[i]++ % 60 == 10) {
+				fprintf(stderr, "LVMetal: cva %s result %.300s\n", who, [[res description] UTF8String]);
+				lv_cva_req(req, who);
+			}
+			((void (*)(id, SEL, id, id))o)(me, s, req, res);
+		}));
+	}
+	SEL as = sel_registerName("syntheticDepthOfFieldBackgroundRequestWithMattingRequest:simulatedFocalRatio:sourceColorGain:sourceColorLux:metadata:error:");
+	unsigned nc = 0;
+	Class *cl = objc_copyClassList(&nc);
+	for (unsigned k = 0; k < nc; k++) {
+		if (strncmp(class_getName(cl[k]), "CVA", 3) != 0) {
+			continue;
+		}
+		unsigned nm = 0;
+		Method *ms = class_copyMethodList(cl[k], &nm);
+		for (unsigned q = 0; q < nm; q++) {
+			if (method_getName(ms[q]) != as) {
+				continue;
+			}
+			fprintf(stderr, "LVMetal: cva %s has the blur request, types %s\n", class_getName(cl[k]), method_getTypeEncoding(ms[q]));
+			IMP o = method_getImplementation(ms[q]);
+			method_setImplementation(ms[q], imp_implementationWithBlock(^id(id me, id mr, float ratio, float gain, float lux, id md, id *err) {
+				static unsigned n;
+				id r = ((id (*)(id, SEL, id, float, float, float, id, id *))o)(me, as, mr, ratio, gain, lux, md, err);
+				if (n++ % 60 == 10) {
+					fprintf(stderr, "LVMetal: cva blur: focal ratio %g gain %g lux %g -> %s\n", ratio, gain, lux, r != nil ? "ok" : "nil");
+				}
+				return r;
+			}));
+		}
+		free(ms);
+	}
+	free(cl);
+	fprintf(stderr, "LVMetal: cva hooks\n");
+}
+
+static void
 lv_camdiag_install(void)
 {
 	lv_sideband_install();
@@ -577,6 +710,11 @@ lv_camdiag_install(void)
 		on = lv_bootarg("lv_camdiag", 0);
 	}
 	if (!on) {
+		return;
+	}
+	if (on == 4) {
+		lv_flow_install();
+		lv_cva_install();
 		return;
 	}
 	static const struct { const char *cls, *sel; char kind; } t[] = {
