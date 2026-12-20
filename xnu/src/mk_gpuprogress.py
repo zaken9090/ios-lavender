@@ -20,7 +20,6 @@ def patch(name, old, new):
 patch('TopazAdreno.cpp', '''uint32_t
 redwood_gpu_last(void)
 {''', '''/* the last submission the GPU is done with (mk_gpuprogress.py) */
-uint32_t redwood_gpu_reached(void);
 uint32_t
 redwood_gpu_reached(void)
 {
@@ -34,7 +33,8 @@ redwood_gpu_reached(void)
 uint32_t
 redwood_gpu_last(void)
 {''')
-patch('RedwoodGPU.cpp', '''uint32_t redwood_gpu_last(void);
+for f in ('TopazAdreno.cpp', 'RedwoodGPU.cpp'):
+    patch(f, '''uint32_t redwood_gpu_last(void);
 ''', '''uint32_t redwood_gpu_last(void);
 uint32_t redwood_gpu_reached(void);
 ''')

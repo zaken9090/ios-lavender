@@ -1,6 +1,6 @@
-From 1677622935f9ed1fc1b1d2b55a161fc7f2619a8b Mon Sep 17 00:00:00 2001
+From ead1ccf9e7c01cd6d42fc88fd283c9c9ad6dc25d Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 08:26:46 +0000
+Date: Sun, 20 Dec 2026 08:39:13 +0000
 Subject: [PATCH] lavender: a GPU that gets on with its queue is not reset
 
 ---
@@ -65,15 +65,22 @@ index a971aae..038eb92 100644
  		}
  		IOLockUnlock(gGPULock);
 diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
-index 3c911ae..f6eee60 100644
+index 3c911ae..90d9d11 100644
 --- a/iokit/Kernel/arm/TopazAdreno.cpp
 +++ b/iokit/Kernel/arm/TopazAdreno.cpp
-@@ -1323,6 +1323,18 @@ redwood_gpu_done(uint32_t fence)
+@@ -51,6 +51,7 @@ void redwood_gpu_to_memory(void *start, uint64_t size);
+ uint32_t redwood_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count);
+ bool redwood_gpu_done(uint32_t fence);
+ uint32_t redwood_gpu_last(void);
++uint32_t redwood_gpu_reached(void);
+ void redwood_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7]);
+ void redwood_gpu_report(const char *why);
+ bool redwood_gpu_recover(void);
+@@ -1323,6 +1324,17 @@ redwood_gpu_done(uint32_t fence)
  	return (int32_t)(*(volatile uint32_t *)mem.va - fence) >= 0;
  }
  
 +/* the last submission the GPU is done with (mk_gpuprogress.py) */
-+uint32_t redwood_gpu_reached(void);
 +uint32_t
 +redwood_gpu_reached(void)
 +{
