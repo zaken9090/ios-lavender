@@ -2192,7 +2192,6 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 		g->draw(r.bytes);
 	}
 	g->pass_end();
-<<<<<<< HEAD
 	if (ptimed > 0) {
 		g->flush(1);
 		const double ms = (CFAbsoluteTimeGetCurrent() - p0) * 1e3;
@@ -2200,10 +2199,9 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 			fprintf(stderr, "LVMetal: ptime %.1f ms %ux%u, %lu draws, %s\n", ms, p.width, p.height, (unsigned long)e->_records.count,
 			    e->_pipe != nil ? e->_pipe->_names.UTF8String : "-");
 		}
-=======
+	}
 	if ((uint64_t)p.width * p.height >= 3000000) {
 		g->flush(0);    /* (a photo's fusion: 0.3 to 0.8 s a pass; a few in one submission passed the watchdog's 2 s) */
->>>>>>> main
 	}
 	/*
 	 * resolveTexture (storeAction MultisampleResolve / StoreAndMultisampleResolve): the pass draws into a memoryless
