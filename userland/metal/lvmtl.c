@@ -1021,6 +1021,12 @@ lvmtl_note(lvmtl_res *tex, char *out, size_t n)
    unsigned w = u_minify(tex->pr->width0, tex->level), h = u_minify(tex->pr->height0, tex->level);
    struct pipe_box box;
    struct pipe_transfer *xfer = NULL;
+   unsigned pw = 0, ph = 0;
+   char tag[64] = "";
+   if (out[0] == 'P')      /* "P w h name": that corner as rows of bytes too */
+      sscanf(out, "P %u %u %63s", &pw, &ph, tag);
+   pw = MIN2(pw, w);
+   ph = MIN2(ph, h);
    u_box_3d(0, 0, tex->slice, w, h, 1, &box);
    out[0] = 0;
    LOCK;
@@ -1046,6 +1052,24 @@ lvmtl_note(lvmtl_res *tex, char *out, size_t n)
          }
       }
       unsigned c = util_format_get_nr_components(tex->pr->format);
+      const bool raw = util_format_is_pure_integer(tex->pr->format);
+      float a = 1e30f, b = -1e30f;
+      for (unsigned pass = 0; pass < 2 && pw != 0; pass++) {
+         for (unsigned y = 0; y < ph; y++) {
+            char hex[200];
+            util_format_unpack_rgba(tex->pr->format, row, src + y * xfer->stride, w);
+            for (unsigned x = 0; x < pw && x < 90; x++) {
+               float f = raw ? (float)src[y * xfer->stride + x * 4 + 1] / 255.0f : row[x * 4 + (c == 4 ? 1 : 0)];
+               if (pass == 0) {
+                  a = MIN2(a, f);
+                  b = MAX2(b, f);
+               } else
+                  snprintf(hex + 2 * x, 3, "%02x", (unsigned)(b > a ? (f - a) / (b - a) * 255.0f : 0.0f) & 0xff);
+            }
+            if (pass == 1)
+               fprintf(stderr, "lvmtl: pic %s %ux%u row %u %g %g %s\n", tag, pw, ph, y, a, b, hex);
+         }
+      }
       int l = snprintf(out, n, "%ux%u %s nan %u inf %u of %u", w, h, util_format_short_name(tex->pr->format), nan, inf, w * h * c);
       for (unsigned i = 0; i < c && l < (int)n; i++)
          l += snprintf(out + l, n - l, " | %.4g..%.4g mean %.4g", lo[i], hi[i], sum[i] / (w * h));

@@ -2041,6 +2041,22 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 		[names addObject:@"?"];
 	}
 	[names addObject:_pipe->_name];
+	if (lv_disp_kernel(_pipe->_name)) {
+		static int cpu = 120;
+		for (unsigned k = 0; k < 8 && cpu > 0; k++) {
+			if (![_buf[k] isKindOfClass:[LVBuffer class]]) {
+				continue;
+			}
+			cpu--;
+			const NSUInteger len = [(LVBuffer *)_buf[k] length];
+			float f[12] = { 0 };
+			int w[12];
+			memcpy(f, (const uint8_t *)[(LVBuffer *)_buf[k] contents] + _off[k], MIN(len - MIN(_off[k], len), sizeof(f)));
+			memcpy(w, f, sizeof(w));
+			fprintf(stderr, "LVMetal: cpu %s buffer %u +%lu of %lu: %g %g %g %g %g %g %g %g %g %g | %d %d %d %d %d %d\n", _pipe->_name.UTF8String, k,
+			    (unsigned long)_off[k], (unsigned long)len, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], w[0], w[1], w[2], w[3], w[4], w[5]);
+		}
+	}
 	if ([_pipe->_name hasPrefix:@"kernelNcc"] && [_buf[0] isKindOfClass:[LVBuffer class]]) {
 		const short *h = [(LVBuffer *)_buf[0] contents];
 		const int *w = (const int *)(const void *)(h + 10);
@@ -2600,15 +2616,26 @@ lv_thumb(id enc, unsigned commit)
 							left--;
 							const struct lvmtl_dispatch *dd = r.bytes;
 							char t[400];
+							static int pics = 70;
+							static unsigned num;
+							const unsigned rw = dd->grid[0] * dd->block[0], rh = dd->grid[1] * dd->block[1];
+							const bool pic = pics > 0 && rw <= 64 && rh <= 48 && ([nm hasPrefix:@"sde_"] || [nm hasPrefix:@"tvl1_"] || [nm hasPrefix:@"hbf_"]);
+							if (pic) {
+								pics--;
+								num++;
+							}
+#define PICTAG(c) if (pic) snprintf(t, sizeof(t), "P %u %u %03u-%s-%c%u", rw, rh, num, nm.UTF8String, c, k); else t[0] = 0
 							g->flush(1);
 							for (unsigned k = 0; k < dd->cs.ntex; k++) {
 								if (dd->cs.tex[k] != NULL) {
+									PICTAG('i');
 									g->note(dd->cs.tex[k], t, sizeof(t));
 									fprintf(stderr, "LVMetal: nan %s  in %u %p: %s\n", nm.UTF8String, k, (void *)dd->cs.tex[k], t);
 								}
 							}
 							for (unsigned k = 0; k < dd->cs.nimg; k++) {
 								if (dd->cs.img[k] != NULL) {
+									PICTAG('o');
 									g->note(dd->cs.img[k], t, sizeof(t));
 									fprintf(stderr, "LVMetal: nan %s OUT %u %p: %s\n", nm.UTF8String, k, (void *)dd->cs.img[k], t);
 								}
