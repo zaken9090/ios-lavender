@@ -1554,8 +1554,8 @@ lv_default_depth(void)
 		_name = f.name ?: @"-";
 		_byBlock = [NSMutableDictionary dictionary];
 		_mapByBlock = [NSMutableDictionary dictionary];
-		_rec = lv_shader_rec(f.name, 2);
 		_specs = lv_function_specs(f);
+		_rec = lv_variant_rec(f.name, 2, _specs) ?: lv_shader_rec(f.name, 2);
 		const struct lvmtl_api *g = lv_gpu();
 		if (g != NULL && _rec != NULL) {
 			for (unsigned e = 0; e < _rec->nemb && e < 32; e++) {
