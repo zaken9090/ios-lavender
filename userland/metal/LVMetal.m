@@ -1268,9 +1268,56 @@ lv_dlprobe(void)
 	}
 }
 
+/* DIAG lv_mtl_memlog=1 (mediaserverd): every 3 s the footprint and what each malloc zone holds; 2: the heaps give free pages back */
+#include <malloc/malloc.h>
+static long
+lv_footprint_kb(void)
+{
+	task_vm_info_data_t ti;
+	mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+	return task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&ti, &n) == KERN_SUCCESS ? (long)(ti.phys_footprint / 1024) : -1;
+}
+
+static void
+lv_heaplog(void)
+{
+	int on = lv_bootarg("lv_mtl_memlog", 0);
+	if (!on || strcmp(getprogname(), "mediaserverd") != 0) {
+		return;
+	}
+	static dispatch_source_t t;
+	t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+	dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), 3 * NSEC_PER_SEC, 0);
+	dispatch_source_set_event_handler(t, ^{
+		vm_address_t *z = NULL;
+		unsigned nz = 0;
+		char line[700];
+		int len = snprintf(line, sizeof(line), "LVMetal: heaplog: foot %ld KB |", lv_footprint_kb());
+		if (malloc_get_all_zones(mach_task_self(), NULL, &z, &nz) == KERN_SUCCESS) {
+			for (unsigned i = 0; i < nz && len < (int)sizeof(line) - 90; i++) {
+				malloc_statistics_t st;
+				memset(&st, 0, sizeof(st));
+				malloc_zone_statistics((malloc_zone_t *)z[i], &st);
+				const char *nm = malloc_get_zone_name((malloc_zone_t *)z[i]);
+				if (st.size_allocated >= 1u << 20) {
+					len += snprintf(line + len, sizeof(line) - (size_t)len, " %.28s used %zu of %zu KB, %u blocks;",
+					    nm != NULL ? nm : "?", st.size_in_use / 1024, st.size_allocated / 1024, st.blocks_in_use);
+				}
+			}
+		}
+		fprintf(stderr, "%s\n", line);
+		if (on >= 2) {
+			size_t r = malloc_zone_pressure_relief(NULL, 0);
+			fprintf(stderr, "LVMetal: heaplog: relief %zu KB, foot %ld KB\n", r / 1024, lv_footprint_kb());
+		}
+	});
+	dispatch_resume(t);
+}
+
 __attribute__((constructor)) static void
 lv_metal_make_class(void)
 {
+	lv_heaplog();
 	/*
 	 * Only in an allowed process. Elsewhere there is no LVMetalDevice: Metal finds the bundle's NSObject class,
 	 * passes the plugin over and the process stays on GL. (An init that answers nil is no way out: QuartzCore
