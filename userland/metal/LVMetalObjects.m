@@ -2036,6 +2036,12 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 		[names addObject:@"?"];
 	}
 	[names addObject:_pipe->_name];
+	if ([_pipe->_name hasPrefix:@"kernelNcc"] && [_buf[0] isKindOfClass:[LVBuffer class]]) {
+		const short *h = [(LVBuffer *)_buf[0] contents];
+		const int *w = (const int *)(const void *)(h + 10);
+		fprintf(stderr, "LVMetal: ncc params: radius %d diameter %d places %d half %d least %d | roi %d %d %d %d level %d fresh %d, offset %lu length %lu\n",
+		    h[0], h[1], h[2], h[3], h[4], w[0], w[1], w[2], w[3], w[4], w[5], (unsigned long)_off[0], (unsigned long)[(LVBuffer *)_buf[0] length]);
+	}
 }
 - (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t
 {
@@ -2465,7 +2471,22 @@ lv_thumb(id enc, unsigned commit)
 							g->flush(1);
 							k0 = CFAbsoluteTimeGetCurrent();
 						}
+						/* DIAG: each kernel of the photo's matcher and depth alone, told before it runs */
+						NSArray *pn = objc_getAssociatedObject(ce, "lvnames");
+						const NSUInteger pa = [ce->_records indexOfObjectIdenticalTo:r];
+						NSString *pk = pa < pn.count ? pn[pa] : @"?";
+						const bool mark = [pk hasPrefix:@"kernelN"] || [pk hasPrefix:@"kernelC"] || [pk hasPrefix:@"kernelS"] || [pk hasPrefix:@"kernelD"];
+						CFAbsoluteTime m0 = 0;
+						if (mark) {
+							g->flush(1);
+							fprintf(stderr, "LVMetal: run %s\n", pk.UTF8String);
+							m0 = CFAbsoluteTimeGetCurrent();
+						}
 						g->dispatch(r.bytes);
+						if (mark) {
+							g->flush(1);
+							fprintf(stderr, "LVMetal: ran %s in %.1f ms\n", pk.UTF8String, (CFAbsoluteTimeGetCurrent() - m0) * 1e3);
+						}
 						/* a network (0.1 s a kernel) in one submission passed the GPU watchdog's 2 s; the display's
 						 * work gets in between too. lv_metal_split=N: so many kernels a submission, 0 all */
 						static int split = -1;
