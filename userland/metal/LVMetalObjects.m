@@ -2475,7 +2475,7 @@ lv_thumb(id enc, unsigned commit)
 						NSArray *pn = objc_getAssociatedObject(ce, "lvnames");
 						const NSUInteger pa = [ce->_records indexOfObjectIdenticalTo:r];
 						NSString *pk = pa < pn.count ? pn[pa] : @"?";
-						const bool mark = [pk hasPrefix:@"kernelN"] || [pk hasPrefix:@"kernelC"] || [pk hasPrefix:@"kernelS"] || [pk hasPrefix:@"kernelD"];
+						const bool mark = lv_bootarg("lv_kmark", 0) && ([pk hasPrefix:@"kernelN"] || [pk hasPrefix:@"kernelC"] || [pk hasPrefix:@"kernelS"] || [pk hasPrefix:@"kernelD"]);
 						CFAbsoluteTime m0 = 0;
 						if (mark) {
 							g->flush(1);
