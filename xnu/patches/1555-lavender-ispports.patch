@@ -1,6 +1,6 @@
-From 56d09f6007f9f7a22cb7f6a922a268d5687e547d Mon Sep 17 00:00:00 2001
+From e66f352cfc3150ebf65d7849742a11d325017a25 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 04:48:37 +0000
+Date: Sun, 20 Dec 2026 05:27:26 +0000
 Subject: [PATCH] lavender: each camera of the pair has its exposure, focus and
  distance in the metadata
 

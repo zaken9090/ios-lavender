@@ -10,6 +10,7 @@ goes into the payload as LVMetal.cache (mkpayload.py --userland folder), never i
 usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH [--base OLD.cache] lib1.metallib [lib2.metallib[:fn1,fn2,...] ...]
   --base OLD.cache keeps an existing cache's functions and libraries and adds the new libraries' behind them (a
   name the old cache has stays the old one's)
+  --drop fn1,fn2 (with --base) leaves functions of the base out, so that the libraries given make them again
   --renir [5,7] (with --base) makes the base's NIR again from its libraries' SPIR-V with the given spv2ir3 (a lowering
   fix: NIR made before it keeps the old code, for example fragment inputs read flat before 2026-12-13 evening)
   lib:fn1,fn2 translates only those functions of a library (big ones such as MPSImage have functions Iridium cannot
@@ -17,7 +18,8 @@ usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH [--base OLD.cache] 
   --variants LIST --variant-lib name=lib.metallib[,...]: functions made for one set of function constants (the network
   kernels of MPSNeuralNetwork choose even their texture arguments by them; IRIDIUM_FC, a local Iridium patch). LIST has
   lines "function@index=value,index=value,..." as LVMetal prints them ("no variant ..."); each becomes a record
-  "function#<FNV-1a of the text behind the @>" with its own SPIR-V
+  "function#<FNV-1a of the text behind the @>" with its own SPIR-V. A line with the name alone: the function as it is, a
+  kernel, also with its own SPIR-V (the table above has room for 16 libraries)
 
 Format (little endian), read by userland/metal/LVMetalGPU.m:
   header: char[8] "LVMC0003", u32 count, u32 nlibs
@@ -101,6 +103,7 @@ def main():
     ap.add_argument("--spv2ir3", required=True)
     ap.add_argument("--base")
     ap.add_argument("--renir", nargs="?", const="all", help="all, or library indexes and function names: 5,DenoiseChroma_frag")
+    ap.add_argument("--drop", default="", help="functions of the base left out (to be made again from their library)")
     ap.add_argument("--variants", help="file of function@index=value,... lines")
     ap.add_argument("--variant-lib", action="append", default=[], help="metallib the variants' functions are looked for in")
     ap.add_argument("libs", nargs="*")
@@ -117,8 +120,9 @@ def main():
             spvs.append(d[o:o + n])
         for i in range(count):
             r = d[HEAD.size + 8 * LIBS + RECORD * i:][:RECORD]
-            _, _, o, n = struct.unpack_from("<64sIII", r, 0)
-            old.append((r, d[o:o + n]))
+            name, _, o, n = struct.unpack_from("<64sIII", r, 0)
+            if name.split(b"\0")[0].decode() not in a.drop.split(","):
+                old.append((r, d[o:o + n]))
     with tempfile.TemporaryDirectory() as tmp:
         if a.renir:
             redone, kept = 0, []
@@ -172,11 +176,11 @@ def main():
             libs = [(p, open(p, "rb").read()) for p in a.variant_lib]
             jobs = []
             for line in dict.fromkeys(open(a.variants).read().split()):
-                name, text = line.split("@", 1)
+                name, _, text = line.partition("@")
                 h = 2166136261
                 for c in text.encode():
                     h = (h ^ c) * 16777619 & 0xffffffff
-                key = f"{name}#{h:08x}"
+                key = f"{name}#{h:08x}" if text else name
                 lib = next((p for p, d in libs if name.encode() + b"\0" in d), None)
                 if len(key) > 63 or lib is None:
                     fails.append(f"{line}: {'name too long' if lib else 'in none of the libraries'}")
@@ -186,7 +190,7 @@ def main():
             def variant(job):
                 key, name, text, lib = job
                 spv = os.path.join(tmp, key.replace("#", "_") + ".spv")
-                env = dict(os.environ, IRIDIUM_ONLY=name, IRIDIUM_FC=text)
+                env = dict(os.environ, IRIDIUM_ONLY=name, **({"IRIDIUM_FC": text} if text else {}))
                 r = subprocess.run([a.mtl2spv, lib, spv], capture_output=True, text=True, env=env)
                 if r.returncode:
                     return f"{name}@{text}: mtl2spv: {(r.stderr or r.stdout).strip()[-200:]}"

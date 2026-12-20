@@ -1,6 +1,6 @@
-From aa798103a1b9e678b5a454a7b637c384cfa63a91 Mon Sep 17 00:00:00 2001
+From 777cb7c3224177e0969d343a73ee5093a5bbf7d1 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 04:48:37 +0000
+Date: Sun, 20 Dec 2026 05:27:26 +0000
 Subject: [PATCH] lavender: Portrait: the depth map of the preview
 
 ---
