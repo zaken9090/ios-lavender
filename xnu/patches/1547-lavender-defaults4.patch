@@ -1,6 +1,6 @@
-From 828c14501b6c72b62bab304071d60df12ad78622 Mon Sep 17 00:00:00 2001
+From e9c1688f5039cd403e0b57f28974dda3429bcacf Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 00:47:18 +0000
+Date: Sun, 20 Dec 2026 02:47:13 +0000
 Subject: [PATCH] lavender: the backlight is iOS's own, and the panel sleeps,
  by default
 

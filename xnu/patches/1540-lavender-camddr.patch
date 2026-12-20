@@ -1,6 +1,6 @@
-From c03330bf91d3986df9d7744efa09a3685410c109 Mon Sep 17 00:00:00 2001
+From 874dc4d8fb6b81d740566a3eef1f00f55963c79d Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 14:16:14 +0000
+Date: Sun, 20 Dec 2026 02:47:13 +0000
 Subject: [PATCH] lavender: the DRAM clock stays up while the camera runs
 
 ---

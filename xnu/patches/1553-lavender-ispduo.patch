@@ -1,6 +1,6 @@
-From 12ecac4b8422218a223c4d79bdeabdd1615ebcac Mon Sep 17 00:00:00 2001
+From c23e503bbcf2d8b1157a375601c5b32cde3a99ef Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 02:41:03 +0000
+Date: Sun, 20 Dec 2026 02:47:14 +0000
 Subject: [PATCH] lavender: Portrait: the second camera gives the wide view
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH] lavender: Portrait: the second camera gives the wide view
  2 files changed, 105 insertions(+), 3 deletions(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
-index 5e682f2..6b657bc 100644
+index b9afc22..597c204 100644
 --- a/bsd/dev/sweet_cam.c
 +++ b/bsd/dev/sweet_cam.c
-@@ -3249,6 +3249,14 @@ lv_cam2_frame(uint64_t *pa, const uint8_t **raw, uint32_t *w, uint32_t *h, uint3
+@@ -3257,6 +3257,14 @@ lv_cam2_frame(uint64_t *pa, const uint8_t **raw, uint32_t *w, uint32_t *h, uint3
  	return c2.seq;
  }
  

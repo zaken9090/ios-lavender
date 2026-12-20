@@ -1,6 +1,6 @@
-From 0d6a46435ee94b52ef6ff8735ec3672b308870d4 Mon Sep 17 00:00:00 2001
+From 4f9a7c8cdff23be2e818bbca36000109128cf927 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 18:41:06 +0000
+Date: Sun, 20 Dec 2026 02:47:13 +0000
 Subject: [PATCH] lavender: no purple in the dark tones of dim previews and
  video
 

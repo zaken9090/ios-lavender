@@ -1,6 +1,6 @@
-From 954a3c9edf4de75cf92580411aee3e020a149faa Mon Sep 17 00:00:00 2001
+From c218bdd194886e1d1f26f31dd45962c18dc8258d Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 00:58:15 +0000
+Date: Sun, 20 Dec 2026 02:47:13 +0000
 Subject: [PATCH] lavender: the GL loader also into the photo analysis daemons
 
 ---

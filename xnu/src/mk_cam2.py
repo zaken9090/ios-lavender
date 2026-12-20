@@ -283,8 +283,8 @@ c2_stop(void)
 		return;
 	}
 	c2.on = 0;
+	c2_path_off();                          /* first: RDI1 stops at the end of a frame, so frames must still come */
 	(void)c2_table(&c2.stop);
-	c2_path_off();
 	uint64_t ns = 0;
 	absolutetime_to_nanoseconds(mach_absolute_time() - c2.t0, &ns);
 	printf("LV CAM2: stopped: %u frames in %llu ms\n", c2.n_frames, ns / 1000000);
@@ -406,6 +406,22 @@ lv_cam2_cmd(const char *a)
 static void
 cam_live_run(void)
 {
+''')
+# the ISPIF resets its RDI1 in the clocks of CSID0, the input RDI1 was last given: without them the reset never ends and the
+# main camera gives no frames after a run of both
+sub('''	wr(cr_ispif, 0x208, rd(cr_ispif, 0x208) | (1u << 27));
+''', '''	static const uint32_t csi0[] = { 0x30bc, 0x30b4, 0x30e4, 0x30d4 };      /* lavender (mk_cam2.py): ahb, core, pix, rdi */
+	(void)cam_rcg(0x3090, 0x505, "csi0");
+	for (unsigned i = 0; i < 4; i++) {
+		(void)cam_branch(csi0[i], true, "csi0 for the reset");
+	}
+	wr(cr_ispif, 0x208, rd(cr_ispif, 0x208) | (1u << 27));
+''')
+sub('''	bool ir = cam_irq_wait(cr_ispif, 0x21c, 1u << 27, 50);
+''', '''	bool ir = cam_irq_wait(cr_ispif, 0x21c, 1u << 27, 50);
+	for (unsigned i = 4; i-- > 0;) {
+		(void)cam_branch(csi0[i], false, "csi0 for the reset");
+	}
 ''')
 # PING_PONG_STATUS gives the buffer being written; the finished one is the other
 s = s.replace('#define C2_WMR(r)', '#define C2_DONE_XOR     1u              /* 0x338: the buffer written now, 1 = the second */\n#define C2_WMR(r)')

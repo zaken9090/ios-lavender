@@ -1,6 +1,6 @@
-From 24c777c59ebf9273e40ee179a5273dbafeb25a36 Mon Sep 17 00:00:00 2001
+From 291138a8a20863e298bd59da1f24809339ba9573 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sat, 19 Dec 2026 18:02:06 +0000
+Date: Sun, 20 Dec 2026 02:47:13 +0000
 Subject: [PATCH] lavender: the hardware ISP's greys without a green tint
 
 ---
