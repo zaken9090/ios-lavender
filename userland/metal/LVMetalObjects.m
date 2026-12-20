@@ -445,12 +445,53 @@ typedef struct {
 	}
 }
 
+/* a view of levels and slices of another texture (not from its first ones: those are the texture itself, see
+ * newTextureViewWithPixelFormat:) */
+- (instancetype)initViewOf:(LVTexture *)t type:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices
+{
+	if ((self = [super initWithDevice:t.device])) {
+		_parent = t->_parent ?: t;
+		_viewLevel = t->_viewLevel + levels.location;
+		_viewSlice = t->_viewSlice + slices.location;
+		_textureType = type;
+		_pixelFormat = t->_pixelFormat;
+		_width = MAX(t->_width >> levels.location, 1u);
+		_height = MAX(t->_height >> levels.location, 1u);
+		_depth = 1;
+		_mipmapLevelCount = levels.length;
+		_slices = slices.length;
+		_arrayLength = (type == MTLTextureTypeCube || type == MTLTextureTypeCubeArray) ? MAX(slices.length / 6, 1u) : slices.length;
+		_sampleCount = t->_sampleCount;
+		_usage = t->_usage;
+		_storageMode = t->_storageMode;
+		NSUInteger bw, bh, bb;
+		lv_block(_pixelFormat, &bw, &bh, &bb);
+		_rowBytes = (((_width + bw - 1) / bw) * bb + 63) & ~(NSUInteger)63;
+		_rows = (_height + bh - 1) / bh;
+	}
+	return self;
+}
+
 /* the gallium texture (made at first use: an IOSurface imported, else level 0 of our memory uploaded) */
 - (lvmtl_res *)lv_gpuRes
 {
 	const struct lvmtl_api *g = lv_gpu();
 	if (g == NULL) {
 		return NULL;
+	}
+	if (_parent != nil) {
+		lvmtl_res *whole = [_parent lv_gpuRes];         /* (what the CPU wrote there goes up too) */
+		@synchronized (self) {
+			if (_gpu == NULL && !_gpuTried && whole != NULL && g->texture_view != NULL) {
+				_gpuTried = YES;
+				_gpu = g->texture_view(whole, (unsigned)_viewLevel, (unsigned)_mipmapLevelCount, (unsigned)_viewSlice, (unsigned)_slices);
+				if (_gpu == NULL) {
+					fprintf(stderr, "LVMetal: no view of %lux%lu fmt %lu, level %lu, slice %lu\n", (unsigned long)_parent->_width,
+					    (unsigned long)_parent->_height, (unsigned long)_pixelFormat, (unsigned long)_viewLevel, (unsigned long)_viewSlice);
+				}
+			}
+			return _gpu;
+		}
 	}
 	@synchronized (self) {
 		if (!_gpuTried) {
@@ -517,7 +558,8 @@ typedef struct {
 					}
 				}
 				_gpu = g->texture_create((unsigned)_pixelFormat, (unsigned)_textureType, (unsigned)_width, (unsigned)_height,
-				    (unsigned)_depth, (unsigned)_arrayLength, 1, (unsigned)_usage);
+				    (unsigned)_depth, (unsigned)_arrayLength,
+				    (_usage & MTLTextureUsageShaderWrite) ? (unsigned)_mipmapLevelCount : 1, (unsigned)_usage);
 				_dirty = YES;
 			}
 			if (_gpu == NULL) {
@@ -711,6 +753,7 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 
 - (void)lv_gpuWillWrite
 {
+	[_parent lv_gpuWillWrite];
 	if (!_gpuWritten && !_staged && _iosurface != NULL) {
 		IOSurfaceSetValue(_iosurface, CFSTR("lv-gpuw"), (__bridge CFNumberRef)@1);     /* the kernel makes it fresh for readers */
 	}
@@ -798,7 +841,9 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 - (MTLResourceOptions)resourceOptions { return MTLResourceStorageModeShared; }
 - (NSUInteger)allocatedSize { return _rowBytes * _height; }
 - (NSUInteger)bufferBytesPerRow { return _rowBytes; }
-- (id<MTLTexture>)parentTexture { return nil; }
+- (id<MTLTexture>)parentTexture { return _parent; }
+- (NSUInteger)parentRelativeLevel { return _viewLevel; }
+- (NSUInteger)parentRelativeSlice { return _viewSlice; }
 - (id<MTLBuffer>)buffer { return (id<MTLBuffer>)_memOwner; }
 - (NSUInteger)bufferOffset { return _memOwner != nil ? (NSUInteger)(_mem - (uint8_t *)((LVBuffer *)_memOwner)->_mem) : 0; }
 - (id<MTLResource>)rootResource { return nil; }
@@ -812,6 +857,11 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 - (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)bytes
           bytesPerRow:(NSUInteger)bpr bytesPerImage:(NSUInteger)bpi
 {
+	if (_parent != nil) {
+		[_parent replaceRegion:region mipmapLevel:level + _viewLevel slice:slice + _viewSlice withBytes:bytes bytesPerRow:bpr
+		    bytesPerImage:bpi];
+		return;
+	}
 	(void)bpi;
 	uint8_t *base = [self lv_base];
 	NSUInteger bw, bh, bb;
@@ -836,6 +886,11 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 - (void)getBytes:(void *)out bytesPerRow:(NSUInteger)bpr bytesPerImage:(NSUInteger)bpi fromRegion:(MTLRegion)region
      mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice
 {
+	if (_parent != nil) {
+		[_parent getBytes:out bytesPerRow:bpr bytesPerImage:bpi fromRegion:region mipmapLevel:level + _viewLevel
+		    slice:slice + _viewSlice];
+		return;
+	}
 	(void)bpi;
 	const struct lvmtl_api *g = lv_gpu();
 	if (_gpuWritten && _gpu != NULL && g != NULL && g->texture_download != NULL && _iosurface == NULL) {
@@ -874,20 +929,26 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 }
 
 /*
- * views with another type / level / slice range (MPS CNN filters view a 2D-array texture as 2D): no real
- * sub-views yet - the texture itself (slice 0, level 0 are right; other slices would read slice 0)
+ * views with another type / level / slice range: from the first level and slice on it is the texture itself (MPS CNN
+ * filters view a 2D-array texture as 2D); further ones are views of their own (MPS's pyramids: level N from N - 1)
  */
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)type
                                          levels:(NSRange)levels slices:(NSRange)slices
 {
-	static int told;
-	if ((slices.location != 0 || levels.location != 0) && told++ < 8) {
-		fprintf(stderr, "LVMetal: texture view type %lu -> %lu, levels %lu+%lu, slices %lu+%lu: the whole texture\n",
-		    (unsigned long)_textureType, (unsigned long)type, (unsigned long)levels.location, (unsigned long)levels.length,
-		    (unsigned long)slices.location, (unsigned long)slices.length);
-	}
 	(void)pixelFormat;
-	return self;
+	const bool can = _iosurface == NULL && _memOwner == nil && levels.length != 0 && slices.length != 0 &&
+	    NSMaxRange(levels) <= _mipmapLevelCount && NSMaxRange(slices) <= _slices && _textureType != MTLTextureType3D &&
+	    (levels.location == 0 || (_usage & MTLTextureUsageShaderWrite));
+	if (levels.location == 0 && slices.location == 0) {
+		return self;
+	}
+	static int told;
+	if (told++ < 8) {
+		fprintf(stderr, "LVMetal: texture view type %lu -> %lu, levels %lu+%lu, slices %lu+%lu: %s\n",
+		    (unsigned long)_textureType, (unsigned long)type, (unsigned long)levels.location, (unsigned long)levels.length,
+		    (unsigned long)slices.location, (unsigned long)slices.length, can ? "a view" : "the whole texture");
+	}
+	return can ? [[LVTexture alloc] initViewOf:self type:type levels:levels slices:slices] : self;
 }
 
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)type
