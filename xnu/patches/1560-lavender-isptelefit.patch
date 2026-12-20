@@ -1,0 +1,38 @@
+From 292becda6286230ad139bda7921352c652986938 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 20 Dec 2026 10:59:08 +0000
+Subject: [PATCH] lavender: the telephoto still has its proportions and its
+ middle
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 4234e3d..2d7311d 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1959,9 +1959,19 @@ isp_develop_shot(SweetSurface *s, const uint32_t g[8])
+ }
+ 
+ static bool
+-isp_develop_still(SweetSurface *s, uint64_t raw, const uint32_t g[8], bool rot)
++isp_develop_still(SweetSurface *s, uint64_t raw, const uint32_t g0[8], bool rot)
+ {
+ 	const struct sweet_surface_plane *yp = &s->planes[0], *cp = &s->planes[1];
++	uint32_t g[8];
++	memcpy(g, g0, sizeof(g));
++	if (s_isp_crop2 && yp->width != 0) {    /* lavender (mk_isptelefit.py): the middle half of what the whole picture shows */
++		const uint32_t fh = (g[1] - 12) & ~3u;
++		const uint32_t fw = MIN((uint32_t)((uint64_t)fh * yp->width / yp->height) & ~1u, g[0]);
++		g[6] = (fw / 2) & ~15u;
++		g[7] = (uint32_t)((uint64_t)g[6] * yp->height / yp->width) & ~3u;
++		g[4] = ((g[0] - g[6]) / 2) & ~1u;
++		g[5] = ((fh - g[7]) / 2) & ~1u;
++	}
+ 	const uint32_t oh = g[1] - 8, at = g[0] * oh + 4096, w = g[6];
+ 	const uint32_t h = MIN(g[7], g[1] - 12 - g[5]) & ~3u;
+ 	uint32_t uw = h == g[7] ? w : (uint32_t)((uint64_t)h * yp->width / yp->height) & ~1u;
+-- 
+2.53.0
+
