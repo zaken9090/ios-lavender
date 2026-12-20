@@ -2036,32 +2036,39 @@ lvmtl_cstest(void)
    /*
     * T20: threadgroup memory (ir3 stl / ldl) and the threadgroup barrier, which no kernel run so far has used
     * (Metal threadgroup variables; a kernel imageblock would need them if its threads read each other's elements).
-    * 2048 threads in groups of 32: each stores its neighbour's number (thread x ^ 1 of the group) into the
+    * 2048 threads in groups of 32, 64 and 128: each stores its neighbour's number (thread x ^ 1 of the group) into the
     * neighbour's word of the group's memory, all meet at the barrier, then each copies its own word - written by
     * the neighbour - into its record (ir3: stl.u32, fence.l.r.w, bar.g.l, ldl.u32). Last on purpose: a hang here
     * costs one GPU reset and no other test.
     */
-   uint32_t *clear = ok && big ? calloc(2048, 40) : NULL;
-   if (clear) {
+   /* threads of a group, and where its words are: the far end of 16 KB shows whether groups share memory */
+   static const struct { const char *name; unsigned n, at; } t20[] = {
+      { "T20 32 threads", 32, 0 }, { "T20 64 threads", 64, 0 }, { "T20 64 threads, 16 KB", 64, 16384 - 256 },
+      { "T20 128 threads", 128, 0 }, { "T20 128 threads, 16 KB", 128, 16384 - 512 },
+   };
+   for (unsigned t = 0; t < ARRAY_SIZE(t20) && big; t++) {
+      uint32_t *clear = calloc(2048, 40);
+      if (!clear)
+         break;
       pipe_buffer_write(pctx, big, 0, 2048 * 40, clear);
       free(clear);
-      cs_block[0] = 32;
-      cs_grid[0] = 64;
+      cs_block[0] = t20[t].n;
+      cs_grid[0] = 2048 / t20[t].n;
       nir_shader *sh = cs_begin(&b, "lv_t20");
-      sh->info.workgroup_size[0] = 32;
-      sh->info.shared_size = 32 * 4;
-      nir_def *first = nir_ishl_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 5);
+      sh->info.workgroup_size[0] = t20[t].n;
+      sh->info.shared_size = t20[t].at + t20[t].n * 4;
+      nir_def *first = nir_imul_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), t20[t].n);
       nir_def *x = nir_channel(&b, nir_load_local_invocation_id(&b), 0);
       nir_def *other = nir_ixor(&b, x, nir_imm_int(&b, 1));
-      nir_store_shared(&b, nir_iadd_imm(&b, nir_iadd(&b, first, other), 0x2000), nir_ishl_imm(&b, other, 2),
+      nir_store_shared(&b, nir_iadd_imm(&b, nir_iadd(&b, first, other), 0x2000), nir_iadd_imm(&b, nir_ishl_imm(&b, other, 2), t20[t].at),
                        .write_mask = 1, .align_mul = 4);
       nir_barrier(&b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP,
                   .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared);
-      nir_def *v = nir_load_shared(&b, 1, 32, nir_ishl_imm(&b, x, 2), .align_mul = 4);
+      nir_def *v = nir_load_shared(&b, 1, 32, nir_iadd_imm(&b, nir_ishl_imm(&b, x, 2), t20[t].at), .align_mul = 4);
       nir_store_ssbo(&b, v, nir_imm_int(&b, 0), nir_imul_imm(&b, nir_iadd(&b, first, x), 40), .write_mask = 1,
                      .align_mul = 4);
-      cs_run("T20 threadgroup memory + barrier", cs_end(&b), big, NULL, NULL, samp, 0x2000);
-      ok = cs_count("T20", big, 0x2000);
+      cs_run(t20[t].name, cs_end(&b), big, NULL, NULL, samp, 0x2000);
+      cs_count(t20[t].name, big, 0x2000);
       cs_block[0] = 1;
       cs_grid[0] = 1;
    }

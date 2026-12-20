@@ -132,6 +132,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 
 /* stage 3: a kernel; its gallium shader per threadgroup size (Iridium: SpecIds 0-2) */
 @interface LVComputePipeline : LVState <MTLComputePipelineState> {
+	BOOL _barrier;                  /* its threads wait for each other (maxTotalThreadsPerThreadgroup) */
 @public
 	const struct lvmc_rec *_rec;
 	NSMutableDictionary *_byBlock, *_mapByBlock;
