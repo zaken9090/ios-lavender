@@ -806,12 +806,12 @@ lv_cva_install(void)
 			const unsigned n = calls++;
 			const bool say = n == 20 || n == 150;
 			void (^d)(id, id) = h1, (^q)(id, id) = h2;
-			void (^d2)(id, id) = !say || h1 == nil ? h1 : ^(id r, id v) {
+			void (^d2)(id, id) = !say || h1 == nil ? (void (^)(id, id))h1 : ^(id r, id v) {
 				lv_cva_req(r, "disparity in");
 				lv_cva_req(v, "disparity out");
 				d(r, v);
 			};
-			void (^q2)(id, id) = !say || h2 == nil ? h2 : ^(id r, id v) {
+			void (^q2)(id, id) = !say || h2 == nil ? (void (^)(id, id))h2 : ^(id r, id v) {
 				lv_cva_req(r, "matting in");
 				lv_cva_req(v, "matting out");
 				q(r, v);
