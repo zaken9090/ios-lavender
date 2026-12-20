@@ -1,6 +1,6 @@
-From 3281efee3a979a1f53dc778aafc692ab3fbd8bb5 Mon Sep 17 00:00:00 2001
+From cf1feec29cc211e0edf76a65fc4c065c3a71d1a4 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 03:43:28 +0000
+Date: Sun, 20 Dec 2026 03:54:32 +0000
 Subject: [PATCH] lavender: Portrait: the depth map of the preview
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH] lavender: Portrait: the depth map of the preview
  2 files changed, 361 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index f152c53..0067d7b 100644
+index f95ef01..db05aee 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -2660,6 +2660,246 @@ isp_duo_fill(SweetSurface *d)
@@ -293,7 +293,7 @@ index f152c53..0067d7b 100644
  }
  
  static void
-@@ -3415,6 +3664,18 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -3417,6 +3666,18 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  		isp_put32(buf, len, 12, s_isp_ch);
  		what = "config: timestamp clock rate, channels";
  		break;
@@ -312,7 +312,7 @@ index f152c53..0067d7b 100644
  	case 0x7002: {          /* lavender (mk_isppair.py): the lens and the pair: an 8-term polynomial, all zero */
  		uint32_t base = 80;
  		(void)PE_parse_boot_argn("lv_cam_base", &base, sizeof(base));
-@@ -3860,6 +4121,7 @@ lv_isp_start(void)
+@@ -3862,6 +4123,7 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_cam_tele", &s_isp_tele, sizeof(s_isp_tele));      /* (mk_isptele.py) */
  	s_duo = s_isp_tele;                                                     /* (mk_ispduo.py) */
  	PE_parse_boot_argn("lv_cam_duo", &s_duo, sizeof(s_duo));

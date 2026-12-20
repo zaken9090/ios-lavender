@@ -1,6 +1,6 @@
-From a752de36ceb426a8cebfe2a735cdd1b49341ba58 Mon Sep 17 00:00:00 2001
+From dbbcb5accb269be4001c6f5aacb0b73265a07391 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 03:43:28 +0000
+Date: Sun, 20 Dec 2026 03:54:32 +0000
 Subject: [PATCH] lavender: each camera of the pair has its exposure, focus and
  distance in the metadata
 
@@ -9,7 +9,7 @@ Subject: [PATCH] lavender: each camera of the pair has its exposure, focus and
  1 file changed, 68 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 0067d7b..35ba00f 100644
+index db05aee..8e4f6e3 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -2924,6 +2924,67 @@ isp_tele_fill(SweetSurface *d, SweetSurface *w, uint32_t fno)
@@ -98,7 +98,7 @@ index 0067d7b..35ba00f 100644
  			sweet_dcache_flush((vm_offset_t)m, mlen);
  			sweet_surface_touch(sm);
  		}
-@@ -4131,6 +4196,9 @@ lv_isp_start(void)
+@@ -4133,6 +4198,9 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_af", &s_af, sizeof(s_af));                /* (mk_af.py) */
  	s_afs.cont = 1;                         /* (mk_afios.py) continuous AF until iOS switches it off */
  	PE_parse_boot_argn("lv_af_lo", &s_af_lo, sizeof(s_af_lo));

@@ -1,6 +1,6 @@
-From 74671e145b2cd56d762340d80ac1c0240f49c9e8 Mon Sep 17 00:00:00 2001
+From f5f7131b9348c5667d0f56d28930a1b497b28344 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 03:43:28 +0000
+Date: Sun, 20 Dec 2026 03:54:32 +0000
 Subject: [PATCH] lavender: Portrait: the second camera gives the wide view
 
 ---
@@ -28,7 +28,7 @@ index b9afc22..597c204 100644
  void
  lv_cam2_cmd(const char *a)
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 0378589..f152c53 100644
+index 39a771f..f95ef01 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -2436,9 +2436,14 @@ isp_take_img(uint32_t pi, struct isp_buf *bi)
@@ -166,7 +166,7 @@ index 0378589..f152c53 100644
  		if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
  			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
  			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);
-@@ -2881,6 +2969,8 @@ isp_stop_frames(void)
+@@ -2883,6 +2971,8 @@ isp_stop_frames(void)
  		lv_sns_isp_want(0, 0);
  	}
  	s_isp_run = 0;
@@ -175,7 +175,7 @@ index 0378589..f152c53 100644
  	if (s_isp_lock != NULL) {
  		/* lavender (mk_ispreturn.py): the queued buffers stay for ReturnAllUnusedBuffers (0x104) */
  		IOLockLock(s_isp_lock);
-@@ -3695,12 +3785,15 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -3697,12 +3787,15 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  	    s_isp_live_ch == 0) {
  		s_isp_run |= 1u << args->scalarInput[0];
  		s_isp_still_req2 = 0;
@@ -191,7 +191,7 @@ index 0378589..f152c53 100644
  		IOLockLock(s_isp_lock);
  		s_isp_gen[c]++;
  		IOLockUnlock(s_isp_lock);
-@@ -3765,6 +3858,10 @@ lv_isp_start(void)
+@@ -3767,6 +3860,10 @@ lv_isp_start(void)
  	}
  	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
  	PE_parse_boot_argn("lv_cam_tele", &s_isp_tele, sizeof(s_isp_tele));      /* (mk_isptele.py) */
