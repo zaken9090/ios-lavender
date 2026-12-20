@@ -2177,10 +2177,17 @@ lvmtl_cstest(void)
     * 1 half4 values (stl.u16 x 4), 2 a branch that splits the threads between the barriers, 4 a loop around them,
     * 8 a program longer than the 512 instructions loaded ahead, 16 six dispatches behind one another
     */
-   static const struct { const char *name; unsigned how; } t22[] = {
-      { "T22 half4", 1 }, { "T22 branch", 2 }, { "T22 loop", 4 }, { "T22 long", 8 }, { "T22 six dispatches", 16 },
-      { "T22 half4 branch loop", 7 }, { "T22 all", 31 },
+   /* and T23, what cures the long one (which hung the A512): the same with the driver's fd5_lv_cs */
+   static const struct { const char *name; unsigned how, rounds, threads; int cs; } t22[] = {
+      { "T22 half4", 1, 0, 128, 32 }, { "T22 branch", 2, 0, 128, 32 }, { "T22 loop", 4, 0, 128, 32 },
+      { "T22 six dispatches", 16, 0, 128, 32 }, { "T22 half4 branch loop", 7, 0, 128, 32 },
+      { "T23 middling, all loaded", 8, 110, 128, 0x440 }, { "T23 middling, not loaded", 8, 110, 128, 0x420 },
+      { "T23 long, 64 threads", 8, 300, 64, 0x420 }, { "T23 long, 32 threads", 8, 300, 32, 0x420 },
+      { "T23 long, waves of 64", 8, 300, 128, 0x620 }, { "T23 long, 64 threads, waves of 64", 8, 300, 64, 0x620 },
+      { "T23 long, half loaded", 8, 300, 128, 0x520 }, { "T23 long, all loaded", 8, 300, 128, 0x4ff },
    };
+   extern int fd5_lv_cs;
+   const int cs_before = fd5_lv_cs;
    for (unsigned t = 0; t < ARRAY_SIZE(t22) && big; t++) {
       const unsigned how = t22[t].how;
       uint32_t *clear = calloc(2048, 40);
@@ -2188,14 +2195,16 @@ lvmtl_cstest(void)
          break;
       pipe_buffer_write(pctx, big, 0, 2048 * 40, clear);
       free(clear);
-      cs_block[0] = 128;
-      cs_grid[0] = 16;
+      const unsigned threads = t22[t].threads;
+      cs_block[0] = threads;
+      cs_grid[0] = 2048 / threads;
+      fd5_lv_cs = t22[t].cs;
       cs_ubo[2] = 3;
       nir_shader *sh = cs_begin(&b, "lv_t22");
-      sh->info.workgroup_size[0] = 128;
-      sh->info.shared_size = 128 * 8;
+      sh->info.workgroup_size[0] = threads;
+      sh->info.shared_size = threads * 8;
       nir_def *u = nir_load_ubo(&b, 4, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 16, .range = ~0);
-      nir_def *first = nir_imul_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 128);
+      nir_def *first = nir_imul_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), threads);
       nir_def *x = nir_channel(&b, nir_load_local_invocation_id(&b), 0);
       nir_def *other = nir_ixor(&b, x, nir_imm_int(&b, 1));
       nir_def *give = nir_iadd_imm(&b, nir_iadd(&b, first, other), 0x2000);
@@ -2217,7 +2226,7 @@ lvmtl_cstest(void)
       nir_store_var(&b, got, v, 1);
       if (how & 8) {
          nir_def *h = v;
-         for (int k = 0; k < 300; k++)
+         for (unsigned k = 0; k < t22[t].rounds; k++)
             h = nir_ixor(&b, nir_imul_imm(&b, h, 0x27d4eb2d + k), nir_ushr_imm(&b, h, 15));
          nir_store_ssbo(&b, h, nir_imm_int(&b, 0), nir_iadd_imm(&b, rec, 4), .write_mask = 1, .align_mul = 4);
       }
@@ -2241,6 +2250,7 @@ lvmtl_cstest(void)
       cs_again = 0;
       cs_block[0] = 1;
       cs_grid[0] = 1;
+      fd5_lv_cs = cs_before;
    }
    pipe_resource_reference(&big, NULL);
    pipe_resource_reference(&img2, NULL);

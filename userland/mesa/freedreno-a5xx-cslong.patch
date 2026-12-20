@@ -1,0 +1,47 @@
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_compute.c
+@@ -14,6 +14,10 @@
+ #include "fd5_context.h"
+ #include "fd5_emit.h"
+ 
++/* lavender: programs of up to so many units of 16 instructions are loaded ahead; longer ones are fetched as they run
++ * (bits 8..: self-test variants, see lvmtl_cstest T23) */
++int fd5_lv_cs = 32;
++
+ /* maybe move to fd5_program? */
+ static void
+ cs_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring, struct ir3_shader_variant *v) assert_dt
+@@ -25,8 +29,13 @@
+    /* if shader is more than 32*16 instructions, don't preload it.  Similar
+     * to the combined restriction of 64*16 for VS+FS
+     */
+-   if (instrlen > 32)
+-      instrlen = 0;
++   bool whole = instrlen <= (unsigned)(fd5_lv_cs & 0xff);
++   if (!whole)
++      instrlen = (fd5_lv_cs & 0x100) ? 32 : 0;
++   if (fd5_lv_cs & 0x200)
++      thrsz = FOUR_QUADS;
++   if (fd5_lv_cs >> 8)
++      fprintf(stderr, "lvmtl: cs %u units, %u loaded, regs %d half %d\n", v->instrlen, instrlen, i->max_reg + 1, i->max_half_reg + 1);
+ 
+    OUT_PKT4(ring, REG_A5XX_SP_SP_CNTL, 1);
+    OUT_RING(ring, 0x00000000); /* SP_SP_CNTL */
+@@ -42,7 +51,7 @@
+                A5XX_SP_CS_CTRL_REG0_HALFREGFOOTPRINT(i->max_half_reg + 1) |
+                A5XX_SP_CS_CTRL_REG0_FULLREGFOOTPRINT(i->max_reg + 1) |
+                A5XX_SP_CS_CTRL_REG0_BRANCHSTACK(ir3_shader_branchstack_hw(v)) |
+-               COND(instrlen != 0, A5XX_SP_CS_CTRL_REG0_BUFFER) |
++               COND(whole, A5XX_SP_CS_CTRL_REG0_BUFFER) |
+                0x2 /* XXX */);
+ 
+    OUT_PKT4(ring, REG_A5XX_HLSQ_CS_CONFIG, 1);
+@@ -82,7 +91,7 @@
+                      A5XX_HLSQ_CS_CNTL_0_LOCALIDREGID(local_invocation_id));
+    OUT_RING(ring, 0x1); /* HLSQ_CS_CNTL_1 */
+ 
+-   if (instrlen > 0)
++   if (whole)
+       fd5_emit_shader(ring, v);
+ }
+ 
