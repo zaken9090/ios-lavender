@@ -79,4 +79,24 @@ sub('''	PE_parse_boot_argn("lv_af_inf", &s_af_inf, sizeof(s_af_inf));   /* (mk_i
 ''', '''	PE_parse_boot_argn("lv_af_inf", &s_af_inf, sizeof(s_af_inf));   /* (mk_ispports.py) */
 	PE_parse_boot_argn("lv_cam_fpx", &s_cam_fpx, sizeof(s_cam_fpx));        /* (mk_isplens.py) */
 ''')
+# a photo's own metadata (mk_ispstillmeta.py)
+sub('''static void
+isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+{
+''', '''static uint32_t isp_lens_meta(uint8_t *m, uint32_t size, uint32_t end);
+
+static void
+isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+{
+''')
+sub('''			m[offs[0] + 0x2a] = 1;
+		}
+		sweet_dcache_flush((vm_offset_t)m, end);
+''', '''			m[offs[0] + 0x2a] = 1;
+		}
+		if (s_isp_run == 3 && offs[0] != 0) {
+			end = isp_lens_meta(m, (uint32_t)sm->allocSize, end);   /* (mk_isplens.py) */
+		}
+		sweet_dcache_flush((vm_offset_t)m, end);
+''')
 open(p, 'w', newline='\n').write(s)
