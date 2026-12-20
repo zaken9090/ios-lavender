@@ -1335,3 +1335,7 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   Screen Time, General, Control Centre, Display, Home Screen, Accessibility, Wallpaper (previews grey, the known
   snapshot path), Siri, Passcode, SOS, Exposure Notifications, Battery, Calendar, Phone, Messages, FaceTime, Safari,
   Translate, Photos, Game Center, Developer.
+- 2026-12-20, **a GL context freed on one thread and current on another** (userland/gpu/patch_ctxref.py): eagl_enter makes a context
+  current lazily, per thread; mediaanalysisd's Core Image frees its contexts on another thread than the one that drew. Mesa's
+  current pointer then pointed into freed memory (crash in _mesa_update_valid_to_render_state under st_destroy_context). A context
+  now counts the threads that have it current and goes when the last one lets it go.

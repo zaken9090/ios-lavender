@@ -194,10 +194,20 @@ grain in luma 1.6 -> 2.8, lit area 191 -> 215 (the preview shows 210). The serie
 VFE1 left on costs nothing measurable with the screen off (100 s on battery, one boot, the camera used before both): median 850 mW before the
 first photo and 850 after it; with `lv_panel_sleep=3` 581 and 582. Portrait: both cameras by VFE1.
 
-## Portrait: no depth, so no blur (2026-12-20)
+## Portrait: depth from the two back cameras (2026-12-20, in work)
 
 Portrait takes a picture, but its background stays sharp. Not a shader: all the functions asked for are in the cache. CMCapture runs the
 mode on the one wide camera (`SRC:Wide back`) and the preview's sink says `depth:0`: there is no depth source. An iPhone X takes it from
-the stereo pair at the back and from TrueDepth in front. This phone has a 5 megapixel S5K5E8 beside the main camera (bus 0, 0x18; its
-chip ID is read, nothing more). A blur needs: that sensor's stream and exposure in step with the main one, calibration of the pair, and
-the disparity map in the form CMCapture expects of the ISP; or a matte from a segmentation network, which would also serve the front.
+the stereo pair at the back. iOS has the rest: the stereo matching of photos (Metal), the matte, the renderer.
+
+The second camera (xnu 1549, `lv:cam2 1|0`, `lv:cam2 e LINES GAIN`): S5K5E8, bus 0, 0x18, 1296x972 RAW10 at 30 frames/s. Two lanes into
+CSIPHY0, CSID0, ISPIF RDI1, VFE0's RDI1, write master 1; the main camera keeps its own path. The sensor's tables are read at run time
+from the vendor's library. All the CCI traffic stays in the main camera's live thread. It exposes by itself (green's mean).
+Seen on the phone: 254 frames in 8.5 s beside the main camera's 30 frames/s, no overflow.
+
+The pair: the main's 2000x1500 is 0.5413 of its size in the second's 1296x972, turned by 0.13 degrees, 83 % of its field.
+
+The telephoto channel (xnu 1550, `lv_cam_tele=1`, off by default): iOS joins channel 0 (wide) and channel 1 (telephoto) in its dual
+camera. Channel 1 is the middle half of the main camera's picture, what the user sees in Portrait; channel 0 then is the second camera's
+(xnu 1553, `lv_cam_duo`), only there to measure the depth. The pair's calibration is answered by command 0x7002 (xnu 1552).
+With the telephoto present iOS prepares Portrait's renderer at mediaserverd's start: 86-104 MB, over its limit of 75 (xnu 1551).
