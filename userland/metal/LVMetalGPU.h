@@ -50,6 +50,9 @@ struct lvmtl_api {
 const struct lvmtl_api *lv_gpu(void);
 /* the cache record of a function (stage 0 vertex, 1 fragment, 2 kernel), NULL when not cached */
 const struct lvmc_rec *lv_shader_rec(NSString *name, unsigned stage);
+/* the record of the function made on the host for exactly these constants (lv_function_specs), NULL when there is none */
+#define LVMC_VARIANT 0xffffffffu        /* lvmc_rec.lib: nir_off and nir_size are the function's own SPIR-V */
+const struct lvmc_rec *lv_variant_rec(NSString *name, unsigned stage, NSData *specs);
 /* the gallium shader of a function: its constants (lv_function_specs) specialize the SPIR-V; none: the prebuilt NIR */
 void *lv_shader(const struct lvmc_rec *rec, NSData *specs);
 /* the same, and the shader's slot map (LVMTL_SLOTMAP_SIZE bytes: Iridium slot -> gallium slot, 0xff unused) */
