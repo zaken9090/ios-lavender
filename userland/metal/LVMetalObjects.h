@@ -68,7 +68,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
                    bytesPerRow:(NSUInteger)bpr owner:(id)owner;
 - (void)lv_clear:(MTLClearColor)c;
 - (void)lv_gpuWillWrite;        /* the command buffer being made writes it (a staged copy goes back after the commit) */
-+ (void)lv_stagedBack;          /* after the commit's flush: staged copies the GPU wrote back into their surfaces */
++ (void)lv_stagedBack:(NSMutableArray *)list;  /* after the commit's flush: staged copies its work wrote back into their surfaces */
 @end
 
 @interface LVState : LVObject <MTLRenderPipelineState, MTLComputePipelineState, MTLSamplerState, MTLDepthStencilState>
@@ -155,6 +155,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @public
 	NSMutableArray *_records;        /* NSData of struct lvmtl_dispatch */
 	NSMutableArray *_keep;
+	NSMutableArray *_wrote;          /* LVTexture its kernels write: marked at the commit */
 	id _buf[31];
 	NSUInteger _off[31];
 	id _tex[LV_KERNEL_TEXTURES], _samp[16];
