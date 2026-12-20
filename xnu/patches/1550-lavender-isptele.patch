@@ -1,17 +1,29 @@
-From 51447c9649f3df0f4bf5fdb755a56048c1adf1ff Mon Sep 17 00:00:00 2001
+From a7fa6d1d2bb192fb65bc549e9553221354be902c Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 02:00:16 +0000
+Date: Sun, 20 Dec 2026 02:36:29 +0000
 Subject: [PATCH] lavender: the telephoto channel (lv_cam_tele=1)
 
 ---
- iokit/Kernel/arm/LavenderIsp.cpp | 209 +++++++++++++++++++++++++------
- 1 file changed, 171 insertions(+), 38 deletions(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 214 +++++++++++++++++++++++++------
+ 1 file changed, 176 insertions(+), 38 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 8b6c48b..46ff040 100644
+index 8b6c48b..1b71047 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -119,12 +119,20 @@ struct isp_buf {
+@@ -47,6 +47,11 @@ AppleH10CamIn::start(IOService *provider)
+ 		return false;
+ 	}
+ 	setProperty(kIOUserClientClassKey, "AppleH10CamInUserClient");
++	{
++		uint32_t tele = 0;
++		(void)PE_parse_boot_argn("lv_cam_tele", &tele, sizeof(tele));
++		s_isp_platform = tele != 0 ? 0xa1 : s_isp_platform;     /* lavender (mk_isptele.py) */
++	}
+ 	PE_parse_boot_argn("lv_isp_platform", &s_isp_platform, sizeof(s_isp_platform));
+ 	if (s_isp_platform != 0) {
+ 		uint8_t pt = (uint8_t)s_isp_platform;
+@@ -119,12 +124,20 @@ struct isp_buf {
  	uint32_t gen;           /* lavender (mk_ispreturn.py): the session generation it was queued in */
  };
  #define ISP_NBUF 64
@@ -34,7 +46,7 @@ index 8b6c48b..46ff040 100644
  static uint32_t s_isp_frames = 2;       /* lv_isp_frames: 2 the camera (mk_camlive.py), 1 test pattern, 0 off */
  static uint32_t s_isp_fps = 30;
  static uint32_t s_isp_stamp = 0;        /* lavender (mk_ispfast.py, mk_ispstamp.py): 1 stamps frames when they are ready */
-@@ -2072,6 +2080,10 @@ isp_fill_camera(SweetSurface *s)
+@@ -2072,6 +2085,10 @@ isp_fill_camera(SweetSurface *s)
  	} else if ((uint64_t)W * rh < (uint64_t)H * rw) {
  		rwu = (uint32_t)((uint64_t)rh * W / H);
  	}
@@ -45,7 +57,7 @@ index 8b6c48b..46ff040 100644
  	const uint32_t rx0 = ((rw - rwu) / 2) & ~1u, ry0 = ((rh - rhu) / 2) & ~1u;
  	/* lavender (mk_cppstill.py): a still: first at the sensor's size, into the CPP's buffer */
  	static int cppStill = -1;
-@@ -2527,7 +2539,7 @@ isp_series(void)
+@@ -2527,7 +2544,7 @@ isp_series(void)
  	s_series.i = 0;
  	s_series.full = false;
  	s_series.on = true;
@@ -54,7 +66,7 @@ index 8b6c48b..46ff040 100644
  		isp_still(&bi, &bm);
  		s_series.i++;
  	}
-@@ -2545,12 +2557,93 @@ isp_series(void)
+@@ -2545,12 +2562,93 @@ isp_series(void)
  /* lavender (mk_ispwait.py): lv_isp_wait = how long (ms) the first frame waits for the sensor's first one */
  static uint32_t s_isp_wait = 3000, s_isp_seen, s_isp_waited;
  
@@ -148,7 +160,7 @@ index 8b6c48b..46ff040 100644
  	if (s_isp_frames == 2 && !s_isp_seen) {
  		const uint8_t *raw;
  		uint32_t rw, rh, rs, seq, front;
-@@ -2570,12 +2663,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -2570,12 +2668,12 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  	struct isp_buf bi, bm;
  	/* (mk_ispstill.py) a still asked for (pools 2 + 3) goes first; lavender (mk_ispstillreq.py): once H10ISP sent
  	 * the capture command - the front camera's buffers come on the prepare command, before it */
@@ -163,7 +175,7 @@ index 8b6c48b..46ff040 100644
  		uint64_t now = mach_absolute_time(), ns = 0;
  		if (s_isp_still_since == 0) {
  			s_isp_still_since = now;
-@@ -2593,19 +2686,19 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -2593,19 +2691,19 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  		absolutetime_to_nanoseconds(mach_absolute_time() - s_isp_flash_t0, &fns);
  		still = fns / 1000000 >= s_isp_flash_wait;
  	}
@@ -187,7 +199,7 @@ index 8b6c48b..46ff040 100644
  	}
  	/* lavender (mk_ispsesslog.py): no pair for 30 ticks: the queue, once a session */
  	if (!go && s_isp_frames == 2 && ++s_isp_nopair == 30) {
-@@ -2684,6 +2777,9 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -2684,6 +2782,9 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  		ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)bi.refcon;
  		io_user_reference_t a[5] = { fno, 0, bm.sid, bi.sid, two ? b2.sid : 0 };
  		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvideo.py) */
@@ -197,7 +209,7 @@ index 8b6c48b..46ff040 100644
  		if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
  			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
  			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);
-@@ -2721,7 +2817,7 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+@@ -2721,7 +2822,7 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
  			h = sf->height;
  			size = sf->allocSize;
  			planes = sf->planeCount;
@@ -206,7 +218,7 @@ index 8b6c48b..46ff040 100644
  				LOG("buffers by %s: [%u] surface %u %ux%u fmt %#x planes %u size %u fields %u %u %u pool %u", who, i,
  				    b.sid, w, h, sf->pixelFormat, planes, size, b.f14, b.f18, b.f1c, b.pool);
  			}
-@@ -2729,7 +2825,7 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+@@ -2729,7 +2830,7 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
  		}
  		IOLockLock(s_isp_lock);
  		s_isp_back++;
@@ -215,7 +227,7 @@ index 8b6c48b..46ff040 100644
  		if (s_isp_nbuf < ISP_NBUF) {
  			s_isp_buf[s_isp_nbuf++] = b;
  		}
-@@ -2741,6 +2837,11 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
+@@ -2741,6 +2842,11 @@ isp_take_buffers(const char *who, IOExternalMethodArguments *args)
  static void
  isp_stop_frames(void)
  {
@@ -227,7 +239,7 @@ index 8b6c48b..46ff040 100644
  	if (s_isp_run && s_isp_frames == 2) {
  		lv_cam_live_stop();
  	}
-@@ -2752,14 +2853,14 @@ isp_stop_frames(void)
+@@ -2752,14 +2858,14 @@ isp_stop_frames(void)
  	if (s_isp_lock != NULL) {
  		/* lavender (mk_ispreturn.py): the queued buffers stay for ReturnAllUnusedBuffers (0x104) */
  		IOLockLock(s_isp_lock);
@@ -244,7 +256,7 @@ index 8b6c48b..46ff040 100644
  {
  	static struct isp_buf back[ISP_NBUF];
  	uint32_t n;
-@@ -2767,9 +2868,16 @@ isp_return_all(void)
+@@ -2767,9 +2873,16 @@ isp_return_all(void)
  		return 0;
  	}
  	IOLockLock(s_isp_lock);
@@ -264,7 +276,7 @@ index 8b6c48b..46ff040 100644
  	IOLockUnlock(s_isp_lock);
  	for (uint32_t i = 0; i < n; i++) {
  		OSAsyncReference64 ref;
-@@ -2793,7 +2901,7 @@ isp_drop_stale(void)
+@@ -2793,7 +2906,7 @@ isp_drop_stale(void)
  	IOLockLock(s_isp_lock);
  	uint32_t k = 0;
  	for (uint32_t i = 0; i < s_isp_nbuf; i++) {
@@ -273,7 +285,7 @@ index 8b6c48b..46ff040 100644
  			s_isp_buf[k++] = s_isp_buf[i];
  		}
  	}
-@@ -2870,8 +2978,8 @@ static uint32_t
+@@ -2870,8 +2983,8 @@ static uint32_t
  isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t hout, uint32_t *offs)
  {
  	static const uint32_t lens[8] = { 0x400, 0x1100, 0x1500, 0xe80, 0x100, 0, 0, 0x140 };
@@ -284,7 +296,7 @@ index 8b6c48b..46ff040 100644
  	const struct isp_cfg *c = ch == 0 ? &isp_back[sel < sizeof(isp_back) / sizeof(isp_back[0]) ? sel : 0] :
  	    &isp_front[sel < sizeof(isp_front) / sizeof(isp_front[0]) ? sel : 0];
  	const uint32_t W = c->w, H = c->h, fps = s_isp_fps ? s_isp_fps : 30;
-@@ -2904,7 +3012,7 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
+@@ -2904,7 +3017,7 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
  		at += len;
  		switch (n) {
  		case 0:         /* sensor / frame */
@@ -293,7 +305,7 @@ index 8b6c48b..46ff040 100644
  			/* readout time of the sensor (rolling shutter skew): the active lines of the frame */
  			isp_put32(b, len, 0x014, (uint32_t)((uint64_t)frame_us * (vts > 16 ? vts - 16 : vts) / vts));
  			isp_put32(b, len, 0x030, fps << 8);
-@@ -3033,13 +3141,13 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
+@@ -3033,13 +3146,13 @@ isp_meta_fill(uint8_t *m, uint32_t size, uint32_t at, uint32_t wout, uint32_t ho
  static bool
  isp_present(uint32_t ch)
  {
@@ -309,7 +321,7 @@ index 8b6c48b..46ff040 100644
  }
  
  static void
-@@ -3057,7 +3165,8 @@ isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t ch, uint32_t i)
+@@ -3057,7 +3170,8 @@ isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t ch, uint32_t i)
  	if (i >= isp_ncfg(ch) || at + 0xa0 > len) {
  		return;
  	}
@@ -319,7 +331,7 @@ index 8b6c48b..46ff040 100644
  	bzero(b + at, 0xa0);
  	isp_put16(b, len, at + 0x0, c->w);
  	isp_put16(b, len, at + 0x2, c->h);
-@@ -3067,10 +3176,10 @@ isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t ch, uint32_t i)
+@@ -3067,10 +3181,10 @@ isp_config(uint8_t *b, uint32_t len, uint32_t at, uint32_t ch, uint32_t i)
  	isp_put16(b, len, at + 0xa, c->bv);
  	isp_put16(b, len, at + 0xc, c->fps);            /* max fps, 8.8 */
  	isp_put16(b, len, at + 0xe, 0x0100);            /* 1 fps min */
@@ -334,7 +346,7 @@ index 8b6c48b..46ff040 100644
  	isp_put32(b, len, at + 0x3c, 0xffff);
  	isp_put32(b, len, at + 0x44, 1);                /* 10-bit raw */
  	b[at + 0x78] = (uint8_t)c->fes;
-@@ -3105,12 +3214,16 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -3105,12 +3219,16 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  	switch (op) {
  	case 0x104:
  		/* lavender (mk_ispreturn.py): ReturnAllUnusedBuffers, after StopCamera */
@@ -353,7 +365,7 @@ index 8b6c48b..46ff040 100644
  		what = "still capture: one still";
  		/* lavender (mk_ispflash.py): after the display flash's prepare command */
  		if (s_isp_flash_prep) {
-@@ -3177,27 +3290,27 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -3177,27 +3295,27 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  		break;
  	case 0x10d:
  		if (isp_present(a0)) {
@@ -386,7 +398,7 @@ index 8b6c48b..46ff040 100644
  		}
  		what = a0 == 0 ? "channel info: back 0x343, torch" : a0 == 2 ? "channel info: front 0x354" : "channel info: none";
  		break;
-@@ -3226,8 +3339,8 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -3226,8 +3344,8 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  		what = "maximum frame rate";
  		break;
  	case 0x814:
@@ -397,7 +409,7 @@ index 8b6c48b..46ff040 100644
  		break;
  	case 0xd02:
  		isp_put32(buf, len, 0x10, 10);
-@@ -3524,6 +3637,23 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -3524,6 +3642,23 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  		}
  		return kIOReturnSuccess;
  	}
@@ -421,7 +433,7 @@ index 8b6c48b..46ff040 100644
  	if (selector == 58 && s_isp_frames != 0 && s_isp_tc != NULL) {
  		if (s_isp_motion) {
  			if (s_mot_lock == NULL) {
-@@ -3544,7 +3674,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -3544,7 +3679,9 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  		(void)PE_parse_boot_argn("lv_isp_flash", &s_isp_flash, sizeof(s_isp_flash));
  		(void)PE_parse_boot_argn("lv_isp_flash_wait", &s_isp_flash_wait, sizeof(s_isp_flash_wait));
  		s_isp_still_since = 0;
@@ -432,7 +444,7 @@ index 8b6c48b..46ff040 100644
  		s_isp_sess_sends = 0;                   /* (mk_ispsesslog.py) */
  		s_isp_nopair = 0;
  		s_isp_live_ch = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 2 : 0;       /* (mk_ispmeta.py) */
-@@ -3552,7 +3684,7 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -3552,7 +3689,7 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  			uint32_t front = args->scalarInputCount >= 1 && args->scalarInput[0] == 2 ? 1 : 0;
  			(void)PE_parse_boot_argn("lv_cam_live_front", &front, sizeof(front));       /* test: the front sensor on any channel */
  			/* lavender (mk_camhfr.py): the sensor mode for the asked frame rate; the frame tick runs at its rate */
@@ -441,7 +453,7 @@ index 8b6c48b..46ff040 100644
  			if (!s_isp_fps_arg) {
  				s_isp_fps = r;
  			}
-@@ -3579,6 +3711,7 @@ lv_isp_start(void)
+@@ -3579,6 +3716,7 @@ lv_isp_start(void)
  		return;
  	}
  	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));

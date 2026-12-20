@@ -207,7 +207,7 @@ isp_dep_work(thread_call_param_t, thread_call_param_t)
 					e++;
 				}
 				const uint32_t right = e < DEP_W ? f[e] : 0xffff;
-				const uint32_t v = left == 0xffff && right == 0xffff ? (y > 0 ? f[x - DEP_W] : 0) : MIN(left, right);
+				const uint32_t v = left == 0xffff && right == 0xffff ? 0 : MIN(left, right);
 				for (; x < e; x++) {
 					f[x] = (uint16_t)(left == 0xffff && right == 0xffff && y > 0 ? f[(int32_t)x - (int32_t)DEP_W] : v);
 				}

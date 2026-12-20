@@ -20,6 +20,15 @@ def sub(a, b, n=1):
     s = s.replace(a, b)
 
 
+# H10ISP's platform table: of the two without an infrared camera 0xc0 (mk_isp5.py) has no telephoto module, 0xa1 has
+sub('''	PE_parse_boot_argn("lv_isp_platform", &s_isp_platform, sizeof(s_isp_platform));
+''', '''	{
+		uint32_t tele = 0;
+		(void)PE_parse_boot_argn("lv_cam_tele", &tele, sizeof(tele));
+		s_isp_platform = tele != 0 ? 0xa1 : s_isp_platform;     /* lavender (mk_isptele.py) */
+	}
+	PE_parse_boot_argn("lv_isp_platform", &s_isp_platform, sizeof(s_isp_platform));
+''')
 sub('''static uint32_t s_isp_gen;      /* (mk_ispreturn.py) one more at every StopCamera */
 ''', '''static uint32_t s_isp_gen[2];   /* (mk_ispreturn.py) one more at every StopCamera; lavender (mk_isptele.py): [1] the telephoto's */
 /* lavender (mk_isptele.py): the telephoto channel: its pools are the back's + 10 */
