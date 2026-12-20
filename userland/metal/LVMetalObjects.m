@@ -2517,6 +2517,10 @@ lv_thumb(id enc, unsigned commit)
 							fprintf(stderr, "LVMetal: run %s\n", pk.UTF8String);
 							m0 = CFAbsoluteTimeGetCurrent();
 						}
+						/* DIAG: the last kernels given to the GPU, of all threads: told when a repeat of lv_krep stands */
+						static char ring[32][44];
+						static _Atomic unsigned ringn;
+						strlcpy(ring[atomic_fetch_add(&ringn, 1) & 31], pk.UTF8String ?: "?", sizeof(ring[0]));
 						/* DIAG lv_krep=N (with lv_kmark=3): the pyramid step N more times, each waited for: how often it stands */
 						static int krep = -1;
 						if (krep < 0) {
@@ -2527,8 +2531,20 @@ lv_thumb(id enc, unsigned commit)
 							unsigned bad = 0;
 							for (int i = 0; i < krep; i++) {
 								const CFAbsoluteTime a0 = CFAbsoluteTimeGetCurrent();
+								const unsigned at = atomic_fetch_add(&ringn, 1);
+								strlcpy(ring[at & 31], "(repeat)", sizeof(ring[0]));
 								g->dispatch(r.bytes);
 								g->flush(1);
+								if (CFAbsoluteTimeGetCurrent() - a0 > 0.6) {
+									const unsigned end = ringn;
+									char line[700];
+									int len = 0;
+									for (unsigned k = at - 10; k != end && len < 640; k++) {
+										len += snprintf(line + len, sizeof(line) - (size_t)len, "%s%s", k == at ? " | STOOD: " : k == at + 1 ? " | then: " : " ",
+										    ring[k & 31]);
+									}
+									fprintf(stderr, "LVMetal: krep: repeat %d stood; before:%s\n", i, line);
+								}
 								bad += CFAbsoluteTimeGetCurrent() - a0 > 0.6;
 							}
 							runs += (unsigned)krep;
