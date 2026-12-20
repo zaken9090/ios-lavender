@@ -2282,6 +2282,15 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 			}
 		}
 		g->pass_end();
+		if (lv_bootarg("lv_kmark", 0) == 2) {
+			const CFAbsoluteTime m0 = CFAbsoluteTimeGetCurrent();
+			g->flush(1);
+			const double took = (CFAbsoluteTimeGetCurrent() - m0) * 1e3;
+			if (took > 600) {
+				fprintf(stderr, "LVMetal: SLOW pass %s %.0f ms, %ux%u, %u draws\n", e->_pipe != nil ? e->_pipe->_names.UTF8String : "-",
+				    took, p.width, p.height, (unsigned)e->_records.count);
+			}
+		}
 		if (area >= 3000000) {
 			g->flush(0);
 		}
@@ -2498,13 +2507,26 @@ lv_thumb(id enc, unsigned commit)
 						NSString *pk = pa < pn.count ? pn[pa] : @"?";
 						const bool mark = lv_bootarg("lv_kmark", 0) && ([pk hasPrefix:@"kernelN"] || [pk hasPrefix:@"kernelC"] || [pk hasPrefix:@"kernelS"] || [pk hasPrefix:@"kernelD"]);
 						CFAbsoluteTime m0 = 0;
-						if (mark) {
+						if (mark && lv_bootarg("lv_kmark", 0) != 2) {
 							g->flush(1);
 							fprintf(stderr, "LVMetal: run %s\n", pk.UTF8String);
 							m0 = CFAbsoluteTimeGetCurrent();
 						}
+						const bool slow = lv_bootarg("lv_kmark", 0) == 2;       /* DIAG: each alone, the slow ones told */
+						if (slow) {
+							m0 = CFAbsoluteTimeGetCurrent();
+						}
 						g->dispatch(r.bytes);
-						if (mark) {
+						if (slow) {
+							g->flush(1);
+							const double took = (CFAbsoluteTimeGetCurrent() - m0) * 1e3;
+							if (took > 600) {
+								const struct lvmtl_dispatch *sd = r.bytes;
+								fprintf(stderr, "LVMetal: SLOW kernel %s %.0f ms, groups %ux%ux%u of %ux%ux%u\n", pk.UTF8String, took,
+								    sd->grid[0], sd->grid[1], sd->grid[2], sd->block[0], sd->block[1], sd->block[2]);
+							}
+						}
+						if (mark && !slow) {
 							g->flush(1);
 							fprintf(stderr, "LVMetal: ran %s in %.1f ms\n", pk.UTF8String, (CFAbsoluteTimeGetCurrent() - m0) * 1e3);
 						}
