@@ -193,3 +193,11 @@ Measured at 2.1x of gain, in iOS's finished HDR photo (CPU path -> VFE1): colour
 grain in luma 1.6 -> 2.8, lit area 191 -> 215 (the preview shows 210). The series of five takes 0.93 s instead of 0.77.
 VFE1 left on costs nothing measurable with the screen off (100 s on battery, one boot, the camera used before both): median 850 mW before the
 first photo and 850 after it; with `lv_panel_sleep=3` 581 and 582. Portrait: both cameras by VFE1.
+
+## Portrait: no depth, so no blur (2026-12-20)
+
+Portrait takes a picture, but its background stays sharp. Not a shader: all the functions asked for are in the cache. CMCapture runs the
+mode on the one wide camera (`SRC:Wide back`) and the preview's sink says `depth:0`: there is no depth source. An iPhone X takes it from
+the stereo pair at the back and from TrueDepth in front. This phone has a 5 megapixel S5K5E8 beside the main camera (bus 0, 0x18; its
+chip ID is read, nothing more). A blur needs: that sensor's stream and exposure in step with the main one, calibration of the pair, and
+the disparity map in the form CMCapture expects of the ISP; or a matte from a segmentation network, which would also serve the front.
