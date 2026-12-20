@@ -2177,18 +2177,13 @@ lvmtl_cstest(void)
     * 1 half4 values (stl.u16 x 4), 2 a branch that splits the threads between the barriers, 4 a loop around them,
     * 8 a program longer than the 512 instructions loaded ahead, 16 six dispatches behind one another
     */
-   /* and T23, what the long one hangs on (the A512 did): its length (fd5_lv_cs) or its registers (ir3_lv_regfile; 32 of how) */
-   static const struct { const char *name; unsigned how, rounds, threads; int cs, file; } t22[] = {
-      { "T22 half4", 1, 0, 128, 32, 48 }, { "T22 branch", 2, 0, 128, 32, 48 }, { "T22 loop", 4, 0, 128, 32, 48 },
-      { "T22 six dispatches", 16, 0, 128, 32, 48 }, { "T22 half4 branch loop", 7, 0, 128, 32, 48 },
-      { "T23 long, file 24", 8, 300, 128, 0x420, 24 }, { "T23 long, 64 threads, file 24", 8, 300, 64, 0x420, 24 },
-      { "T23 shorter, loaded, file 48", 8, 90, 128, 0x440, 48 }, { "T23 shorter, loaded, file 24", 8, 90, 128, 0x440, 24 },
-      { "T23 short, few registers", 32, 4, 128, 0x420, 48 }, { "T23 short, 23 registers", 32, 80, 128, 0x420, 48 },
-      { "T23 short, 64 threads, 23 registers", 32, 80, 64, 0x420, 48 },
-      { "T23 short, 64 threads, 40 registers", 32, 150, 64, 0x420, 48 },
+   /* and T23: many values live across the barrier (32), which hang when the threads do not all fit the registers */
+   static const struct { const char *name; unsigned how, rounds, threads; } t22[] = {
+      { "T22 half4", 1, 0, 128 }, { "T22 branch", 2, 0, 128 }, { "T22 loop", 4, 0, 128 },
+      { "T22 six dispatches", 16, 0, 128 }, { "T22 half4 branch loop", 7, 0, 128 },
+      { "T23 long", 8, 300, 128 }, { "T23 long, 64 threads", 8, 300, 64 }, { "T23 many registers", 32, 80, 128 },
+      { "T23 many registers, 64 threads", 32, 150, 64 },
    };
-   extern int fd5_lv_cs, ir3_lv_regfile;
-   const int cs_before = fd5_lv_cs, file_before = ir3_lv_regfile;
    for (unsigned t = 0; t < ARRAY_SIZE(t22) && big; t++) {
       const unsigned how = t22[t].how;
       uint32_t *clear = calloc(2048, 40);
@@ -2199,8 +2194,6 @@ lvmtl_cstest(void)
       const unsigned threads = t22[t].threads;
       cs_block[0] = threads;
       cs_grid[0] = 2048 / threads;
-      fd5_lv_cs = t22[t].cs;
-      ir3_lv_regfile = t22[t].file;
       cs_ubo[2] = 3;
       nir_shader *sh = cs_begin(&b, "lv_t22");
       sh->info.workgroup_size[0] = threads;
@@ -2261,8 +2254,6 @@ lvmtl_cstest(void)
       cs_again = 0;
       cs_block[0] = 1;
       cs_grid[0] = 1;
-      fd5_lv_cs = cs_before;
-      ir3_lv_regfile = file_before;
    }
    pipe_resource_reference(&big, NULL);
    pipe_resource_reference(&img2, NULL);

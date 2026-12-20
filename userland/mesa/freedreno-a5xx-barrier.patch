@@ -1,22 +1,13 @@
 --- a/src/freedreno/ir3/ir3_ra.c
 +++ b/src/freedreno/ir3/ir3_ra.c
-@@ -2581,6 +2581,9 @@
-    }
- }
- 
-+/* lavender: vec4 registers for a pair of waves of 32, when all waves of a workgroup have to be there at once */
-+int ir3_lv_regfile = 48;
-+
- int
- ir3_ra(struct ir3_shader_variant *v)
- {
-@@ -2651,6 +2654,24 @@
+@@ -2651,6 +2651,25 @@
     d("\thalf: %u", limit_pressure.half);
     d("\tshared: %u", limit_pressure.shared);
  
 +   /* lavender: an a5xx (full and half registers apart) keeps every thread of a workgroup with a barrier in its
-+    * registers, or the waves inside wait at the barrier for ever for those that did not fit (a kernel of 128
-+    * threads with 24 full and 31 half vec4 hung the A512). What a thread may have: r vec4, two half vec4 being one.
++    * registers, or the waves inside wait at the barrier for ever for those that did not fit. Measured on the A512
++    * (lvmtl's self-test T23): 4 waves of 32 threads run with 10 vec4 and hang with 21, 2 waves run with 20 and hang
++    * with 35, one runs with 40: half of what reg_size_vec4 says for a pair of waves. Two half vec4 count as one.
 +    */
 +   unsigned lv_room = 0;
 +   if (!v->mergedregs && gl_shader_stage_is_compute(v->type) && v->has_barrier && !v->local_size_variable) {
@@ -24,7 +15,7 @@
 +      unsigned pair = c->threadsize_base * c->wave_granularity;
 +      bool dbl = ir3_should_double_threadsize(v, 0);
 +      unsigned threads = v->local_size[0] * v->local_size[1] * v->local_size[2];
-+      lv_room = ir3_lv_regfile / (DIV_ROUND_UP(threads, pair * (dbl ? 2 : 1)) * (dbl ? 2 : 1));
++      lv_room = c->reg_size_vec4 / 2 / (DIV_ROUND_UP(threads, pair * (dbl ? 2 : 1)) * (dbl ? 2 : 1));
 +      lv_room = MAX2(lv_room, 6);
 +      if (DIV_ROUND_UP(max_pressure.full, 8) + DIV_ROUND_UP(max_pressure.half, 8) > lv_room) {
 +         limit_pressure.full = lv_room * 2 / 3 * 8;
@@ -35,7 +26,7 @@
     /* In the worst case, each half register could block one full register, so
      * add shared_half in case of fragmentation. In addition, full registers can
      * block half registers so we have to consider the total pressure against the
-@@ -2698,6 +2719,13 @@
+@@ -2698,6 +2717,13 @@
     if (!v->mergedregs)
        ctx->half.size = RA_HALF_SIZE;
  
