@@ -1,6 +1,6 @@
-From ba1a54e2a396e3cb465999ce265bbe87053b7991 Mon Sep 17 00:00:00 2001
+From e66f352cfc3150ebf65d7849742a11d325017a25 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 04:26:25 +0000
+Date: Sun, 20 Dec 2026 05:27:26 +0000
 Subject: [PATCH] lavender: each camera of the pair has its exposure, focus and
  distance in the metadata
 
@@ -9,10 +9,10 @@ Subject: [PATCH] lavender: each camera of the pair has its exposure, focus and
  1 file changed, 68 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 5881e86..fd8b914 100644
+index 86cbb8a..8059acd 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -2925,6 +2925,67 @@ isp_tele_fill(SweetSurface *d, SweetSurface *w, uint32_t fno)
+@@ -2929,6 +2929,67 @@ isp_tele_fill(SweetSurface *d, SweetSurface *w, uint32_t fno)
  	isp_fill_pattern(d, fno);
  }
  
@@ -80,7 +80,7 @@ index 5881e86..fd8b914 100644
  /* wide: the back camera's picture of this tick */
  static void
  isp_second(uint32_t fno, uint64_t now, uint32_t wide)
-@@ -2963,6 +3024,7 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
+@@ -2967,6 +3028,7 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
  		s_isp_meta_ch = 1;
  		uint32_t mlen = isp_motion_fill(m, sm->allocSize, now, si != NULL ? si->width : 0, si != NULL ? si->height : 0);
  		s_isp_meta_ch = ~0u;
@@ -88,7 +88,7 @@ index 5881e86..fd8b914 100644
  		mlen = isp_dep_meta(m, (uint32_t)sm->allocSize, mlen);  /* (mk_ispdepth.py) */
  		sweet_dcache_flush((vm_offset_t)m, mlen);
  		sweet_surface_touch(sm);
-@@ -3129,6 +3191,9 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -3133,6 +3195,9 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  			memcpy(m + 0xc, &fno, 4);
  			uint32_t mlen = isp_motion_fill(m, sm->allocSize, now, si != NULL ? si->width : 0,
  			    si != NULL ? si->height : 0);       /* (mk_ispmotion.py, mk_ispmeta.py) */
@@ -98,7 +98,7 @@ index 5881e86..fd8b914 100644
  			sweet_dcache_flush((vm_offset_t)m, mlen);
  			sweet_surface_touch(sm);
  		}
-@@ -4142,6 +4207,9 @@ lv_isp_start(void)
+@@ -4146,6 +4211,9 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_af", &s_af, sizeof(s_af));                /* (mk_af.py) */
  	s_afs.cont = 1;                         /* (mk_afios.py) continuous AF until iOS switches it off */
  	PE_parse_boot_argn("lv_af_lo", &s_af_lo, sizeof(s_af_lo));

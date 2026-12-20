@@ -10,10 +10,16 @@ goes into the payload as LVMetal.cache (mkpayload.py --userland folder), never i
 usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH [--base OLD.cache] lib1.metallib [lib2.metallib[:fn1,fn2,...] ...]
   --base OLD.cache keeps an existing cache's functions and libraries and adds the new libraries' behind them (a
   name the old cache has stays the old one's)
+  --drop fn1,fn2 (with --base) leaves functions of the base out, so that the libraries given make them again
   --renir [5,7] (with --base) makes the base's NIR again from its libraries' SPIR-V with the given spv2ir3 (a lowering
   fix: NIR made before it keeps the old code, for example fragment inputs read flat before 2026-12-13 evening)
   lib:fn1,fn2 translates only those functions of a library (big ones such as MPSImage have functions Iridium cannot
   take, and a whole-library translation stops at the first; IRIDIUM_ONLY, a local Iridium patch)
+  --variants LIST --variant-lib name=lib.metallib[,...]: functions made for one set of function constants (the network
+  kernels of MPSNeuralNetwork choose even their texture arguments by them; IRIDIUM_FC, a local Iridium patch). LIST has
+  lines "function@index=value,index=value,..." as LVMetal prints them ("no variant ..."); each becomes a record
+  "function#<FNV-1a of the text behind the @>" with its own SPIR-V. A line with the name alone: the function as it is, a
+  kernel, also with its own SPIR-V (the table above has room for 16 libraries)
 
 Format (little endian), read by userland/metal/LVMetalGPU.m:
   header: char[8] "LVMC0003", u32 count, u32 nlibs
@@ -28,10 +34,12 @@ Format (little endian), read by userland/metal/LVMetalGPU.m:
     {i16 metal (-1: embedded); u8 slot; u8 emb} samp[64]
     {u8 s, t, r, mag, min, mip, norm, compare, aniso, border, 0, 0; f32 lodmin, lodmax} emb[32]   (MTL enum values)
   (slots are Iridium's; LVMetal packs them at run time, see lvmtl_shader_spirv2)
-    u32 lib                 its library's SPIR-V (index into the table)
+    u32 lib                 its library's SPIR-V (index into the table); 0xffffffff: a variant, nir_off and nir_size
+                            are its own SPIR-V
   then the NIR blobs (the constants' defaults) and the SPIR-V modules (4-byte aligned).
 """
 import argparse
+import concurrent.futures
 import json
 import os
 import struct
@@ -48,6 +56,7 @@ CMP = {"none": 0, "never": 0, "less": 1, "equal": 2, "less-equal": 3, "greater":
 BORDER = {"transparent-black": 0, "opaque-black": 1, "opaque-white": 2}
 HEAD = struct.Struct("<8sII")
 LIBS = 16
+VARIANT = 0xffffffff
 FIXED = struct.Struct("<64sIIIBBBB")
 NTEX, NSAMP, NEMB = 64, 64, 32
 RECORD = FIXED.size + 16 + NTEX * 4 + NSAMP * 4 + NEMB * 20 + 4
@@ -94,6 +103,9 @@ def main():
     ap.add_argument("--spv2ir3", required=True)
     ap.add_argument("--base")
     ap.add_argument("--renir", nargs="?", const="all", help="all, or library indexes and function names: 5,DenoiseChroma_frag")
+    ap.add_argument("--drop", default="", help="functions of the base left out (to be made again from their library)")
+    ap.add_argument("--variants", help="file of function@index=value,... lines")
+    ap.add_argument("--variant-lib", action="append", default=[], help="metallib the variants' functions are looked for in")
     ap.add_argument("libs", nargs="*")
     a = ap.parse_args()
     funcs, fails, spvs = [], [], []
@@ -108,14 +120,17 @@ def main():
             spvs.append(d[o:o + n])
         for i in range(count):
             r = d[HEAD.size + 8 * LIBS + RECORD * i:][:RECORD]
-            _, _, o, n = struct.unpack_from("<64sIII", r, 0)
-            old.append((r, d[o:o + n]))
+            name, _, o, n = struct.unpack_from("<64sIII", r, 0)
+            if name.split(b"\0")[0].decode() not in a.drop.split(","):
+                old.append((r, d[o:o + n]))
     with tempfile.TemporaryDirectory() as tmp:
         if a.renir:
             redone, kept = 0, []
             for i, (r, nir) in enumerate(old):
                 name = r[:64].split(b"\0")[0].decode()
                 stage, lib = struct.unpack_from("<I", r, 64)[0], struct.unpack_from("<I", r, RECORD - 4)[0]
+                if lib == VARIANT:
+                    continue
                 if a.renir != "all" and str(lib) not in a.renir.split(",") and name not in a.renir.split(","):
                     continue
                 spv = os.path.join(tmp, f"b{lib}.spv")
@@ -156,6 +171,36 @@ def main():
                     fails.append(f"{name}: spv2ir3: {r.stderr.strip().splitlines()[-1:] if r.stderr else r.returncode}")
                     continue
                 funcs.append((name, "vfk".index(kind), open(nir, "rb").read(), info, len(spvs) - 1))
+        if a.variants:
+            have = {r[:64].split(b"\0")[0].decode() for r, _ in old}
+            libs = [(p, open(p, "rb").read()) for p in a.variant_lib]
+            jobs = []
+            for line in dict.fromkeys(open(a.variants).read().split()):
+                name, _, text = line.partition("@")
+                h = 2166136261
+                for c in text.encode():
+                    h = (h ^ c) * 16777619 & 0xffffffff
+                key = f"{name}#{h:08x}" if text else name
+                lib = next((p for p, d in libs if b"NAME" + struct.pack("<H", len(name) + 1) + name.encode() + b"\0" in d), None)
+                if len(key) > 63 or lib is None:
+                    fails.append(f"{line}: {'name too long' if lib else 'in none of the libraries'}")
+                elif key not in have:
+                    jobs.append((key, name, text, lib))
+
+            def variant(job):
+                key, name, text, lib = job
+                spv = os.path.join(tmp, key.replace("#", "_") + ".spv")
+                env = dict(os.environ, IRIDIUM_ONLY=name, **({"IRIDIUM_FC": text} if text else {}))
+                r = subprocess.run([a.mtl2spv, lib, spv], capture_output=True, text=True, env=env)
+                if r.returncode:
+                    return f"{name}@{text}: mtl2spv: {(r.stderr or r.stdout).strip()[-200:]}"
+                r = subprocess.run([a.spv2ir3, spv, name, "k", "-o", spv + ".nir"], capture_output=True, text=True)
+                if r.returncode:
+                    return f"{name}@{text}: spv2ir3: {(r.stderr or r.stdout).strip()[-200:]}"
+                return key, 2, open(spv, "rb").read(), json.load(open(spv + ".json"))["function-infos"]["k@" + name], VARIANT
+            with concurrent.futures.ThreadPoolExecutor(6) as pool:
+                for job in pool.map(variant, jobs):
+                    (fails if isinstance(job, str) else funcs).append(job)
     names = [f[0] for f in funcs]
     dups = {n for n in names if names.count(n) > 1}
     if dups:

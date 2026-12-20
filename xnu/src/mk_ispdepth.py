@@ -337,7 +337,11 @@ isp_dep_meta(uint8_t *m, uint32_t size, uint32_t end)
 {
 	uint32_t n = 0;
 	const uint32_t at = (end + 15) & ~15u, want = 45;
-	const uint64_t offset = 0, mult = (1023ull - 10) << 52;         /* the double 1/1024 */
+	/*
+	 * The doubles 2^-40 and 1/1024. H10ISP puts its own pair (a table for the model's cameras) in place of these when
+	 * either is zero, and then nearly the whole map was cut to "infinity": so the offset is next to nothing, not nothing.
+	 */
+	const uint64_t offset = (1023ull - 40) << 52, mult = (1023ull - 10) << 52;
 	memcpy(&n, m + 0x10, 4);
 	if (s_dep.lock == NULL || at + 0x200 > size || n > want || n < 1) {
 		return end;
