@@ -2309,13 +2309,31 @@ lv_thumb(id enc, unsigned commit)
 						if (want > 0 && [nm isEqualToString:@"disparityDecimate"] && ++frames == want) {
 							left = 260;
 						}
-						/* lv_nan=1000: from the first kernel that prepares the colour guide */
-						static bool begun;
-						if (want == 1000 && !begun && ([nm hasPrefix:@"halfDownsample"] || [nm hasPrefix:@"k5x1RGBA"] ||
-						    [nm hasPrefix:@"k3x1RGBA"] || [nm hasPrefix:@"linearResample"] || [nm hasPrefix:@"k5x1R4"] ||
-						    [nm hasPrefix:@"diffusionMap"])) {
-							begun = true;
-							left = 60;
+						/* lv_nan=2000: behind the first frame of the depth pipeline, 700 kernels: each texture's first NaN */
+						static int watch;
+						static NSMutableSet *bad;
+						if (want == 2000 && bad == nil && [nm isEqualToString:@"disparityDecimate"]) {
+							bad = [NSMutableSet set];
+							watch = 700;
+						}
+						if (watch > 0 && g->note != NULL) {
+							watch--;
+							const struct lvmtl_dispatch *dd = r.bytes;
+							g->flush(1);
+							for (unsigned k = 0; k < dd->cs.ntex + dd->cs.nimg; k++) {
+								lvmtl_res *t = k < dd->cs.ntex ? dd->cs.tex[k] : dd->cs.img[k - dd->cs.ntex];
+								NSValue *key = [NSValue valueWithPointer:t];
+								char line[400];
+								if (t == NULL || [bad containsObject:key]) {
+									continue;
+								}
+								g->note(t, line, sizeof(line));
+								if (strstr(line, " nan ") != NULL && strstr(line, " nan 0 ") == NULL) {
+									[bad addObject:key];
+									fprintf(stderr, "LVMetal: nan first: %s %s %u %p: %s\n", nm.UTF8String,
+									    k < dd->cs.ntex ? " in" : "OUT", k, (void *)t, line);
+								}
+							}
 						}
 						if (left > 0 && g->note != NULL) {
 							left--;
