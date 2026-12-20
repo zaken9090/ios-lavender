@@ -2309,6 +2309,14 @@ lv_thumb(id enc, unsigned commit)
 						if (want > 0 && [nm isEqualToString:@"disparityDecimate"] && ++frames == want) {
 							left = 260;
 						}
+						/* lv_nan=1000: from the first kernel that prepares the colour guide */
+						static bool begun;
+						if (want == 1000 && !begun && ([nm hasPrefix:@"halfDownsample"] || [nm hasPrefix:@"k5x1RGBA"] ||
+						    [nm hasPrefix:@"k3x1RGBA"] || [nm hasPrefix:@"linearResample"] || [nm hasPrefix:@"k5x1R4"] ||
+						    [nm hasPrefix:@"diffusionMap"])) {
+							begun = true;
+							left = 60;
+						}
 						if (left > 0 && g->note != NULL) {
 							left--;
 							const struct lvmtl_dispatch *dd = r.bytes;
