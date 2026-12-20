@@ -1,18 +1,18 @@
-From 67a6e7084a045a186834042422c07fd3d4127583 Mon Sep 17 00:00:00 2001
+From 292b056dc08c4ea6532d437647939cb8d03dfc50 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 02:50:31 +0000
+Date: Sun, 20 Dec 2026 03:07:06 +0000
 Subject: [PATCH] lavender: Portrait: the depth map of the preview
 
 ---
- iokit/Kernel/arm/LavenderIsp.cpp  | 265 +++++++++++++++++++++++++++++-
+ iokit/Kernel/arm/LavenderIsp.cpp  | 266 +++++++++++++++++++++++++++++-
  iokit/Kernel/arm/LavenderNeon.cpp |  97 +++++++++++
- 2 files changed, 360 insertions(+), 2 deletions(-)
+ 2 files changed, 361 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index e38ec8d..4423ee6 100644
+index f37eb98..a4dd27f 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -2657,6 +2657,246 @@ isp_duo_fill(SweetSurface *d)
+@@ -2658,6 +2658,246 @@ isp_duo_fill(SweetSurface *d)
  	return true;
  }
  
@@ -130,7 +130,7 @@ index e38ec8d..4423ee6 100644
 +isp_dep_feed(SweetSurface *main)
 +{
 +	static thread_call_t tc;
-+	if (s_dep.lock == NULL || s_dep.busy || main == NULL || s_duo_pic == NULL || s_duo_n == 0 || main->planeCount < 2) {
++	if (s_dep.lock == NULL || !s_dep_asked || s_dep.busy || main == NULL || s_duo_pic == NULL || s_duo_n == 0 || main->planeCount < 2) {
 +		return;
 +	}
 +	if (tc == NULL) {
@@ -259,7 +259,7 @@ index e38ec8d..4423ee6 100644
  /* lavender (mk_isptele.py): the telephoto's frame beside the back camera's: the same time stamp, the middle half of its picture */
  static void
  isp_tele_fill(SweetSurface *d, SweetSurface *w, uint32_t fno)
-@@ -2710,6 +2950,7 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
+@@ -2711,6 +2951,7 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
  	if (s2 != NULL) {
  		isp_tele_fill(s2, sw, fno);
  	}
@@ -267,7 +267,7 @@ index e38ec8d..4423ee6 100644
  	OSSafeReleaseNULL(sw);
  	uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
  	if (m != NULL) {
-@@ -2718,6 +2959,7 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
+@@ -2719,6 +2960,7 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
  		s_isp_meta_ch = 1;
  		uint32_t mlen = isp_motion_fill(m, sm->allocSize, now, si != NULL ? si->width : 0, si != NULL ? si->height : 0);
  		s_isp_meta_ch = ~0u;
@@ -275,7 +275,7 @@ index e38ec8d..4423ee6 100644
  		sweet_dcache_flush((vm_offset_t)m, mlen);
  		sweet_surface_touch(sm);
  	}
-@@ -2733,8 +2975,15 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
+@@ -2734,8 +2976,15 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
  	memcpy(ref, bi.ref, sizeof(uint64_t) * (bi.nref < kOSAsyncRef64Count ? bi.nref : kOSAsyncRef64Count));
  	ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)bi.cb;
  	ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)bi.refcon;
@@ -293,12 +293,13 @@ index e38ec8d..4423ee6 100644
  }
  
  static void
-@@ -3411,6 +3660,17 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -3413,6 +3662,18 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  		isp_put32(buf, len, 12, s_isp_ch);
  		what = "config: timestamp clock rate, channels";
  		break;
 +	case 0x116:             /* lavender (mk_ispdepth.py): the telephoto's depth pools: u16 type, u16 number, 16 bytes each */
 +		if (a0 == 1 && isp_present(1) && s_dep.lock != NULL) {
++			s_dep_asked = 1;
 +			static const uint16_t type[4] = { 0xe, 0xf, 0x10, 0x11 };
 +			isp_put32(buf, len, 0xc, 4);
 +			for (uint32_t i = 0; i < 4; i++) {
@@ -311,7 +312,7 @@ index e38ec8d..4423ee6 100644
  	case 0x7002: {          /* lavender (mk_isppair.py): the lens and the pair: an 8-term polynomial, all zero */
  		uint32_t base = 80;
  		(void)PE_parse_boot_argn("lv_cam_base", &base, sizeof(base));
-@@ -3855,6 +4115,7 @@ lv_isp_start(void)
+@@ -3858,6 +4119,7 @@ lv_isp_start(void)
  	PE_parse_boot_argn("lv_cam_tele", &s_isp_tele, sizeof(s_isp_tele));      /* (mk_isptele.py) */
  	s_duo = s_isp_tele;                                                     /* (mk_ispduo.py) */
  	PE_parse_boot_argn("lv_cam_duo", &s_duo, sizeof(s_duo));

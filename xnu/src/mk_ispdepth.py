@@ -240,7 +240,7 @@ static void
 isp_dep_feed(SweetSurface *main)
 {
 	static thread_call_t tc;
-	if (s_dep.lock == NULL || s_dep.busy || main == NULL || s_duo_pic == NULL || s_duo_n == 0 || main->planeCount < 2) {
+	if (s_dep.lock == NULL || !s_dep_asked || s_dep.busy || main == NULL || s_duo_pic == NULL || s_duo_n == 0 || main->planeCount < 2) {
 		return;
 	}
 	if (tc == NULL) {
@@ -392,6 +392,7 @@ sub('''	PE_parse_boot_argn("lv_cam_dx", &s_duo_x, sizeof(s_duo_x));
 ''')
 sub('''	case 0x7002: {''', '''	case 0x116:             /* lavender (mk_ispdepth.py): the telephoto's depth pools: u16 type, u16 number, 16 bytes each */
 		if (a0 == 1 && isp_present(1) && s_dep.lock != NULL) {
+			s_dep_asked = 1;
 			static const uint16_t type[4] = { 0xe, 0xf, 0x10, 0x11 };
 			isp_put32(buf, len, 0xc, 4);
 			for (uint32_t i = 0; i < 4; i++) {

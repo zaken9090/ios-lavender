@@ -105,7 +105,7 @@ sub('''		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvid
 		}
 ''', '''		if (s_isp_run == 3) {
 			isp_second(fno, now, bi.sid);   /* lavender (mk_isptele.py) */
-			SweetSurface *sw = s_duo ? sweet_surface_copy(bi.sid) : NULL;
+			SweetSurface *sw = s_duo && s_dep_asked ? sweet_surface_copy(bi.sid) : NULL;
 			if (sw != NULL) {               /* (mk_ispduo.py) */
 				(void)isp_duo_fill(sw);
 			}
@@ -117,12 +117,13 @@ sub('''static void
 isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
 {
 ''', '''static uint32_t s_duo;          /* lavender (mk_ispduo.py) lv_cam_duo */
+static uint32_t s_dep_asked;    /* iOS asked for the depth pools: Portrait; else the wide view stays the main camera's */
 static bool isp_duo_fill(SweetSurface *d);
 
 static void
 isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
 {
-	const bool duo = s_duo != 0 && s_isp_run == 3 && bi->pool < ISP_TP;
+	const bool duo = s_duo != 0 && s_dep_asked != 0 && s_isp_run == 3 && bi->pool < ISP_TP;
 ''')
 sub('''		if (s_isp_frames == 2 && s_series.on) {         /* (mk_isphdr.py) */
 			const bool first''', '''		if (duo) {
@@ -131,16 +132,18 @@ sub('''		if (s_isp_frames == 2 && s_series.on) {         /* (mk_isphdr.py) */
 			const bool first''')
 sub('''		if ((s_isp_frames == 2 ? isp_fill_camera(si) : -1) < 0) {''',
     '''		if (duo ? !isp_duo_fill(si) : (s_isp_frames == 2 ? isp_fill_camera(si) : -1) < 0) {''')
-sub('''		LOG("t=%u channel %llu started too",''', '''		lv_cam2_want(s_duo);            /* (mk_ispduo.py) */
+sub('''		LOG("t=%u channel %llu started too",''', '''		lv_cam2_want(s_duo && s_dep_asked);            /* (mk_ispduo.py) */
 		LOG("t=%u channel %llu started too",''')
 sub('''		s_isp_run &= ~(1u << c);
 ''', '''		s_isp_run &= ~(1u << c);
 		lv_cam2_want(0);                /* (mk_ispduo.py) */
+		s_dep_asked = 0;
 ''')
 sub('''	s_isp_run = 0;
 	if (s_isp_lock != NULL) {
 		/* lavender (mk_ispreturn.py)''', '''	s_isp_run = 0;
 	lv_cam2_want(0);                        /* (mk_ispduo.py) */
+	s_dep_asked = 0;
 	if (s_isp_lock != NULL) {
 		/* lavender (mk_ispreturn.py)''')
 sub('''	PE_parse_boot_argn("lv_cam_tele", &s_isp_tele, sizeof(s_isp_tele));      /* (mk_isptele.py) */
