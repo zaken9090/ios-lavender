@@ -671,6 +671,41 @@ lv_cva_install(void)
 			((void (*)(id, SEL, id, id))o)(me, s, req, res);
 		}));
 	}
+	/* the preparation: when it starts, ends, with what code; the render list's own */
+	SEL ps = sel_registerName("prepareForRenderingWithParameters:inputVideoFormat:inputDepthFormat:");
+	Method pm = class_getInstanceMethod(c, ps);
+	if (pm != NULL) {
+		IMP po = method_getImplementation(pm);
+		fprintf(stderr, "LVMetal: cva prepare types %s\n", method_getTypeEncoding(pm));
+		method_setImplementation(pm, imp_implementationWithBlock(^long(id me, id par, id vf, id df) {
+			fprintf(stderr, "LVMetal: cva prepare starts: video %.200s depth %.200s\n", [[vf description] UTF8String], [[df description] UTF8String]);
+			long r = ((long (*)(id, SEL, id, id, id))po)(me, ps, par, vf, df);
+			fprintf(stderr, "LVMetal: cva prepare ends: %d\n", (int)r);
+			return r;
+		}));
+	}
+	Class rl = objc_getClass("BWRenderList");
+	SEL pl = sel_registerName("prepareWithParameters:forInputVideoFormat:inputDepthFormat:");
+	Method lm = rl != Nil ? class_getInstanceMethod(rl, pl) : NULL;
+	if (lm != NULL) {
+		IMP lo = method_getImplementation(lm);
+		method_setImplementation(lm, imp_implementationWithBlock(^long(id me, id par, id vf, id df) {
+			fprintf(stderr, "LVMetal: cva list %p prepare starts: %.500s\n", me, [[me debugDescription] UTF8String]);
+			long r = ((long (*)(id, SEL, id, id, id))lo)(me, pl, par, vf, df);
+			fprintf(stderr, "LVMetal: cva list %p prepare ends: %d, prepared %d\n", me, (int)r,
+			    (int)((BOOL (*)(id, SEL))objc_msgSend)(me, sel_registerName("isPrepared")));
+			return r;
+		}));
+	}
+	SEL cf = sel_registerName("_changeToFilters:animation:");
+	Method cm = class_getInstanceMethod(objc_getClass("BWStreamingFilterNode"), cf);
+	if (cm != NULL) {
+		IMP co = method_getImplementation(cm);
+		method_setImplementation(cm, imp_implementationWithBlock(^(id me, id f, id an) {
+			fprintf(stderr, "LVMetal: cva node %p changes to filters %.300s\n", me, [[f description] UTF8String]);
+			((void (*)(id, SEL, id, id))co)(me, cf, f, an);
+		}));
+	}
 	SEL ru = sel_registerName("renderUsingParameters:inputPixelBuffer:inputSampleBuffer:originalPixelBuffer:processedPixelBuffer:completionHandler:");
 	Method um = class_getInstanceMethod(c, ru);
 	if (um != NULL) {
