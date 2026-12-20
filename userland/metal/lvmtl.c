@@ -62,6 +62,10 @@ struct lvmtl_res {
    struct pipe_sampler_view *view;
    struct lv_mem *mem;
    uint32_t off, end;                  /* its bytes of mem */
+   /* a view of one level and slice on (lvmtl_texture_view): its first ones, and how many (levels 0: no view) */
+   uint8_t level, levels;
+   uint16_t slice, slices;
+   bool mips;                          /* the levels after the first hold something (a view of one was made) */
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -1023,6 +1027,10 @@ lvmtl_texture_copy_box(lvmtl_res *dst, unsigned dst_level, unsigned dst_slice, u
 {
    if (!dst || !src)
       return;
+   dst_level += dst->level;
+   dst_slice += dst->slice;
+   src_level += src->level;
+   src_slice += src->slice;
    unsigned dw = u_minify(dst->pr->width0, dst_level), dh = u_minify(dst->pr->height0, dst_level);
    unsigned sw = u_minify(src->pr->width0, src_level), sh = u_minify(src->pr->height0, src_level);
    if (dx >= dw || dy >= dh || sx >= sw || sy >= sh)
@@ -1052,6 +1060,10 @@ lvmtl_texture_copy(lvmtl_res *dst, unsigned dst_level, unsigned dst_slice, lvmtl
 {
    if (!dst || !src)
       return;
+   dst_level += dst->level;
+   dst_slice += dst->slice;
+   src_level += src->level;
+   src_slice += src->slice;
    struct pipe_blit_info b;
    memset(&b, 0, sizeof(b));
    unsigned w = MIN2(u_minify(dst->pr->width0, dst_level), u_minify(src->pr->width0, src_level));
@@ -1086,13 +1098,40 @@ lvmtl_res_destroy(lvmtl_res *r)
    free(r);
 }
 
+/*
+ * -[MTLTexture newTextureViewWithPixelFormat:textureType:levels:slices:] past the first level or slice: the same memory,
+ * bound from there on (MPS makes its pyramids so: each level is drawn from the one before it). The format is the
+ * texture's own.
+ */
+LVMTL_EXPORT lvmtl_res *
+lvmtl_texture_view(lvmtl_res *tex, unsigned level, unsigned levels, unsigned slice, unsigned slices)
+{
+   if (!tex || !levels || !slices || level + levels > tex->pr->last_level + 1u || slice + slices > tex->pr->array_size)
+      return NULL;
+   lvmtl_res *r = calloc(1, sizeof(*r));
+   if (!r)
+      return NULL;
+   LOCK;
+   pipe_resource_reference(&r->pr, tex->pr);
+   r->level = level;
+   r->levels = levels;
+   r->slice = slice;
+   r->slices = slices;
+   if (level && !tex->mips) {
+      tex->mips = true;
+      pipe_sampler_view_reference(&tex->view, NULL);
+   }
+   UNLOCK;
+   return r;
+}
+
 static struct pipe_surface *
 surface(lvmtl_res *r, unsigned level, unsigned slice)
 {
    struct pipe_surface t = { 0 };
    t.format = r->pr->format;
-   t.u.tex.level = level;
-   t.u.tex.first_layer = t.u.tex.last_layer = slice;
+   t.u.tex.level = r->level + level;
+   t.u.tex.first_layer = t.u.tex.last_layer = r->slice + slice;
    return pctx->create_surface(pctx, r->pr, &t);
 }
 
@@ -1159,6 +1198,17 @@ view(lvmtl_res *r)
    if (!r->view) {
       struct pipe_sampler_view t;
       u_sampler_view_default_template(&t, r->pr, r->pr->format);
+      if (r->levels) {
+         t.u.tex.first_level = r->level;
+         t.u.tex.last_level = r->level + r->levels - 1;
+         t.u.tex.first_layer = r->slice;
+         t.u.tex.last_layer = r->slice + r->slices - 1;
+         if (r->slices == 1 && (t.target == PIPE_TEXTURE_2D_ARRAY || t.target == PIPE_TEXTURE_CUBE ||
+                                t.target == PIPE_TEXTURE_CUBE_ARRAY))
+            t.target = PIPE_TEXTURE_2D;
+      } else if (!r->mips) {
+         t.u.tex.last_level = 0;       /* (only level 0 is filled) */
+      }
       r->view = pctx->create_sampler_view(pctx, r->pr, &t);
    }
    return r->view;
@@ -1260,6 +1310,11 @@ bind_stage(enum pipe_shader_type st, const struct lvmtl_stage *s)
          iv[i].format = s->img[i]->pr->format;
          iv[i].access = iv[i].shader_access = PIPE_IMAGE_ACCESS_READ_WRITE;
          iv[i].u.tex.last_layer = s->img[i]->pr->array_size - 1;
+         if (s->img[i]->levels) {
+            iv[i].u.tex.level = s->img[i]->level;
+            iv[i].u.tex.first_layer = s->img[i]->slice;
+            iv[i].u.tex.last_layer = s->img[i]->slice + s->img[i]->slices - 1;
+         }
       }
       pctx->set_shader_images(pctx, st, 0, s->nimg, 0, iv);
    }
