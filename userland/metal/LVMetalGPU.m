@@ -253,6 +253,14 @@ lv_gpu(void)
 		if (lv_bootarg("lv_gpu_csalone", 0) != 0) {
 			setenv("FD_A5XX_CS_ALONE", "1", 1);
 		}
+		/* TRY (freedreno-ir3-jp.patch): lv_gpu_jp=1 (jp) by the rule from before the reconvergence analysis; lv_gpu_psync=1
+		 * what a branch is decided by is made after all the texture results are back */
+		if (lv_bootarg("lv_gpu_jp", 0) != 0) {
+			setenv("FD_IR3_JP", "1", 1);
+		}
+		if (lv_bootarg("lv_gpu_psync", 0) != 0) {
+			setenv("FD_IR3_PSYNC", "1", 1);
+		}
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {

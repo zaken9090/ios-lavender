@@ -1,0 +1,67 @@
+--- a/src/freedreno/ir3/ir3_legalize.c
++++ b/src/freedreno/ir3/ir3_legalize.c
+@@ -6,6 +6,7 @@
+  *    Rob Clark <robclark@freedesktop.org>
+  */
+ 
++#include <stdlib.h>
+ #include "util/ralloc.h"
+ #include "util/u_math.h"
+ 
+@@ -452,6 +453,20 @@
+ 
+       if (last_n && (last_n->opc == OPC_PREDT)) {
+          apply_ss(n, state, mergedregs);
++      }
++
++      /* lavender TRY (FD_IR3_PSYNC=1): what a branch is decided by is made after everything asked for has come
++       * back, so that the threads do not wait between it and the branch.
++       */
++      if (lv_ir3_env("FD_IR3_PSYNC")) {
++         foreach_dst (reg, n) {
++            if (reg->flags & IR3_REG_PREDICATE) {
++               apply_ss(n, state, mergedregs);
++               apply_sy(n, state, mergedregs);
++               last_input_needs_ss = false;
++               break;
++            }
++         }
+       }
+ 
+       bool n_is_scalar_alu = is_scalar_alu(n, ctx->compiler);
+@@ -1098,6 +1113,14 @@
+          }
+ }
+ 
++/* lavender TRY (FD_IR3_JP=1, FD_IR3_PSYNC=1): see mark_xvergence_points() and legalize_block() */
++static bool
++lv_ir3_env(const char *name)
++{
++   const char *v = getenv(name);
++   return v && v[0] == '1';
++}
++
+ static void
+ mark_jp(struct ir3_block *block)
+ {
+@@ -1121,8 +1144,19 @@
+ static void
+ mark_xvergence_points(struct ir3 *ir)
+ {
++   /* lavender TRY (FD_IR3_JP=1): also the rule from before the reconvergence analysis, the one the a5xx code was
++    * brought up with: (jp) where two ways meet and behind a branch with two ways out.
++    */
++   const bool all = lv_ir3_env("FD_IR3_JP");
+    foreach_block (block, &ir->block_list) {
+-      if (block->reconvergence_point)
++      bool jp = block->reconvergence_point;
++      if (all && !list_is_empty(&block->instr_list)) {
++         if (block->predecessors_count > 1)
++            jp = true;
++         else if (block->predecessors_count == 1 && block->predecessors[0]->successors[1])
++            jp = true;
++      }
++      if (jp)
+          mark_jp(block);
+    }
+ }
