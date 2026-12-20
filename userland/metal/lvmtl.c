@@ -180,6 +180,7 @@ mtl_format(unsigned f)
 }
 
 extern int fd_lv_pitch64;   /* (userland/mesa/freedreno-lvpitch64.patch) */
+extern int ir3_lv_pack_nir; /* (userland/mesa/freedreno-a5xx-packnir.patch) */
 
 LVMTL_EXPORT int
 lvmtl_init(void)
@@ -187,6 +188,7 @@ lvmtl_init(void)
    LOCK;
    if (!inited) {
       inited = 1;
+      ir3_lv_pack_nir = lower_arg("lv_mtl_packnir=");    /* a compiled shader's NIR serialized (0: kept whole) */
       fd_lv_pitch64 = 1;      /* (sysmem only here: IOSurfaces with rows of 64 bytes are drawn to as they are) */
       /* the GLSL type tables (NIR (de)serialization, spirv_to_nir): made by a GL context, which this process may not have */
       glsl_type_singleton_init_or_ref();
