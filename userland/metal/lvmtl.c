@@ -1546,6 +1546,7 @@ cs_count(const char *name, struct pipe_resource *big, uint32_t add)
    return good == 2048;
 }
 
+static unsigned cs_again;       /* cs_run: so many more dispatches behind the first, in the same submission */
 static int
 cs_run(const char *name, void *cso, struct pipe_resource *ssbo, struct pipe_resource *img, struct pipe_resource *tex,
        void *samp, uint32_t want)
@@ -1591,6 +1592,8 @@ cs_run(const char *name, void *cso, struct pipe_resource *ssbo, struct pipe_reso
       g.grid[i] = cs_grid[i];
    }
    pctx->launch_grid(pctx, &g);
+   for (unsigned i = 0; i < cs_again; i++)
+      pctx->launch_grid(pctx, &g);
    struct pipe_fence_handle *f = NULL;
    pctx->flush(pctx, &f, 0);
    if (f) {
@@ -2069,6 +2072,76 @@ lvmtl_cstest(void)
                      .align_mul = 4);
       cs_run(t20[t].name, cs_end(&b), big, NULL, NULL, samp, 0x2000);
       cs_count(t20[t].name, big, 0x2000);
+      cs_block[0] = 1;
+      cs_grid[0] = 1;
+   }
+   /*
+    * T22: T20's 128 threads with what the network and pyramid kernels have besides, one thing at a time:
+    * 1 half4 values (stl.u16 x 4), 2 a branch that splits the threads between the barriers, 4 a loop around them,
+    * 8 a program longer than the 512 instructions loaded ahead, 16 six dispatches behind one another
+    */
+   static const struct { const char *name; unsigned how; } t22[] = {
+      { "T22 half4", 1 }, { "T22 branch", 2 }, { "T22 loop", 4 }, { "T22 long", 8 }, { "T22 six dispatches", 16 },
+      { "T22 half4 branch loop", 7 }, { "T22 all", 31 },
+   };
+   for (unsigned t = 0; t < ARRAY_SIZE(t22) && big; t++) {
+      const unsigned how = t22[t].how;
+      uint32_t *clear = calloc(2048, 40);
+      if (!clear)
+         break;
+      pipe_buffer_write(pctx, big, 0, 2048 * 40, clear);
+      free(clear);
+      cs_block[0] = 128;
+      cs_grid[0] = 16;
+      cs_ubo[2] = 3;
+      nir_shader *sh = cs_begin(&b, "lv_t22");
+      sh->info.workgroup_size[0] = 128;
+      sh->info.shared_size = 128 * 8;
+      nir_def *u = nir_load_ubo(&b, 4, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 16, .range = ~0);
+      nir_def *first = nir_imul_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 128);
+      nir_def *x = nir_channel(&b, nir_load_local_invocation_id(&b), 0);
+      nir_def *other = nir_ixor_imm(&b, x, 1);
+      nir_def *give = nir_iadd_imm(&b, nir_iadd(&b, first, other), 0x2000);
+      nir_def *rec = nir_imul_imm(&b, nir_iadd(&b, first, x), 40);
+      nir_variable *n = nir_local_variable_create(b.impl, glsl_uint_type(), "n");
+      nir_variable *got = nir_local_variable_create(b.impl, glsl_uint_type(), "got");
+      nir_store_var(&b, n, nir_imm_int(&b, 0), 1);
+      nir_loop *loop = how & 4 ? nir_push_loop(&b) : NULL;
+      if (how & 1) {
+         nir_def *h = nir_u2u16(&b, give);
+         nir_store_shared(&b, nir_vec4(&b, h, h, h, h), nir_ishl_imm(&b, other, 3), .write_mask = 0xf, .align_mul = 8);
+      } else {
+         nir_store_shared(&b, give, nir_ishl_imm(&b, other, 3), .write_mask = 1, .align_mul = 4);
+      }
+      nir_barrier(&b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP,
+                  .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared);
+      nir_def *v = how & 1 ? nir_u2u32(&b, nir_channel(&b, nir_load_shared(&b, 4, 16, nir_ishl_imm(&b, x, 3), .align_mul = 8), 3))
+                           : nir_load_shared(&b, 1, 32, nir_ishl_imm(&b, x, 3), .align_mul = 4);
+      nir_store_var(&b, got, v, 1);
+      if (how & 8) {
+         nir_def *h = v;
+         for (int k = 0; k < 300; k++)
+            h = nir_ixor(&b, nir_imul_imm(&b, h, 0x27d4eb2d + k), nir_ushr_imm(&b, h, 15));
+         nir_store_ssbo(&b, h, nir_imm_int(&b, 0), nir_iadd_imm(&b, rec, 4), .write_mask = 1, .align_mul = 4);
+      }
+      if (how & 2) {
+         nir_push_if(&b, nir_ult_imm(&b, x, 26));
+         nir_store_ssbo(&b, nir_imm_int(&b, 7), nir_imm_int(&b, 0), nir_iadd_imm(&b, rec, 8), .write_mask = 1, .align_mul = 4);
+         nir_pop_if(&b, NULL);
+      }
+      nir_barrier(&b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP,
+                  .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared);
+      if (loop) {
+         nir_store_var(&b, n, nir_iadd_imm(&b, nir_load_var(&b, n), 1), 1);
+         nir_break_if(&b, nir_uge(&b, nir_load_var(&b, n), nir_channel(&b, u, 2)));
+         nir_pop_loop(&b, loop);
+      }
+      nir_store_ssbo(&b, nir_load_var(&b, got), nir_imm_int(&b, 0), rec, .write_mask = 1, .align_mul = 4);
+      NIR_PASS_V(sh, nir_lower_vars_to_ssa);
+      cs_again = how & 16 ? 5 : 0;
+      cs_run(t22[t].name, cs_end(&b), big, NULL, NULL, samp, 0x2000);
+      cs_count(t22[t].name, big, 0x2000);
+      cs_again = 0;
       cs_block[0] = 1;
       cs_grid[0] = 1;
    }
