@@ -547,7 +547,7 @@ typedef struct {
 			if (_pixelFormat == 500 && _iosurface != NULL && IOSurfaceGetPlaneCount(_iosurface) == 2) {
 				[self lv_yuvPlanes:g];
 			} else if (_iosurface != NULL) {
-				_gpu = g->texture_iosurface(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat);
+				_gpu = g->texture_iosurface(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat, (unsigned)_width, (unsigned)_height);
 				if (_gpu == NULL && _textureType == MTLTextureType2D && _pixelFormat == 540 &&
 				    IOSurfaceGetPlaneCount(_iosurface) == 2) {
 					/*
