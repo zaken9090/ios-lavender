@@ -360,6 +360,7 @@ lv_ma_cb(void *refcon, int status, void *sb)
 }
 typedef struct { int64_t value; int32_t timescale; uint32_t flags; int64_t epoch; } lv_cmtime;
 
+static void lv_disp_install(void);
 static void
 lv_flow_install(void)
 {
@@ -418,6 +419,12 @@ lv_flow_install(void)
 			method_setImplementation(ms[k], imp_implementationWithBlock(^(id me, void *sb, id input) {
 				if (lv_flow_sum) {
 					lv_flow_tally(cn, 0);
+				}
+				if (strcmp(cn, "BWStillImageBravoDisparityNode") == 0) {
+					lv_disp_install();      /* (its library is loaded by now) */
+					Ivar pm = class_getInstanceVariable(object_getClass(me), "_processingMode");
+					fprintf(stderr, "LVMetal: disp node: buffer %p of input %s, mode before %d\n", sb, [[input description] UTF8String],
+					    pm != NULL ? *(const int *)(const void *)((const uint8_t *)(__bridge void *)me + ivar_getOffset(pm)) : -1);
 				}
 				static char seen[200][40];
 				static unsigned nseen;
@@ -702,6 +709,16 @@ lv_disp_install(void)
 	Method m = class_getInstanceMethod(c, ps);
 	if (m == NULL) {
 		return;
+	}
+	fprintf(stderr, "LVMetal: disp hook set\n");
+	SEL es = sel_registerName("newError:sourceNode:stillImageSettings:");
+	Method em = class_getClassMethod(objc_getClass("BWNodeError"), es);
+	if (em != NULL) {
+		IMP eo = method_getImplementation(em);
+		method_setImplementation(em, imp_implementationWithBlock(^uintptr_t(id me, int code, id node, id set) {
+			fprintf(stderr, "LVMetal: disp node error %d by %s\n", code, node != nil ? object_getClassName(node) : "none");
+			return ((uintptr_t (*)(id, SEL, int, id, id))eo)(me, es, code, node, set);
+		}));
 	}
 	IMP old = method_getImplementation(m);
 	method_setImplementation(m, imp_implementationWithBlock(^int(id me) {
