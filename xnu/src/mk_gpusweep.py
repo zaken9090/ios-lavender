@@ -14,12 +14,108 @@ def patch(rel, pairs):
     open(p, 'w', newline='\n').write(s)
 
 patch('iokit/Kernel/arm/TopazAdreno.cpp', [
+('''static void
+tlb_flush(void)
+{
+	__asm__ volatile ("dsb sy" ::: "memory");
+''', '''/*
+ * DIAG (mk_gpusweep.py): the flushes of the GPU's translation cache: how many, when; lv_gpu_tlbidle=1 waits (to 50 ms)
+ * until the GPU has done all it was given before a flush; lv_gpu_tlbstress=N flushes every N us from a timer.
+ */
+static uint32_t lv_tlb_n, lv_tlb_waited, lv_tlb_busy;
+static uint64_t lv_tlb_at[64];
+static int lv_tlb_idle = -1;
+
+static void
+tlb_flush(void)
+{
+	if (lv_tlb_idle < 0) {
+		lv_tlb_idle = 0;
+		(void)PE_parse_boot_argn("lv_gpu_tlbidle", &lv_tlb_idle, sizeof(lv_tlb_idle));
+	}
+	if (ready && mem.va != NULL) {
+		int i = 0;
+		for (; i < 1000; i++) {
+			sweet_dcache_flush((vm_offset_t)mem.va, 64);
+			if ((int32_t)(*(volatile uint32_t *)mem.va - seqno) >= 0) {
+				break;
+			}
+			if (lv_tlb_idle != 1) {
+				i = 1000;
+				break;
+			}
+			IODelay(50);
+		}
+		lv_tlb_waited += i != 0 && i < 1000;
+		lv_tlb_busy += i == 1000;
+	}
+	lv_tlb_at[lv_tlb_n++ & 63] = mach_absolute_time();
+	__asm__ volatile ("dsb sy" ::: "memory");
+'''),
+('''void
+redwood_gpu_mapped(void)
+{
+	if (tables_dirty) {
+		tables_dirty = false;
+		tlb_flush();
+	}
+}
+''', '''void
+redwood_gpu_mapped(void)
+{
+	/* DIAG (mk_gpusweep.py): lv_gpu_tlbmap=0: no flush after entering pages where none were (unmapping flushed) */
+	static int after_map = -1;
+	if (after_map < 0) {
+		after_map = 1;
+		(void)PE_parse_boot_argn("lv_gpu_tlbmap", &after_map, sizeof(after_map));
+	}
+	if (tables_dirty) {
+		tables_dirty = false;
+		if (after_map != 0) {
+			tlb_flush();
+		}
+	}
+}
+
+/* DIAG (mk_gpusweep.py): lv_gpu_tlbstress=N */
+static thread_call_t lv_tlb_stress_call;
+static uint32_t lv_tlb_stress_us;
+
+static void
+lv_tlb_stress(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+{
+	uint64_t deadline;
+
+	if (ready && smmu_on) {
+		tlb_flush();
+	}
+	clock_interval_to_deadline(lv_tlb_stress_us, NSEC_PER_USEC, &deadline);
+	thread_call_enter_delayed(lv_tlb_stress_call, deadline);
+}
+
+extern "C" void lv_tlb_stress_start(void);
+void
+lv_tlb_stress_start(void)
+{
+	if (lv_tlb_stress_call == NULL && PE_parse_boot_argn("lv_gpu_tlbstress", &lv_tlb_stress_us, sizeof(lv_tlb_stress_us)) &&
+	    lv_tlb_stress_us >= 50) {
+		lv_tlb_stress_call = thread_call_allocate(lv_tlb_stress, NULL);
+		IOLog("TopazGPU: DIAG a flush of the translation cache every %u us\\n", lv_tlb_stress_us);
+		lv_tlb_stress(NULL, NULL);
+	}
+}
+'''),
+('''#include <mach/mach_time.h>
+''', '''#include <mach/mach_time.h>
+#include <kern/thread_call.h>           /* DIAG (mk_gpusweep.py) */
+#include <kern/clock.h>
+'''),
 ('''/* IBs then CACHE_FLUSH_TS writing the submission's number to mem+0 (TopazGpuW HwSubmit). 0: ring full. */
 ''', '''/* DIAG (mk_gpusweep.py): the last submissions: who gave them, their command buffers */
 #define LV_SUBS 64
 static struct {
-	uint32_t fence, count, words[3];
-	uint64_t addr[3];
+	uint32_t fence, count, words[3], tlb0;
+	uint64_t addr[3], at;
 	char who[12];
 } lv_subs[LV_SUBS];
 extern "C" {
@@ -36,6 +132,9 @@ char lv_gpu_submitter[12];
 		__typeof__(lv_subs[0]) *e = &lv_subs[fence % LV_SUBS];
 		e->fence = fence;
 		e->count = count;
+		e->tlb0 = lv_tlb_n;
+		e->at = mach_absolute_time();
+		lv_tlb_stress_start();
 		for (uint32_t i = 0; i < 3; i++) {
 			e->addr[i] = i < count ? addresses[i] : 0;
 			e->words[i] = i < count ? words[i] : 0;
@@ -126,6 +225,24 @@ hang_subs(const char *why)
 	const __typeof__(lv_subs[0]) *e = &lv_subs[(done + 1) % LV_SUBS];
 	if (e->fence != done + 1) {
 		return;
+	}
+	{
+		/* the flushes of the translation cache around the moment it was given: microseconds after it (before: negative) */
+		char line[200];
+		int len = 0;
+		uint32_t after = 0;
+		for (uint32_t k = lv_tlb_n > 64 ? lv_tlb_n - 64 : 0; k != lv_tlb_n; k++) {
+			const uint64_t t = lv_tlb_at[k & 63];
+			uint64_t ns;
+			absolutetime_to_nanoseconds(t >= e->at ? t - e->at : e->at - t, &ns);
+			after += t >= e->at;
+			if (ns < 3000000000ull && len < 180 && (t >= e->at ? after <= 8 : k + 3 >= e->tlb0)) {
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " %s%llu", t >= e->at ? "" : "-", ns / 1000);
+			}
+		}
+		line[len] = 0;
+		IOLog("TopazGPU: %s: TLB flushes: %u since it was given (%u of %u in all), %u waited for the GPU, %u under work; us:%s\\n", why,
+		    lv_tlb_n - e->tlb0, lv_tlb_n, seqno, lv_tlb_waited, lv_tlb_busy, line);
 	}
 	for (uint32_t i = 0, nested = 0; i < e->count && i < 3; i++) {
 		const uint32_t n = e->words[i] < 700 ? e->words[i] : 700;
