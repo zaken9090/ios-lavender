@@ -759,6 +759,10 @@ lv_disp_install(void)
 		for (NSString *k in ci) {
 			NSString *v = [[[ci[k] allKeys] componentsJoinedByString:@" "] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
 			fprintf(stderr, "LVMetal: disp camera info %s: %.170s\n", k.UTF8String, v.UTF8String);
+			for (NSString *w in ci[k]) {
+				NSString *d = [[ci[k][w] description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+				fprintf(stderr, "LVMetal: disp   %s = %.150s\n", w.UTF8String, d.UTF8String);
+			}
 		}
 		double cal[40] = { 0 };
 		int cr = ((int (*)(id, SEL, void *, void *, void *))objc_msgSend)(me, sel_registerName("computeInitialCalibration:teleSbuf:wideSbuf:"), cal, sbs[0], sbs[1]);
@@ -770,6 +774,7 @@ lv_disp_install(void)
 			void *b = *(void *const *)(const void *)(o + q);
 			fprintf(stderr, "LVMetal: disp own buffer %x: %p %zux%zu fmt %08x\n", q, b, b ? pw(b) : 0, b ? ph(b) : 0, b ? pf(b) : 0);
 		}
+		fprintf(stderr, "LVMetal: disp pixels %g %g, keypoints now %d\n", *(const float *)(const void *)(o + 0xc0), *(const float *)(const void *)(o + 0xc4), *(const int *)(const void *)(o + 0x48));
 		fprintf(stderr, "LVMetal: disp wants %ux%u, out %ux%u\n", *(const unsigned *)(const void *)(o + 0x68), *(const unsigned *)(const void *)(o + 0x6c), *(const unsigned *)(const void *)(o + 0x28), *(const unsigned *)(const void *)(o + 0x2c));
 		NSString *t = [[((id (*)(id, SEL))objc_msgSend)(me, ds) description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
 		while ([t rangeOfString:@"  "].location != NSNotFound) {
