@@ -2461,6 +2461,32 @@ lv_thumb(id enc, unsigned commit)
 								}
 							}
 						}
+						/* the photo's point matcher (CMImaging): its textures and the head of its buffers, the first 60 kernels */
+						static int reg = 60;
+						if (want == 3000 && reg > 0 && g->note != NULL && g->buffer_copy != NULL && ([nm hasPrefix:@"kernelSpecial"] || [nm hasPrefix:@"kernelDownscaleImage2To1"] ||
+						    [nm hasPrefix:@"kernelDownscaler"] || [nm hasPrefix:@"kernelDownscaleAnd"] || [nm hasPrefix:@"kernelSimple"] ||
+						    [nm hasPrefix:@"kernelCorner"] || [nm hasPrefix:@"kernelNcc"] || [nm hasPrefix:@"kernelRigid"])) {
+							reg--;
+							left = MAX(left, 1);
+							const struct lvmtl_dispatch *dd = r.bytes;
+							fprintf(stderr, "LVMetal: nan == %s %ux%ux%u groups of %ux%ux%u, %u buffers\n", nm.UTF8String, dd->grid[0], dd->grid[1], dd->grid[2],
+							    dd->block[0], dd->block[1], dd->block[2], dd->cs.nbuf);
+							for (unsigned k = 0; k < dd->cs.nbuf && k < 8; k++) {
+								lvmtl_res *src = dd->ssbo[dd->cs.ptr[k] >> 32];
+								void *map = NULL;
+								lvmtl_res *tmp = src != NULL ? g->buffer_create(4096, &map) : NULL;
+								if (tmp == NULL || map == NULL) {
+									continue;
+								}
+								g->buffer_copy(tmp, 0, src, (uint32_t)dd->cs.ptr[k], 64);
+								g->flush(1);
+								const int *w = map;
+								const float *f = map;
+								const short *h = map;
+								fprintf(stderr, "LVMetal: nan    buffer %u: %d %d %d %d | %g %g %g %g | %d %d %d %d %d %d %d %d\n", k, w[0], w[1], w[2], w[3], f[0], f[1], f[2], f[3],
+								    h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+							}
+						}
 						if (left > 0 && g->note != NULL) {
 							left--;
 							const struct lvmtl_dispatch *dd = r.bytes;
