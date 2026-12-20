@@ -446,3 +446,14 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   only made the gathers of one pixel agree with each other. lvlower.c's tg4_nudge (boot-arg lv_tg4_nudge=0: off) moves the
   coordinate 1/64 of a texel on; it runs where the driver's shader is made, so cached NIR needs no rebuild. Afterwards no row of
   any level differs from its source by more than noise (userland 50507712206).
+
+- 2026-12-20, mediaserverd killed every 12 s, the phone warm with nothing running (since 2026-12-19, the user's report): at its start
+  CMCapture prepares everything the camera may need (FigPreloadShaders): ~92 shader variants, the portrait pipeline of 39 models,
+  the inference networks. Then it goes into the background with a limit of 75 MB, had 82-104, was killed by jetsam, started again.
+  It began when the 43 functions of the HDR fusion came into the cache. Two causes, both ours:
+  1. ir3 keeps a shader's whole NIR for a variant that may be asked for later, ~0.4 MB each: 43 MB of heap. Now it is serialized
+     after the initial variants and its body freed; a later variant works on the NIR read back (userland/mesa/
+     freedreno-a5xx-packnir.patch, `lv_mtl_packnir`=1, LVMetal's processes only). 92 shaders: 43 -> ~5 MB.
+  2. A buffer took and cleared its pages when it was made. Now at its first use (`lv_mtl_lazybuf`=1): the 1200 buffers of the 39
+     portrait pipelines, which nothing reads or writes, cost nothing (40 -> ~1 MB).
+  After the preparation mediaserverd stays at 54 MB; 0 kills, its CPU 100 -> 0 %.
