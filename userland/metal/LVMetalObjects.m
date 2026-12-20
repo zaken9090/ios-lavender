@@ -2337,6 +2337,16 @@ lv_thumb(id enc, unsigned commit)
 				for (NSData *r in ce->_records) {
 					if (compute < 0 || ran++ < compute) {
 						g->dispatch(r.bytes);
+						/* a network (0.1 s a kernel) in one submission passed the GPU watchdog's 2 s; the display's
+						 * work gets in between too. lv_metal_split=N: so many kernels a submission, 0 all */
+						static int split = -1;
+						static _Atomic unsigned since;
+						if (split < 0) {
+							split = lv_bootarg("lv_metal_split", 8);
+						}
+						if (split > 0 && ++since % (unsigned)split == 0) {
+							g->flush(0);
+						}
 					}
 				}
 				lv_diag_check(ce, g);
