@@ -24,16 +24,15 @@ sub('''	case 0x10d:
 ''', '''	case 0x7002: {          /* lavender (mk_isppair.py): the lens and the pair: an 8-term polynomial, all zero */
 		uint32_t base = 80;
 		(void)PE_parse_boot_argn("lv_cam_base", &base, sizeof(base));
-		if (isp_present(a0) && len >= 0x8b4 + 12 * 8) {
+		if (isp_present(a0) && ulen >= 0x8b4 + 12 * 8) {
 			isp_put32(buf, len, 0x10, 0xc306);
 			/* doubles by hand: no floating point in the kernel */
 			const uint64_t one = 1023ull << 52;
 			const uint32_t n = base != 0 ? 31u - (uint32_t)__builtin_clz(base) : 0;
 			const uint64_t t = base != 0 ? (1023ull + n - 3) << 52 | (((uint64_t)base << (52 - n)) & ((1ull << 52) - 1)) : 0;
-			for (uint32_t i = 0; i < 3; i++) {
-				memcpy(buf + 0x8b4 + (i * 4 + i) * 8, &one, 8);         /* the rotation */
-			}
-			memcpy(buf + 0x8b4 + 3 * 8, &t, 8);                             /* millimetres along x */
+			/* three rows of four: no rotation, millimetres along x; behind what buf holds of the command */
+			const uint64_t pose[12] = { one, 0, 0, t, 0, one, 0, 0, 0, 0, one, 0 };
+			(void)copyout(pose, (user_addr_t)uaddr + 0x8b4, sizeof(pose));
 		}
 		what = "lens distortion and extrinsics";
 		break;

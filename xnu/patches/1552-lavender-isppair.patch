@@ -1,33 +1,32 @@
-From c3b3e2b81d549445b315d069c66f9281fa7a5962 Mon Sep 17 00:00:00 2001
+From b949bda757c908d06db1ccb5dcb4d2f1e2597070 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 02:04:56 +0000
+Date: Sun, 20 Dec 2026 02:14:26 +0000
 Subject: [PATCH] lavender: The calibration of the two back cameras
 
 ---
- iokit/Kernel/arm/LavenderIsp.cpp | 19 ++++++++++++++++++-
- 1 file changed, 18 insertions(+), 1 deletion(-)
+ iokit/Kernel/arm/LavenderIsp.cpp | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 46ff040..b0d7cd1 100644
+index 46ff040..090f176 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -3288,6 +3288,23 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -3288,6 +3288,22 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  		isp_put32(buf, len, 12, s_isp_ch);
  		what = "config: timestamp clock rate, channels";
  		break;
 +	case 0x7002: {          /* lavender (mk_isppair.py): the lens and the pair: an 8-term polynomial, all zero */
 +		uint32_t base = 80;
 +		(void)PE_parse_boot_argn("lv_cam_base", &base, sizeof(base));
-+		if (isp_present(a0) && len >= 0x8b4 + 12 * 8) {
++		if (isp_present(a0) && ulen >= 0x8b4 + 12 * 8) {
 +			isp_put32(buf, len, 0x10, 0xc306);
 +			/* doubles by hand: no floating point in the kernel */
 +			const uint64_t one = 1023ull << 52;
 +			const uint32_t n = base != 0 ? 31u - (uint32_t)__builtin_clz(base) : 0;
 +			const uint64_t t = base != 0 ? (1023ull + n - 3) << 52 | (((uint64_t)base << (52 - n)) & ((1ull << 52) - 1)) : 0;
-+			for (uint32_t i = 0; i < 3; i++) {
-+				memcpy(buf + 0x8b4 + (i * 4 + i) * 8, &one, 8);         /* the rotation */
-+			}
-+			memcpy(buf + 0x8b4 + 3 * 8, &t, 8);                             /* millimetres along x */
++			/* three rows of four: no rotation, millimetres along x; behind what buf holds of the command */
++			const uint64_t pose[12] = { one, 0, 0, t, 0, one, 0, 0, 0, 0, one, 0 };
++			(void)copyout(pose, (user_addr_t)uaddr + 0x8b4, sizeof(pose));
 +		}
 +		what = "lens distortion and extrinsics";
 +		break;
@@ -35,7 +34,7 @@ index 46ff040..b0d7cd1 100644
  	case 0x10d:
  		if (isp_present(a0)) {
  			isp_put32(buf, len, 0x20, a0 == 0 ? s_isp_sensor : a0 == 1 ? 0x353 : 0x354);
-@@ -3312,7 +3329,7 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+@@ -3312,7 +3328,7 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
  			(void)PE_parse_boot_argn("lv_cam_afcap", &afcap, sizeof(afcap));
  			isp_put32(buf, len, 0x30, a0 <= 1 && afcap ? 1 : 0);
  		}
