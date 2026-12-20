@@ -38,6 +38,7 @@ static uint32_t s_isp_tele;             /* lv_cam_tele */
 static uint32_t s_isp_po;               /* the pools the camera's frames go to: 0, or ISP_TP when the telephoto runs alone */
 static volatile uint32_t s_isp_still_req2;      /* stills asked for on the telephoto while both run */
 static uint32_t s_isp_meta_ch = ~0u;
+static bool s_series_tele;              /* the series asked for is the telephoto's, both run */
 static bool s_isp_crop2;                /* the picture is the middle half of the sensor's: the telephoto's field */
 ''')
 sub('''	const uint32_t rx0 = ((rw - rwu) / 2) & ~1u, ry0 = ((rh - rhu) / 2) & ~1u;
@@ -117,7 +118,9 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
 		s_isp_still_req2--;
 		LOG("t=%u telephoto still: image %u", isp_ms(), bi.sid);
 		s_isp_crop2 = true;
+		s_isp_meta_ch = 1;
 		isp_still(&bi, &bm);
+		s_isp_meta_ch = ~0u;
 		s_isp_crop2 = false;
 	}
 	bool go = isp_take_pair(ISP_TP + 1, ISP_TP, &bi, &bm);
@@ -248,6 +251,26 @@ sub('(s_isp_maxfps[s_isp_live_ch] + 128) >> 8', '(s_isp_maxfps[tele ? 1 : s_isp_
 sub('''	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
 ''', '''	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
 	PE_parse_boot_argn("lv_cam_tele", &s_isp_tele, sizeof(s_isp_tele));      /* (mk_isptele.py) */
+''')
+# a series on the telephoto while both run: Portrait's photo (0x247: the same command as 0x222 for a stream of a synchronized pair)
+sub('''	case 0x222: {
+''', '''	case 0x247:             /* lavender (mk_isptele.py) */
+	case 0x222: {
+''')
+sub('''			s_series.n = n + 1u;
+''', '''			s_series_tele = a0 == 1 && s_isp_run == 3;      /* (mk_isptele.py) */
+			OSMemoryBarrier();
+			s_series.n = n + 1u;
+''')
+sub('''	if (s_series.n != 0 && isp_has_pair(po + 2, po + 3)) {    /* (mk_isphdr.py) */
+''', '''	if (s_series.n != 0 && s_series_tele && isp_has_pair(ISP_TP + 2, ISP_TP + 3)) { /* lavender (mk_isptele.py) */
+		s_isp_po = ISP_TP;
+		s_isp_crop2 = true;
+		isp_series();
+		s_isp_po = po;
+		s_isp_crop2 = po != 0;
+	}
+	if (s_series.n != 0 && !s_series_tele && isp_has_pair(po + 2, po + 3)) {  /* (mk_isphdr.py) */
 ''')
 # each channel's own first calls in the buffers' log
 sub('			if (s_isp_sess_sends < 3 && i < 2) {', '			if ((s_isp_sess_sends < 3 || (b.pool >= 4 && s_isp_sess_sends < 40)) && i < 1 + (s_isp_sess_sends < 3)) {      /* (mk_isptele.py) */')
