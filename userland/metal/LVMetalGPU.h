@@ -49,7 +49,6 @@ struct lvmtl_api {
 /* NULL: CPU-only (no libOSMesa entry points, no GPU in this process, or boot-arg lv_metal_gpu=0) */
 const struct lvmtl_api *lv_gpu(void);
 /* the cache record of a function (stage 0 vertex, 1 fragment, 2 kernel), NULL when not cached */
-bool lv_rec_has_barrier(const struct lvmc_rec *rec);      /* a kernel with a threadgroup barrier */
 const struct lvmc_rec *lv_shader_rec(NSString *name, unsigned stage);
 /* the record of the function made on the host for exactly these constants (lv_function_specs), NULL when there is none */
 #define LVMC_VARIANT 0xffffffffu        /* lvmc_rec.lib: nir_off and nir_size are the function's own SPIR-V */
