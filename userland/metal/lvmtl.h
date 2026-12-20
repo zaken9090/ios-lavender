@@ -151,7 +151,7 @@ lvmtl_res *lvmtl_buffer_create(size_t size, void **map);
 /* textures: type MTLTextureType; usage MTLTextureUsage */
 lvmtl_res *lvmtl_texture_create(unsigned format, unsigned type, unsigned w, unsigned h, unsigned depth,
                                 unsigned layers, unsigned levels, unsigned usage);
-lvmtl_res *lvmtl_texture_iosurface(uint32_t surface_id, unsigned format);
+lvmtl_res *lvmtl_texture_iosurface(uint32_t surface_id, unsigned format, unsigned w, unsigned h);
 /* one plane of a two-plane 4:2:0 surface (R8 luma, RG8 chroma) in place; NULL: copy it instead */
 lvmtl_res *lvmtl_texture_buffer(lvmtl_res *buf, unsigned format, unsigned w, unsigned h, size_t offset, size_t row_bytes);
 lvmtl_res *lvmtl_texture_iosurface_plane(uint32_t surface_id, unsigned format, unsigned w, unsigned h, uint32_t offset,

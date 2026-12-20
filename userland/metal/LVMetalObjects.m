@@ -547,7 +547,7 @@ typedef struct {
 			if (_pixelFormat == 500 && _iosurface != NULL && IOSurfaceGetPlaneCount(_iosurface) == 2) {
 				[self lv_yuvPlanes:g];
 			} else if (_iosurface != NULL) {
-				_gpu = g->texture_iosurface(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat);
+				_gpu = g->texture_iosurface(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat, (unsigned)_width, (unsigned)_height);
 				if (_gpu == NULL && _textureType == MTLTextureType2D && _pixelFormat == 540 &&
 				    IOSurfaceGetPlaneCount(_iosurface) == 2) {
 					/*
@@ -1905,6 +1905,11 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	}
 	if (_pipe == nil || _pipe->_rec == NULL || lv_gpu() == NULL) {
 		return;
+	}
+	if ([_pipe->_name isEqualToString:@"kernelNccMatch"]) {
+		/* (ours, kernels/kernelNccMatch.comp: only the first row of a group works; 16 x 7 threads, a wave and three
+		 * quarters, stopped the GPU now and then) */
+		groups.height = block.height = 1;
 	}
 	const struct lvmc_rec *rec = _pipe->_rec;
 	struct lvmtl_dispatch d;

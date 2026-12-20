@@ -24,12 +24,13 @@
  
     if (instrlen > 0)
        fd5_emit_shader(ring, v);
-@@ -100,6 +108,8 @@
-    if (!v)
-       return;
- 
-+   /* lavender: a network's kernels one behind the other hung the GPU, each alone (flushed, waited for) they did not */
+@@ -176,4 +184,9 @@
+       OUT_RING(ring, CP_EXEC_CS_2_NGROUPS_Y(info->grid[1]));
+       OUT_RING(ring, CP_EXEC_CS_3_NGROUPS_Z(info->grid[2]));
+    }
++
++   /* lavender: nothing begins behind a kernel that still runs. A submission starts with an invalidation of the caches
++    * and waits only then: with a kernel of the one before still at work the GPU hung now and then.
++    */
 +   OUT_WFI5(ring);
-    if (ctx->dirty_shader[PIPE_SHADER_COMPUTE] & FD_DIRTY_SHADER_PROG)
-       cs_program_emit(ctx, ring, v);
- 
+ }
