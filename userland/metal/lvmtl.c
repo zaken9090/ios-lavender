@@ -1000,6 +1000,48 @@ lvmtl_texture_upload(lvmtl_res *tex, unsigned level, unsigned slice, unsigned x,
    UNLOCK;
 }
 
+/* DIAG: what a texture holds: NaNs, infinities, least, most, mean of each channel */
+LVMTL_EXPORT void
+lvmtl_note(lvmtl_res *tex, char *out, size_t n)
+{
+   unsigned w = u_minify(tex->pr->width0, tex->level), h = u_minify(tex->pr->height0, tex->level);
+   struct pipe_box box;
+   struct pipe_transfer *xfer = NULL;
+   u_box_3d(0, 0, tex->slice, w, h, 1, &box);
+   out[0] = 0;
+   LOCK;
+   const uint8_t *src = pctx->texture_map(pctx, tex->pr, tex->level, PIPE_MAP_READ, &box, &xfer);
+   float *row = malloc(w * 16);
+   if (src && row && !util_format_is_compressed(tex->pr->format)) {
+      unsigned nan = 0, inf = 0;
+      float lo[4] = { 1e30f, 1e30f, 1e30f, 1e30f }, hi[4] = { -1e30f, -1e30f, -1e30f, -1e30f };
+      double sum[4] = { 0 };
+      for (unsigned y = 0; y < h; y++) {
+         util_format_unpack_rgba(tex->pr->format, row, src + y * xfer->stride, w);
+         for (unsigned x = 0; x < w * 4; x++) {
+            float f = row[x];
+            if (f != f)
+               nan++;
+            else if (f > 1e30f || f < -1e30f)
+               inf++;
+            else {
+               lo[x & 3] = MIN2(lo[x & 3], f);
+               hi[x & 3] = MAX2(hi[x & 3], f);
+               sum[x & 3] += f;
+            }
+         }
+      }
+      unsigned c = util_format_get_nr_components(tex->pr->format);
+      int l = snprintf(out, n, "%ux%u %s nan %u inf %u of %u", w, h, util_format_short_name(tex->pr->format), nan, inf, w * h * c);
+      for (unsigned i = 0; i < c && l < (int)n; i++)
+         l += snprintf(out + l, n - l, " | %.4g..%.4g mean %.4g", lo[i], hi[i], sum[i] / (w * h));
+   }
+   free(row);
+   if (src)
+      pctx->texture_unmap(pctx, xfer);
+   UNLOCK;
+}
+
 LVMTL_EXPORT void
 lvmtl_texture_download(lvmtl_res *tex, unsigned level, unsigned slice, unsigned x, unsigned y, unsigned w, unsigned h,
                        void *data, size_t row_bytes)

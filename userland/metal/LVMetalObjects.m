@@ -1950,6 +1950,15 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	d.block[2] = (unsigned)block.depth;
 	[_keep addObject:_pipe];
 	[_records addObject:[NSData dataWithBytes:&d length:sizeof(d)]];
+	NSMutableArray *names = objc_getAssociatedObject(self, "lvnames");
+	if (names == nil) {
+		names = [NSMutableArray array];
+		objc_setAssociatedObject(self, "lvnames", names, OBJC_ASSOCIATION_RETAIN);
+	}
+	while (names.count + 1 < _records.count) {
+		[names addObject:@"?"];
+	}
+	[names addObject:_pipe->_name];
 }
 - (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t
 {
@@ -2288,6 +2297,36 @@ lv_thumb(id enc, unsigned commit)
 				for (NSData *r in ce->_records) {
 					if (compute < 0 || ran++ < compute) {
 						g->dispatch(r.bytes);
+						/* DIAG lv_nan=N: from the Nth frame's disparityDecimate on, 260 kernels: what each wrote */
+						static int frames = 0, left = 0;
+						NSArray *names = objc_getAssociatedObject(ce, "lvnames");
+						NSUInteger at = [ce->_records indexOfObjectIdenticalTo:r];
+						NSString *nm = at < names.count ? names[at] : @"?";
+						static int want = -1;
+						if (want < 0) {
+							want = lv_bootarg("lv_nan", 0);
+						}
+						if (want > 0 && [nm isEqualToString:@"disparityDecimate"] && ++frames == want) {
+							left = 260;
+						}
+						if (left > 0 && g->note != NULL) {
+							left--;
+							const struct lvmtl_dispatch *dd = r.bytes;
+							char t[400];
+							g->flush(1);
+							for (unsigned k = 0; k < dd->cs.ntex; k++) {
+								if (dd->cs.tex[k] != NULL) {
+									g->note(dd->cs.tex[k], t, sizeof(t));
+									fprintf(stderr, "LVMetal: nan %s  in %u %p: %s\n", nm.UTF8String, k, (void *)dd->cs.tex[k], t);
+								}
+							}
+							for (unsigned k = 0; k < dd->cs.nimg; k++) {
+								if (dd->cs.img[k] != NULL) {
+									g->note(dd->cs.img[k], t, sizeof(t));
+									fprintf(stderr, "LVMetal: nan %s OUT %u %p: %s\n", nm.UTF8String, k, (void *)dd->cs.img[k], t);
+								}
+							}
+						}
 					}
 				}
 				lv_diag_check(ce, g);
