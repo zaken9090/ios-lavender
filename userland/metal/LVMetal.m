@@ -670,6 +670,15 @@ lv_cva_req(id req, const char *who)
 		Ivar *iv = class_copyIvarList(c, &ni);
 		for (unsigned k = 0; k < ni; k++) {
 			const char *te = ivar_getTypeEncoding(iv[k]);
+			if (te != NULL && strstr(te, "__CVBuffer") != NULL) {
+				char l[120];
+				snprintf(l, sizeof(l), "%s %s", who, ivar_getName(iv[k]));
+				lv_pb_say(l, *(const CFTypeRef *)(const void *)((const uint8_t *)(__bridge void *)req + ivar_getOffset(iv[k])));
+			}
+			if (te != NULL && te[0] == 'd') {
+				fprintf(stderr, "LVMetal: cva %s %s %g\n", who, ivar_getName(iv[k]),
+				    *(const double *)(const void *)((const uint8_t *)(__bridge void *)req + ivar_getOffset(iv[k])));
+			}
 			if (te != NULL && te[0] == 'f') {
 				fprintf(stderr, "LVMetal: cva %s %s %g\n", who, ivar_getName(iv[k]),
 				    *(const float *)(const void *)((const uint8_t *)(__bridge void *)req + ivar_getOffset(iv[k])));
@@ -787,6 +796,40 @@ lv_cva_install(void)
 		free(ms);
 	}
 	free(al);
+	SEL rr = sel_registerName("renderWithRequest:requestTo:mixValue:destinationColorPixelBuffer:error:disparityPostprocessingCompletionHandler:mattingCompletionHandler:portraitCompletionHandler:");
+	Method rm = class_getInstanceMethod(objc_getClass("CVAPortraitVideoPipeline_Impl"), rr);
+	fprintf(stderr, "LVMetal: cva render request %p\n", rm);
+	if (rm != NULL) {
+		IMP ro = method_getImplementation(rm);
+		method_setImplementation(rm, imp_implementationWithBlock(^int(id me, id rq, id to, float mix, void *dst, NSError **err, id h1, id h2, id h3) {
+			static unsigned calls;
+			const unsigned n = calls++;
+			const bool say = n == 20 || n == 150;
+			void (^d)(id, id) = h1, (^q)(id, id) = h2;
+			void (^d2)(id, id) = !say || h1 == nil ? h1 : ^(id r, id v) {
+				lv_cva_req(r, "disparity in");
+				lv_cva_req(v, "disparity out");
+				d(r, v);
+			};
+			void (^q2)(id, id) = !say || h2 == nil ? h2 : ^(id r, id v) {
+				lv_cva_req(r, "matting in");
+				lv_cva_req(v, "matting out");
+				q(r, v);
+			};
+			if (say) {
+				fprintf(stderr, "LVMetal: cva request %u: %s, to %s, mix %g\n", n, object_getClassName(rq), to != nil ? object_getClassName(to) : "none", mix);
+				for (NSString *k in @[ @"background", @"light", @"post" ]) {
+					SEL g = NSSelectorFromString(k);
+					id b = [rq respondsToSelector:g] ? ((id (*)(id, SEL))objc_msgSend)(rq, g) : nil;
+					fprintf(stderr, "LVMetal: cva request %s: %s\n", k.UTF8String, b != nil ? object_getClassName(b) : "none");
+					if (b != nil) {
+						lv_cva_req(b, k.UTF8String);
+					}
+				}
+			}
+			return ((int (*)(id, SEL, id, id, float, void *, NSError **, id, id, id))ro)(me, rr, rq, to, mix, dst, err, d2, q2, h3);
+		}));
+	}
 	SEL ru = sel_registerName("renderUsingParameters:inputPixelBuffer:inputSampleBuffer:originalPixelBuffer:processedPixelBuffer:completionHandler:");
 	Method um = class_getInstanceMethod(c, ru);
 	if (um != NULL) {
