@@ -140,20 +140,22 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	void *_emb[32];
 	NSString *_name;
 	NSData *_specs;
-	BOOL _toldNoKernel;
+	BOOL _toldNoKernel, _toldUnbound;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device function:(id<MTLFunction>)f;
 - (void *)lv_shaderForBlock:(MTLSize)b;
 - (NSData *)lv_mapForBlock:(MTLSize)b;   /* the slot map of that shader (nil: identity) */
 @end
 
+/* (MPS binds the second half of its arrays of textures from index 48 on) */
+#define LV_KERNEL_TEXTURES 128
 @interface LVComputeEncoder : LVObject <MTLComputeCommandEncoder> {
 @public
 	NSMutableArray *_records;        /* NSData of struct lvmtl_dispatch */
 	NSMutableArray *_keep;
 	id _buf[31];
 	NSUInteger _off[31];
-	id _tex[31], _samp[16];
+	id _tex[LV_KERNEL_TEXTURES], _samp[16];
 	LVComputePipeline *_pipe;
 }
 @property (nonatomic) NSUInteger dispatches;
