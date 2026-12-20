@@ -434,49 +434,6 @@ lv_shader(const struct lvmc_rec *rec, NSData *specs)
 	return lv_shader_map(rec, specs, NULL);
 }
 
-/* Does the kernel, or a function it calls, hold a control barrier? Read from its SPIR-V. */
-bool
-lv_rec_has_barrier(const struct lvmc_rec *rec)
-{
-	const bool variant = rec->lib == LVMC_VARIANT;
-	if (cache == NULL || (!variant && (rec->lib >= nlibs || lib_size[rec->lib] == 0))) {
-		return false;
-	}
-	const uint32_t *w = (const uint32_t *)(cache + (variant ? rec->nir_off : lib_off[rec->lib]));
-	const size_t n = (variant ? rec->nir_size : lib_size[rec->lib]) / 4;
-	char name[sizeof(rec->name) + 1] = { 0 };
-	memcpy(name, rec->name, sizeof(rec->name));
-	name[strcspn(name, "#")] = 0;
-	uint32_t todo[64], ntodo = 0;
-	for (size_t i = 5; i < n && (w[i] >> 16) != 0; i += w[i] >> 16) {
-		if ((w[i] & 0xffff) == 15 && i + 3 < n && strncmp((const char *)&w[i + 3], name, (n - i - 3) * 4) == 0) {
-			todo[ntodo++] = w[i + 2];       /* OpEntryPoint */
-			break;
-		}
-	}
-	for (uint32_t k = 0; k < ntodo; k++) {
-		bool in = false;
-		for (size_t i = 5; i + 4 < n && (w[i] >> 16) != 0; i += w[i] >> 16) {
-			const uint32_t op = w[i] & 0xffff;
-			if (op == 54) {                         /* OpFunction */
-				in = w[i + 2] == todo[k];
-			} else if (in && op == 224) {           /* OpControlBarrier */
-				return true;
-			} else if (in && op == 57) {            /* OpFunctionCall */
-				uint32_t j = 0;
-				while (j < ntodo && todo[j] != w[i + 3]) {
-					j++;
-				}
-				if (j == ntodo && ntodo < 64) {
-					todo[ntodo++] = w[i + 3];
-				}
-			}
-		}
-	}
-	return false;
-}
-
-
 void *
 lv_shader_map(const struct lvmc_rec *rec, NSData *specs, NSData **mapOut)
 {

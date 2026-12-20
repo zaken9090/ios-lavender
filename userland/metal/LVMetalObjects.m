@@ -1556,7 +1556,6 @@ lv_default_depth(void)
 		_mapByBlock = [NSMutableDictionary dictionary];
 		_specs = lv_function_specs(f);
 		_rec = lv_variant_rec(f.name, 2, _specs) ?: lv_shader_rec(f.name, 2);
-		_barrier = _rec != NULL && lv_rec_has_barrier(_rec);
 		const struct lvmtl_api *g = lv_gpu();
 		if (g != NULL && _rec != NULL) {
 			for (unsigned e = 0; e < _rec->nemb && e < 32; e++) {
@@ -1613,14 +1612,7 @@ lv_default_depth(void)
 		return _mapByBlock[key];
 	}
 }
-/* A group whose threads meet at a barrier has to be in the GPU's registers as a whole, or the threads inside wait for ever
- * for those outside. A shader of up to 48 registers a thread has room for 64 threads (two waves of 32); the compiler does
- * not look after this on an A5xx. (512 hung the GPU also without one, run prdl) */
-- (NSUInteger)maxTotalThreadsPerThreadgroup
-{
-	NSUInteger n = (NSUInteger)lv_bootarg("lv_metal_maxthreads", 128);
-	return _barrier ? MIN(n, (NSUInteger)lv_bootarg("lv_metal_barthreads", 64)) : n;
-}
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return (NSUInteger)lv_bootarg("lv_metal_maxthreads", 128); }   /* (512 hung the GPU, run prdl) */
 - (NSUInteger)threadExecutionWidth { return 32; }
 /* a kernel's imageblock (NRF's pyramid): each thread stores its own elements straight to the texture (the cache's
  * lowering), so no block memory is used; the answer is the size Metal would use, 8 bytes an element being the kernel's */
