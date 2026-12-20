@@ -1,6 +1,6 @@
-From 3288c97bcb135bd0a5f757c2eedfb75fb2af0ad5 Mon Sep 17 00:00:00 2001
+From 74671e145b2cd56d762340d80ac1c0240f49c9e8 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 03:07:06 +0000
+Date: Sun, 20 Dec 2026 03:43:28 +0000
 Subject: [PATCH] lavender: Portrait: the second camera gives the wide view
 
 ---
@@ -28,10 +28,10 @@ index b9afc22..597c204 100644
  void
  lv_cam2_cmd(const char *a)
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 6debae3..f37eb98 100644
+index 0378589..f152c53 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -2434,9 +2434,14 @@ isp_take_img(uint32_t pi, struct isp_buf *bi)
+@@ -2436,9 +2436,14 @@ isp_take_img(uint32_t pi, struct isp_buf *bi)
  }
  
  /* (mk_ispstill.py) a still: the camera frame scaled into the still surface, metadata marking a one-frame bracket */
@@ -46,7 +46,7 @@ index 6debae3..f37eb98 100644
  	uint32_t fno = ++s_isp_fno;
  	uint64_t t0 = mach_absolute_time();
  	SweetSurface *si = sweet_surface_copy(bi->sid), *sm = sweet_surface_copy(bm->sid);
-@@ -2444,7 +2449,9 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+@@ -2446,7 +2451,9 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
  	if (si != NULL) {
  		w = si->width;
  		h = si->height;
@@ -57,7 +57,7 @@ index 6debae3..f37eb98 100644
  			const bool first = s_series.i == 0;
  			if (first || s_series.full) {
  				isp_shot_take(w, h, first ? s_series.of : 0, s_series.ev);
-@@ -2457,7 +2464,7 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
+@@ -2459,7 +2466,7 @@ isp_still(const struct isp_buf *bi, const struct isp_buf *bm)
  			static const int32_t even = 0;
  			isp_shot_take(w, h, 1, &even);  /* (mk_shot12.py) */
  		}
@@ -66,7 +66,7 @@ index 6debae3..f37eb98 100644
  			isp_fill_pattern(si, fno);
  		}
  		if (s_shot.raw != NULL) {
-@@ -2575,6 +2582,82 @@ isp_series(void)
+@@ -2577,6 +2584,82 @@ isp_series(void)
  /* lavender (mk_ispwait.py): lv_isp_wait = how long (ms) the first frame waits for the sensor's first one */
  static uint32_t s_isp_wait = 3000, s_isp_seen, s_isp_waited;
  
@@ -149,7 +149,7 @@ index 6debae3..f37eb98 100644
  /* lavender (mk_isptele.py): the telephoto's frame beside the back camera's: the same time stamp, the middle half of its picture */
  static void
  isp_tele_fill(SweetSurface *d, SweetSurface *w, uint32_t fno)
-@@ -2805,10 +2888,15 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -2807,10 +2890,15 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  		ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)bi.cb;
  		ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)bi.refcon;
  		io_user_reference_t a[5] = { fno, 0, bm.sid, bi.sid, two ? b2.sid : 0 };
@@ -166,7 +166,7 @@ index 6debae3..f37eb98 100644
  		if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
  			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
  			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);
-@@ -2879,6 +2967,8 @@ isp_stop_frames(void)
+@@ -2881,6 +2969,8 @@ isp_stop_frames(void)
  		lv_sns_isp_want(0, 0);
  	}
  	s_isp_run = 0;
@@ -175,7 +175,7 @@ index 6debae3..f37eb98 100644
  	if (s_isp_lock != NULL) {
  		/* lavender (mk_ispreturn.py): the queued buffers stay for ReturnAllUnusedBuffers (0x104) */
  		IOLockLock(s_isp_lock);
-@@ -3693,12 +3783,15 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+@@ -3695,12 +3785,15 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
  	    s_isp_live_ch == 0) {
  		s_isp_run |= 1u << args->scalarInput[0];
  		s_isp_still_req2 = 0;
@@ -191,7 +191,7 @@ index 6debae3..f37eb98 100644
  		IOLockLock(s_isp_lock);
  		s_isp_gen[c]++;
  		IOLockUnlock(s_isp_lock);
-@@ -3763,6 +3856,10 @@ lv_isp_start(void)
+@@ -3765,6 +3858,10 @@ lv_isp_start(void)
  	}
  	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
  	PE_parse_boot_argn("lv_cam_tele", &s_isp_tele, sizeof(s_isp_tele));      /* (mk_isptele.py) */

@@ -274,7 +274,7 @@ sub('''	case 0x222: {
 	case 0x222: {
 ''')
 sub('''			s_series.n = n + 1u;
-''', '''			s_series_tele = a0 == 1 && s_isp_run == 3;      /* (mk_isptele.py) */
+''', '''			s_series_tele = (a0 & 0xffff) == 1 && s_isp_run == 3;   /* (mk_isptele.py) bit 31: of both channels */
 			OSMemoryBarrier();
 			s_series.n = n + 1u;
 ''')
@@ -304,6 +304,14 @@ sub('''		isp_still(&bi, &bm);
 			s_isp_crop2 = true;
 		}
 		s_series.i++;
+''')
+# the photo of 12 megapixels: the telephoto's is the middle half of it
+sub('''		const uint32_t f[8] = { g[0], g[0], w, h, yp->bytesPerRow, cp->bytesPerRow, W, H };
+		ok = isp_fit(p + x, p + at + x, va + yp->offset, va + cp->offset, f);
+''', '''		const uint32_t z = s_isp_crop2 ? 1 : 0;         /* lavender (mk_isptele.py) */
+		const uint32_t f[8] = { g[0], g[0], (w >> z) & ~1u, (h >> z) & ~1u, yp->bytesPerRow, cp->bytesPerRow, W, H };
+		const uint32_t x1 = x + (z ? (w / 4) & ~1u : 0), y1 = z ? (h / 4) & ~1u : 0;
+		ok = isp_fit(p + y1 * g[0] + x1, p + at + y1 / 2 * g[0] + x1, va + yp->offset, va + cp->offset, f);
 ''')
 # each channel's own first calls in the buffers' log
 sub('			if (s_isp_sess_sends < 3 && i < 2) {', '			if ((s_isp_sess_sends < 3 || (b.pool >= 4 && s_isp_sess_sends < 40)) && i < 1 + (s_isp_sess_sends < 3)) {      /* (mk_isptele.py) */')
