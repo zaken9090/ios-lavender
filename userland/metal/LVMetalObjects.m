@@ -1357,7 +1357,7 @@ lv_default_depth(void)
 		const uint8_t *map = _pipe->_map[st].length >= LVMTL_SLOTMAP_SIZE ? _pipe->_map[st].bytes : NULL;
 		for (unsigned i = 0; i < rec->ntex && i < 64; i++) {
 			int mi = lv_tex_index(rec, i, _pipe->_fspecs[st]);
-			unsigned m = mi >= 0 ? (unsigned)mi : 99, slot = rec->tex[i].slot;
+			unsigned m = mi >= 0 ? (unsigned)mi : LV_KERNEL_TEXTURES, slot = rec->tex[i].slot;
 			if (map != NULL) {      /* (the slots packed after specialization: 0xff not used) */
 				unsigned to = map[(slot & 0x80 ? 256 : 0) + (slot & 0x7f)];
 				if (to == 0xff) {
@@ -1791,7 +1791,7 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 }
 - (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i
 {
-	if (i < 31) {
+	if (i < LV_KERNEL_TEXTURES) {
 		_tex[i] = t;
 	}
 	if (lv_tt_on(_pipe)) {
@@ -1867,7 +1867,7 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	const uint8_t *map = mapData.length >= LVMTL_SLOTMAP_SIZE ? mapData.bytes : NULL;
 	for (unsigned i = 0; i < rec->ntex && i < 64; i++) {
 		int mi = lv_tex_index(rec, i, _pipe->_specs);
-		unsigned m = mi >= 0 ? (unsigned)mi : 99, slot = rec->tex[i].slot;
+		unsigned m = mi >= 0 ? (unsigned)mi : LV_KERNEL_TEXTURES, slot = rec->tex[i].slot;
 		if (map != NULL) {      /* (the slots packed after specialization: 0xff not used) */
 			unsigned to = map[(slot & 0x80 ? 256 : 0) + (slot & 0x7f)];
 			if (to == 0xff) {
@@ -1875,7 +1875,7 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 			}
 			slot = (slot & 0x80) | to;
 		}
-		id tx = m < 31 ? _tex[m] : nil;
+		id tx = m < LV_KERNEL_TEXTURES ? _tex[m] : nil;
 		lvmtl_res *tr = [tx respondsToSelector:@selector(lv_gpuRes)] ? [tx lv_gpuRes] : NULL;
 		if (tx != nil) {
 			[_keep addObject:tx];
@@ -1919,8 +1919,8 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	/* a texture or image the kernel uses and nothing bound there: no dispatch (a5xx reads the empty slot: crash) */
 	for (unsigned i = 0; i < d.cs.ntex + d.cs.nimg; i++) {
 		if ((i < d.cs.ntex ? (void *)d.cs.tex[i] : (void *)d.cs.img[i - d.cs.ntex]) == NULL && map != NULL) {
-			static int said;
-			if (said++ < 8) {
+			if (!_pipe->_toldUnbound) {
+				_pipe->_toldUnbound = YES;
 				fprintf(stderr, "LVMetal: %s: %s %u not bound, dispatch skipped\n", _pipe->_name.UTF8String,
 				    i < d.cs.ntex ? "texture" : "image", i < d.cs.ntex ? i : i - d.cs.ntex);
 				/* the function constants it was made with (SpecId = value), then what the encoder has at the kernel's
@@ -1933,7 +1933,7 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 					int mk = lv_tex_index(rec, k, _pipe->_specs);
 					unsigned sl = rec->tex[k].slot;
 					unsigned to = map[(sl & 0x80 ? 256 : 0) + (sl & 0x7f)];
-					id tk = mk >= 0 && mk < 31 ? _tex[mk] : nil;
+					id tk = mk >= 0 && mk < LV_KERNEL_TEXTURES ? _tex[mk] : nil;
 					fprintf(stderr, "LVMetal:   texture index %d: slot %#x -> %#x, bound %s %p, GPU %p\n", mk, sl, to,
 					    tk != nil ? object_getClassName(tk) : "nil", (__bridge void *)tk,
 					    [tk respondsToSelector:@selector(lv_gpuRes)] ? (void *)[tk lv_gpuRes] : NULL);
