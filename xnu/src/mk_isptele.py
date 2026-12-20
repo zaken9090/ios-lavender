@@ -315,5 +315,14 @@ sub('''		const uint32_t f[8] = { g[0], g[0], w, h, yp->bytesPerRow, cp->bytesPer
 ''')
 # each channel's own first calls in the buffers' log
 sub('			if (s_isp_sess_sends < 3 && i < 2) {', '			if ((s_isp_sess_sends < 3 || (b.pool >= 4 && s_isp_sess_sends < 40)) && i < 1 + (s_isp_sess_sends < 3)) {      /* (mk_isptele.py) */')
+# two channels, the depth maps and a series of both fill more than 64 places; a buffer without a place was lost
+sub('#define ISP_NBUF 64\n', '#define ISP_NBUF 192      /* (mk_isptele.py) */\n')
+sub('''			s_isp_buf[s_isp_nbuf++] = b;
+		}
+''', '''			s_isp_buf[s_isp_nbuf++] = b;
+		} else {                                /* lavender (mk_isptele.py) */
+			LOG("the queue is full: surface %u of pool %u is lost", b.sid, b.pool);
+		}
+''')
 open(p, 'w', newline='\n').write(s)
 print('mk_isptele: ok')
