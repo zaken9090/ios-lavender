@@ -28,59 +28,54 @@ layout(set = 0, binding = 0) uniform Buffers { Params par; Corners first; Corner
 layout(set = 0, binding = 1) uniform texture2D ref;
 layout(set = 0, binding = 2) uniform texture2D tgt;
 
-float
-match(ivec2 a, ivec2 b, int r, ivec2 lo, ivec2 hi)
+// All the threads take the same steps (what lies outside counts as nothing): with loops whose length depended on the point
+// the GPU stayed in here now and then.
+void
+main()
 {
-	const ivec2 up = min(ivec2(r), a), down = min(ivec2(r), hi - max(a, b));
-	if (any(lessThan(b - up, lo)) || any(greaterThan(b + down, hi)) || any(lessThan(down, -up))) {
-		return 0.0;
+	const uint i = gl_GlobalInvocationID.x;
+	const int level = int(par.level & 31u), d = int(par.diameter), n = int(uint(par.places)), r = int(par.half_);
+	if (gl_GlobalInvocationID.y != 0u) {
+		return;
 	}
-	vec2 sum = vec2(0.0), sq = vec2(0.0);
-	float both = 0.0;
-	for (int y = -up.y; y <= down.y; y++) {
-		for (int x = -up.x; x <= down.x; x++) {
-			const vec2 v = vec2(texelFetch(ref, a + ivec2(x, y), 0).x, texelFetch(tgt, b + ivec2(x, y), 0).x);
+	const ivec2 a = ivec2(int(first.c[i].x), int(first.c[i].y)) >> level;
+	const ivec2 from = (par.fresh != 0u ? a : ivec2(int(second.c[i].x), int(second.c[i].y))) - int(par.radius);
+	const ivec2 lo = ivec2(par.x0, par.y0) >> level, hi = (ivec2(par.x1, par.y1) >> level) - 1;
+	const ivec2 up = min(ivec2(r), a);
+
+	int best = n / 2;                       // of equal ones the middle: it is tried first
+	float score = -1.0;
+	for (int k = -1; k < n; k++) {
+		const int at = k < 0 ? n / 2 : k;
+		const ivec2 b = from + ivec2(at % d, at / d), down = min(ivec2(r), hi - max(a, b));
+		const bool in_ = all(greaterThanEqual(b - up, lo)) && all(lessThanEqual(b + down, hi)) && all(greaterThanEqual(down, -up));
+		vec2 sum = vec2(0.0), sq = vec2(0.0);
+		float both = 0.0;
+		for (int y = -r; y <= r; y++)
+		for (int x = -r; x <= r; x++) {
+			const ivec2 o = ivec2(x, y);
+			const float w = float(all(greaterThanEqual(o, -up)) && all(lessThanEqual(o, down)));
+			const vec2 v = w * vec2(texelFetch(ref, clamp(a + o, ivec2(0), hi), 0).x, texelFetch(tgt, clamp(b + o, ivec2(0), hi), 0).x);
 			sum += v;
 			sq += v * v;
 			both += v.x * v.y;
 		}
+		const ivec2 size = max(up + down + 1, ivec2(1));
+		const float m = 1.0 / float(size.x * size.y), f = m * 65025.0;
+		const vec2 var = max((sq - sum * sum * m) * f, vec2(1e-8));
+		const vec2 sure = clamp((var - 8.0) * 0.125, 0.0, 1.0);         // a piece without detail says nothing
+		const float s = in_ ? max(0.0, inversesqrt(var.x * var.y) * f * (both - sum.x * sum.y * m) * sure.x * sure.y) : 0.0;
+		best = s > score ? at : best;
+		score = max(s, score);
 	}
-	const ivec2 size = up + down + 1;
-	const float n = 1.0 / float(size.x * size.y), k = n * 65025.0;
-	const vec2 var = max((sq - sum * sum * n) * k, vec2(1e-8));
-	const vec2 sure = clamp((var - 8.0) * 0.125, 0.0, 1.0);         // a piece without detail says nothing
-	return max(0.0, inversesqrt(var.x * var.y) * k * (both - sum.x * sum.y * n) * sure.x * sure.y);
-}
-
-void
-main()
-{
-	if (gl_GlobalInvocationID.y != 0u) {
-		return;
-	}
-	const uint i = gl_GlobalInvocationID.x;
-	const int level = int(par.level & 31u), d = int(par.diameter), n = int(uint(par.places));
-	const ivec2 a = ivec2(int(first.c[i].x), int(first.c[i].y)) >> level;
-	const ivec2 from = (par.fresh != 0u ? a : ivec2(int(second.c[i].x), int(second.c[i].y))) - int(par.radius);
-	const ivec2 lo = ivec2(par.x0, par.y0) >> level, hi = (ivec2(par.x1, par.y1) >> level) - 1;
-
-	int best = n / 2;                       // of equal ones the middle
-	float score = match(a, from + ivec2(best % d, best / d), int(par.half_), lo, hi);
-	for (int k = 0; k < n; k++) {
-		const float s = match(a, from + ivec2(k % d, k / d), int(par.half_), lo, hi);
-		if (s > score) {
-			score = s;
-			best = k;
-		}
-	}
-	ivec2 at = from + ivec2(best % d, best / d);
+	ivec2 to = from + ivec2(best % d, best / d);
 	if ((par.level & 0xffffu) != 0u) {
-		at *= 2;                        // the guess for the next finer level
+		to *= 2;                        // the guess for the next finer level
 	} else {
 		score = score < float(par.least) ? 0.0 : score;
-		pairs.p[i] = Pair(float(a.x) * par.scale, float(a.y) * par.scale, float(at.x) * par.scale, float(at.y) * par.scale, score);
+		pairs.p[i] = Pair(float(a.x) * par.scale, float(a.y) * par.scale, float(to.x) * par.scale, float(to.y) * par.scale, score);
 		second.c[i].score = score;
 	}
-	second.c[i].x = int16_t(at.x);
-	second.c[i].y = int16_t(at.y);
+	second.c[i].x = int16_t(to.x);
+	second.c[i].y = int16_t(to.y);
 }
