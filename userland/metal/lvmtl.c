@@ -2100,7 +2100,7 @@ lvmtl_cstest(void)
       nir_def *u = nir_load_ubo(&b, 4, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 0), .align_mul = 16, .range = ~0);
       nir_def *first = nir_imul_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 128);
       nir_def *x = nir_channel(&b, nir_load_local_invocation_id(&b), 0);
-      nir_def *other = nir_ixor_imm(&b, x, 1);
+      nir_def *other = nir_ixor(&b, x, nir_imm_int(&b, 1));
       nir_def *give = nir_iadd_imm(&b, nir_iadd(&b, first, other), 0x2000);
       nir_def *rec = nir_imul_imm(&b, nir_iadd(&b, first, x), 40);
       nir_variable *n = nir_local_variable_create(b.impl, glsl_uint_type(), "n");
