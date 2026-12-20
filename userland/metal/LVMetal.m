@@ -688,6 +688,36 @@ lv_cva_req(id req, const char *who)
 	}
 }
 
+/* (DIAG) the photo's disparity: what -process answers (2, 3: calibration failed) and the calibration's own numbers */
+static void
+lv_disp_install(void)
+{
+	static int done;
+	Class c = objc_getClass("FigDisparityGenerator");
+	if (done || c == Nil) {
+		return;
+	}
+	done = 1;
+	SEL ps = sel_registerName("process"), ds = sel_registerName("disparityDiagnosticMetadata");
+	Method m = class_getInstanceMethod(c, ps);
+	if (m == NULL) {
+		return;
+	}
+	IMP old = method_getImplementation(m);
+	method_setImplementation(m, imp_implementationWithBlock(^int(id me) {
+		int r = ((int (*)(id, SEL))old)(me, ps);
+		fprintf(stderr, "LVMetal: disp process -> %d, keypoints %d\n", r, *(const int *)(const void *)((const uint8_t *)(__bridge void *)me + 0x48));
+		NSString *t = [[((id (*)(id, SEL))objc_msgSend)(me, ds) description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+		while ([t rangeOfString:@"  "].location != NSNotFound) {
+			t = [t stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+		}
+		for (NSUInteger i = 0; i < t.length && i < 6000; i += 150) {
+			fprintf(stderr, "LVMetal: disp %3lu %s\n", (unsigned long)i, [[t substringWithRange:NSMakeRange(i, MIN((NSUInteger)150, t.length - i))] UTF8String]);
+		}
+		return r;
+	}));
+}
+
 static void
 lv_cva_install(void)
 {
@@ -909,6 +939,7 @@ lv_camdiag_install(void)
 	if (on == 4) {
 		lv_flow_install();
 		lv_cva_install();
+		lv_disp_install();
 		return;
 	}
 	static const struct { const char *cls, *sel; char kind; } t[] = {
