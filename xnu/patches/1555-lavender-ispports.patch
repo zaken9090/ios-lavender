@@ -1,6 +1,6 @@
-From e66f352cfc3150ebf65d7849742a11d325017a25 Mon Sep 17 00:00:00 2001
+From 4ad2a8ed2b8c869a96ae4faf9819caf9333a6649 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 05:27:26 +0000
+Date: Sun, 20 Dec 2026 06:33:11 +0000
 Subject: [PATCH] lavender: each camera of the pair has its exposure, focus and
  distance in the metadata
 
@@ -9,7 +9,7 @@ Subject: [PATCH] lavender: each camera of the pair has its exposure, focus and
  1 file changed, 68 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 86cbb8a..8059acd 100644
+index dd68ff8..e8bf762 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -2929,6 +2929,67 @@ isp_tele_fill(SweetSurface *d, SweetSurface *w, uint32_t fno)
