@@ -724,41 +724,53 @@ lv_disp_install(void)
 	method_setImplementation(m, imp_implementationWithBlock(^int(id me) {
 		int r = ((int (*)(id, SEL))old)(me, ps);
 		fprintf(stderr, "LVMetal: disp process -> %d, keypoints %d\n", r, *(const int *)(const void *)((const uint8_t *)(__bridge void *)me + 0x48));
-		const uint8_t *o = (const uint8_t *)(__bridge void *)me;
-		const float *kp = *(const float *const *)(const void *)(o + 0x38);
-		const unsigned gw = *(const unsigned *)(const void *)(o + 0x40), gh = *(const unsigned *)(const void *)(o + 0x44);
-		unsigned pos = 0, neg = 0;
-		for (unsigned i = 0; kp != NULL && gw < 200 && gh < 200 && i < gw * gh; i++) {
-			pos += kp[6 * i + 4] > 0;
-			neg += kp[6 * i + 4] < 0;
-			if (i % (gw * gh / 12 + 1) == 0) {
-				fprintf(stderr, "LVMetal: disp point %u: %g %g -> %g %g, %g %g\n", i, kp[6 * i], kp[6 * i + 1], kp[6 * i + 2], kp[6 * i + 3], kp[6 * i + 4], kp[6 * i + 5]);
-			}
-		}
-		fprintf(stderr, "LVMetal: disp grid %ux%u: %u points over 0, %u under\n", gw, gh, pos, neg);
-		/* the two pictures it looked for points in, a byte a pixel, 200 wide */
+		/* why it gives up before the pictures: the two buffers and the keys of their metadata the calibration reads */
+		const void *(*att)(void *, CFStringRef, void *) = (const void *(*)(void *, CFStringRef, void *))dlsym(RTLD_DEFAULT, "CMGetAttachment");
+		void *(*img)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CMSampleBufferGetImageBuffer");
 		size_t (*pw)(void *) = (size_t (*)(void *))dlsym(RTLD_DEFAULT, "CVPixelBufferGetWidth"), (*ph)(void *) = (size_t (*)(void *))dlsym(RTLD_DEFAULT, "CVPixelBufferGetHeight");
-		size_t (*pr)(void *, size_t) = (size_t (*)(void *, size_t))dlsym(RTLD_DEFAULT, "CVPixelBufferGetBytesPerRowOfPlane");
-		size_t (*pn)(void *) = (size_t (*)(void *))dlsym(RTLD_DEFAULT, "CVPixelBufferGetPlaneCount"), (*pq)(void *) = (size_t (*)(void *))dlsym(RTLD_DEFAULT, "CVPixelBufferGetBytesPerRow");
-		void *(*pb)(void *, size_t) = (void *(*)(void *, size_t))dlsym(RTLD_DEFAULT, "CVPixelBufferGetBaseAddressOfPlane"), *(*pa)(void *) = (void *(*)(void *))dlsym(RTLD_DEFAULT, "CVPixelBufferGetBaseAddress");
-		int (*pl)(void *, uint64_t) = (int (*)(void *, uint64_t))dlsym(RTLD_DEFAULT, "CVPixelBufferLockBaseAddress"), (*pu)(void *, uint64_t) = (int (*)(void *, uint64_t))dlsym(RTLD_DEFAULT, "CVPixelBufferUnlockBaseAddress");
+		unsigned (*pf)(void *) = (unsigned (*)(void *))dlsym(RTLD_DEFAULT, "CVPixelBufferGetPixelFormatType");
+		CFStringRef *mk = (CFStringRef *)dlsym(RTLD_DEFAULT, "kFigCaptureSampleBufferAttachmentKey_MetadataDictionary");
+		static const char *const bufs[] = { "referenceSampleBuffer", "auxiliarySampleBuffer" };
+		void *sbs[2];
 		for (unsigned q = 0; q < 2; q++) {
-			void *b = *(void *const *)(const void *)(o + (q ? 0x88 : 0x78));
-			if (b == NULL || pl(b, 1) != 0) {
-				continue;
+			void *b = sbs[q] = ((void *(*)(id, SEL))objc_msgSend)(me, sel_registerName(bufs[q]));
+			void *ib = b != NULL ? img(b) : NULL;
+			NSDictionary *md = b != NULL && mk != NULL ? (__bridge NSDictionary *)att(b, *mk, NULL) : nil;
+			fprintf(stderr, "LVMetal: disp %s %p %zux%zu fmt %08x, %lu keys\n", bufs[q], b, ib ? pw(ib) : 0, ib ? ph(ib) : 0, ib ? pf(ib) : 0, (unsigned long)md.count);
+			static const char *const ks[] = { "PinholeCameraFocalLength", "OpticalCenter", "RawSensorWidth", "RawSensorHeight", "DynamicDistortionFactor",
+			    "DistortionOpticalCenter", "ISPHallData", "PortType", "ispDGain" };
+			for (unsigned k = 0; k < sizeof(ks) / sizeof(ks[0]); k++) {
+				char n[100];
+				snprintf(n, sizeof(n), "kFigCaptureStreamMetadata_%s", ks[k]);
+				CFStringRef *kp = (CFStringRef *)dlsym(RTLD_DEFAULT, n);
+				NSString *v = kp != NULL ? [[md[(__bridge NSString *)*kp] description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] : @"(no such key)";
+				fprintf(stderr, "LVMetal: disp   %s = %.110s\n", ks[k], v != nil ? v.UTF8String : "nil");
 			}
-			const size_t w = pw(b), h = ph(b), np = pn(b), row = np ? pr(b, 0) : pq(b);
-			const uint8_t *px = np ? pb(b, 0) : pa(b);
-			fprintf(stderr, "LVMetal: disp picture %u: %zux%zu, %zu planes, %zu a row\n", q, w, h, np, row);
-			for (unsigned y = 0; px != NULL && y < 200 * h / w; y++) {
-				char l[401];
-				for (unsigned x = 0; x < 200; x++) {
-					snprintf(l + 2 * x, 3, "%02x", px[(y * w / 200) * row + x * w / 200]);
+			for (NSString *k in md) {
+				if ([md[k] isKindOfClass:[NSDictionary class]]) {
+					fprintf(stderr, "LVMetal: disp   dictionary %s: %lu keys\n", k.UTF8String, (unsigned long)[md[k] count]);
 				}
-				fprintf(stderr, "LVMetal: disp row %u %03u %s\n", q, y, l);
 			}
-			pu(b, 1);
+			usleep(30000);
 		}
+		CFStringRef *pk = (CFStringRef *)dlsym(RTLD_DEFAULT, "kFigCaptureSampleBufferProcessorOption_CameraInfoByPortType");
+		(void)pk;
+		NSDictionary *ci = ((id (*)(id, SEL))objc_msgSend)(me, sel_registerName("cameraInfoByPortType"));
+		for (NSString *k in ci) {
+			NSString *v = [[[ci[k] allKeys] componentsJoinedByString:@" "] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+			fprintf(stderr, "LVMetal: disp camera info %s: %.170s\n", k.UTF8String, v.UTF8String);
+		}
+		double cal[40] = { 0 };
+		int cr = ((int (*)(id, SEL, void *, void *, void *))objc_msgSend)(me, sel_registerName("computeInitialCalibration:teleSbuf:wideSbuf:"), cal, sbs[0], sbs[1]);
+		BOOL sane = sbs[0] && sbs[1] ? ((BOOL (*)(id, SEL, void *, void *, void *))objc_msgSend)(me, sel_registerName("sanityChecksTele:wide:result:"), img(sbs[0]), img(sbs[1]),
+		    ((void *(*)(id, SEL))objc_msgSend)(me, sel_registerName("outputShiftmap"))) : NO;
+		fprintf(stderr, "LVMetal: disp calibration -> %d: %g %g | %g %g | %g %g | sane %d\n", cr, cal[0], cal[1], cal[2], cal[3], cal[4], cal[5], sane);
+		const uint8_t *o = (const uint8_t *)(__bridge void *)me;
+		for (unsigned q = 0x70; q <= 0x90; q += 8) {
+			void *b = *(void *const *)(const void *)(o + q);
+			fprintf(stderr, "LVMetal: disp own buffer %x: %p %zux%zu fmt %08x\n", q, b, b ? pw(b) : 0, b ? ph(b) : 0, b ? pf(b) : 0);
+		}
+		fprintf(stderr, "LVMetal: disp wants %ux%u, out %ux%u\n", *(const unsigned *)(const void *)(o + 0x68), *(const unsigned *)(const void *)(o + 0x6c), *(const unsigned *)(const void *)(o + 0x28), *(const unsigned *)(const void *)(o + 0x2c));
 		NSString *t = [[((id (*)(id, SEL))objc_msgSend)(me, ds) description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
 		while ([t rangeOfString:@"  "].location != NSNotFound) {
 			t = [t stringByReplacingOccurrencesOfString:@"  " withString:@" "];
