@@ -39,6 +39,7 @@ static uint32_t s_isp_po;               /* the pools the camera's frames go to: 
 static volatile uint32_t s_isp_still_req2;      /* stills asked for on the telephoto while both run */
 static uint32_t s_isp_meta_ch = ~0u;
 static uint32_t s_sync_tag, s_sync_of = 1;      /* both channels: this tick's number, how many frames carry it */
+static uint32_t s_isp_master;           /* the channel whose frames the preview shows (SetMaster) */
 static bool s_series_tele;              /* the series asked for is the telephoto's, both run */
 static bool s_isp_crop2;                /* the picture is the middle half of the sensor's: the telephoto's field */
 ''')
@@ -257,6 +258,10 @@ sub('''	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
 # others with the same number are there: bit 31, how many (4 bits), the number (24 bits)
 sub('''			isp_put16(b, len, 0x1ca, (uint16_t)ch);
 ''', '''			isp_put16(b, len, 0x1ca, (uint16_t)(tele && ch == 0 ? 1 : ch));         /* (mk_isptele.py) */
+			/* the group's master: BWCrossoverNode lets only its frames through to the preview */
+			if (s_isp_run == 3 && len > 0x153) {
+				b[0x153] = (tele ? 1u : 0u) == s_isp_master;
+			}
 			if (s_isp_run == 3) {
 				isp_put32(b, len, 0x1f8, 0x80000000u | s_sync_of << 24 | (s_sync_tag & 0xffffffu));
 			}
@@ -270,7 +275,11 @@ sub('''	struct isp_buf b2;
 ''')
 # a series on the telephoto while both run: Portrait's photo (0x247: the same command as 0x222 for a stream of a synchronized pair)
 sub('''	case 0x222: {
-''', '''	case 0x247:             /* lavender (mk_isptele.py) */
+''', '''	case 0x13a:             /* lavender (mk_isptele.py): H10ISPDevice::SetMaster */
+		s_isp_master = a0 == 1;
+		what = "the pair's master channel";
+		break;
+	case 0x247:             /* lavender (mk_isptele.py) */
 	case 0x222: {
 ''')
 sub('''			s_series.n = n + 1u;
