@@ -60,6 +60,53 @@ hang_peek(uint64_t at, uint32_t *out)
 	return true;
 }
 
+/*
+ * DIAG: what a buffer of commands points at, as the GPU reads it now: the programs and constants loaded from memory
+ * (CP_LOAD_STATE4, source 2) and the start of the buffers given to a kernel (state block 15, kind 2: addresses)
+ */
+static void
+hang_follow(const char *why, const char *of, uint64_t at, uint32_t n)
+{
+	char name[40];
+	uint32_t shown = 0;
+
+	for (uint32_t k = 0; k < n && shown < 40;) {
+		uint32_t x, w[3];
+		if (!hang_peek(at + 4ull * k, &x)) {
+			return;
+		}
+		if ((x >> 28) == 4) {
+			k += 1 + (x & 0x7f);
+			continue;
+		}
+		if ((x >> 28) != 7) {
+			k++;
+			continue;
+		}
+		const uint32_t cnt = x & 0x3fff;
+		if (((x >> 16) & 0x7f) == 0x30 && cnt >= 3 && hang_peek(at + 4ull * k + 4, &w[0]) && hang_peek(at + 4ull * k + 8, &w[1]) &&
+		    hang_peek(at + 4ull * k + 12, &w[2])) {
+			const uint32_t src = (w[0] >> 16) & 3, block = (w[0] >> 18) & 15, units = w[0] >> 22, kind = w[1] & 3;
+			if (src == 2) {
+				const uint32_t words = kind == 0 ? units * 32 : units * 4;
+				snprintf(name, sizeof(name), "%s.%s%u@%x", of, kind == 0 ? "CODE" : "CONST", block, k);
+				hang_words(why, name, (w[1] & ~3u) | ((uint64_t)w[2] << 32), words < 96 ? words : 96);
+				shown++;
+			} else if (src == 0 && block == 15 && kind == 2) {
+				for (uint32_t u = 0; u < units && u < 6 && 3 + 2 * u + 1 < cnt; u++) {
+					uint32_t lo, hi;
+					if (hang_peek(at + 4ull * (k + 3 + 2 * u) + 4, &lo) && hang_peek(at + 4ull * (k + 3 + 2 * u) + 8, &hi) && (lo | hi) != 0) {
+						snprintf(name, sizeof(name), "%s.BUF%u@%x", of, u, k);
+						hang_words(why, name, lo | ((uint64_t)hi << 32), 16);
+						shown++;
+					}
+				}
+			}
+		}
+		k += 1 + cnt;
+	}
+}
+
 /* DIAG: the oldest submission that is not done, in full, and who gave the ones around it */
 static void
 hang_subs(const char *why)
@@ -92,6 +139,7 @@ hang_subs(const char *why)
 			}
 			snprintf(name, sizeof(name), "HUNG%u.IB2@%x", i, k);
 			hang_words(why, name, w[1] | ((uint64_t)w[2] << 32), (w[3] & 0xfffff) < 900 ? (w[3] & 0xfffff) : 900);
+			hang_follow(why, name, w[1] | ((uint64_t)w[2] << 32), (w[3] & 0xfffff) < 900 ? (w[3] & 0xfffff) : 900);
 			nested++;
 		}
 	}
