@@ -1478,10 +1478,84 @@ lvmtl_draw(const struct lvmtl_draw *d)
    UNLOCK;
 }
 
+static void dispatch_locked(const struct lvmtl_dispatch *d);
+static nir_shader *cs_begin(nir_builder *b, const char *name);
+static void *cs_end(nir_builder *b);
+
+/* one texel of texture `slot` */
+static nir_def *
+yuv_fetch(nir_builder *b, unsigned slot, nir_def *xy)
+{
+   nir_tex_instr *tx = nir_tex_instr_create(b->shader, 2);
+   tx->op = nir_texop_txf;
+   tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
+   tx->coord_components = 2;
+   tx->dest_type = nir_type_float32;
+   tx->texture_index = slot;
+   tx->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, xy);
+   tx->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_int(b, 0));
+   nir_def_init(&tx->instr, &tx->def, 4, 32);
+   nir_builder_instr_insert(b, &tx->instr);
+   return &tx->def;
+}
+
+/*
+ * Metal's YCbCr pixel formats read as RGB (BT.601: AppleCVAPhoto's composite kernel takes its luma from what it read
+ * as 0.299, 0.587, 0.114). Each pixel gets the chroma of its own 2x2 block, so a picture the kernel leaves alone and
+ * averages again comes out as it was.
+ */
+static void
+yuv_locked(const struct lvmtl_yuv *u)
+{
+   static void *cso[2];
+   const unsigned v = u->video != 0;
+   if (!u->rgb || !u->y || !u->cbcr)
+      return;
+   if (!cso[v]) {
+      nir_builder b;
+      cs_begin(&b, v ? "lv_yuv_video" : "lv_yuv_full");
+      b.shader->info.workgroup_size[0] = b.shader->info.workgroup_size[1] = 8;
+      nir_def *id = nir_load_global_invocation_id(&b, 32), *zero = nir_imm_int(&b, 0);
+      nir_def *xy = nir_channels(&b, id, 3);
+      nir_def *y = nir_channel(&b, yuv_fetch(&b, 0, xy), 0);
+      nir_def *c = yuv_fetch(&b, 1, nir_ushr_imm(&b, xy, 1));
+      nir_def *cb = nir_fadd_imm(&b, nir_channel(&b, c, 0), -128.0 / 255), *cr = nir_fadd_imm(&b, nir_channel(&b, c, 1), -128.0 / 255);
+      if (v) {
+         y = nir_fmul_imm(&b, nir_fadd_imm(&b, y, -16.0 / 255), 255.0 / 219);
+         cb = nir_fmul_imm(&b, cb, 255.0 / 224);
+         cr = nir_fmul_imm(&b, cr, 255.0 / 224);
+      }
+      nir_def *red = nir_fadd(&b, y, nir_fmul_imm(&b, cr, 1.402));
+      nir_def *green = nir_fadd(&b, y, nir_fadd(&b, nir_fmul_imm(&b, cb, -0.344136), nir_fmul_imm(&b, cr, -0.714136)));
+      nir_def *blue = nir_fadd(&b, y, nir_fmul_imm(&b, cb, 1.772));
+      nir_image_store(&b, zero, nir_vec4(&b, nir_channel(&b, id, 0), nir_channel(&b, id, 1), zero, zero), nir_undef(&b, 1, 32),
+                      nir_vec4(&b, red, green, blue, nir_imm_float(&b, 1.0f)), zero,
+                      .image_dim = GLSL_SAMPLER_DIM_2D, .format = PIPE_FORMAT_NONE, .src_type = nir_type_float32);
+      cso[v] = cs_end(&b);
+      if (!cso[v])
+         return;
+   }
+   struct lvmtl_dispatch d;
+   memset(&d, 0, sizeof(d));
+   d.cs.shader = cso[v];
+   d.cs.tex[0] = u->y;
+   d.cs.tex[1] = u->cbcr;
+   d.cs.ntex = 2;
+   d.cs.img[0] = u->rgb;
+   d.cs.nimg = 1;
+   d.block[0] = d.block[1] = 8;
+   d.block[2] = d.grid[2] = 1;
+   d.grid[0] = DIV_ROUND_UP(u->rgb->pr->width0, 8);
+   d.grid[1] = DIV_ROUND_UP(u->rgb->pr->height0, 8);
+   dispatch_locked(&d);
+}
+
 /* a kernel: its stage (pointer UBO, textures, samplers), all buffers as writable SSBOs, then launch_grid */
 static void
 dispatch_locked(const struct lvmtl_dispatch *d)
 {
+   for (unsigned i = 0; i < d->nyuv; i++)
+      yuv_locked(&d->yuv[i]);
    mem_order(d->cs.tex, d->cs.ntex);
    mem_order(d->cs.img, MIN2(d->cs.nimg, 8));
    mem_order(d->ssbo, d->nssbo);

@@ -54,6 +54,8 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 	BOOL _inBuffer;                 /* _gpu is that memory itself, not a copy */
 	LVTexture *_parent;             /* a view of that texture, from this level and slice on */
 	NSUInteger _viewLevel, _viewSlice;
+	LVTexture *_yuv[2];             /* pixel format 500: the surface's planes, made RGB in _gpu before each use */
+	BOOL _yuvVideo, _gpuShared;     /* video range; _gpu belongs to all such textures of this size */
 }
 @property (nonatomic, readonly) MTLTextureType textureType;
 @property (nonatomic, readonly) MTLPixelFormat pixelFormat;

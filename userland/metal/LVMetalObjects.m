@@ -440,7 +440,7 @@ typedef struct {
 	if (_iosurface != NULL) {
 		CFRelease(_iosurface);
 	}
-	if (_gpu != NULL) {
+	if (_gpu != NULL && !_gpuShared) {
 		lv_gpu()->res_destroy(_gpu);
 	}
 }
@@ -472,6 +472,50 @@ typedef struct {
 	return self;
 }
 
+/*
+ * Pixel format 500: a whole 4:2:0 surface read as RGB (Portrait's colour guide and composite, AppleCVAPhoto). The
+ * planes are textures of their own, and each dispatch that reads this one turns them into RGB first (lv_yuv:). The big
+ * ones share one picture for that: a pool of them would cost mediaserverd 13 MB each.
+ */
+- (void)lv_yuvPlanes:(const struct lvmtl_api *)g
+{
+	for (NSUInteger p = 0; p < 2; p++) {
+		MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:p == 0 ? MTLPixelFormatR8Unorm : MTLPixelFormatRG8Unorm
+		    width:p == 0 ? _width : (_width + 1) / 2 height:p == 0 ? _height : (_height + 1) / 2 mipmapped:NO];
+		d.usage = MTLTextureUsageShaderRead;
+		_yuv[p] = [[LVTexture alloc] initWithDevice:self.device descriptor:d iosurface:_iosurface plane:p];
+	}
+	_yuvVideo = IOSurfaceGetPixelFormat(_iosurface) == '420v';
+	const unsigned usage = (unsigned)(MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite);
+	if (_width * _height <= 512 * 512) {
+		_gpu = g->texture_create(MTLPixelFormatRGBA16Float, MTLTextureType2D, (unsigned)_width, (unsigned)_height, 1, 1, 1, usage);
+		return;
+	}
+	static NSMutableDictionary<NSString *, NSValue *> *shared;
+	@synchronized ([LVTexture class]) {
+		if (shared == nil) {
+			shared = [NSMutableDictionary dictionary];
+		}
+		NSString *key = [NSString stringWithFormat:@"%lux%lu", (unsigned long)_width, (unsigned long)_height];
+		if (shared[key] == nil) {
+			lvmtl_res *r = g->texture_create(MTLPixelFormatRGBA16Float, MTLTextureType2D, (unsigned)_width, (unsigned)_height, 1, 1, 1, usage);
+			if (r != NULL) {
+				shared[key] = [NSValue valueWithPointer:r];
+			}
+		}
+		_gpu = shared[key].pointerValue;
+		_gpuShared = YES;
+	}
+}
+- (BOOL)lv_yuv:(struct lvmtl_yuv *)u
+{
+	if (_yuv[0] == nil) {
+		return NO;
+	}
+	*u = (struct lvmtl_yuv){ .rgb = _gpu, .y = [_yuv[0] lv_gpuRes], .cbcr = [_yuv[1] lv_gpuRes], .video = _yuvVideo };
+	return YES;
+}
+
 /* the gallium texture (made at first use: an IOSurface imported, else level 0 of our memory uploaded) */
 - (lvmtl_res *)lv_gpuRes
 {
@@ -496,7 +540,9 @@ typedef struct {
 	@synchronized (self) {
 		if (!_gpuTried) {
 			_gpuTried = YES;
-			if (_iosurface != NULL) {
+			if (_pixelFormat == 500 && _iosurface != NULL && IOSurfaceGetPlaneCount(_iosurface) == 2) {
+				[self lv_yuvPlanes:g];
+			} else if (_iosurface != NULL) {
 				_gpu = g->texture_iosurface(IOSurfaceGetID(_iosurface), (unsigned)_pixelFormat);
 				if (_gpu == NULL && _textureType == MTLTextureType2D && _pixelFormat == 540 &&
 				    IOSurfaceGetPlaneCount(_iosurface) == 2) {
@@ -1896,6 +1942,9 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 		}
 		d.cs.tex[slot] = tr;
 		d.cs.ntex = MAX(d.cs.ntex, slot + 1);
+		if (d.nyuv < 4 && [tx isKindOfClass:[LVTexture class]] && [(LVTexture *)tx lv_yuv:&d.yuv[d.nyuv]]) {
+			d.nyuv++;
+		}
 	}
 	for (unsigned i = 0; i < rec->nsamp && i < 64; i++) {
 		int m = rec->samp[i].metal;
