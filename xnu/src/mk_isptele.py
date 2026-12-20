@@ -38,6 +38,7 @@ static uint32_t s_isp_tele;             /* lv_cam_tele */
 static uint32_t s_isp_po;               /* the pools the camera's frames go to: 0, or ISP_TP when the telephoto runs alone */
 static volatile uint32_t s_isp_still_req2;      /* stills asked for on the telephoto while both run */
 static uint32_t s_isp_meta_ch = ~0u;
+static uint32_t s_sync_tag, s_sync_of = 1;      /* both channels: this tick's number, how many frames carry it */
 static bool s_series_tele;              /* the series asked for is the telephoto's, both run */
 static bool s_isp_crop2;                /* the picture is the middle half of the sensor's: the telephoto's field */
 ''')
@@ -252,6 +253,21 @@ sub('''	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
 ''', '''	PE_parse_boot_argn("lv_isp_log", &s_isp_log, sizeof(s_isp_log));
 	PE_parse_boot_argn("lv_cam_tele", &s_isp_tele, sizeof(s_isp_tele));      /* (mk_isptele.py) */
 ''')
+# the frame's channel (H10ISP looks the module up by it) and the pair's tag: H10ISPGraphFrameSyncNode holds a frame until the
+# others with the same number are there: bit 31, how many (4 bits), the number (24 bits)
+sub('''			isp_put16(b, len, 0x1ca, (uint16_t)ch);
+''', '''			isp_put16(b, len, 0x1ca, (uint16_t)(tele && ch == 0 ? 1 : ch));         /* (mk_isptele.py) */
+			if (s_isp_run == 3) {
+				isp_put32(b, len, 0x1f8, 0x80000000u | s_sync_of << 24 | (s_sync_tag & 0xffffffu));
+			}
+''')
+sub('''	struct isp_buf b2;
+	bool two = go && isp_take_img(po + 4, &b2);
+''', '''	struct isp_buf b2;
+	s_sync_tag++;                           /* lavender (mk_isptele.py) */
+	s_sync_of = s_isp_run == 3 && isp_has_pair(ISP_TP + 1, ISP_TP) ? 2 : 1;
+	bool two = go && isp_take_img(po + 4, &b2);
+''')
 # a series on the telephoto while both run: Portrait's photo (0x247: the same command as 0x222 for a stream of a synchronized pair)
 sub('''	case 0x222: {
 ''', '''	case 0x247:             /* lavender (mk_isptele.py) */
@@ -266,6 +282,8 @@ sub('''	if (s_series.n != 0 && isp_has_pair(po + 2, po + 3)) {    /* (mk_isphdr.
 ''', '''	if (s_series.n != 0 && s_series_tele && isp_has_pair(ISP_TP + 2, ISP_TP + 3)) { /* lavender (mk_isptele.py) */
 		s_isp_po = ISP_TP;
 		s_isp_crop2 = true;
+		s_sync_tag++;
+		s_sync_of = 1;
 		isp_series();
 		s_isp_po = po;
 		s_isp_crop2 = po != 0;
