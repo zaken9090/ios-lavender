@@ -181,7 +181,7 @@ def main():
                 for c in text.encode():
                     h = (h ^ c) * 16777619 & 0xffffffff
                 key = f"{name}#{h:08x}" if text else name
-                lib = next((p for p, d in libs if name.encode() + b"\0" in d), None)
+                lib = next((p for p, d in libs if b"NAME" + struct.pack("<H", len(name) + 1) + name.encode() + b"\0" in d), None)
                 if len(key) > 63 or lib is None:
                     fails.append(f"{line}: {'name too long' if lib else 'in none of the libraries'}")
                 elif key not in have:
