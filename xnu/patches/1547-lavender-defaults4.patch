@@ -1,0 +1,34 @@
+From 828c14501b6c72b62bab304071d60df12ad78622 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Sun, 20 Dec 2026 00:47:18 +0000
+Subject: [PATCH] lavender: the backlight is iOS's own, and the panel sleeps,
+ by default
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index e507103..e991d42 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -638,6 +638,7 @@ AppleCLCD::start(IOService *provider)
+ 	fDsi = NULL;    /* lavender: no SM6225 DSI controller */
+ 	/* lavender (mk_panelsleep.py): lv_panel_sleep bit 0 - the SDM660 DSI0 controller for the panel's DCS sleep */
+ 	fPanelSleep = 0;
++	fPanelSleep = 3;        /* lavender (mk_defaults4.py): was 0 */
+ 	(void)PE_parse_boot_argn("lv_panel_sleep", &fPanelSleep, sizeof(fPanelSleep));
+ 	if ((fPanelSleep & 1) != 0) {
+ 		fDsi = (volatile uint8_t *)ml_io_map(0x0c994000, 0x1000);
+@@ -690,7 +691,7 @@ AppleCLCD::start(IOService *provider)
+ 		 * runs digital dimming, a colour filter over every frame, which the
+ 		 * CPU renderer cannot afford (the UI dropped to under 1 fps).
+ 		 */
+-		uint32_t blOn = 0;
++		uint32_t blOn = 1;      /* lavender (mk_defaults4.py): was 0 */
+ 		(void)PE_parse_boot_argn("sweetbl", &blOn, sizeof(blOn));
+ 		AppleARMBacklight *bl = blOn ? OSTypeAlloc(AppleARMBacklight) : NULL;
+ 		if (bl != NULL && bl->init()) {
+-- 
+2.53.0
+
