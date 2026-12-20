@@ -307,13 +307,13 @@ isp_dep_out(uint32_t k)
 		if ((k == 0 || k == 3) && (uint64_t)bpr * H <= s->allocSize && bpr >= 2 * W) {
 			IOLockLock(s_dep.lock);
 			const uint16_t *m = DEP_MAP(0);
-			const bool turn = H > W;        /* (asked for upright: a quarter turn) */
+			const bool turn = H > W;        /* (asked for upright: AppleCVAPhoto turns it back clockwise) */
 			for (uint32_t y = 0; y < H; y++) {
 				uint16_t *o = (uint16_t *)(void *)(v + (uint64_t)y * bpr);
 				for (uint32_t x = 0; x < W; x++) {
-					const uint32_t mx = turn ? y * DEP_W / H : x * DEP_W / W, my = turn ? DEP_H - 1 - x * DEP_H / W : y * DEP_H / H;
+					const uint32_t mx = turn ? DEP_W - 1 - y * DEP_W / H : x * DEP_W / W, my = turn ? x * DEP_H / W : y * DEP_H / H;
 					if (fake) {
-						const int32_t ax = (int32_t)mx - 160, ay = (int32_t)my - 120;
+						const int32_t ax = (int32_t)mx - 110, ay = (int32_t)my - 90;    /* (off the middle: a turn shows) */
 						o[x] = ax * ax + ay * ay < 70 * 70 ? 2048 : 256;
 					} else {
 						o[x] = m[my * DEP_W + mx];
