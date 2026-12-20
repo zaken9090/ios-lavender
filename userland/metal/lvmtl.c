@@ -2247,6 +2247,44 @@ lvmtl_cstest(void)
       cs_grid[0] = 1;
    }
    /*
+    * T24: groups of 32 threads that use the far end of 16 KB for a while: each keeps its number there over 600 rounds
+    * of arithmetic and a barrier. With the size told to the GPU too small (fd5_lv_shared 1, as Mesa had it) and right.
+    */
+   extern int fd5_lv_shared;
+   for (int wrong = 1; wrong >= 0 && big; wrong--) {
+      uint32_t *clear = calloc(2048, 40);
+      if (!clear)
+         break;
+      pipe_buffer_write(pctx, big, 0, 2048 * 40, clear);
+      free(clear);
+      cs_block[0] = 32;
+      cs_grid[0] = 2048 / 32;
+      nir_shader *sh = cs_begin(&b, "lv_t24");
+      sh->info.workgroup_size[0] = 32;
+      sh->info.shared_size = 16384;
+      nir_def *x = nir_channel(&b, nir_load_local_invocation_id(&b), 0);
+      nir_def *me = nir_iadd(&b, nir_imul_imm(&b, nir_channel(&b, nir_load_workgroup_id(&b), 0), 32), x);
+      nir_def *at = nir_iadd_imm(&b, nir_ishl_imm(&b, x, 2), 16384 - 128);
+      nir_store_shared(&b, nir_iadd_imm(&b, me, 0x2000), at, .write_mask = 1, .align_mul = 4);
+      nir_def *h = me;
+      for (unsigned k = 0; k < 600; k++)
+         h = nir_ixor(&b, nir_imul_imm(&b, h, 0x27d4eb2d + k), nir_ushr_imm(&b, h, 15));
+      nir_store_ssbo(&b, h, nir_imm_int(&b, 0), nir_iadd_imm(&b, nir_imul_imm(&b, me, 40), 4), .write_mask = 1, .align_mul = 4);
+      nir_barrier(&b, .execution_scope = SCOPE_WORKGROUP, .memory_scope = SCOPE_WORKGROUP,
+                  .memory_semantics = NIR_MEMORY_ACQ_REL, .memory_modes = nir_var_mem_shared | nir_var_mem_ssbo);
+      nir_store_ssbo(&b, nir_load_shared(&b, 1, 32, at, .align_mul = 4), nir_imm_int(&b, 0), nir_imul_imm(&b, me, 40),
+                     .write_mask = 1, .align_mul = 4);
+      const char *name = wrong ? "T24 16 KB a group, 2 told" : "T24 16 KB a group";
+      fd5_lv_shared = wrong;
+      const int64_t t0 = os_time_get_nano();
+      cs_run(name, cs_end(&b), big, NULL, NULL, samp, 0x2000);
+      fprintf(stderr, "lvmtl: cstest %s: %lld us\n", name, (long long)(os_time_get_nano() - t0) / 1000);
+      cs_count(name, big, 0x2000);
+      fd5_lv_shared = 0;
+      cs_block[0] = 1;
+      cs_grid[0] = 1;
+   }
+   /*
     * T22: T20's 128 threads with what the network and pyramid kernels have besides, one thing at a time:
     * 1 half4 values (stl.u16 x 4), 2 a branch that splits the threads between the barriers, 4 a loop around them,
     * 8 a program longer than the 512 instructions loaded ahead, 16 six dispatches behind one another
