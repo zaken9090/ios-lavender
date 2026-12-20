@@ -19,7 +19,8 @@ def sub(a, b):
 
 sub('''int
 memorystatus_update(proc_t p, int priority, uint64_t user_data,''', '''/* lavender (mk_msdlimit.py): the GPU driver's memory is in mediaserverd here: no limit under 75 + lv_msd_extra (60) MB */
-static int32_t
+int32_t lv_msd_limit(int32_t mb);
+int32_t
 lv_msd_limit(int32_t mb)
 {
 	uint32_t extra = 60;
@@ -50,6 +51,37 @@ sub('''		p_entry->memlimit_active_attr = p_entry->memlimit_inactive_attr = 0;
 		p_entry->memlimit_inactive = lv_msd_limit(p_entry->memlimit_inactive);
 	}
 #endif
+''')
+open(p, 'w', newline='\n').write(s)
+
+# the ledger itself: whoever sets it
+p = sys.argv[1] + '/osfmk/kern/task.c'
+s = open(p, newline='').read()
+sub('''	ledger_amount_t old;
+	kern_return_t ret;
+
+	ret = ledger_get_limit(task->ledger, task_ledgers.phys_footprint, &old);
+
+	if (ret != KERN_SUCCESS) {
+		return ret;
+	}
+''', '''	ledger_amount_t old;
+	kern_return_t ret;
+
+	if (new_limit_mb > 0 && get_bsdtask_info(task) != NULL &&
+	    strcmp(proc_name_address(get_bsdtask_info(task)), "mediaserverd") == 0) {        /* lavender (mk_msdlimit.py) */
+		extern int32_t lv_msd_limit(int32_t mb);
+		const int asked = new_limit_mb;
+		new_limit_mb = lv_msd_limit(asked);
+		printf("LV: mediaserverd's memory limit: %d MB, asked for %d (%s)\\n", new_limit_mb, asked,
+		    memlimit_is_active ? "active" : "inactive");
+	}
+
+	ret = ledger_get_limit(task->ledger, task_ledgers.phys_footprint, &old);
+
+	if (ret != KERN_SUCCESS) {
+		return ret;
+	}
 ''')
 open(p, 'w', newline='\n').write(s)
 print('mk_msdlimit: ok')
