@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <IOSurface/IOSurfaceRef.h>
+#include <stdatomic.h>
 #import "LVMetalGPU.h"
 
 NSUInteger lv_bpp(MTLPixelFormat f);
@@ -19,7 +20,8 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 
 @interface LVBuffer : LVObject <MTLBuffer, LVGPUResource> {
 @public
-	void *_mem;
+	void *_mem;                     /* (from -lv_back: the first use) */
+	void *_Atomic _backed;          /* ... the same, to be read without the lock */
 	BOOL _freeWhenDone;
 	lvmtl_res *_gpu;                /* stage 3: the memory is a gallium buffer's (persistent map) */
 	/* newBufferWithIOSurface: the contents are the surface's memory; the GPU works on a copy (_mem), kept in step
@@ -32,6 +34,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 - (instancetype)initWithDevice:(id<MTLDevice>)device length:(NSUInteger)length options:(MTLResourceOptions)options
                          bytes:(const void *)bytes;
 - (instancetype)initWithDevice:(id<MTLDevice>)device iosurface:(IOSurfaceRef)surface;
+- (void *)lv_back;
 - (void)lv_surfaceIn;
 - (void)lv_surfaceOut;
 @end

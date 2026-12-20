@@ -16,6 +16,7 @@
 #import <IOSurface/IOSurfaceRef.h>
 #import <objc/runtime.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dlfcn.h>
@@ -217,30 +218,80 @@ typedef struct {
 @end
 
 /* ---- MTLBuffer ---- */
+static _Atomic int lv_nbuf, lv_nbacked;  /* DIAG lv_mtl_memlog=1 */
+static _Atomic long lv_kbacked;
+
+static void
+lv_memlog(void)
+{
+	static int on = -1;
+	static _Atomic int k;
+	if (on < 0) {
+		on = lv_bootarg("lv_mtl_memlog", 0);
+	}
+	if (on && (++k & 127) == 0) {
+		fprintf(stderr, "LVMetal: memlog: %d buffers, %d with memory, %ld KB\n", (int)lv_nbuf, (int)lv_nbacked, (long)lv_kbacked);
+	}
+}
+
+/*
+ * The memory comes with the first use (-lv_back: the CPU asks for the contents, the GPU for the buffer, a texture is
+ * made on it), as on a device where an untouched page costs nothing. iOS makes whole sets of effects it only wants
+ * prepared (mediaserverd at its start: AppleCVAPhoto's portrait pipeline for each of 39 models, 31 buffers each).
+ * lv_mtl_lazybuf=0: at once.
+ */
 @implementation LVBuffer
 - (instancetype)initWithDevice:(id<MTLDevice>)device length:(NSUInteger)length options:(MTLResourceOptions)options
                          bytes:(const void *)bytes
 {
 	if ((self = [super initWithDevice:device])) {
+		static int lazy = -1;
+		if (lazy < 0) {
+			lazy = lv_bootarg("lv_mtl_lazybuf", 1);
+		}
 		_length = length;
 		_resourceOptions = options;
-		size_t sz = (length + 16383) & ~(size_t)16383;
-		const struct lvmtl_api *g = lv_gpu();
-		/* (64 more: a texture in it may have to begin 32 bytes later, lvmtl_texture_buffer) */
-		if (g != NULL && (_gpu = g->buffer_create(sz >= 1u << 20 ? sz + 64 : sz ? sz : 16384, &_mem)) != NULL) {
-			_freeWhenDone = NO;
-		} else {
-			if (posix_memalign(&_mem, 16384, sz ? sz : 16384) != 0) {
+		lv_nbuf++;
+		lv_memlog();
+		if (bytes != NULL || !lazy) {
+			if ([self lv_back] == NULL) {
 				return nil;
 			}
-			_freeWhenDone = YES;
-		}
-		memset(_mem, 0, sz ? sz : 16384);
-		if (bytes != NULL) {
-			memcpy(_mem, bytes, length);
+			if (bytes != NULL) {
+				memcpy(_mem, bytes, length);
+			}
 		}
 	}
 	return self;
+}
+
+- (void *)lv_back
+{
+	void *m = atomic_load_explicit(&_backed, memory_order_acquire);
+	if (m != NULL) {
+		return m;
+	}
+	@synchronized (self) {
+		if (_mem == NULL) {
+			size_t sz = (_length + 16383) & ~(size_t)16383;
+			const struct lvmtl_api *g = lv_gpu();
+			/* (64 more: a texture in it may have to begin 32 bytes later, lvmtl_texture_buffer) */
+			if (g != NULL && (_gpu = g->buffer_create(sz >= 1u << 20 ? sz + 64 : sz ? sz : 16384, &_mem)) != NULL) {
+				_freeWhenDone = NO;
+			} else {
+				if (posix_memalign(&_mem, 16384, sz ? sz : 16384) != 0) {
+					_mem = NULL;
+					return NULL;
+				}
+				_freeWhenDone = YES;
+			}
+			memset(_mem, 0, sz ? sz : 16384);
+			lv_nbacked++;
+			lv_kbacked += (long)(sz ? sz : 16384) / 1024;
+			atomic_store_explicit(&_backed, _mem, memory_order_release);
+		}
+	}
+	return _mem;
 }
 
 - (instancetype)initWithDevice:(id<MTLDevice>)device iosurface:(IOSurfaceRef)surface
@@ -257,6 +308,12 @@ typedef struct {
 
 - (void)dealloc
 {
+	lv_nbuf--;
+	if (_mem != NULL) {
+		lv_nbacked--;
+		lv_kbacked -= (long)(((_length + 16383) & ~(size_t)16383) ?: 16384) / 1024;
+	}
+	lv_memlog();
 	if (_freeWhenDone) {
 		free(_mem);
 	}
@@ -268,12 +325,12 @@ typedef struct {
 	}
 }
 
-- (lvmtl_res *)lv_gpuRes { return _gpu; }
+- (lvmtl_res *)lv_gpuRes { (void)[self lv_back]; return _gpu; }
 
 /* the surface's bytes into the GPU's copy, when the surface changed since the copy was made or written back */
 - (void)lv_surfaceIn
 {
-	if (_surface == NULL || IOSurfaceGetSeed(_surface) == _surfaceSeed) {
+	if (_surface == NULL || IOSurfaceGetSeed(_surface) == _surfaceSeed || [self lv_back] == NULL) {
 		return;
 	}
 	if (IOSurfaceLock(_surface, kIOSurfaceLockReadOnly, NULL) == 0) {
@@ -289,7 +346,7 @@ typedef struct {
 /* the GPU's copy back into the surface (after the kernels that may have written it) */
 - (void)lv_surfaceOut
 {
-	if (_surface == NULL) {
+	if (_surface == NULL || [self lv_back] == NULL) {
 		return;
 	}
 	if (IOSurfaceLock(_surface, 0, NULL) == 0) {
@@ -302,7 +359,7 @@ typedef struct {
 	_surfaceSeed = IOSurfaceGetSeed(_surface);      /* (what the surface holds is the GPU's copy) */
 }
 
-- (void *)contents { return _surface != NULL ? IOSurfaceGetBaseAddress(_surface) : _mem; }
+- (void *)contents { return _surface != NULL ? IOSurfaceGetBaseAddress(_surface) : [self lv_back]; }
 - (NSUInteger)allocatedSize { return _length; }
 - (MTLStorageMode)storageMode { return MTLStorageModeShared; }
 - (MTLCPUCacheMode)cpuCacheMode { return MTLCPUCacheModeDefaultCache; }
@@ -311,7 +368,7 @@ typedef struct {
 /* textures on this buffer's memory (CMCapture's pools: heaps of buffers seen as linear textures) */
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr
 {
-	if (offset >= _length) {
+	if (offset >= _length || [self lv_back] == NULL) {
 		return nil;
 	}
 	return [[LVTexture alloc] initWithDevice:self.device descriptor:d memory:(uint8_t *)_mem + offset bytesPerRow:bpr owner:self];
@@ -322,7 +379,7 @@ typedef struct {
 	(void)bpi;
 	return [self newTextureWithDescriptor:d offset:offset bytesPerRow:bpr];
 }
-- (uint64_t)gpuAddress { return (uint64_t)(uintptr_t)_mem; }
+- (uint64_t)gpuAddress { return (uint64_t)(uintptr_t)[self lv_back]; }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { (void)state; return MTLPurgeableStateNonVolatile; }
 - (BOOL)isAliasable { return NO; }
 - (void)makeAliasable { }
@@ -2092,7 +2149,7 @@ lv_thumb(id enc, unsigned commit)
 			}
 			/* the kernel's buffers: did it write anything (first words, as the CPU sees them)? */
 			id b = ce->_buf[i];
-			if ([b isKindOfClass:[LVBuffer class]] && ((LVBuffer *)b)->_mem != NULL) {
+			if ([b isKindOfClass:[LVBuffer class]] && [(LVBuffer *)b lv_back] != NULL) {
 				const uint32_t *w = (const uint32_t *)((const uint8_t *)((LVBuffer *)b)->_mem + ce->_off[i]);
 				fprintf(stderr, "LVMetal: thumb commit %u kernel %s buf %lu (%lu bytes, off %lu): %08x %08x %08x %08x %08x %08x %08x %08x\n",
 				    commit, ce->_pipe != nil ? ce->_pipe->_name.UTF8String : "-", (unsigned long)i,
