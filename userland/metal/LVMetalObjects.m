@@ -2173,6 +2173,9 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 		g->draw(r.bytes);
 	}
 	g->pass_end();
+	if ((uint64_t)p.width * p.height >= 3000000) {
+		g->flush(0);    /* (a photo's fusion: 0.3 to 0.8 s a pass; a few in one submission passed the watchdog's 2 s) */
+	}
 	/*
 	 * resolveTexture (storeAction MultisampleResolve / StoreAndMultisampleResolve): the pass draws into a memoryless
 	 * (multisampled) target and the picture goes to the resolve texture - PridePoster's IOSurface (run prdc). Our
