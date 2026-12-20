@@ -20,6 +20,8 @@ usage: metalcache.py OUT.cache --mtl2spv PATH --spv2ir3 PATH [--base OLD.cache] 
   lines "function@index=value,index=value,..." as LVMetal prints them ("no variant ..."); each becomes a record
   "function#<FNV-1a of the text behind the @>" with its own SPIR-V. A line with the name alone: the function as it is, a
   kernel, also with its own SPIR-V (the table above has room for 16 libraries)
+  --own DIR: kernels of our own (userland/metal/kernels, GLSL), NAME.comp taken in place of the variant NAME: for those
+  that cannot run well on the A512 as they are. Bindings and buffers are the original's
 
 Format (little endian), read by userland/metal/LVMetalGPU.m:
   header: char[8] "LVMC0003", u32 count, u32 nlibs
@@ -105,6 +107,8 @@ def main():
     ap.add_argument("--renir", nargs="?", const="all", help="all, or library indexes and function names: 5,DenoiseChroma_frag")
     ap.add_argument("--drop", default="", help="functions of the base left out (to be made again from their library)")
     ap.add_argument("--variants", help="file of function@index=value,... lines")
+    ap.add_argument("--own", help="directory of kernels of our own (NAME.comp, GLSL) taken in place of the variant NAME")
+    ap.add_argument("--glslang", default="glslangValidator")
     ap.add_argument("--variant-lib", action="append", default=[], help="metallib the variants' functions are looked for in")
     ap.add_argument("libs", nargs="*")
     a = ap.parse_args()
@@ -194,6 +198,13 @@ def main():
                 r = subprocess.run([a.mtl2spv, lib, spv], capture_output=True, text=True, env=env)
                 if r.returncode:
                     return f"{name}@{text}: mtl2spv: {(r.stderr or r.stdout).strip()[-200:]}"
+                own = os.path.join(a.own or "", key + ".comp")
+                if a.own and os.path.exists(own):   # (the bindings stay the original's)
+                    r = subprocess.run([a.glslang, "-V", "--target-env", "vulkan1.2", "-e", name, "--source-entrypoint", "main",
+                                        own, "-o", spv], capture_output=True, text=True)
+                    if r.returncode:
+                        return f"{own}: {(r.stderr or r.stdout).strip()[-300:]}"
+                    print(f"{key}: our own ({own})")
                 r = subprocess.run([a.spv2ir3, spv, name, "k", "-o", spv + ".nir"], capture_output=True, text=True)
                 if r.returncode:
                     return f"{name}@{text}: spv2ir3: {(r.stderr or r.stdout).strip()[-200:]}"
