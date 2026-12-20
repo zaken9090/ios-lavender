@@ -24,3 +24,18 @@
  
     if (instrlen > 0)
        fd5_emit_shader(ring, v);
+@@ -100,8 +108,13 @@
+    if (!v)
+       return;
+ 
+-   if (ctx->dirty_shader[PIPE_SHADER_COMPUTE] & FD_DIRTY_SHADER_PROG)
++   if (ctx->dirty_shader[PIPE_SHADER_COMPUTE] & FD_DIRTY_SHADER_PROG) {
++      /* lavender: the waves of the kernel before may still hold registers and threadgroup memory of another size: a
++       * network's kernels one behind the other hung the GPU, alone they did not
++       */
++      OUT_WFI5(ring);
+       cs_program_emit(ctx, ring, v);
++   }
+ 
+    fd5_emit_cs_state(ctx, ring, v);
+    fd5_emit_cs_consts(v, ring, ctx, info);
