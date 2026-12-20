@@ -507,3 +507,24 @@ Measured, same kernel, `lv_em=1` (ea) against `lv_em=0` (e0), userland 471245987
 Counters in a bench boot: to E ~100 thousand, E busy ~550 thousand, no fit 0, dearer 0 - the E room test decides;
 Silver at 1747 MHz is always cheaper than Gold at 2208. Default: `lv_em=1`.
 
+
+## 18. Slots are given back (2026-12-20, xnu 1545, kernel run-50557921223)
+
+The hash had a slot for every primary L3 table ever mirrored, user tables included, and at most half of its 16384 could be taken.
+A freed user table gave its slices back but not its slot. After 8192 of them a new kernel table was not mirrored either: a kernel
+thread on a Silver core that touched such memory took the same translation fault for ever (`miss` and `kfail` in the tens of
+thousands, kernel_task 100-200 %), and in the end nothing moved. With mediaserverd killed and started again every 12 s that took
+ten minutes; the user met it on opening the camera.
+
+Now the hash has chains, a freed user table's slot goes to a free list, and the last 1024 slots are the kernel's alone.
+Readers still take no lock: a slot keeps its link until it is used again, and a counter (`lvm_hseq`) that moves before that sends a
+reader that found nothing round once more.
+
+| the same 12 minutes (home, locks, long sleep, camera four times) | before (fza) | 1545 (fzb) |
+|---|---|---|
+| slots taken at the end | 8192, full | 2378 (6146 given back) |
+| kernel tables not mirrored (`miss`) | 94225 | 0 |
+| kernel_task at the end | 197-212 % | 3-4 % |
+| the phone | dead | fine |
+
+Log line: `LVMIX slots: N of 16384 taken, M ever, K given back`.
