@@ -7,8 +7,8 @@
 +/*
 + * lavender: FD_A5XX_CS_WAVES - how a compute program's register footprint is told to the A512, which takes in as many
 + * waves (32 threads) at once as it thinks fit its 48 vec4 of registers. 1: one wave at a time (25 full vec4 told at
-+ * least); 3: a fifth more told, so that the waves taken in fill 40 vec4 at most. FD_A5XX_CS_ALONE=1: the other stages are switched off
-+ * for a compute batch, as a draw switches the compute stage off.
++ * least); 3: a fifth more told, so that the waves taken in fill 40 vec4 at most. FD_A5XX_CS_ALONE=1: the other stages
++ * are switched off for a compute batch, as a draw switches the compute stage off.
 + */
 +#include <stdlib.h>
 +static int
@@ -21,7 +21,7 @@
  /* maybe move to fd5_program? */
  static void
  cs_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring, struct ir3_shader_variant *v) assert_dt
-@@ -30,6 +44,28 @@
+@@ -30,6 +44,32 @@
     if (instrlen > 32)
        instrlen = 0;
  
@@ -54,7 +54,7 @@
     OUT_PKT4(ring, REG_A5XX_SP_SP_CNTL, 1);
     OUT_RING(ring, 0x00000000); /* SP_SP_CNTL */
  
-@@ -42,7 +78,7 @@
+@@ -42,7 +82,7 @@
     OUT_RING(ring,
              A5XX_SP_CS_CTRL_REG0_THREADSIZE(thrsz) |
                 A5XX_SP_CS_CTRL_REG0_HALFREGFOOTPRINT(i->max_half_reg + 1) |
