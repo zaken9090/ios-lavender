@@ -1,6 +1,6 @@
-From b510f3145e3004a96e554339b6f71fa423e45eb5 Mon Sep 17 00:00:00 2001
+From 4a555e9aa17eb68cf40471727c2044a412161e01 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 03:29:15 +0000
+Date: Sun, 20 Dec 2026 03:43:28 +0000
 Subject: [PATCH] lavender: mediaserverd has room for the GPU driver that lives
  in it
 

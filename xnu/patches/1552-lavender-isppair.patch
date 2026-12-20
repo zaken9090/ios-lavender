@@ -1,6 +1,6 @@
-From 0975a915a4eb383a5de2aaa473142bebe2110f8c Mon Sep 17 00:00:00 2001
+From 02fc7a7a411ed809a2ef78f04cd24c1b9fd7add1 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 03:29:15 +0000
+Date: Sun, 20 Dec 2026 03:43:28 +0000
 Subject: [PATCH] lavender: The calibration of the two back cameras
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] lavender: The calibration of the two back cameras
  1 file changed, 17 insertions(+), 1 deletion(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 02bfdde..aa5c8d9 100644
+index b903245..0378589 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -3325,6 +3325,22 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)

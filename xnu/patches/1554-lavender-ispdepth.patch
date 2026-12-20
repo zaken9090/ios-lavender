@@ -1,6 +1,6 @@
-From deffd3229b8b9b16ba2a1df60b8cc4466dd0665c Mon Sep 17 00:00:00 2001
+From 3281efee3a979a1f53dc778aafc692ab3fbd8bb5 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 03:29:15 +0000
+Date: Sun, 20 Dec 2026 03:43:28 +0000
 Subject: [PATCH] lavender: Portrait: the depth map of the preview
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH] lavender: Portrait: the depth map of the preview
  2 files changed, 361 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 407fc23..5c4634f 100644
+index f152c53..0067d7b 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -2660,6 +2660,246 @@ isp_duo_fill(SweetSurface *d)

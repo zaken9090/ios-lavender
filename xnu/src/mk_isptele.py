@@ -274,7 +274,7 @@ sub('''	case 0x222: {
 	case 0x222: {
 ''')
 sub('''			s_series.n = n + 1u;
-''', '''			s_series_tele = a0 == 1 && s_isp_run == 3;      /* (mk_isptele.py) */
+''', '''			s_series_tele = (a0 & 0xffff) == 1 && s_isp_run == 3;   /* (mk_isptele.py) bit 31: of both channels */
 			OSMemoryBarrier();
 			s_series.n = n + 1u;
 ''')

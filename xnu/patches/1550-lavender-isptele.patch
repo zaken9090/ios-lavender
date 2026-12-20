@@ -1,6 +1,6 @@
-From 38317a324f2e324f931a8df1580c8a069518a7b6 Mon Sep 17 00:00:00 2001
+From 4c1fa309ac0e89c436bbe364b3d4728ebbf9cb15 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 03:29:15 +0000
+Date: Sun, 20 Dec 2026 03:43:28 +0000
 Subject: [PATCH] lavender: the telephoto channel (lv_cam_tele=1)
 
 ---
@@ -8,7 +8,7 @@ Subject: [PATCH] lavender: the telephoto channel (lv_cam_tele=1)
  1 file changed, 211 insertions(+), 41 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 8b6c48b..02bfdde 100644
+index 8b6c48b..b903245 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -47,6 +47,11 @@ AppleH10CamIn::start(IOService *provider)
@@ -427,7 +427,7 @@ index 8b6c48b..02bfdde 100644
  			LOG("t=%u series of %u: %d %d %d %d (1/256 stops)", isp_ms(), n, s_series.ev[1], n > 1 ? s_series.ev[2] : 0,
  			    n > 2 ? s_series.ev[3] : 0, n > 3 ? s_series.ev[4] : 0);
  			OSMemoryBarrier();
-+			s_series_tele = a0 == 1 && s_isp_run == 3;      /* (mk_isptele.py) */
++			s_series_tele = (a0 & 0xffff) == 1 && s_isp_run == 3;   /* (mk_isptele.py) bit 31: of both channels */
 +			OSMemoryBarrier();
  			s_series.n = n + 1u;
  			what = "a series of stills";
