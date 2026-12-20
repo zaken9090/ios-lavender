@@ -1,6 +1,6 @@
-From 59fefc936565e8142233818a783973718c2daaeb Mon Sep 17 00:00:00 2001
+From 23f16e0c26ff82ea060b12a19074359847fd01d0 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 04:05:56 +0000
+Date: Sun, 20 Dec 2026 04:26:25 +0000
 Subject: [PATCH] lavender: Portrait: the depth map of the preview
 
 ---
@@ -9,7 +9,7 @@ Subject: [PATCH] lavender: Portrait: the depth map of the preview
  2 files changed, 361 insertions(+), 2 deletions(-)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 579f398..83358ce 100644
+index 579f398..5881e86 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -2661,6 +2661,246 @@ isp_duo_fill(SweetSurface *d)
@@ -197,13 +197,13 @@ index 579f398..83358ce 100644
 +		if ((k == 0 || k == 3) && (uint64_t)bpr * H <= s->allocSize && bpr >= 2 * W) {
 +			IOLockLock(s_dep.lock);
 +			const uint16_t *m = DEP_MAP(0);
-+			const bool turn = H > W;        /* (asked for upright: a quarter turn) */
++			const bool turn = H > W;        /* (asked for upright: AppleCVAPhoto turns it back clockwise) */
 +			for (uint32_t y = 0; y < H; y++) {
 +				uint16_t *o = (uint16_t *)(void *)(v + (uint64_t)y * bpr);
 +				for (uint32_t x = 0; x < W; x++) {
-+					const uint32_t mx = turn ? y * DEP_W / H : x * DEP_W / W, my = turn ? DEP_H - 1 - x * DEP_H / W : y * DEP_H / H;
++					const uint32_t mx = turn ? DEP_W - 1 - y * DEP_W / H : x * DEP_W / W, my = turn ? x * DEP_H / W : y * DEP_H / H;
 +					if (fake) {
-+						const int32_t ax = (int32_t)mx - 160, ay = (int32_t)my - 120;
++						const int32_t ax = (int32_t)mx - 110, ay = (int32_t)my - 90;    /* (off the middle: a turn shows) */
 +						o[x] = ax * ax + ay * ay < 70 * 70 ? 2048 : 256;
 +					} else {
 +						o[x] = m[my * DEP_W + mx];
