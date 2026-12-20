@@ -39,8 +39,10 @@ lv_bpp(MTLPixelFormat f)
 		return 2;
 	case MTLPixelFormatRGBA16Float: case MTLPixelFormatRG32Float: case MTLPixelFormatBGRA10_XR:
 	case MTLPixelFormatBGRA10_XR_sRGB: case MTLPixelFormatDepth32Float_Stencil8: case MTLPixelFormatRGBA16Unorm:
+	case MTLPixelFormatRGBA16Snorm: case MTLPixelFormatRGBA16Uint: case MTLPixelFormatRGBA16Sint: case MTLPixelFormatRG32Uint:
+	case MTLPixelFormatRG32Sint:
 		return 8;
-	case MTLPixelFormatRGBA32Float:
+	case MTLPixelFormatRGBA32Float: case MTLPixelFormatRGBA32Uint: case MTLPixelFormatRGBA32Sint:
 		return 16;
 	default:
 		return 4;
