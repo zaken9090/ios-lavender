@@ -765,6 +765,25 @@ lv_specs_from(id cv, id base)
 		memcpy(&sp[0].bits, p, sz != 0 && sz <= 8 ? sz : 4);
 		sp[1].id = (uint32_t)(3 + 65536 + c.index);
 		sp[1].bits = 1;
+		/* a vector (Portrait's renderer: ushort4): its other parts have SpecIds of their own */
+		static const MTLDataType scalar[] = { MTLDataTypeFloat, MTLDataTypeHalf, MTLDataTypeInt, MTLDataTypeUInt, MTLDataTypeShort,
+			                              MTLDataTypeUShort, MTLDataTypeChar, MTLDataTypeUChar };
+		for (unsigned k = 0; sz == 0 && k < sizeof(scalar) / sizeof(scalar[0]); k++) {
+			if (c.type <= scalar[k] || c.type > scalar[k] + 3) {
+				continue;
+			}
+			const unsigned one = lv_type_size(scalar[k]);
+			sp[0].bits = 0;
+			memcpy(&sp[0].bits, p, one);
+			for (unsigned part = 1; part <= c.type - scalar[k]; part++) {
+				struct lvmtl_spec more[2];
+				memset(more, 0, sizeof(more));
+				more[0].id = (uint32_t)(0x40000 + 4 * c.index + part);
+				memcpy(&more[0].bits, (const uint8_t *)p + part * one, one);
+				more[1] = sp[1];
+				[out appendBytes:more length:sizeof(more)];
+			}
+		}
 		[out appendBytes:sp length:sizeof(sp)];
 		set++;
 	}
