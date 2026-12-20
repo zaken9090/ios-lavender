@@ -2170,13 +2170,49 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	if (!any) {
 		return all;
 	}
-	g->pass_begin(&p);
-	for (NSData *r in e->_records) {
-		g->draw(r.bytes);
+	/*
+	 * A photo-sized pass goes to the GPU in bands of about lv_metal_band kilopixels (0: whole), each a submission of its own:
+	 * the fusion of a 12 megapixel photo takes up to 1.2 s a pass, and with the passes before it the GPU looked hung (the
+	 * watchdog's 2 s). The screen's frames get in between them too.
+	 */
+	static int kpix = -1;
+	if (kpix < 0) {
+		kpix = lv_bootarg("lv_metal_band", 1500);
 	}
-	g->pass_end();
-	if ((uint64_t)p.width * p.height >= 3000000) {
-		g->flush(0);    /* (a photo's fusion: 0.3 to 0.8 s a pass; a few in one submission passed the watchdog's 2 s) */
+	const uint64_t area = (uint64_t)p.width * p.height;
+	unsigned bands = kpix > 0 && area >= 3000000 && dr == NULL ? (unsigned)(area / ((unsigned)kpix * 1000u)) : 1;
+	for (NSData *r in e->_records) {
+		for (unsigned i = 0; i < LVMTL_MAX_COLOR; i++) {
+			bands = ((const struct lvmtl_draw *)r.bytes)->fbtex[i] != 0 ? 1 : bands;    /* (reads the target: in one go) */
+		}
+	}
+	const unsigned rows = bands > 1 ? (p.height / bands + 31) & ~31u : p.height;
+	for (unsigned top = 0; top < p.height; top += rows) {
+		if (top != 0) {
+			memset(p.load, 1 /* load */, sizeof(p.load));
+		}
+		g->pass_begin(&p);
+		for (NSData *r in e->_records) {
+			if (bands <= 1) {
+				g->draw(r.bytes);
+				continue;
+			}
+			struct lvmtl_draw d = *(const struct lvmtl_draw *)r.bytes;
+			if (d.scissor[2] == 0) {
+				d.scissor[2] = (int)p.width;
+				d.scissor[3] = (int)p.height;
+			}
+			const int y0 = MAX(d.scissor[1], (int)top), y1 = MIN(d.scissor[1] + d.scissor[3], (int)(top + rows));
+			if (y1 > y0) {
+				d.scissor[1] = y0;
+				d.scissor[3] = y1 - y0;
+				g->draw(&d);
+			}
+		}
+		g->pass_end();
+		if (area >= 3000000) {
+			g->flush(0);
+		}
 	}
 	/*
 	 * resolveTexture (storeAction MultisampleResolve / StoreAndMultisampleResolve): the pass draws into a memoryless
