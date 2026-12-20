@@ -2594,7 +2594,31 @@ lv_thumb(id enc, unsigned commit)
 						if (slow) {
 							m0 = CFAbsoluteTimeGetCurrent();
 						}
+						/* DIAG lv_kmark=3 (lvmtl runs each kernel alone and waits): a kernel that stood, and the ten done before it */
+						static int sync3 = -1;
+						if (sync3 < 0) {
+							sync3 = lv_bootarg("lv_kmark", 0) == 3;
+						}
+						const CFAbsoluteTime s0 = sync3 ? CFAbsoluteTimeGetCurrent() : 0;
 						g->dispatch(r.bytes);
+						if (sync3) {
+							static char done[32][44];
+							static unsigned donen;
+							static pthread_mutex_t doneLock = PTHREAD_MUTEX_INITIALIZER;
+							const struct lvmtl_dispatch *dd = r.bytes;
+							pthread_mutex_lock(&doneLock);
+							if (CFAbsoluteTimeGetCurrent() - s0 > 0.6) {
+								char line[600];
+								int len = 0;
+								for (unsigned k = donen - 10; k != donen && len < 540; k++) {
+									len += snprintf(line + len, sizeof(line) - (size_t)len, " %s", done[k & 31]);
+								}
+								fprintf(stderr, "LVMetal: STOOD %s (%ux%ux%u of %ux%ux%u); done before it:%s\n", pk.UTF8String, dd->grid[0], dd->grid[1],
+								    dd->grid[2], dd->block[0], dd->block[1], dd->block[2], line);
+							}
+							snprintf(done[donen++ & 31], sizeof(done[0]), "%s/%ux%u", pk.UTF8String ?: "?", dd->block[0], dd->block[1]);
+							pthread_mutex_unlock(&doneLock);
+						}
 						if (slow) {
 							g->flush(1);
 							const double took = (CFAbsoluteTimeGetCurrent() - m0) * 1e3;
