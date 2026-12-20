@@ -8,7 +8,22 @@
  #include "util/ralloc.h"
  #include "util/u_math.h"
  
-@@ -452,6 +453,20 @@
+@@ -81,6 +82,14 @@
+    struct ir3_legalize_state begin_state;
+    struct ir3_legalize_state state;
+ };
++
++/* lavender TRY (FD_IR3_JP=1, FD_IR3_PSYNC=1): see mark_xvergence_points() and legalize_block() */
++static bool
++lv_ir3_env(const char *name)
++{
++   const char *v = getenv(name);
++   return v && v[0] == '1';
++}
+ 
+ static inline bool
+ needs_ss_war(struct ir3_legalize_state *state, struct ir3_register *dst,
+@@ -452,6 +461,20 @@
  
        if (last_n && (last_n->opc == OPC_PREDT)) {
           apply_ss(n, state, mergedregs);
@@ -29,21 +44,6 @@
        }
  
        bool n_is_scalar_alu = is_scalar_alu(n, ctx->compiler);
-@@ -1098,6 +1113,14 @@
-          }
- }
- 
-+/* lavender TRY (FD_IR3_JP=1, FD_IR3_PSYNC=1): see mark_xvergence_points() and legalize_block() */
-+static bool
-+lv_ir3_env(const char *name)
-+{
-+   const char *v = getenv(name);
-+   return v && v[0] == '1';
-+}
-+
- static void
- mark_jp(struct ir3_block *block)
- {
 @@ -1121,8 +1144,19 @@
  static void
  mark_xvergence_points(struct ir3 *ir)
