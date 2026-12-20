@@ -2228,6 +2228,22 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	return all;
 }
 
+/* DIAG: the photo's depth solver: the first three dispatches of each kernel */
+static BOOL
+lv_disp_kernel(NSString *n)
+{
+	static NSCountedSet *seen;
+	if (seen == nil) {
+		seen = [NSCountedSet set];
+	}
+	if (!([n hasPrefix:@"sde_"] || [n hasPrefix:@"tvl1_"] || [n hasPrefix:@"hbf_"] || [n hasPrefix:@"pyr_"] || [n hasPrefix:@"rpdD"] ||
+	    [n hasPrefix:@"kernelDownscaleC"] || [n hasPrefix:@"kernelWarp"] || [n hasPrefix:@"kernelDownscaleAnd"])) {
+		return NO;
+	}
+	[seen addObject:n];
+	return [seen countForObject:n] <= 3;
+}
+
 /*
  * What the GPU drew, without the UI (boot-arg lv_metal_thumb, default 3: the first N commits): each IOSurface colour
  * attachment read back as a 32x16 ASCII picture of its brightness (" .:-=+*#%@"), plus how many sampled pixels are
@@ -2432,7 +2448,7 @@ lv_thumb(id enc, unsigned commit)
 						NSString *nm = at < names.count ? names[at] : @"?";
 						static int want = -1;
 						if (want < 0) {
-							want = lv_bootarg("lv_nan", 0);
+							want = lv_bootarg("lv_nan", 3000);
 						}
 						if (want > 0 && [nm isEqualToString:@"disparityDecimate"] && ++frames == want) {
 							left = 260;
@@ -2464,10 +2480,8 @@ lv_thumb(id enc, unsigned commit)
 							}
 						}
 						/* the photo's point matcher (CMImaging): its textures and the head of its buffers, the first 60 kernels */
-						static int reg = 60;
-						if (want == 3000 && reg > 0 && g->note != NULL && g->buffer_copy != NULL && ([nm hasPrefix:@"kernelSpecial"] || [nm hasPrefix:@"kernelDownscaleImage2To1"] ||
-						    [nm hasPrefix:@"kernelDownscaler"] || [nm hasPrefix:@"kernelDownscaleAnd"] || [nm hasPrefix:@"kernelSimple"] ||
-						    [nm hasPrefix:@"kernelCorner"] || [nm hasPrefix:@"kernelNcc"] || [nm hasPrefix:@"kernelRigid"])) {
+						static int reg = 160;
+						if (want == 3000 && reg > 0 && g->note != NULL && g->buffer_copy != NULL && lv_disp_kernel(nm)) {
 							reg--;
 							left = MAX(left, 1);
 							const struct lvmtl_dispatch *dd = r.bytes;
