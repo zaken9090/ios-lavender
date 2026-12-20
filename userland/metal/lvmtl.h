@@ -129,6 +129,12 @@ struct lvmtl_dispatch {
 	lvmtl_res *ssbo[LVMTL_MAX_BUF];
 	unsigned nssbo;
 	unsigned grid[3], block[3];             /* threadgroups, threads per threadgroup */
+	/* a YCbCr texture the kernel reads (no such format on a5xx): its two planes turned into `rgb` right before */
+	struct lvmtl_yuv {
+		lvmtl_res *rgb, *y, *cbcr;
+		unsigned video;                 /* 0: full range */
+	} yuv[4];
+	unsigned nyuv;
 };
 void lvmtl_dispatch(const struct lvmtl_dispatch *d);
 void lvmtl_shader_destroy(void *shader, int stage);
