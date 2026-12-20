@@ -17,6 +17,7 @@
 #import <objc/runtime.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dlfcn.h>
@@ -2521,6 +2522,26 @@ lv_thumb(id enc, unsigned commit)
 						static char ring[32][44];
 						static _Atomic unsigned ringn;
 						strlcpy(ring[atomic_fetch_add(&ringn, 1) & 31], pk.UTF8String ?: "?", sizeof(ring[0]));
+						/* DIAG: how often each kernel ran since the last repeat that stood (all threads) */
+						static struct { char name[44]; unsigned n, grid[3], block[3]; } runs[160];
+						static pthread_mutex_t runsLock = PTHREAD_MUTEX_INITIALIZER;
+						{
+							const struct lvmtl_dispatch *rd = r.bytes;
+							const char *nm = pk.UTF8String ?: "?";
+							pthread_mutex_lock(&runsLock);
+							for (unsigned k = 0; k < 160; k++) {
+								if (runs[k].name[0] == 0) {
+									strlcpy(runs[k].name, nm, sizeof(runs[k].name));
+								}
+								if (strncmp(runs[k].name, nm, sizeof(runs[k].name) - 1) == 0) {
+									runs[k].n++;
+									memcpy(runs[k].grid, rd->grid, sizeof(runs[k].grid));
+									memcpy(runs[k].block, rd->block, sizeof(runs[k].block));
+									break;
+								}
+							}
+							pthread_mutex_unlock(&runsLock);
+						}
 						/* DIAG lv_krep=N (with lv_kmark=3): the pyramid step N more times, each waited for: how often it stands */
 						static int krep = -1;
 						if (krep < 0) {
@@ -2544,6 +2565,20 @@ lv_thumb(id enc, unsigned commit)
 										    ring[k & 31]);
 									}
 									fprintf(stderr, "LVMetal: krep: repeat %d stood; before:%s\n", i, line);
+									pthread_mutex_lock(&runsLock);
+									len = 0;
+									for (unsigned k = 0; k < 160 && runs[k].name[0] != 0; k++) {
+										if (runs[k].n != 0 && len < 600) {
+											len += snprintf(line + len, sizeof(line) - (size_t)len, " %s x%u (%ux%ux%u of %ux%ux%u)", runs[k].name, runs[k].n,
+											    runs[k].grid[0], runs[k].grid[1], runs[k].grid[2], runs[k].block[0], runs[k].block[1], runs[k].block[2]);
+										}
+										if (len >= 600 || (k + 1 < 160 && runs[k + 1].name[0] == 0 && len > 0)) {
+											fprintf(stderr, "LVMetal: krep: since the last stop:%s\n", line);
+											len = 0;
+										}
+										runs[k].n = 0;
+									}
+									pthread_mutex_unlock(&runsLock);
 								}
 								bad += CFAbsoluteTimeGetCurrent() - a0 > 0.6;
 							}
