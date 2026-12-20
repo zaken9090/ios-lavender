@@ -1,6 +1,6 @@
-From 0bd42765670a20e7d2423ff96482332049c1c520 Mon Sep 17 00:00:00 2001
+From 767dd68b090dbdfc5497fcaf52d48a920c33f234 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 05:27:26 +0000
+Date: Sun, 20 Dec 2026 06:33:11 +0000
 Subject: [PATCH] lavender: the GPU's hang report reads memory without mapping
  it
 

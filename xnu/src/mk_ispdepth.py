@@ -314,7 +314,7 @@ isp_dep_out(uint32_t k)
 					const uint32_t mx = turn ? DEP_W - 1 - y * DEP_W / H : x * DEP_W / W, my = turn ? x * DEP_H / W : y * DEP_H / H;
 					if (fake) {
 						const int32_t ax = (int32_t)mx - 110, ay = (int32_t)my - 90;    /* (off the middle: a turn shows) */
-						o[x] = ax * ax + ay * ay < 70 * 70 ? 2048 : 256;
+						o[x] = ax * ax + ay * ay < 70 * 70 ? 1024 : 256;     /* (2048 on: no value to iOS) */
 					} else {
 						o[x] = m[my * DEP_W + mx];
 					}
