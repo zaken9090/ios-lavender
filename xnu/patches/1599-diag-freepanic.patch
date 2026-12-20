@@ -1,12 +1,13 @@
-From 1ab9db3c681b08e888f02b948edb3b2b929923f5 Mon Sep 17 00:00:00 2001
+From ebe7633ba228586c236ee977728981e3669266a9 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Sun, 20 Dec 2026 05:05:50 +0000
+Date: Sun, 20 Dec 2026 05:14:58 +0000
 Subject: [PATCH] lavender: DIAG the panic names both sides
 
 ---
- iokit/Kernel/arm/RedwoodGPU.cpp | 5 +++++
- osfmk/arm/pmap/pmap.c           | 6 ++++--
- 2 files changed, 9 insertions(+), 2 deletions(-)
+ iokit/Kernel/arm/RedwoodGPU.cpp |  5 +++++
+ osfmk/arm/pmap/pmap.c           | 11 ++++++++---
+ osfmk/vm/vm_map.c               | 26 ++++++++++++++++++++++++++
+ 3 files changed, 39 insertions(+), 3 deletions(-)
 
 diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
 index a971aae..f81699e 100644
@@ -28,23 +29,61 @@ index a971aae..f81699e 100644
  		int rc = memory->getRetainCount();
  
 diff --git a/osfmk/arm/pmap/pmap.c b/osfmk/arm/pmap/pmap.c
-index 3e082c2..b4443bb 100644
+index 3e082c2..bf24c94 100644
 --- a/osfmk/arm/pmap/pmap.c
 +++ b/osfmk/arm/pmap/pmap.c
-@@ -2816,9 +2816,11 @@ pmap_assert_free(ppnum_t ppnum)
+@@ -2816,9 +2816,14 @@ pmap_assert_free(ppnum_t ppnum)
  		pmap_t pmap = ptep_get_pmap(first_ptep);
  		const char *type = (pmap == kernel_pmap) ? "Kernel" : "User";
  
-+		extern uint64_t lv_free_va, lv_free_size, lv_free_info;
- 		panic("%s: Found at least one mapping to %#llx. First PTEP (%p) is a "
+-		panic("%s: Found at least one mapping to %#llx. First PTEP (%p) is a "
 -		    "%s CPU mapping (pmap: %p)",
 -		    __func__, (uint64_t)pa, first_ptep, type, pmap);
-+		    "%s CPU mapping (pmap: %p) va %#llx pte %#llx; GPU buffer freed: %#llx + %#llx info %#llx",
-+		    __func__, (uint64_t)pa, first_ptep, type, pmap, (uint64_t)ptep_get_va(first_ptep),
-+		    (uint64_t)*first_ptep, lv_free_va, lv_free_size, lv_free_info);
++		extern uint64_t lv_free_va, lv_free_size, lv_free_info;
++		extern void lv_va_owner(uint64_t va, uint64_t out[8]);
++		uint64_t o[8] = { 0 };
++		(void)type;
++		lv_va_owner((uint64_t)ptep_get_va(first_ptep), o);
++		panic("LVMAP pa %llx va %llx pte %llx free %llx+%llx i %llx ent %llx-%llx off %llx tag %lld obj %llx sz %llx refs %lld fl %llx",
++		    (uint64_t)pa, (uint64_t)ptep_get_va(first_ptep), (uint64_t)*first_ptep, lv_free_va, lv_free_size, lv_free_info,
++		    o[0], o[1], o[2], o[3], o[4], o[5], o[6], o[7]);
  	}
  }
  #endif
+diff --git a/osfmk/vm/vm_map.c b/osfmk/vm/vm_map.c
+index 841a052..53adb70 100644
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -23113,3 +23113,29 @@ vm_map_pmap_set_process(
+ }
+ 
+ #endif /* MACH_ASSERT */
++
++/* DIAG: the kernel map entry a va is in (no lock: the caller panics) */
++void lv_va_owner(uint64_t va, uint64_t out[8]);
++void
++lv_va_owner(uint64_t va, uint64_t out[8])
++{
++	vm_map_entry_t e;
++	if (vm_map_lookup_entry(kernel_map, (vm_map_offset_t)va, &e)) {
++		out[0] = e->vme_start;
++		out[1] = e->vme_end;
++		out[2] = VME_OFFSET(e);
++		out[3] = VME_ALIAS(e);
++		if (!e->is_sub_map) {
++			vm_object_t ob = VME_OBJECT(e);
++			out[4] = (uint64_t)ob;
++			if (ob != VM_OBJECT_NULL) {
++				out[5] = ob->vo_un1.vou_size;
++				out[6] = (uint64_t)ob->ref_count;
++				out[7] = (uint64_t)ob->private | (uint64_t)ob->phys_contiguous << 1 | (uint64_t)ob->internal << 2 |
++				    (uint64_t)ob->alive << 3 | (uint64_t)ob->pager_created << 4;
++			}
++		} else {
++			out[7] = 0x100;
++		}
++	}
++}
 -- 
 2.53.0
 
