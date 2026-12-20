@@ -575,8 +575,10 @@ lvmtl_sampler_create(const struct lvmtl_sampler_desc *d)
    }
    s.max_anisotropy = d->aniso > 1 ? d->aniso : 0;
    s.seamless_cube_map = 1;
-   s.min_lod = d->lod_min;
-   s.max_lod = d->lod_max;
+   /* (a5xx has 4.8 bits for these and takes the low ones of what is given: 65504, constexpr samplers' "no limit", was 0,
+    * so every level read was the first: Portrait's blur) */
+   s.min_lod = CLAMP(d->lod_min, 0.0f, 15.0f);
+   s.max_lod = CLAMP(d->lod_max, 0.0f, 15.0f);
    if (d->border == 1)
       s.border_color.f[3] = 1.0f;
    else if (d->border == 2)
