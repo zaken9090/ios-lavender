@@ -2041,7 +2041,7 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 		[names addObject:@"?"];
 	}
 	[names addObject:_pipe->_name];
-	if (lv_disp_kernel(_pipe->_name)) {
+	if ([_pipe->_name hasPrefix:@"sde_"] || [_pipe->_name hasPrefix:@"tvl1_"] || [_pipe->_name hasPrefix:@"hbf_"] || [_pipe->_name hasPrefix:@"pyr_"] || [_pipe->_name hasPrefix:@"rpdD"]) {
 		static int cpu = 120;
 		for (unsigned k = 0; k < 8 && cpu > 0; k++) {
 			if (![_buf[k] isKindOfClass:[LVBuffer class]]) {
