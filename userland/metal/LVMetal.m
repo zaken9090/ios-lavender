@@ -671,6 +671,40 @@ lv_cva_install(void)
 			((void (*)(id, SEL, id, id))o)(me, s, req, res);
 		}));
 	}
+	SEL ru = sel_registerName("renderUsingParameters:inputPixelBuffer:inputSampleBuffer:originalPixelBuffer:processedPixelBuffer:completionHandler:");
+	Method um = class_getInstanceMethod(c, ru);
+	if (um != NULL) {
+		IMP uo = method_getImplementation(um);
+		Ivar di = class_getInstanceVariable(c, "_depthDataSource");
+		method_setImplementation(um, imp_implementationWithBlock(^(id me, id par, void *in, void *sb, void *orig, void *out, void (^done)(long, NSError *)) {
+			static unsigned calls;
+			const unsigned n = calls++;
+			if (n % 60 == 0) {
+				fprintf(stderr, "LVMetal: cva render %u: in %p orig %p out %p depth source %d, %.700s\n", n, in, orig, out,
+				    di != NULL ? *(const int *)(const void *)((const uint8_t *)(__bridge void *)me + ivar_getOffset(di)) : -1,
+				    [[par debugDescription] UTF8String]);
+				CFDictionaryRef (*all)(void *, void *, uint32_t) = (CFDictionaryRef (*)(void *, void *, uint32_t))dlsym(RTLD_DEFAULT, "CMCopyDictionaryOfAttachments");
+				CFDictionaryRef d = all != NULL && sb != NULL ? all(NULL, sb, 1) : NULL;
+				if (d == NULL && all != NULL && sb != NULL) {
+					d = all(NULL, sb, 0);
+				}
+				for (id k in (__bridge NSDictionary *)d) {
+					fprintf(stderr, "LVMetal: cva attachment %s\n", [[k description] UTF8String]);
+				}
+				if (d != NULL) {
+					CFRelease(d);
+				}
+			}
+			void (^w)(long, NSError *) = done == nil ? nil : ^(long st, NSError *e) {
+				static unsigned ends;
+				if (ends++ % 60 == 0) {
+					fprintf(stderr, "LVMetal: cva render %u done: status %ld error %s\n", n, st, e != nil ? [[e description] UTF8String] : "none");
+				}
+				done(st, e);
+			};
+			((void (*)(id, SEL, id, void *, void *, void *, void *, id))uo)(me, ru, par, in, sb, orig, out, w);
+		}));
+	}
 	SEL as = sel_registerName("syntheticDepthOfFieldBackgroundRequestWithMattingRequest:simulatedFocalRatio:sourceColorGain:sourceColorLux:metadata:error:");
 	unsigned nc = 0;
 	Class *cl = objc_copyClassList(&nc);
