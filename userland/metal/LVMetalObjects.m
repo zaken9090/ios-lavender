@@ -2296,7 +2296,53 @@ lv_thumb(id enc, unsigned commit)
 				static int ran;
 				for (NSData *r in ce->_records) {
 					if (compute < 0 || ran++ < compute) {
+						/* DIAG lv_ktime=1: GPU time of each kernel, one at a time, summed and told every 10 s */
+						static int timed = -1;
+						static NSMutableDictionary<NSString *, NSMutableArray *> *sums;
+						static CFAbsoluteTime told;
+						CFAbsoluteTime k0 = 0;
+						if (timed < 0) {
+							timed = lv_bootarg("lv_ktime", 0);
+							sums = [NSMutableDictionary dictionary];
+							told = CFAbsoluteTimeGetCurrent();
+						}
+						if (timed > 0) {
+							g->flush(1);
+							k0 = CFAbsoluteTimeGetCurrent();
+						}
 						g->dispatch(r.bytes);
+						if (timed > 0) {
+							g->flush(1);
+							const CFAbsoluteTime k1 = CFAbsoluteTimeGetCurrent();
+							const struct lvmtl_dispatch *td = r.bytes;
+							NSArray *tn = objc_getAssociatedObject(ce, "lvnames");
+							NSUInteger ta = [ce->_records indexOfObjectIdenticalTo:r];
+							const unsigned per = td->block[0] * td->block[1] * td->block[2];
+							NSString *key = [NSString stringWithFormat:@"%@ /%u", ta < tn.count ? tn[ta] : @"?", per];
+							NSMutableArray *v = sums[key] ?: (sums[key] = [NSMutableArray arrayWithArray:@[ @0, @0, @0 ]]);
+							v[0] = @([v[0] doubleValue] + (k1 - k0) * 1e3);
+							v[1] = @([v[1] intValue] + 1);
+							v[2] = @([v[2] doubleValue] + (double)per * td->grid[0] * td->grid[1] * td->grid[2]);
+							if (k1 - told > 10) {
+								double all = 0;
+								for (NSString *k in sums) {
+									all += [sums[k][0] doubleValue];
+								}
+								fprintf(stderr, "LVMetal: ktime %.0f of %.0f ms in kernels\n", all, (k1 - told) * 1e3);
+								unsigned left = 14;
+								for (NSString *k in [sums keysSortedByValueUsingComparator:^NSComparisonResult(NSArray *x, NSArray *y) {
+									return [y[0] compare:x[0]];
+								}]) {
+									if (left-- == 0) {
+										break;
+									}
+									fprintf(stderr, "LVMetal: ktime   %8.1f ms %5d x %6.2f Mthreads %s\n", [sums[k][0] doubleValue],
+									    [sums[k][1] intValue], [sums[k][2] doubleValue] / 1e6, k.UTF8String);
+								}
+								[sums removeAllObjects];
+								told = k1;
+							}
+						}
 						/* DIAG lv_nan=N: from the Nth frame's disparityDecimate on, 260 kernels: what each wrote */
 						static int frames = 0, left = 0;
 						NSArray *names = objc_getAssociatedObject(ce, "lvnames");
