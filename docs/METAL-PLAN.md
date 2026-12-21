@@ -482,3 +482,5 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   wrote, or one with textures in its memory, gets the kernel with its loads left. `lv_params=0`: as before.
   ms a picture: guided filter 27.0 -> 11.5, composite 14.9 -> 9.7, masked blur 9.3 -> 5.3, alpha 5.2 -> 3.4; together 139 -> 124.
   ksepGP7x7 did not gain (about 200 texture reads a thread are its cost) and is now a third of the time.
+  On the screen, the same userland, blur running (last 12 s): `lv_params=0` 7.4 frames a second, longest gap 150 ms; default 9.4, 119 ms.
+  All camera modes toured: no timeouts, pictures right.
