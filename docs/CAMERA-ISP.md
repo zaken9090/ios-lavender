@@ -242,3 +242,13 @@ command that still waited: the second camera's "RDI1 on" right after the main ca
 after "RDI1 on". The second camera's first start was slow (its tables from the vendor partition, its buffers) and came after those
 frames. Now the register is written like the stock driver does it: a copy of all commands given since the ISPIF's reset.
 Check: Photo -> Portrait three times: no "Frame Receive Timeout", both cameras give frames each time.
+
+## Widths not of 16s (xnu 1565)
+
+With the telephoto channel on (`lv_cam_tele=1`, needed for Portrait) iOS asks the back camera's picture at 1656 x 1240. The pixel
+path's scaler writes multiples of 16 only, so each such frame went by the CPU in five bands, without the noise reduction. Now the
+pixel path makes 1664 when the surface's rows have room for it (their bytes a line are 1664); the last columns land in the padding,
+and the window on the sensor grows by as much so the picture keeps its shape. Photo with the telephoto on: hardware ISP 418 of 421
+frames (was 0), through the CPP; all processes 428 -> 387 % CPU. `lv_vfe_w16=0`: as before.
+Left with the telephoto on (sweetprof on kernel_task, 30 s of Photo): the telephoto's picture enlarged from the middle half of the
+back camera's (lv_neon_fit_part, two surfaces a frame) and a quarter-turn path; together ~1.8 cores more than without it.

@@ -1,0 +1,51 @@
+From d52859d86796a8c9795eb5ef6913ef7df99cbfce Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 21 Dec 2026 16:17:30 +0000
+Subject: [PATCH] lavender: the hardware ISP for a width that is not a multiple
+ of 16
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 2d7311d..a6014f2 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1285,6 +1285,8 @@ isp_darkfade(const uint8_t *y, uint8_t *c, uint32_t w, uint32_t h, bool full)
+ 	}
+ }
+ 
++static uint32_t s_vfe_w16 = 1;  /* lavender (mk_vfe16.py) lv_vfe_w16=0: such widths by the CPU */
++
+ static bool
+ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t W, uint32_t H, uint32_t rx0, uint32_t ry0,
+     uint32_t rwu, uint32_t rhu, bool front, bool full, uint8_t *va, const struct sweet_surface_plane *yp,
+@@ -1294,6 +1296,24 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+ 	if (!parsed) {
+ 		parsed = true;
+ 		(void)PE_parse_boot_argn("lv_vfe_video", &s_vfe_video, sizeof(s_vfe_video));
++		(void)PE_parse_boot_argn("lv_vfe_w16", &s_vfe_w16, sizeof(s_vfe_w16));
++	}
++	/* lavender (mk_vfe16.py): a width not of 16s (1656 with the telephoto on): the next one, into the rows' padding */
++	if ((W & 15) != 0 && s_vfe_w16 != 0 && !front && W < 2560) {
++		const uint32_t Wp = (W + 15) & ~15u;
++		if (yp->bytesPerRow < Wp || cp->bytesPerRow < Wp ||
++		    (s_job.va2 != NULL && (s_job.yp2->bytesPerRow < Wp || s_job.cp2->bytesPerRow < Wp))) {
++			return false;
++		}
++		const uint32_t cw = (uint32_t)((uint64_t)rwu * Wp / W) & ~1u;
++		if (rx0 + cw <= rw) {
++			rwu = cw;
++		} else {
++			const uint32_t ch = (uint32_t)((uint64_t)rhu * W / Wp) & ~1u;
++			ry0 += ((rhu - ch) / 2) & ~1u;
++			rhu = ch;
++		}
++		W = Wp;
+ 	}
+ 	if (!lv_cam_vfe_enabled() || (W & 15) != 0 || W > 2560 || (!full && !s_vfe_video)) {
+ 		return false;
+-- 
+2.53.0
+
