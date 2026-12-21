@@ -265,6 +265,12 @@ lv_gpu(void)
 		if (lv_bootarg("lv_gpu_csnoload", 0) != 0) {
 			setenv("FD_A5XX_CS_NOLOAD", "1", 1);
 		}
+		/* TRY (freedreno-ir3-jp.patch): lv_gpu_nops=MASK a nop before the instructions of those categories in compute programs */
+		if (lv_bootarg("lv_gpu_nops", 0) != 0) {
+			char v[16];
+			snprintf(v, sizeof(v), "%d", lv_bootarg("lv_gpu_nops", 0));
+			setenv("FD_IR3_NOPS", v, 1);
+		}
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {
