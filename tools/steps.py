@@ -8,7 +8,7 @@ looks normal while touches only wake the screen: "wake" presses Power until the 
 
 usage: steps.py TAG --log FILE "wake; unlock; tap 894 524; wait 10; shot msg; cmd lv:swipe ...; fastboot"
 steps: wake | unlock (wake, swipe up, tap the cellular alert's OK) | on (unlock only if the screen is off) | tap X Y | swipe X1 Y1 X2 Y2 MS [HOLD]
-       | cmd TEXT | wait S | lock (Power, if the screen is on) | shot NAME (screenshots\\ui_TAG_NAME.png) | fastboot
+       | cmd TEXT | wait S | until S TEXT (wait until the log holds TEXT, S seconds at most) | lock (Power, if the screen is on) | shot NAME (screenshots\\ui_TAG_NAME.png) | fastboot
 """
 import argparse
 import os
@@ -151,6 +151,10 @@ def main():
                     bench.cmd(phone, "lv:power", 2)
             elif w[0] == "wait":
                 time.sleep(float(w[1]))
+            elif w[0] == "until":
+                text, end = step.split(None, 2)[2].encode(), time.time() + float(w[1])
+                while text not in rd.since(0) and time.time() < end:
+                    time.sleep(0.2)
             elif w[0] == "shot":
                 bench.screenshot(phone, rd, f"ui_{a.tag}_{w[1]}.png")
             elif w[0] == "fastboot":

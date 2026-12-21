@@ -1605,7 +1605,7 @@ yuv_locked(const struct lvmtl_yuv *u)
    if (!cso[v]) {
       nir_builder b;
       cs_begin(&b, v ? "lv_yuv_video" : "lv_yuv_full");
-      b.shader->info.workgroup_size[0] = b.shader->info.workgroup_size[1] = 8;
+      b.shader->info.workgroup_size[0] = b.shader->info.workgroup_size[1] = 16;    /* (8x8 took up to twice as long) */
       nir_def *id = nir_load_global_invocation_id(&b, 32), *zero = nir_imm_int(&b, 0);
       nir_def *xy = nir_channels(&b, id, 3);
       nir_def *y = nir_channel(&b, yuv_fetch(&b, 0, xy), 0);
@@ -1634,11 +1634,125 @@ yuv_locked(const struct lvmtl_yuv *u)
    d.cs.ntex = 2;
    d.cs.img[0] = u->rgb;
    d.cs.nimg = 1;
-   d.block[0] = d.block[1] = 8;
+   d.block[0] = d.block[1] = 16;
    d.block[2] = d.grid[2] = 1;
-   d.grid[0] = DIV_ROUND_UP(u->rgb->pr->width0, 8);
-   d.grid[1] = DIV_ROUND_UP(u->rgb->pr->height0, 8);
+   d.grid[0] = DIV_ROUND_UP(u->rgb->pr->width0, 16);
+   d.grid[1] = DIV_ROUND_UP(u->rgb->pr->height0, 16);
    dispatch_locked(&d);
+}
+
+/*
+ * The 7x7 pyramid step in two: seven texels across into a picture of the output's width and the source's height, then seven down.
+ * The sums, the weights, the sampler (so the edges) are the kernel's. Its threads walk over 29 columns of seven texels each; on
+ * the large level that missed the texture cache all the time (Portrait: 32 ms, 18 with every read in the cache). Here a thread
+ * is a pixel: seven reads side by side and one write.
+ * false: not this time (the parameters are not to be had, no memory): the kernel itself runs.
+ */
+static bool
+pyr7_locked(const struct lvmtl_dispatch *d)
+{
+   static void *cso[2];
+   static int on = -1;
+   static lvmtl_res *tmp[8];
+   static unsigned turn;
+   if (on < 0)
+      on = lower_arg("lv_pyr7=");
+   struct lv_params k = { .params = 3 };
+   k.need[0] = 16;                     /* unused, the size, columns, log2 of the group */
+   k.need[1] = 56;                     /* the weights: across, down */
+   uint8_t pc[LV_PARAM_AT(16)];
+   if (!on || !params_copy(&k, &d->cs, d->ssbo, d->nssbo, pc))
+      return false;
+   lvmtl_res *src = NULL, *dst = NULL;
+   void *samp = NULL;
+   for (unsigned i = 0; i < d->cs.ntex && !src; i++)
+      src = d->cs.tex[i];
+   for (unsigned i = 0; i < d->cs.nimg && !dst; i++)
+      dst = d->cs.img[i];
+   for (unsigned i = 0; i < d->cs.nsamp && !samp; i++)
+      samp = d->cs.samp[i];
+   uint32_t size;
+   memcpy(&size, pc + LV_PARAM_AT(0) + 4, 4);
+   const unsigned w = size & 0xffff, h = size >> 16;
+   if (!src || !dst || !samp || !w || !h || src->pr->target != PIPE_TEXTURE_2D)
+      return false;
+   const unsigned sh = u_minify(src->pr->height0, src->levels ? src->level : 0);
+   for (unsigned v = 0; v < 2; v++) {
+      if (cso[v])
+         continue;
+      nir_builder b;
+      cs_begin(&b, v ? "lv_pyr7_down" : "lv_pyr7_across");
+      b.shader->info.workgroup_size[0] = b.shader->info.workgroup_size[1] = 16;
+      nir_def *id = nir_load_global_invocation_id(&b, 32), *zero = nir_imm_int(&b, 0);
+      nir_def *x = nir_channel(&b, id, 0), *y = nir_channel(&b, id, 1);
+      nir_def *lim = nir_load_ubo(&b, 2, 32, nir_imm_int(&b, 1), nir_imm_int(&b, 32), .align_mul = 16, .range_base = 32, .range = 8);
+      nir_push_if(&b, nir_iand(&b, nir_ult(&b, x, nir_channel(&b, lim, 0)), nir_ult(&b, y, nir_channel(&b, lim, 1))));
+      nir_def *at = nir_iadd_imm(&b, nir_ishl_imm(&b, v ? y : x, 1), -3), *sum = NULL;
+      for (unsigned i = 0; i < 7; i++) {
+         nir_def *along = nir_i2f32(&b, nir_iadd_imm(&b, at, i));
+         nir_tex_instr *tx = nir_tex_instr_create(b.shader, 2);
+         tx->op = nir_texop_txl;
+         tx->sampler_dim = GLSL_SAMPLER_DIM_2D;
+         tx->coord_components = 2;
+         tx->dest_type = nir_type_float32;
+         tx->texture_index = tx->sampler_index = 0;
+         tx->src[0] = nir_tex_src_for_ssa(nir_tex_src_coord, v ? nir_vec2(&b, nir_u2f32(&b, x), along) : nir_vec2(&b, along, nir_u2f32(&b, y)));
+         tx->src[1] = nir_tex_src_for_ssa(nir_tex_src_lod, nir_imm_float(&b, 0.0f));
+         nir_def_init(&tx->instr, &tx->def, 4, 32);
+         nir_builder_instr_insert(&b, &tx->instr);
+         nir_def *f = nir_load_ubo(&b, 1, 32, nir_imm_int(&b, 1), nir_imm_int(&b, i * 4), .align_mul = 4, .range_base = i * 4, .range = 4);
+         sum = sum ? nir_ffma(&b, &tx->def, f, sum) : nir_fmul(&b, &tx->def, f);
+      }
+      nir_image_store(&b, zero, nir_vec4(&b, x, y, zero, zero), nir_undef(&b, 1, 32), sum, zero,
+                      .image_dim = GLSL_SAMPLER_DIM_2D, .format = PIPE_FORMAT_NONE, .src_type = nir_type_float32);
+      nir_pop_if(&b, NULL);
+      cso[v] = cs_end(&b);
+      if (!cso[v])
+         return false;
+   }
+   lvmtl_res *t = NULL;
+   for (unsigned i = 0; i < ARRAY_SIZE(tmp) && !t; i++) {
+      if (tmp[i] && tmp[i]->pr->width0 == w && tmp[i]->pr->height0 == sh)
+         t = tmp[i];
+   }
+   if (!t) {
+      struct pipe_resource r = { .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_R16G16B16A16_FLOAT, .width0 = w, .height0 = sh,
+                                 .depth0 = 1, .array_size = 1, .usage = PIPE_USAGE_DEFAULT,
+                                 .bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_SHADER_IMAGE };
+      struct pipe_resource *pr = screen->resource_create(screen, &r);
+      if (!pr)
+         return false;
+      lvmtl_res **at = &tmp[turn++ % ARRAY_SIZE(tmp)];
+      if (*at) {                       /* (work in flight holds its own reference) */
+         pipe_sampler_view_reference(&(*at)->view, NULL);
+         pipe_resource_reference(&(*at)->pr, NULL);
+      } else {
+         *at = calloc(1, sizeof(**at));
+      }
+      t = *at;
+      t->pr = pr;
+   }
+   for (unsigned v = 0; v < 2; v++) {
+      struct lvmtl_dispatch p;
+      memset(&p, 0, sizeof(p));
+      const uint32_t lim[2] = { w, v ? h : sh };
+      p.cs.shader = cso[v];
+      memcpy(p.cs.ptr, pc + LV_PARAM_AT(1) + (v ? 28 : 0), 28);
+      memcpy(&p.cs.ptr[4], lim, 8);
+      p.cs.nbuf = 5;
+      p.cs.tex[0] = v ? t : src;
+      p.cs.ntex = 1;
+      p.cs.samp[0] = samp;
+      p.cs.nsamp = 1;
+      p.cs.img[0] = v ? dst : t;
+      p.cs.nimg = 1;
+      p.block[0] = p.block[1] = 16;
+      p.block[2] = p.grid[2] = 1;
+      p.grid[0] = DIV_ROUND_UP(w, 16);
+      p.grid[1] = DIV_ROUND_UP(lim[1], 16);
+      dispatch_locked(&p);
+   }
+   return true;
 }
 
 /* the kernel with its parameter loads left as they were */
@@ -1669,6 +1783,8 @@ dispatch_locked(const struct lvmtl_dispatch *d)
 {
    for (unsigned i = 0; i < d->nyuv; i++)
       yuv_locked(&d->yuv[i]);
+   if (d->pyr7 && pyr7_locked(d))
+      return;
    mem_order(d->cs.tex, d->cs.ntex);
    mem_order(d->cs.img, MIN2(d->cs.nimg, 8));
    mem_order(d->ssbo, d->nssbo);

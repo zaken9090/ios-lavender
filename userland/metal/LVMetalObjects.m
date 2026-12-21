@@ -2110,6 +2110,7 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	d.block[0] = (unsigned)block.width;
 	d.block[1] = (unsigned)block.height;
 	d.block[2] = (unsigned)block.depth;
+	d.pyr7 = [_pipe->_name isEqualToString:@"ksepGP7x7_4cf_0_1_half_half4"];
 	[_keep addObject:_pipe];
 	[_records addObject:[NSData dataWithBytes:&d length:sizeof(d)]];
 	if (lv_prof() != 0) {

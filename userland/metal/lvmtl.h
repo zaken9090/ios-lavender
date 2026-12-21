@@ -135,6 +135,7 @@ struct lvmtl_dispatch {
 		unsigned video;                 /* 0: full range */
 	} yuv[4];
 	unsigned nyuv;
+	uint8_t pyr7;                           /* ksepGP7x7 (kernels/): in two steps, see pyr7_locked */
 };
 void lvmtl_dispatch(const struct lvmtl_dispatch *d);
 void lvmtl_shader_destroy(void *shader, int stage);

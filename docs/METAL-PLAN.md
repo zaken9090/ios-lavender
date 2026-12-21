@@ -483,4 +483,10 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   ms a picture: guided filter 27.0 -> 11.5, composite 14.9 -> 9.7, masked blur 9.3 -> 5.3, alpha 5.2 -> 3.4; together 139 -> 124.
   ksepGP7x7 did not gain (about 200 texture reads a thread are its cost) and is now a third of the time.
   On the screen, the same userland, blur running (last 12 s): `lv_params=0` 7.4 frames a second, longest gap 150 ms; default 9.4, 119 ms.
+  Then our own ksepGP7x7 (the 7x7 pyramid step): a thread walked 29 columns of seven texels, and on the large level that missed
+  the texture cache nearly every time (32 ms; with one read of seven 12.8, with every read in the cache 18.3; larger groups and
+  texelFetch gave nothing). `pyr7_locked` (lvmtl.c) runs the step as two kernels of a pixel a thread: seven texels across into a
+  half-float picture of the output's width, then seven down, with the kernel's weights and sampler. Compared value by value with
+  the kernel on 24 live pictures: at most one 8-bit step apart, in 0.1-0.4 % of the values. Level 0: 32.0 -> 8.9 ms, a picture's
+  listed work 124 -> 98 ms. `lv_pyr7=0`: the one kernel. The yuv conversion runs in groups of 16x16 too (8x8 took up to twice as long).
   All camera modes toured: no timeouts, pictures right.
