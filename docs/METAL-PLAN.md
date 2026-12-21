@@ -489,4 +489,7 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   half-float picture of the output's width, then seven down, with the kernel's weights and sampler. Compared value by value with
   the kernel on 24 live pictures: at most one 8-bit step apart, in 0.1-0.4 % of the values. Level 0: 32.0 -> 8.9 ms, a picture's
   listed work 124 -> 98 ms. `lv_pyr7=0`: the one kernel. The yuv conversion runs in groups of 16x16 too (8x8 took up to twice as long).
+  On the screen, the same userland, blur running (last 12 s): `lv_pyr7=0` 9.8 frames a second, longest gap 116 ms, GPU 72 % busy;
+  default 13.3, 88 ms, 61 %. The GPU is no longer the whole limit: what is left is spread over a dozen kernels of 5-10 ms
+  (split, composite, guided filter, masked blur, the lanczos scalings of 60 taps a pixel) and the waits between the commits.
   All camera modes toured: no timeouts, pictures right.
