@@ -22,6 +22,7 @@
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <sys/sysctl.h>
+#include <os/lock.h>
 
 #import "LVMetalObjects.h"
 
@@ -1273,6 +1274,80 @@ lv_default_depth(void)
 	return cso;
 }
 
+/*
+ * Where a process's GPU time goes (boot-arg lv_metal_prof=SECONDS, default 0: off): every kernel and every pass is then
+ * submitted and waited for by itself, and each period's sums are printed by name. The waits slow the process down: compare
+ * the parts, not the total.
+ */
+static unsigned
+lv_prof(void)
+{
+	static int every = -1;
+	if (every < 0) {
+		every = lv_bootarg("lv_metal_prof", 0);
+	}
+	return (unsigned)every;
+}
+static NSMutableDictionary<NSString *, NSMutableArray<NSNumber *> *> *lv_prof_sum;
+static NSMutableDictionary<NSNumber *, NSString *> *lv_prof_names;     /* a kernel's shader -> its name */
+static os_unfair_lock lv_prof_lock = OS_UNFAIR_LOCK_INIT;
+
+static void
+lv_prof_name(void *shader, NSString *name)
+{
+	os_unfair_lock_lock(&lv_prof_lock);
+	lv_prof_names = lv_prof_names ?: [NSMutableDictionary dictionary];
+	lv_prof_names[@((uintptr_t)shader)] = name ?: @"?";
+	os_unfair_lock_unlock(&lv_prof_lock);
+}
+
+static void
+lv_prof_add(NSString *name, void *shader, double seconds)
+{
+	static CFAbsoluteTime since;
+	NSArray *keys = nil;
+	NSDictionary *sums = nil;
+	const CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	double took = 0;
+	os_unfair_lock_lock(&lv_prof_lock);
+	if (shader != NULL) {
+		name = [NSString stringWithFormat:@"%@ %@", lv_prof_names[@((uintptr_t)shader)] ?: @"?", name];
+	}
+	lv_prof_sum = lv_prof_sum ?: [NSMutableDictionary dictionary];
+	NSMutableArray<NSNumber *> *v = lv_prof_sum[name];
+	if (v == nil) {
+		v = lv_prof_sum[name] = [NSMutableArray arrayWithObjects:@0, @0.0, nil];
+	}
+	v[0] = @(v[0].unsignedIntValue + 1);
+	v[1] = @(v[1].doubleValue + seconds);
+	if (since == 0) {
+		since = now;
+	}
+	if (now - since >= lv_prof()) {
+		took = now - since;
+		since = now;
+		sums = lv_prof_sum;
+		lv_prof_sum = nil;
+	}
+	os_unfair_lock_unlock(&lv_prof_lock);
+	if (sums == nil) {
+		return;
+	}
+	keys = [sums keysSortedByValueUsingComparator:^NSComparisonResult(NSArray<NSNumber *> *a, NSArray<NSNumber *> *b) {
+		return [b[1] compare:a[1]];
+	}];
+	double all = 0;
+	for (NSString *k in keys) {
+		all += ((NSArray<NSNumber *> *)sums[k])[1].doubleValue;
+	}
+	fprintf(stderr, "LVMetal: prof %.1f s: %.0f ms on the GPU in %lu kinds of work\n", took, all * 1e3, (unsigned long)keys.count);
+	for (NSUInteger i = 0; i < keys.count && i < 48; i++) {
+		NSArray<NSNumber *> *a = sums[keys[i]];
+		fprintf(stderr, "LVMetal: prof %6.0f ms %4u x %6.2f ms  %s\n", a[1].doubleValue * 1e3, a[0].unsignedIntValue,
+		    a[1].doubleValue * 1e3 / a[0].unsignedIntValue, [keys[i] UTF8String]);
+	}
+}
+
 /* ---- the render encoder: state; draws recorded for commit (stage 3), else counted ---- */
 @implementation LVRenderEncoder
 - (instancetype)initWithDevice:(id<MTLDevice>)device
@@ -2037,6 +2112,9 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 	d.block[2] = (unsigned)block.depth;
 	[_keep addObject:_pipe];
 	[_records addObject:[NSData dataWithBytes:&d length:sizeof(d)]];
+	if (lv_prof() != 0) {
+		lv_prof_name(d.cs.shader, _pipe->_name);
+	}
 }
 - (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t
 {
@@ -2418,6 +2496,16 @@ lv_thumb(id enc, unsigned commit)
 				static int ran;
 				for (NSData *r in ce->_records) {
 					if (compute < 0 || ran++ < compute) {
+						if (lv_prof() != 0) {
+							const struct lvmtl_dispatch *pd = r.bytes;
+							g->flush(1);
+							const CFAbsoluteTime p0 = CFAbsoluteTimeGetCurrent();
+							g->dispatch(pd);
+							g->flush(1);
+							lv_prof_add([NSString stringWithFormat:@"%ux%u by %ux%u", pd->grid[0] * pd->block[0],
+							    pd->grid[1] * pd->block[1], pd->block[0], pd->block[1]], pd->cs.shader, CFAbsoluteTimeGetCurrent() - p0);
+							continue;
+						}
 						g->dispatch(r.bytes);
 						/* a network (0.1 s a kernel) in one submission passed the GPU watchdog's 2 s; the display's
 						 * work gets in between too. lv_metal_split=N: so many kernels a submission, 0 all */
@@ -2447,6 +2535,17 @@ lv_thumb(id enc, unsigned commit)
 		draws += e.draws;
 		gpuDraws += e.gpuDraws;
 		if (g != NULL) {
+			if (lv_prof() != 0) {
+				g->flush(1);
+				const CFAbsoluteTime p0 = CFAbsoluteTimeGetCurrent();
+				whole &= [self lv_runPass:e gpu:g];
+				g->flush(1);
+				id<MTLTexture> pt = e.pass.colorAttachments[0].texture;
+				lv_prof_add([NSString stringWithFormat:@"%@ %lux%lu fmt %lu, %lu draws", e->_pipe != nil ? e->_pipe->_names : @"(clear)",
+				    (unsigned long)pt.width, (unsigned long)pt.height, (unsigned long)pt.pixelFormat, (unsigned long)e.draws], NULL,
+				    CFAbsoluteTimeGetCurrent() - p0);
+				continue;
+			}
 			whole &= [self lv_runPass:e gpu:g];
 			lv_diag_check(e, g);
 			continue;

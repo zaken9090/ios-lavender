@@ -473,3 +473,12 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   LEFTOVERS): other submissions in the ring, branch stack depth, wave count, GPU clock and voltage, SMMU faults and TLB
   flushes, memory load, program preload, full sync everywhere, the old join rule, sync before predicates, integer texel reads,
   fp16 off.
+- 2026-12-21, Portrait's blur on the GPU, where the time goes (`lv_metal_prof=SECONDS`, new: every kernel and pass submitted and
+  waited for by itself, the sums by name; off by default). A picture took ~139 ms of listed work: our ksepGP7x7 36, the guided
+  filter 27, the composite 15, the split 11, the masked blur 9, about 50 small ones. The group size does not matter (seven sizes tried by turns: iOS's
+  16x16 is near the best). What did: a kernel's `constant` arguments were SSBO loads made by every thread, 5-6 ns a pixel each.
+  They are constant registers now: `lv_params_to_consts` (lvlower.c) turns a load at a buffer pointer plus a constant below 128
+  bytes into a read of UBO 1, where the dispatch puts a copy of the buffer's first bytes behind the pointers. A buffer the GPU
+  wrote, or one with textures in its memory, gets the kernel with its loads left. `lv_params=0`: as before.
+  ms a picture: guided filter 27.0 -> 11.5, composite 14.9 -> 9.7, masked blur 9.3 -> 5.3, alpha 5.2 -> 3.4; together 139 -> 124.
+  ksepGP7x7 did not gain (about 200 texture reads a thread are its cost) and is now a third of the time.
