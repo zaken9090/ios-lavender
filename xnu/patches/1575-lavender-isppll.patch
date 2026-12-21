@@ -1,0 +1,56 @@
+From 1b3f68a4e66fe262ba8237b52460bc6d772b763e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 21 Dec 2026 21:17:26 +0000
+Subject: [PATCH] lavender: the ISP's tick stays even while it follows the
+ sensor
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 24 ++++++++++++++++++------
+ 1 file changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 62dd65e..becef9b 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -700,20 +700,32 @@ isp_arm(void)
+ 		next = now + 1;
+ 	}
+ 	/* lavender (mk_isplock.py): after the sensor's next frame rather than on the timer */
+-	static uint32_t lock = 1, lock_us = 2000, parsed;
++	static uint32_t lock = 1, lock_us = 2000, slew_us = 100, parsed;
+ 	if (!parsed) {
+ 		parsed = 1;
+ 		(void)PE_parse_boot_argn("lv_isp_lock", &lock, sizeof(lock));
+ 		(void)PE_parse_boot_argn("lv_isp_lock_us", &lock_us, sizeof(lock_us));
++		(void)PE_parse_boot_argn("lv_isp_slew_us", &slew_us, sizeof(slew_us));
+ 	}
+-	uint32_t sq = 0;
++	uint32_t sq = 0;                        /* (which frame it was: not needed here) */
+ 	const uint64_t w = lock ? lv_cam_vfe_when(&sq) : 0;
+ 	if (w != 0 && w <= now && now - w < 3 * period) {
+-		uint64_t m = 0, t;
++		/* lavender (mk_isppll.py): an even period, its phase moved a little a tick (uneven stamps lose preview frames) */
++		uint64_t m = 0, most = 0;
+ 		nanoseconds_to_absolutetime((uint64_t)lock_us * 1000, &m);
+-		t = sq != s_vfe_lastseq ? now + 1 : w + period + m;    /* a frame waiting: at once */
+-		if (t > now) {
+-			next = t;
++		nanoseconds_to_absolutetime((uint64_t)slew_us * 1000, &most);
++		if (next > now + 1) {
++			int64_t e = (int64_t)(next - (w + m)) % (int64_t)period;       /* how long after the wanted moment */
++			if (e > (int64_t)(period / 2)) {
++				e -= (int64_t)period;
++			} else if (e < -(int64_t)(period / 2)) {
++				e += (int64_t)period;
++			}
++			int64_t d = -e / 8;
++			d = d > (int64_t)most ? (int64_t)most : d < -(int64_t)most ? -(int64_t)most : d;
++			if ((int64_t)(next - now) + d > 0) {
++				next = (uint64_t)((int64_t)next + d);
++			}
+ 		}
+ 	}
+ 	thread_call_enter_delayed(s_isp_tc, next);
+-- 
+2.53.0
+

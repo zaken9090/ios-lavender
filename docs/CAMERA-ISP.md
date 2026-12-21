@@ -262,11 +262,20 @@ switch between the back and the front camera, Portrait at 18 frames a second):
   twice and 39 skipped in 300; Photo 11 twice. Now the next tick is set a little after the next frame is due (the last frame's
   time + a period + `lv_isp_lock_us`, 2000), at once when a frame waits, on the timer when the sensor is late: 0 and 0 in every
   mode. `lv_isp_lock=0`: the timer alone.
+  **This made the screen worse until 1575:** the ticks, and so the frames' time stamps, were no longer even, and CMCapture drops
+  a preview frame stamped less than ~15.8 ms after the one before: Slo-mo on the screen fell from 60.0 to 45-47 frames a second.
+  1575 keeps the timer's even period and moves its phase towards the sensor by at most `lv_isp_slew_us` (100) a tick:
+  | Slo-mo | on the screen | longest gap | sensor frames twice / skipped in 300 |
+  |---|---|---|---|
+  | timer (before 1569) | 60.0 | 26 ms | up to 38 / 39 |
+  | 1569 | 45-47 | 52 ms | 0 / 0 |
+  | 1575 | 60.0 | 19 ms | 0 / 0 |
 - **Black, not the test pattern (1566).** Before a mode's first frame the ISP drew its moving test bands; now a black picture
   (iOS shows its blur over it). `lv_isp_pattern=1`: the bands.
 - **The raw buffer's check (1571).** Each camera stop read the whole raw buffer (4 MB, not cached) a byte at a time; now one byte
   in 64. Front camera path 461 -> 132 ms, its first frame 800 -> 466 ms after the start.
-- **Portrait at 30 (1572, 1573).** The tick did the back camera's picture (13 ms), the telephoto's (9), the depth feed (19) and the
+- **Portrait's frames at 30 from the ISP (1572, 1573); on the screen still 7-8** once iOS draws the blur: the GPU is then ~78 %
+  busy at 647 MHz with it, whatever the ISP gives (the 50 a second of the first ten seconds is the interface moving). Open. The tick did the back camera's picture (13 ms), the telephoto's (9), the depth feed (19) and the
   second camera's colour picture (12) one after another. The colour picture is made on its own thread meanwhile (`lv_duo_par=0`:
   in line), from a cached map of the raw buffer (`lv_duo_cache=0`: the uncached one; 12 -> 3 ms), and the depth feed's shrink
   copies a line at a time into a cached line (19 -> 5 ms). 18.4 -> 30.0 frames a second.
@@ -298,3 +307,6 @@ The two belong together: the device tree's answer without the Metal device makes
 Checked on the bench: a panorama started and stopped with the phone still is saved, its thumbnail is right; all modes toured with
 Metal in the app: no timeouts, no crash, Portrait 30 frames a second; Panorama 23 (25 before its processor worked).
 Not checked: a real sweep (the phone has to be moved by hand); colour noise in the preview's dark corner during the take.
+
+**Measure what is seen.** The ISP's `tick` lines say how many frames iOS gets, not how many reach the panel. A change here counts
+only with the SWEET FPS lines (frames and the longest gap) of the same seconds; both mistakes above came from the tick lines alone.
