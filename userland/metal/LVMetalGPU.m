@@ -240,6 +240,9 @@ lv_gpu(void)
 		if (!lv_bootarg("glhwastc", 1)) {
 			setenv("FD_A5XX_ASTC", "0", 1);         /* as eagl (userland/gpu/patch_hwastc.py): no ASTC from the GPU */
 		}
+		if (!lv_bootarg("lv_endnop", 1)) {
+			setenv("FD_IR3_ENDNOP", "0", 1);        /* freedreno-a5xx-enddelay.patch: no delay before the end of compute programs */
+		}
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {
