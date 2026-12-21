@@ -282,3 +282,19 @@ thread of their own while the tick makes the preview; B takes the CPP first and 
 before it sends the frame, the next tick for A. The picture in pool 1 is one frame late (the first one is given twice). Own
 buffers (two developed pictures, one CPP output, 15 MB of the GPU pool). Once the pipeline has run, the CPP and the band threads
 each have a lock (one job at a time). 14 -> 25 frames a second. `lv_pano_pipe=0`: in line. Line: `LV ISP: pano pipe (60 frames)`.
+
+## Taking a panorama (2026-12-21)
+
+Panorama showed a preview but never saved a picture, and its preview stayed blurred for 3-6 s. Two causes, both on our side:
+- The Camera app makes its panorama processor only when MobileGestalt says "PanoramaCameraCapability"; that is `/product/camera`
+  `panorama` = 1 of the device tree, which ours lacked. The creation returned -1; the app then waited for the processor's picture
+  queue until a timeout (the blur) and had nothing to take a panorama with. `tools/adtflash.py` now sets it beside `flash`. After
+  the change one boot needs `lv_mgreset=1` (MobileGestalt caches the answers).
+- The panorama's noise reduction runs with Metal inside the Camera app. Without a device its output is empty, nobody checks it, and
+  the app died in a copy from address 0 at the shutter ("Lock Failure"). LVMetal's default process list now has `Camera`. Its
+  shaders were in the cache already (the same noise reduction as mediaserverd's).
+
+The two belong together: the device tree's answer without the Metal device makes the app crash at the shutter.
+Checked on the bench: a panorama started and stopped with the phone still is saved, its thumbnail is right; all modes toured with
+Metal in the app: no timeouts, no crash, Portrait 30 frames a second; Panorama 23 (25 before its processor worked).
+Not checked: a real sweep (the phone has to be moved by hand); colour noise in the preview's dark corner during the take.
