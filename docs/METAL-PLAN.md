@@ -457,3 +457,19 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   2. A buffer took and cleared its pages when it was made. Now at its first use (`lv_mtl_lazybuf`=1): the 1200 buffers of the 39
      portrait pipelines, which nothing reads or writes, cost nothing (40 -> ~1 MB).
   After the preparation mediaserverd stays at 54 MB; 0 kills, its CPU 100 -> 0 %.
+
+- 2026-12-21, GPU stops during Portrait photos ("submission N not done after 2007 ms", recovered by a reset; the photo was still
+  saved): in every boot, 3-17 stops per 2-4 photos, only while the photo's depth pipeline ran in a second mediaserverd thread
+  (0 in 64 000 preview runs of the same kernels). Each stop was attributed to the kernel of the hung submission: 25 of 26 were
+  our Gaussian pyramid kernel, the first run of a call far more often than repeats. At a stop the shader block only fetches
+  and walks flow control (wave control, fetch and join counters tick; ALU and texture requests 0).
+  Cause: ir3 (Mesa 25, tuned for newer Adreno) lets a branch land right on `(jp)end`; on the A512 a wave can then walk flow
+  control forever. Found by elimination: a `(rpt5)nop` before every instruction (IR3_DBG_FULLNOP) gave 0 stops, then only
+  before category-0 instructions, then only before the end (8 photos, 0 stops). A nop only before branches made it far
+  worse (21 stops in the preview), only behind repeated instructions did not help.
+  Fix: userland/mesa/freedreno-a5xx-enddelay.patch puts a `(rpt5)nop` before the end of A5xx compute programs (one per wave,
+  no measurable cost). Default on, boot-arg `lv_endnop=0` turns it off. Checked on userland 50728595042: 4 boots, 10 portrait
+  photos, 0 stops; with `lv_endnop=0` 2 boots, 4 photos, 3 stops. Ruled out on the way (each with its own runs, see
+  LEFTOVERS): other submissions in the ring, branch stack depth, wave count, GPU clock and voltage, SMMU faults and TLB
+  flushes, memory load, program preload, full sync everywhere, the old join rule, sync before predicates, integer texel reads,
+  fp16 off.
