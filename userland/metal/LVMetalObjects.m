@@ -2590,6 +2590,27 @@ lv_thumb(id enc, unsigned commit)
 								    kd->grid[0], kd->grid[1], kd->block[0], kd->block[1], (unsigned)bads, (unsigned)runs);
 							}
 						}
+						/* DIAG lv_kwarm=1: before each run of the pyramid step, a copy of it with one group, waited for: which of the two stands */
+						static int kwarm = -1;
+						if (kwarm < 0) {
+							kwarm = lv_bootarg("lv_kwarm", 0);
+						}
+						if (kwarm > 0 && [pk hasPrefix:@"ksepGP7x7"]) {
+							static _Atomic unsigned wruns, wbads;
+							struct lvmtl_dispatch w;
+							memcpy(&w, r.bytes, sizeof(w));
+							w.grid[0] = w.grid[1] = w.grid[2] = 1;
+							const CFAbsoluteTime w0 = CFAbsoluteTimeGetCurrent();
+							g->dispatch(&w);
+							g->flush(1);
+							const bool wbad = CFAbsoluteTimeGetCurrent() - w0 > 0.6;
+							wbads += wbad;
+							wruns++;
+							if (wbad || wruns % 250 == 0) {
+								fprintf(stderr, "LVMetal: kwarm: the one-group copy %s; %u of %u copies stood\n", wbad ? "STOOD" : "ran",
+								    (unsigned)wbads, (unsigned)wruns);
+							}
+						}
 						const bool slow = lv_bootarg("lv_kmark", 0) == 2;       /* DIAG: each alone, the slow ones told */
 						if (slow) {
 							m0 = CFAbsoluteTimeGetCurrent();
