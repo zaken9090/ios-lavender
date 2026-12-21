@@ -1,0 +1,76 @@
+From 29575d546783d9d38bd82e67f2461db0aecc33ff Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 21 Dec 2026 17:37:43 +0000
+Subject: [PATCH] lavender: the two-camera steps of the ISP's tick in detail
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index a9eefcd..7297ac5 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -135,6 +135,7 @@ static uint32_t s_isp_meta_ch = ~0u;
+ static uint32_t s_sync_tag, s_sync_of = 1;      /* both channels: this tick's number, how many frames carry it */
+ extern "C" uint64_t lv_cam_vfe_when(uint32_t *seq);    /* lavender (mk_isplock.py) */
+ static uint32_t s_vfe_lastseq, s_vfe_dup, s_vfe_skip;
++static uint64_t s_tk2[4];              /* lavender (mk_isptick2.py) tele, tele2, depth, duo colour */
+ static uint32_t s_isp_master;           /* the channel whose frames the preview shows (SetMaster) */
+ static bool s_series_tele;              /* the series asked for is the telephoto's, both run */
+ static bool s_isp_crop2;                /* the picture is the middle half of the sensor's: the telephoto's field */
+@@ -2691,6 +2692,7 @@ isp_duo_fill(SweetSurface *d)
+ 		}
+ 	}
+ 	static uint8_t line[2][2048] __attribute__((aligned(64)));
++	const uint64_t q0 = mach_absolute_time();      /* (mk_isptick2.py) */
+ 	uint8_t *yo = s_duo_pic, *co = s_duo_pic + DUO_W * DUO_H;
+ 	for (uint32_t y = 0; y < DUO_H; y++, yo += DUO_W) {
+ 		memcpy(line[0], raw + (uint64_t)(2 * y) * rs, DUO_W / 2 * 5);          /* (the buffer is not cached: whole lines) */
+@@ -2711,6 +2713,7 @@ isp_duo_fill(SweetSurface *d)
+ 			co += DUO_W;
+ 		}
+ 	}
++	s_tk2[3] += mach_absolute_time() - q0;          /* (mk_isptick2.py) */
+ 	/* the main camera sees 0.5413 of its 2000x1500 pixels in the second's 1296x972: 1082x812 */
+ 	const struct sweet_surface_plane *dy = &d->planes[0], *dc = &d->planes[1];
+ 	const uint32_t cw = 540, ch = 406;
+@@ -3124,13 +3127,20 @@ isp_second(uint32_t fno, uint64_t now, uint32_t wide)
+ 	}
+ 	SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid), *s2 = two ? sweet_surface_copy(b2.sid) : NULL;
+ 	SweetSurface *sw = sweet_surface_copy(wide);
++	const uint64_t q0 = mach_absolute_time();      /* (mk_isptick2.py) */
+ 	if (si != NULL) {
+ 		isp_tele_fill(si, sw, fno);
+ 	}
++	const uint64_t q1 = mach_absolute_time();
+ 	if (s2 != NULL) {
+ 		isp_tele_fill(s2, sw, fno);
+ 	}
++	const uint64_t q2 = mach_absolute_time();
+ 	isp_dep_feed(sw);               /* (mk_ispdepth.py) */
++	const uint64_t q3 = mach_absolute_time();
++	s_tk2[0] += q1 - q0;
++	s_tk2[1] += q2 - q1;
++	s_tk2[2] += q3 - q2;
+ 	OSSafeReleaseNULL(sw);
+ 	uint8_t *m = sm != NULL ? (uint8_t *)sm->kernelAddress() : NULL;
+ 	if (m != NULL) {
+@@ -3350,6 +3360,14 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 				LOG("t=%u tick (300 frames): main %llu, second %llu, duo %llu us a frame, %llu.%llu frames a second; "
+ 				    "sensor frames taken twice %u, skipped %u", isp_ms(), us[0], us[1], us[2], 300000000000ull / (us[3] ? us[3] : 1),
+ 				    3000000000000ull / (us[3] ? us[3] : 1) % 10, s_vfe_dup, s_vfe_skip);
++				uint64_t u2[4];                 /* (mk_isptick2.py) */
++				for (int i = 0; i < 4; i++) {
++					absolutetime_to_nanoseconds(s_tk2[i], &u2[i]);
++					u2[i] /= 300000;
++					s_tk2[i] = 0;
++				}
++				LOG("t=%u tick steps: telephoto %llu, its second picture %llu, depth feed %llu, second camera's colour %llu us",
++				    isp_ms(), u2[0], u2[1], u2[2], u2[3]);
+ 				s_vfe_dup = s_vfe_skip = 0;
+ 				tk_sum[0] = tk_sum[1] = tk_sum[2] = 0;
+ 				tk_n = 0;
+-- 
+2.53.0
+

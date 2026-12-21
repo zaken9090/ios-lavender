@@ -1,0 +1,113 @@
+From 33a5111c804034b7e17b86432a02339b2be0c798 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 21 Dec 2026 17:20:15 +0000
+Subject: [PATCH] lavender: the ISP's tick follows the sensor's frames
+
+---
+ bsd/dev/sweet_cam.c              | 12 ++++++++++++
+ iokit/Kernel/arm/LavenderIsp.cpp | 31 +++++++++++++++++++++++++++++--
+ 2 files changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 031310c..db95078 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1610,6 +1610,7 @@ static vm_offset_t vf_va[VF_NB];
+ static uint32_t vf_on, vf_w, vf_h, vf_gen, vf_prog, vf_cur, vf_first, vf_col_done, vf_ydone;
+ static uint32_t vf_frames, vf_starts;
+ static volatile uint32_t vf_latest = ~0u, vf_hold = ~0u, vf_seq;
++static volatile uint64_t vf_when;      /* lavender (mk_isplock.py) when the latest frame was complete */
+ static volatile uint32_t vf_want_w, vf_want_h, vf_want_x, vf_want_y, vf_want_cw, vf_want_ch, vf_want_full, vf_want_gen;
+ static volatile int32_t vf_ccm[9] = { 128, 0, 0, 0, 128, 0, 0, 0, 128 };   /* Q7, G B R order */
+ static volatile uint32_t vf_gain_g = 128, vf_gain_b = 128, vf_gain_r = 128, vf_col_gen;
+@@ -2261,6 +2262,7 @@ vf_irq(uint32_t s0)
+ 	if ((s0 & (1u << 11)) && vf_ydone && vf_cur < VF_NB) {  /* Y and CbCr of the frame are in its buffer */
+ 		vf_ydone = 0;
+ 		vf_latest = vf_cur;
++		vf_when = mach_absolute_time();         /* (mk_isplock.py) */
+ 		OSMemoryBarrier();
+ 		vf_seq++;
+ 		vf_frames++;
+@@ -2384,6 +2386,16 @@ lv_cam_vfe_colour(const int32_t m[9], uint32_t wr_, uint32_t wb_, uint32_t dg)
+ 
+ /* the newest whole NV12 frame (held until the next call): its physical address, size and number */
+ int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
++uint64_t
++lv_cam_vfe_when(uint32_t *seq)              /* lavender (mk_isplock.py) */
++{
++	if (!vf_on || vf_gen != vf_want_gen) {
++		return 0;
++	}
++	*seq = vf_seq;
++	return vf_when;
++}
++
+ int
+ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
+ {
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index aa1e4a7..a9eefcd 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -133,6 +133,8 @@ static uint32_t s_isp_po;               /* the pools the camera's frames go to:
+ static volatile uint32_t s_isp_still_req2;      /* stills asked for on the telephoto while both run */
+ static uint32_t s_isp_meta_ch = ~0u;
+ static uint32_t s_sync_tag, s_sync_of = 1;      /* both channels: this tick's number, how many frames carry it */
++extern "C" uint64_t lv_cam_vfe_when(uint32_t *seq);    /* lavender (mk_isplock.py) */
++static uint32_t s_vfe_lastseq, s_vfe_dup, s_vfe_skip;
+ static uint32_t s_isp_master;           /* the channel whose frames the preview shows (SetMaster) */
+ static bool s_series_tele;              /* the series asked for is the telephoto's, both run */
+ static bool s_isp_crop2;                /* the picture is the middle half of the sensor's: the telephoto's field */
+@@ -696,6 +698,23 @@ isp_arm(void)
+ 	if (next <= now) {
+ 		next = now + 1;
+ 	}
++	/* lavender (mk_isplock.py): after the sensor's next frame rather than on the timer */
++	static uint32_t lock = 1, lock_us = 2000, parsed;
++	if (!parsed) {
++		parsed = 1;
++		(void)PE_parse_boot_argn("lv_isp_lock", &lock, sizeof(lock));
++		(void)PE_parse_boot_argn("lv_isp_lock_us", &lock_us, sizeof(lock_us));
++	}
++	uint32_t sq = 0;
++	const uint64_t w = lock ? lv_cam_vfe_when(&sq) : 0;
++	if (w != 0 && w <= now && now - w < 3 * period) {
++		uint64_t m = 0, t;
++		nanoseconds_to_absolutetime((uint64_t)lock_us * 1000, &m);
++		t = sq != s_vfe_lastseq ? now + 1 : w + period + m;    /* a frame waiting: at once */
++		if (t > now) {
++			next = t;
++		}
++	}
+ 	thread_call_enter_delayed(s_isp_tc, next);
+ }
+ 
+@@ -1351,6 +1370,12 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+ 		s_vfe_neon++;
+ 		return false;
+ 	}
++	if (seq == s_vfe_lastseq) {                     /* lavender (mk_isplock.py) */
++		s_vfe_dup++;
++	} else if (seq - s_vfe_lastseq < 16) {
++		s_vfe_skip += seq - s_vfe_lastseq - 1;
++	}
++	s_vfe_lastseq = seq;
+ 	static struct {
+ 		uint64_t pa;
+ 		const uint8_t *va;
+@@ -3322,8 +3347,10 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 					us[i] /= 300000;
+ 				}
+ 				absolutetime_to_nanoseconds(now - tk_t0, &us[3]);
+-				LOG("t=%u tick (300 frames): main %llu, second %llu, duo %llu us a frame, %llu.%llu frames a second", isp_ms(),
+-				    us[0], us[1], us[2], 300000000000ull / (us[3] ? us[3] : 1), 3000000000000ull / (us[3] ? us[3] : 1) % 10);
++				LOG("t=%u tick (300 frames): main %llu, second %llu, duo %llu us a frame, %llu.%llu frames a second; "
++				    "sensor frames taken twice %u, skipped %u", isp_ms(), us[0], us[1], us[2], 300000000000ull / (us[3] ? us[3] : 1),
++				    3000000000000ull / (us[3] ? us[3] : 1) % 10, s_vfe_dup, s_vfe_skip);
++				s_vfe_dup = s_vfe_skip = 0;
+ 				tk_sum[0] = tk_sum[1] = tk_sum[2] = 0;
+ 				tk_n = 0;
+ 			}
+-- 
+2.53.0
+

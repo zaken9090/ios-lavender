@@ -1,0 +1,56 @@
+From 529f448b2d758f001e636e70f46a5c5252d3614d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 21 Dec 2026 18:31:12 +0000
+Subject: [PATCH] lavender: Portrait reads the second camera's raw frame
+ through a cached map
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index ac3d906..84bf47f 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -2672,6 +2672,38 @@ isp_duo_colour(void)                    /* lavender (mk_duopar.py) the second ca
+ 	if (lv_cam2_frame(&pa, &raw, &rw, &rh, &rs) == 0 || rw < 2 * DUO_W || rh < 2 * DUO_H) {
+ 		return false;
+ 	}
++	/* lavender (mk_duocache.py): through a cached map of the same buffer, its lines cleaned first */
++	static uint32_t cache = 1, parsed;
++	static struct {
++		uint64_t pa;
++		const uint8_t *va;
++	} dc[4];
++	if (!parsed) {
++		parsed = 1;
++		(void)PE_parse_boot_argn("lv_duo_cache", &cache, sizeof(cache));
++	}
++	const uint32_t span = rs * 2 * DUO_H;
++	for (unsigned i = 0; cache != 0 && i < 4; i++) {
++		if (dc[i].pa == pa) {
++			sweet_dcache_flush((vm_offset_t)dc[i].va, span);
++			raw = dc[i].va;
++			break;
++		}
++		if (dc[i].pa == 0) {
++			IOMemoryDescriptor *md = IOMemoryDescriptor::withAddressRange(pa, round_page(span),
++			    kIODirectionInOut | (kIOCopybackCache << kIOMemoryBufferCacheShift), TASK_NULL);
++			IOMemoryMap *map = md != NULL ? md->map(kIOMapCopybackCache) : NULL;
++			if (map != NULL) {
++				dc[i].va = (const uint8_t *)map->getVirtualAddress();      /* (kept for good, with md) */
++				dc[i].pa = pa;
++				sweet_dcache_flush((vm_offset_t)dc[i].va, span);
++				raw = dc[i].va;
++			} else {
++				OSSafeReleaseNULL(md);
++			}
++			break;
++		}
++	}
+ 	if (s_duo_pic == NULL) {
+ 		s_duo_pic = (uint8_t *)IOMallocAligned(DUO_W * DUO_H * 3 / 2, 64);
+ 		if (s_duo_pic == NULL) {
+-- 
+2.53.0
+

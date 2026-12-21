@@ -1,0 +1,40 @@
+From cd15cb4220593cf24c3b80487015b4ff355fbccb Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 21 Dec 2026 17:38:34 +0000
+Subject: [PATCH] lavender: the raw buffer's check at a path's end looks at one
+ byte in 64
+
+---
+ bsd/dev/sweet_cam.c | 10 +++++-----
+ 1 file changed, 5 insertions(+), 5 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index db95078..b91f2ef 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1251,17 +1251,17 @@ cam_rdi_off(void)
+ 	const uint8_t *b = (const uint8_t *)cr_buf;
+ 	uint32_t changed = 0, first = ~0u, last = 0;
+ 	uint64_t sum = 0;
+-	for (uint32_t i = 0; i < RDI_STRIDE * RDI_H; i++) {
++	for (uint32_t i = 0; i < RDI_STRIDE * RDI_H; i += 64) {      /* lavender (mk_rdiscan.py) one in 64: not cached */
+ 		if (b[i] != 0xa5) {
+-			changed++;
++			changed += 64;
+ 			first = first == ~0u ? i : first;
+ 			last = i;
+ 		}
+-		sum += b[i];
++		sum += 64u * b[i];
+ 	}
+ 	uint32_t beyond = 0;
+-	for (uint32_t i = RDI_STRIDE * RDI_H; i < RDI_BUF; i++) {
+-		beyond += b[i] != 0xa5;
++	for (uint32_t i = RDI_STRIDE * RDI_H; i < RDI_BUF; i += 64) {
++		beyond += b[i] != 0xa5 ? 64 : 0;
+ 	}
+ 	printf("LV CAM: rdi: bus %s; buffer: %u of %u bytes written (first %u, last %u), %u beyond the frame, mean %llu\n",
+ 	    halted ? "halted" : "NOT halted", changed, RDI_STRIDE * RDI_H, first, last, beyond, sum / (RDI_STRIDE * RDI_H));
+-- 
+2.53.0
+

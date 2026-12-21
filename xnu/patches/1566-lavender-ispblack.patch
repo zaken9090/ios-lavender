@@ -1,0 +1,50 @@
+From f93600704473bcd0f6553af31dc81b9036850136 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 21 Dec 2026 17:09:57 +0000
+Subject: [PATCH] lavender: a frame without a picture is black, not the test
+ pattern
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index a6014f2..8298e80 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -699,10 +699,16 @@ isp_arm(void)
+ 	thread_call_enter_delayed(s_isp_tc, next);
+ }
+ 
+-/* a moving pattern: luma bands that move every frame, chroma bands (one memset per row: cheap at 4032x3024) */
++/* a moving pattern: luma bands that move every frame, chroma bands (one memset per row: cheap at 4032x3024);
++ * lavender (mk_ispblack.py): black unless lv_isp_pattern=1 */
+ static void
+ isp_fill_pattern(SweetSurface *s, uint32_t fno)
+ {
++	static int pat = -1;
++	if (pat < 0) {
++		pat = 0;
++		PE_parse_boot_argn("lv_isp_pattern", &pat, sizeof(pat));
++	}
+ 	uint8_t *va = (uint8_t *)s->kernelAddress();
+ 	if (va == NULL || s->planeCount < 2) {
+ 		return;
+@@ -711,11 +717,11 @@ isp_fill_pattern(SweetSurface *s, uint32_t fno)
+ 	uint32_t yb = y->width * (y->bytesPerElement ? y->bytesPerElement : 1);
+ 	uint32_t cbw = c->width * (c->bytesPerElement ? c->bytesPerElement : 2);
+ 	for (uint32_t r = 0; r < y->height; r++) {
+-		memset(va + y->offset + (uint64_t)r * y->bytesPerRow, (int)(16 + ((r + fno * 16) % 256) * 219 / 255),
+-		    yb < y->bytesPerRow ? yb : y->bytesPerRow);
++		memset(va + y->offset + (uint64_t)r * y->bytesPerRow, pat ? (int)(16 + ((r + fno * 16) % 256) * 219 / 255) :
++		    s->pixelFormat == 0x34323066u ? 0 : 16, yb < y->bytesPerRow ? yb : y->bytesPerRow);       /* ('420f': full range) */
+ 	}
+ 	for (uint32_t r = 0; r < c->height; r++) {
+-		memset(va + c->offset + (uint64_t)r * c->bytesPerRow, (int)(64 + (r * 128) / (c->height ? c->height : 1)),
++		memset(va + c->offset + (uint64_t)r * c->bytesPerRow, pat ? (int)(64 + (r * 128) / (c->height ? c->height : 1)) : 128,
+ 		    cbw < c->bytesPerRow ? cbw : c->bytesPerRow);
+ 	}
+ 	sweet_dcache_flush((vm_offset_t)(va + y->offset), (unsigned)(c->offset + (uint64_t)c->bytesPerRow * c->height - y->offset));
+-- 
+2.53.0
+

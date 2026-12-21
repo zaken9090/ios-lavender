@@ -252,3 +252,23 @@ and the window on the sensor grows by as much so the picture keeps its shape. Ph
 frames (was 0), through the CPP; all processes 428 -> 387 % CPU. `lv_vfe_w16=0`: as before.
 Left with the telephoto on (sweetprof on kernel_task, 30 s of Photo): the telephoto's picture enlarged from the middle half of the
 back camera's (lv_neon_fit_part, two surfaces a frame) and a quarter-turn path; together ~1.8 cores more than without it.
+
+## Smoothness and mode switches (xnu 1566-1573, 2026-12-21)
+
+From the user's report (jerks in Photo and Square, a shake in Slo-mo at a normal frame rate, stripes at a mode switch, a slow
+switch between the back and the front camera, Portrait at 18 frames a second):
+- **The tick follows the sensor (1569).** The tick that hands a picture to iOS ran on its own timer and took the VFE's latest
+  frame; the two clocks drift, so now and then a frame went out twice and the next one was skipped. Slo-mo, timer: 38 frames
+  twice and 39 skipped in 300; Photo 11 twice. Now the next tick is set a little after the next frame is due (the last frame's
+  time + a period + `lv_isp_lock_us`, 2000), at once when a frame waits, on the timer when the sensor is late: 0 and 0 in every
+  mode. `lv_isp_lock=0`: the timer alone.
+- **Black, not the test pattern (1566).** Before a mode's first frame the ISP drew its moving test bands; now a black picture
+  (iOS shows its blur over it). `lv_isp_pattern=1`: the bands.
+- **The raw buffer's check (1571).** Each camera stop read the whole raw buffer (4 MB, not cached) a byte at a time; now one byte
+  in 64. Front camera path 461 -> 132 ms, its first frame 800 -> 466 ms after the start.
+- **Portrait at 30 (1572, 1573).** The tick did the back camera's picture (13 ms), the telephoto's (9), the depth feed (19) and the
+  second camera's colour picture (12) one after another. The colour picture is made on its own thread meanwhile (`lv_duo_par=0`:
+  in line), from a cached map of the raw buffer (`lv_duo_cache=0`: the uncached one; 12 -> 3 ms), and the depth feed's shrink
+  copies a line at a time into a cached line (19 -> 5 ms). 18.4 -> 30.0 frames a second.
+- Lines for this: `LV CAM: start: lib, power, sensor tables, module data, path` (1567), `LV ISP: tick (300 frames): main,
+  second, duo ... sensor frames taken twice, skipped` (1568, 1569) and `LV ISP: tick steps:` (1570).

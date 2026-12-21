@@ -1,0 +1,63 @@
+From fe78ec7723581ab18880be1b7e8d40f5aa59dfed Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 21 Dec 2026 17:18:00 +0000
+Subject: [PATCH] lavender: where a frame's time goes in the ISP's tick
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 8298e80..aa1e4a7 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -3229,6 +3229,8 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 	if (go) {
+ 		uint32_t fno = ++s_isp_fno;
+ 		uint64_t now = mach_absolute_time();
++		static uint64_t tk_sum[3], tk_t0;       /* lavender (mk_isptick.py) */
++		static uint32_t tk_n;
+ 		SweetSurface *si = sweet_surface_copy(bi.sid), *sm = sweet_surface_copy(bm.sid);
+ 		if (si != NULL) {
+ 			/* lavender (mk_ispdual.py): the video image, filled by the same conversion when it can be */
+@@ -3295,14 +3297,37 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+ 		ref[kIOAsyncCalloutFuncIndex] = (io_user_reference_t)bi.cb;
+ 		ref[kIOAsyncCalloutRefconIndex] = (io_user_reference_t)bi.refcon;
+ 		io_user_reference_t a[5] = { fno, 0, bm.sid, bi.sid, two ? b2.sid : 0 };
++		const uint64_t tk1 = mach_absolute_time();
++		uint64_t tk2 = tk1;
+ 		if (s_isp_run == 3) {
+ 			isp_second(fno, now, bi.sid);   /* lavender (mk_isptele.py) */
++			tk2 = mach_absolute_time();
+ 			SweetSurface *sw = s_duo && s_dep_asked ? sweet_surface_copy(bi.sid) : NULL;
+ 			if (sw != NULL) {               /* (mk_ispduo.py) */
+ 				(void)isp_duo_fill(sw);
+ 			}
+ 			OSSafeReleaseNULL(sw);
+ 		}
++		{                                       /* (mk_isptick.py) */
++			const uint64_t tk3 = mach_absolute_time();
++			tk_sum[0] += tk1 - now;
++			tk_sum[1] += tk2 - tk1;
++			tk_sum[2] += tk3 - tk2;
++			if (tk_n++ == 0) {
++				tk_t0 = now;
++			} else if (tk_n == 301) {
++				uint64_t us[4];
++				for (int i = 0; i < 3; i++) {
++					absolutetime_to_nanoseconds(tk_sum[i], &us[i]);
++					us[i] /= 300000;
++				}
++				absolutetime_to_nanoseconds(now - tk_t0, &us[3]);
++				LOG("t=%u tick (300 frames): main %llu, second %llu, duo %llu us a frame, %llu.%llu frames a second", isp_ms(),
++				    us[0], us[1], us[2], 300000000000ull / (us[3] ? us[3] : 1), 3000000000000ull / (us[3] ? us[3] : 1) % 10);
++				tk_sum[0] = tk_sum[1] = tk_sum[2] = 0;
++				tk_n = 0;
++			}
++		}
+ 		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvideo.py) */
+ 		if (++s_isp_sent <= 5 || s_isp_sent % 300 == 0) {
+ 			LOG("t=%u frame %u: image %u (pool %u) metadata %u -> %#x; buffers given back %u, waiting %u", isp_ms(), fno, bi.sid,
+-- 
+2.53.0
+
