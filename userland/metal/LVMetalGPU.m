@@ -261,6 +261,10 @@ lv_gpu(void)
 		if (lv_bootarg("lv_gpu_psync", 0) != 0) {
 			setenv("FD_IR3_PSYNC", "1", 1);
 		}
+		/* TRY (freedreno-a5xx-waves.patch): lv_gpu_csnoload=1 compute programs fetched from memory, not loaded ahead */
+		if (lv_bootarg("lv_gpu_csnoload", 0) != 0) {
+			setenv("FD_A5XX_CS_NOLOAD", "1", 1);
+		}
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {

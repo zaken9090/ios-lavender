@@ -21,16 +21,21 @@
  /* maybe move to fd5_program? */
  static void
  cs_program_emit(struct fd_context *ctx, struct fd_ringbuffer *ring, struct ir3_shader_variant *v) assert_dt
-@@ -30,6 +44,32 @@
+@@ -30,6 +44,37 @@
     if (instrlen > 32)
        instrlen = 0;
  
 +   unsigned lv_full = i->max_reg + 1, lv_half = i->max_half_reg + 1;
-+   static int lv_waves = -1, lv_alone;
++   static int lv_waves = -1, lv_alone, lv_noload;
 +   if (lv_waves < 0) {
 +      lv_alone = fd5_lv_env("FD_A5XX_CS_ALONE");
 +      lv_waves = fd5_lv_env("FD_A5XX_CS_WAVES");
++      lv_noload = fd5_lv_env("FD_A5XX_CS_NOLOAD");
 +   }
++   /* FD_A5XX_CS_NOLOAD=1: no program is loaded into the SP's instruction buffer ahead (BUFFER mode); the waves fetch it
++    * from memory through the instruction cache, as programs longer than 32 units always do */
++   if (lv_noload)
++      instrlen = 0;
 +   if (v->has_barrier || thrsz != TWO_QUADS || lv_full >= 48) {
 +      /* (a group that meets at a barrier needs all its waves at once: ir3_ra.c keeps those small) */
 +   } else if (lv_waves == 1) {
@@ -54,7 +59,7 @@
     OUT_PKT4(ring, REG_A5XX_SP_SP_CNTL, 1);
     OUT_RING(ring, 0x00000000); /* SP_SP_CNTL */
  
-@@ -42,7 +82,7 @@
+@@ -42,7 +87,7 @@
     OUT_RING(ring,
              A5XX_SP_CS_CTRL_REG0_THREADSIZE(thrsz) |
                 A5XX_SP_CS_CTRL_REG0_HALFREGFOOTPRINT(i->max_half_reg + 1) |
