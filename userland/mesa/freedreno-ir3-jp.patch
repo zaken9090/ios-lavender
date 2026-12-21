@@ -65,7 +65,7 @@
           mark_jp(block);
     }
  }
-@@ -1422,6 +1456,29 @@
+@@ -1422,6 +1456,39 @@
              struct ir3_builder build = ir3_builder_at(ir3_after_instr(instr));
              struct ir3_instruction *nop = ir3_NOP(&build);
              nop->flags |= IR3_INSTR_SS | IR3_INSTR_SY;
@@ -89,13 +89,23 @@
 +            struct ir3_builder build = ir3_builder_at(ir3_before_instr(instr));
 +            ir3_NOP(&build)->repeat = 5;
 +         }
++         /* bits 10-12: only before a branch (br, brao...), a jump, the end; bit 13: before any of them only behind a repeated instruction */
++         const struct ir3_instruction *prev = instr->node.prev != &block->instr_list ?
++            list_entry(instr->node.prev, struct ir3_instruction, node) : NULL;
++         if (((mask & 0x400) && is_flow(instr) && instr->opc != OPC_NOP && instr->opc != OPC_JUMP && instr->opc != OPC_END) || ((mask & 0x800) && instr->opc == OPC_JUMP) ||
++             ((mask & 0x1000) && instr->opc == OPC_END) ||
++             ((mask & 0x2000) && is_flow(instr) && instr->opc != OPC_NOP && prev &&
++              prev->repeat > 0)) {
++            struct ir3_builder build = ir3_builder_at(ir3_before_instr(instr));
++            ir3_NOP(&build)->repeat = 5;
++         }
 +         if ((cat == 5 && (mask & 0x100)) || (cat == 6 && (mask & 0x200))) {
 +            struct ir3_builder build = ir3_builder_at(ir3_after_instr(instr));
 +            ir3_NOP(&build)->repeat = 5;
           }
        }
     }
-@@ -1842,6 +1899,16 @@
+@@ -1842,6 +1909,16 @@
        dbg_nop_sched(ir, so);
     }
  
