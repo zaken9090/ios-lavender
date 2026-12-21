@@ -1084,6 +1084,8 @@ lv_integer(MTLPixelFormat f)
 				.lod_min = d.lodMinClamp, .lod_max = d.lodMaxClamp,
 			};
 			_cso = g->sampler_create(&sd);
+			snprintf(_lvdesc, sizeof(_lvdesc), "address %u %u %u, mag %u min %u mip %u, normalized %u, lod %g..%g", sd.s, sd.t, sd.r,
+			    sd.mag, sd.min, sd.mip, sd.normalized, (double)sd.lod_min, (double)sd.lod_max);
 		}
 	}
 	return self;
@@ -1911,6 +1913,25 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 		/* (ours, kernels/kernelNccMatch.comp: only the first row of a group works; 16 x 7 threads, a wave and three
 		 * quarters, stopped the GPU now and then) */
 		groups.height = block.height = 1;
+	}
+	if ([_pipe->_name isEqualToString:@"ksepGP7x7_4cf_0_1_half_half4"] || [_pipe->_name isEqualToString:@"k5x1RG1X1Yf"]) {
+		/* DIAG: the samplers MPS gives these (once each) */
+		static void *told[8];
+		id<MTLSamplerState> s0 = _samp[0];
+		void *key = (__bridge void *)s0;
+		bool seen = false;
+		for (int k = 0; k < 8; k++) {
+			seen |= told[k] == key;
+		}
+		if (!seen && [(id)s0 isKindOfClass:[LVSampler class]]) {
+			for (int k = 0; k < 8; k++) {
+				if (told[k] == NULL) {
+					told[k] = key;
+					break;
+				}
+			}
+			fprintf(stderr, "LVMetal: sampler of %s: %s\n", _pipe->_name.UTF8String, ((LVSampler *)s0)->_lvdesc);
+		}
 	}
 	if ([_pipe->_name isEqualToString:@"ksepGP7x7_4cf_0_1_half_half4"] && block.width > 32 && block.width % 32 == 0) {
 		/* (ours too: no memory or barrier of the group, so a wave at a time; in groups of 128 it stopped the GPU) */

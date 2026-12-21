@@ -78,6 +78,7 @@ NSUInteger lv_bpp(MTLPixelFormat f);
 @interface LVSampler : LVState {
 @public
 	void *_cso;
+	char _lvdesc[96];       /* DIAG: what it was made as */
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device descriptor:(MTLSamplerDescriptor *)d;
 @end
