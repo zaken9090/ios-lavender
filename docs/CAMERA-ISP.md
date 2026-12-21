@@ -272,3 +272,13 @@ switch between the back and the front camera, Portrait at 18 frames a second):
   copies a line at a time into a cached line (19 -> 5 ms). 18.4 -> 30.0 frames a second.
 - Lines for this: `LV CAM: start: lib, power, sensor tables, module data, path` (1567), `LV ISP: tick (300 frames): main,
   second, duo ... sensor frames taken twice, skipped` (1568, 1569) and `LV ISP: tick steps:` (1570).
+
+## Panorama in a pipeline (xnu 1574)
+
+Panorama streams 4032x3024 pictures (pool 1) by the still route every frame, beside the preview's picture (pool 4): A, VFE1
+develops the raw frame and the darks are faded (26 ms); B, the CPP's noise reduction and the enlargement (26-37 ms); then the
+preview (15 ms). One after another that was 14 frames a second. Now A of this frame and B of the frame before each run on a
+thread of their own while the tick makes the preview; B takes the CPP first and the preview's job follows; the tick waits for B
+before it sends the frame, the next tick for A. The picture in pool 1 is one frame late (the first one is given twice). Own
+buffers (two developed pictures, one CPP output, 15 MB of the GPU pool). Once the pipeline has run, the CPP and the band threads
+each have a lock (one job at a time). 14 -> 25 frames a second. `lv_pano_pipe=0`: in line. Line: `LV ISP: pano pipe (60 frames)`.
