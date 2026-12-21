@@ -1,0 +1,91 @@
+From a3b3e97fbe18bd5d002a90b2e5aa5fa855ae4c38 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Mon, 21 Dec 2026 15:36:38 +0000
+Subject: [PATCH] lavender: the ISPIF's interface commands keep each other
+
+---
+ bsd/dev/sweet_cam.c | 19 +++++++++++++------
+ 1 file changed, 13 insertions(+), 6 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 597c204..e21112d 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -782,6 +782,12 @@ cam_write_table(const struct cam_table *t, const char *what)
+ #define RDI_BUF         (4u << 20)
+ 
+ static vm_offset_t cr_phy, cr_csid, cr_ispif, cr_mux, cr_vfe, cr_vbif, cr_smmu, cr_buf;
++/* lavender (mk_ispifcmd.py): the ISPIF's interface commands since its reset; a command keeps the ones still waiting */
++static uint32_t cr_ispif_cmd = 0xffffffffu;
++#define ISPIF_CMD(shift, v) do { \
++	cr_ispif_cmd = (cr_ispif_cmd & ~(3u << (shift))) | ((uint32_t)(v) << (shift)); \
++	wr(cr_ispif, 0x248, cr_ispif_cmd); \
++} while (0)
+ static uint64_t cr_buf_pa;
+ 
+ /*
+@@ -1067,6 +1073,7 @@ cam_rdi_on(void)
+ 	}
+ 	wr(cr_ispif, 0x208, rd(cr_ispif, 0x208) | (1u << 27));
+ 	wr(cr_ispif, 0x008, 0x000f1fff);
++	cr_ispif_cmd = 0xffffffffu;             /* (mk_ispifcmd.py) */
+ 	bool ir = cam_irq_wait(cr_ispif, 0x21c, 1u << 27, 50);
+ 	for (unsigned i = 4; i-- > 0;) {
+ 		(void)cam_branch(csi0[i], false, "csi0 for the reset");
+@@ -1125,7 +1132,7 @@ cam_rdi_on(void)
+ 	wr(cr_ispif, 0x208, (rd(cr_ispif, 0x208) & ~0x03ffe000u) | 0x02492000u);
+ 	wr(cr_ispif, 0x230, 0x02492000u);
+ 	wr(cr_ispif, 0x01c, 1);
+-	wr(cr_ispif, 0x248, 0xfffffdffu);
++	ISPIF_CMD(8, 1);
+ 	/* CSID1: 4 lanes from PHY 1, RAW10 on VC 0 */
+ 	wr(cr_csid, 0x400 + 0x004, 0x00032103);
+ 	wr(cr_csid, 0x400 + 0x008, ((cam_front ? 2u : 1u) << 17) | 9);       /* the PHY */
+@@ -1221,7 +1228,7 @@ cam_rdi_off(void)
+ 	cr_path_up = 0;                         /* (mk_camwarm.py) */
+ 	wr(cr_phy, 0x814, 0);
+ 	wr(cr_phy, 0x818, 0);
+-	wr(cr_ispif, 0x248, 0xfffffcffu);
++	ISPIF_CMD(8, 0);
+ 	for (int i = 0; i < 100 && (rd(cr_ispif, 0x2d0) & 0xf) != 0xf; i++) {
+ 		IOSleep(1);
+ 	}
+@@ -1858,7 +1865,7 @@ vf_stop(void)
+ 	if (!vf_on) {
+ 		return;
+ 	}
+-	wr(cr_ispif, 0x248, 0xfffffffcu);               /* PIX0 off at the frame boundary */
++	ISPIF_CMD(0, 0);                /* PIX0 off at the frame boundary */
+ 	wr(cr_vfe, 0x478, 0);                           /* CAMIF off at the frame boundary */
+ 	delay(vf_empty ? 2000 : 70000);                 /* (mk_shotfast.py) the sensor is off already */
+ 	wr(cr_vfe, 0x478, 6);
+@@ -2211,7 +2218,7 @@ vf_start(void)
+ 	wr(cr_ispif, 0x244, (rd(cr_ispif, 0x244) & ~0x3u) | 1);
+ 	wr(cr_ispif, 0x254, 1);
+ 	wr(cr_ispif, 0x01c, 1);
+-	wr(cr_ispif, 0x248, 0xfffffffdu);
++	ISPIF_CMD(0, 1);
+ 	wr(cr_vfe, 0x47c, 0x40);
+ 	wr(cr_vfe, 0x478, 4);
+ 	wr(cr_vfe, 0x478, 1);
+@@ -3052,7 +3059,7 @@ c2_expose(void)
+ static void
+ c2_path_off(void)
+ {
+-	wr(cr_ispif, 0x248, 0xfcffffffu);               /* RDI1 off at the frame boundary */
++	ISPIF_CMD(24, 0);               /* RDI1 off at the frame boundary */
+ 	for (int i = 0; i < 50 && (rd(cr_ispif, 0x2d4) & 0xf) != 0xf; i++) {
+ 		IOSleep(2);
+ 	}
+@@ -3133,7 +3140,7 @@ c2_path_on(void)
+ 	wr(cr_mux, 0x028, rd(cr_mux, 0x028) & ~0xf0u);
+ 	wr(cr_ispif, 0x244, rd(cr_ispif, 0x244) & ~0x3000u);
+ 	wr(cr_ispif, 0x268, 1);
+-	wr(cr_ispif, 0x248, 0xfdffffffu);
++	ISPIF_CMD(24, 1);
+ 	/* CSID0: two lanes from PHY 0, RAW10 on VC 0 */
+ 	wr(cr_csid, 0x004, 0x00000101);
+ 	wr(cr_csid, 0x008, 9);
+-- 
+2.53.0
+

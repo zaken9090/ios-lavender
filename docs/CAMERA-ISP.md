@@ -231,3 +231,14 @@ the second picture.
 
 The renderer's shaders (five of iOS's libraries, 179 kernels) came into the local cache on 2026-12-20. Two are left out: one step of the
 photo depth filter (a buffer Iridium cannot type) and the colour cubes of the lighting effects.
+
+## The ISPIF's commands (xnu 1564)
+
+Portrait went black or stood still from its second use on (the first use after a boot worked): the main camera gave no start of
+frame while the second one streamed, iOS timed out on the stream every 2 s and started it again. The ISPIF's interface command
+register (0x248) has two bits an interface: PIX0 at bit 0, RDI0 at 8, RDI1 at 24; 0 = off at the frame boundary, 1 = on at the frame
+boundary, 3 = leave it. An "on" waits there for the interface's next frame. Each write put 3 into the other fields and so took back a
+command that still waited: the second camera's "RDI1 on" right after the main camera's "RDI0 on", and the pixel path's "PIX0 on" right
+after "RDI1 on". The second camera's first start was slow (its tables from the vendor partition, its buffers) and came after those
+frames. Now the register is written like the stock driver does it: a copy of all commands given since the ISPIF's reset.
+Check: Photo -> Portrait three times: no "Frame Receive Timeout", both cameras give frames each time.

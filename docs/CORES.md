@@ -156,3 +156,11 @@ back) is read again, whole by then, and the thread goes on at the right imp. Not
 Seen on the phone in run pk12172: a process met such an entry and went on.
 "LV OBJC: ... read half written" says it happened; lv_objctear=0: off. Other lock-free 16-byte pairs in iOS would have the
 same weakness; none is known.
+
+## Battery sag guard (xnu 1563, 2026-12-21)
+
+Under the camera's ~1 A an almost empty cell (gauge 3-4 %) sagged to 2.45-2.5 V and the phone went silent (brownout). At 90 % the
+same load stays at 3.95-3.99 V: the battery is not worn. The guard reads the PM660 fuel gauge (VBATT, IBATT) once a second while
+discharging: below `lv_vbat_lo` (2900 mV) the GPU is held at 300 MHz first, then the Gold cap steps down each second; above
+`lv_vbat_hi` (3300 mV) for 10 s it steps back up and the GPU hold ends at the top. Lines "LV BATTERY: ...". `lv_vbat_lo=0`: off.
+Checked at 90-93 %: never fired.
