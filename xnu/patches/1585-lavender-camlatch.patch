@@ -1,6 +1,6 @@
-From 180de2ee06be6842441c918b346e1c50053967a5 Mon Sep 17 00:00:00 2001
+From 0188a6643f67f29f8cdc87b08d3c3585649eca71 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 10:28:45 +0000
+Date: Tue, 22 Dec 2026 10:56:34 +0000
 Subject: [PATCH] lavender: the SWEET CAM line counts the panel's own frames
 
 ---

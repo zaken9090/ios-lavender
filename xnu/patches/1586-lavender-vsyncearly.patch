@@ -1,0 +1,71 @@
+From 91961876b2ef8dd9c2cde9aaba4cd5d78610ad8d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 10:56:35 +0000
+Subject: [PATCH] lavender: the vsync stamps iOS gets are a little earlier than
+ the tick
+
+---
+ bsd/dev/sweet_usb.c                   |  6 ++++++
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 21 +++++++++++++++++++--
+ 2 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index f5d12b6..34c07e2 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1611,6 +1611,12 @@ ud_rx_done(void)
+ 		if (ud_numbers(cmd + 12, &us, 1) == 1 && us >= 0) {
+ 			lv_cam_genlock_set((uint32_t)us);
+ 		}
++	} else if (strncmp(cmd, "lv:vsyncearly ", 14) == 0) {   /* lavender (mk_vsyncearly.py) */
++		extern void lv_fb_vsync_early(uint32_t us);
++		int us = -1;
++		if (ud_numbers(cmd + 14, &us, 1) == 1 && us >= 0) {
++			lv_fb_vsync_early((uint32_t)us);
++		}
+ 	} else if (strncmp(cmd, "lv:hold ", 8) == 0) {
+ 		ud_hold(cmd + 8);
+ 	} else if (strcmp(cmd, "lv:power") == 0) {
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index f59a36a..280c9c6 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -62,6 +62,17 @@ bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* Red
+  * one vsync after the next frame replaced it on the panel.
+  */
+ static uint64_t sweet_fps_tick;         /* mach time of the last vsync tick (SWEET FPS) */
++/* lavender (mk_vsyncearly.py): the stamps of the vsync notification are this long before the tick (mach units; ~0: not read) */
++static uint64_t lv_vsync_early = ~0ull;
++extern "C" void lv_fb_vsync_early(uint32_t us);
++void
++lv_fb_vsync_early(uint32_t us)
++{
++	uint64_t e = 0;
++	nanoseconds_to_absolutetime((uint64_t)(us <= 12000 ? us : 12000) * 1000, &e);
++	lv_vsync_early = e;
++	IOLog("SWEET FB: vsync stamps %u us early\n", us <= 12000 ? us : 12000);
++}
+ static uint32_t lv_lock_us_now;         /* lavender (mk_camlatch.py): the tick comes this long after the panel's frame start */
+ 
+ /* boot-arg sweetfb_nohold=1 (a test): frames on the panel are not marked in use */
+@@ -1591,9 +1602,15 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	 * halves -- the time of this refresh, the time it was presented, a counter. The counter came
+ 	 * first here: with CA_FORCE_TIMER its frame clock took the count for a time.
+ 	 */
++	if (lv_vsync_early == ~0ull) {          /* lavender (mk_vsyncearly.py) */
++		uint32_t us = 0;
++		PE_parse_boot_argn("sweetfb_vsync_early_us", &us, sizeof(us));
++		lv_fb_vsync_early(us);
++	}
++	const uint64_t stamp = now - lv_vsync_early;
+ 	uint64_t values[6] = {
+-		(uint32_t)now, (uint32_t)(now >> 32),
+-		(uint32_t)now, (uint32_t)(now >> 32),
++		(uint32_t)stamp, (uint32_t)(stamp >> 32),
++		(uint32_t)stamp, (uint32_t)(stamp >> 32),
+ 		(uint32_t)count, (uint32_t)(count >> 32),
+ 	};
+ 
+-- 
+2.53.0
+
