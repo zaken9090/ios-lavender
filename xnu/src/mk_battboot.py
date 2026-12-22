@@ -45,15 +45,21 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
 static volatile UInt32 lv_batt_boot = 2;        /* 2: the boot-arg not read yet */
 static uint64_t lv_batt_boot_t0;
 static uint32_t lv_batt_boot_s = 120;           /* the longest hold, s (lv_batt_boot) */
+static uint32_t lv_batt_boot_ms = 2000;         /* "charging" this long after the lock screen is shown (lv_batt_boot_ms) */
+static volatile UInt32 lv_batt_boot_asked;
+static uint64_t lv_batt_boot_at;                /* when to tell; 0 not known yet */
 static IOTimerEventSource *lv_batt_timer;
 
 extern "C" void
 sweet_battery_boot_release(void)
 {
-	if (OSCompareAndSwap(1, 0, &lv_batt_boot)) {
-		IOLog("SWEET BATTERY: the first lock screen is near: iOS is told the charging state now\\n");
+	if (lv_batt_boot == 1 && OSCompareAndSwap(0, 1, &lv_batt_boot_asked)) {
+		uint64_t d = 0;
+		nanoseconds_to_absolutetime((uint64_t)lv_batt_boot_ms * 1000000ull, &d);
+		lv_batt_boot_at = mach_absolute_time() + d;
+		IOLog("SWEET BATTERY: the first lock screen is shown: iOS is told the charging state in %u ms\\n", lv_batt_boot_ms);
 		if (lv_batt_timer != NULL) {
-			lv_batt_timer->setTimeoutMS(1);         /* a reading now, on the work loop */
+			lv_batt_timer->setTimeoutMS(lv_batt_boot_ms + 1);       /* a reading then, on the work loop */
 		}
 	}
 }
@@ -64,13 +70,17 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
 {
 	if (lv_batt_boot == 2) {
 		(void)PE_parse_boot_argn("lv_batt_boot", &lv_batt_boot_s, sizeof(lv_batt_boot_s));
+		(void)PE_parse_boot_argn("lv_batt_boot_ms", &lv_batt_boot_ms, sizeof(lv_batt_boot_ms));
 		lv_batt_boot_t0 = mach_absolute_time();
 		lv_batt_boot = lv_batt_boot_s != 0 ? 1 : 0;
 	}
 	if (lv_batt_boot == 1) {
+		const uint64_t now = mach_absolute_time();
 		uint64_t ns = 0;
-		absolutetime_to_nanoseconds(mach_absolute_time() - lv_batt_boot_t0, &ns);
-		if (ns > (uint64_t)lv_batt_boot_s * 1000000000ull) {
+		absolutetime_to_nanoseconds(now - lv_batt_boot_t0, &ns);
+		if (lv_batt_boot_at != 0 && now >= lv_batt_boot_at) {
+			(void)OSCompareAndSwap(1, 0, &lv_batt_boot);
+		} else if (ns > (uint64_t)lv_batt_boot_s * 1000000000ull) {
 			if (OSCompareAndSwap(1, 0, &lv_batt_boot)) {    /* no logo told us: not for ever */
 				IOLog("SWEET BATTERY: no first lock screen in %u s: iOS is told the charging state now\\n",
 				    lv_batt_boot_s);
@@ -112,9 +122,5 @@ extern "C" void sweet_battery_boot_release(void);      /* SweetBattery.cpp (mk_b
     ('''		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\\n", lv_logo_since(), lit);
 ''', '''		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\\n", lv_logo_since(), lit);
 		sweet_battery_boot_release();           /* lavender (mk_battboot.py) */
-'''),
-    ('''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\\n", lv_logo_since());
-''', '''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\\n", lv_logo_since());
-				sweet_battery_boot_release();           /* lavender (mk_battboot.py) */
 '''),
 ])
