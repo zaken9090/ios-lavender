@@ -454,7 +454,9 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   lv_cam_hold_us=4500, lv:camhold): a swap that brings a new 4:2:0 picture less than 4.5 ms before the panel's frame
   start waits until the start is past, so it is always the next frame that takes it; other swaps are untouched.
   Photo: 0-0.7 % uneven gaps (429 of 429 "two" in a 20 s window; 50 % with lv:camhold 0 in the same boot); Slo-mo: 543
-  of 543 pictures one refresh each, none replaced unseen (was 305 one / 90 two / 90 unseen). 1585 (mk_camlatch.py):
+  of 543 pictures one refresh each, none replaced unseen (was 305 one / 90 two / 90 unseen). Movies in Safari go
+  the same way: of ~1100 pictures in 18 s, 219-224 were replaced unseen (720p60 H.264, 360p, 1080p HEVC; 144 for the
+  upright 720p), none with the rule, all by the MDP without a copy. 1585 (mk_camlatch.py):
   the SWEET CAM line counts by the panel's frame starts (tick - sweetfb_lock_us), not by the tick: with the tick as
   the base a swap near it fell on either side whichever frame took it, which once made a tick 12 ms after the frame
   start look like a cure. 1584 (mk_camgenlock.py, lv_cam_genlock, lv_cam_genlock_us=8000, lv:camphase): at each
@@ -468,7 +470,10 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   write-combined: every load goes to the DRAM by itself. It now reads through the pool's cacheable view (the
   window's lines dropped from the cache first, the CPP writes behind it), and so does the depth feed. The telephoto
   step 10-11 -> 3-5 ms a frame; Video 27.7 frames a second with 20+ skipped in 10 s -> 29.9 with none, uneven gaps
-  20-30 % -> 3.5 %; kernel_task in Photo ~250 % -> ~160 %, in Video ~190 % -> ~100 %. 1466 (mk_torchlevel.py): PM660L takes the torch target
+  20-30 % -> 3.5 %; kernel_task in Photo ~250 % -> ~160 %, in Video ~190 % -> ~100 %. Twelve minutes of camera off
+  the charger (Photo 5, Video 4, Portrait 3 min; before -> after 1584-1587): Photo 3.32 -> 3.17 W, all CPU 402 ->
+  307 %; Video 3.14 -> 2.99 W, 296 -> 207 %; Portrait 3.83 -> 3.73 W, 355 -> 275 %; hottest sensor 57-62 C and
+  level the whole run (60-67 C before), no frame timeout. 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,
