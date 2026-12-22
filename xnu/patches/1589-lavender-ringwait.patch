@@ -1,0 +1,228 @@
+From 310b702c1d94bbf5c727ec5f692041a7d825d884 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 15:41:19 +0000
+Subject: [PATCH] lavender: the scaler's ring does not write over a picture
+ that waits for the panel
+
+---
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 124 +++++++++++++++++++++++++-
+ iokit/Kernel/arm/SweetFramebuffer.cpp |  10 +++
+ 2 files changed, 131 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index 48a3a1b..3ed06f1 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -219,9 +219,41 @@ clamp8(int v)
+ extern "C" uint64_t topaz_gpu_pool_alloc(uint64_t size, void **va);
+ extern "C" void topaz_gpu_pool_free(uint64_t pa, uint64_t size);
+ static uint64_t m2s_us(uint64_t t);
+-#define M2S_RING 5                      /* (mk_m2sring.py) */
++#define M2S_RING 12                     /* (mk_m2sring.py; mk_ringwait.py: five, up to twelve when none is free) */
+ static SweetSurface *s_ring[M2S_RING];
+ static uint32_t s_ring_next;
++/* lavender (mk_ringwait.py): 1 written, its swap has not come; 2 swapped, the display takes it; when that was */
++static volatile uint8_t s_ring_await[M2S_RING];
++static uint64_t s_ring_when[M2S_RING];
++static uint32_t s_ring_picks, s_ring_over, s_ring_busy_shown;
++static SweetSurface *volatile s_ring_busy;      /* the picture a transfer writes now */
++
++static bool
++m2s_ring_waits(int i, uint64_t now)
++{
++	uint64_t a = 0, b = 0;
++	nanoseconds_to_absolutetime(200ull * NSEC_PER_MSEC, &a);
++	nanoseconds_to_absolutetime(40ull * NSEC_PER_MSEC, &b);
++	return (s_ring_await[i] == 1 && now - s_ring_when[i] < a) || (s_ring_await[i] == 2 && now - s_ring_when[i] < b);
++}
++
++/* the display's swap brought this picture */
++extern "C" void lv_m2s_swapped(SweetSurface *s);
++void
++lv_m2s_swapped(SweetSurface *s)
++{
++	for (int i = 0; i < M2S_RING; i++) {
++		if (s_ring[i] == s && s != NULL) {
++			if (s_ring_busy == s) {
++				s_ring_busy_shown++;
++			}
++			if (s_ring_await[i] == 1) {
++				s_ring_when[i] = mach_absolute_time();
++				s_ring_await[i] = 2;
++			}
++		}
++	}
++}
+ static thread_call_t s_ring_tc;
+ 
+ static bool
+@@ -261,9 +293,51 @@ m2s_twin(SweetSurface *p)
+ 	if (w < 2 || h < 2 || (w & 1) || (h & 1) || p->planeCount < 2) {
+ 		return NULL;
+ 	}
+-	uint32_t i = s_ring_next++ % M2S_RING;
+-	for (int n = 1; n < M2S_RING && s_ring[i] != NULL && lv_fb_holds(s_ring[i]) != 0; n++) {      /* (mk_m2sring.py) */
++	/*
++	 * lavender (mk_ringwait.py): the next picture that the display does not hold and that does not wait for its swap;
++	 * none: an empty place (up to eight pictures), or the one that has waited longest
++	 */
++	static int await = -1;
++	if (await < 0) {
++		await = 1;
++		PE_parse_boot_argn("lv_m2s_await", &await, sizeof(await));
++	}
++	const uint64_t now = mach_absolute_time();
++	int pick = -1, empty = -1, waits = -1, have = 0;
++	uint32_t i = 0;
++	for (int n = 0; n < M2S_RING; n++) {
++		have += s_ring[n] != NULL;
++	}
++	for (int n = 0; n < M2S_RING && pick < 0; n++) {
+ 		i = s_ring_next++ % M2S_RING;
++		if (s_ring[i] == NULL) {
++			if (await == 0) {
++				pick = (int)i;          /* (as before: the ring's places in turn) */
++			}
++			empty = empty < 0 ? (int)i : empty;
++		} else if (lv_fb_holds(s_ring[i]) != 0) {
++			continue;
++		} else if (await != 0 && m2s_ring_waits((int)i, now)) {
++			waits = waits < 0 || s_ring_when[i] < s_ring_when[waits] ? (int)i : waits;
++		} else {
++			pick = (int)i;
++		}
++	}
++	if (pick < 0 && empty >= 0 && (have < 5 || waits >= 0 || await == 0)) {
++		pick = empty;                   /* (five first; more only when the others wait) */
++	}
++	if (pick < 0) {
++		pick = waits >= 0 ? waits : (int)i;
++	}
++	i = (uint32_t)pick;
++	s_ring_picks++;
++	if (s_ring[i] != NULL && m2s_ring_waits((int)i, now)) {
++		s_ring_over++;
++	}
++	if (s_ring_picks % 1800 == 0 && (s_ring_over | s_ring_busy_shown) != 0) {
++		IOLog("LV M2S: ring: of 1800 pictures %u written over one that waited for its swap, %u swapped while written (%d in "
++		    "the ring)\n", s_ring_over, s_ring_busy_shown, have);
++		s_ring_over = s_ring_busy_shown = 0;
+ 	}
+ 	SweetSurface *t = s_ring[i];
+ 	if (t != NULL && (t->width != w || t->height != h || t->pixelFormat != fmt)) {
+@@ -286,6 +360,12 @@ m2s_twin(SweetSurface *p)
+ 			}
+ 			pa = topaz_gpu_pool_alloc(size, &va);
+ 		}
++		if (pa == 0 && waits >= 0 && s_ring[waits] != NULL && s_ring[waits]->width == w && s_ring[waits]->height == h &&
++		    s_ring[waits]->pixelFormat == fmt) {
++			i = (uint32_t)waits;            /* (mk_ringwait.py) no room to grow: the one that waited longest */
++			t = s_ring[i];
++			s_ring_over++;
++		} else
+ 		if (pa == 0) {
+ 			static uint32_t told;
+ 			if (told++ < 4) {
+@@ -293,6 +373,7 @@ m2s_twin(SweetSurface *p)
+ 			}
+ 			return NULL;
+ 		}
++		if (t == NULL) {
+ 		/* (the height of both planes, so the memory covers them; the real height after) */
+ 		t = sweet_surface_create_physical(pa, w, h * 3 / 2, bpr, fmt);
+ 		if (t == NULL) {
+@@ -308,6 +389,9 @@ m2s_twin(SweetSurface *p)
+ 		t->scanoutPhys = pa;
+ 		t->poolSize = size;
+ 		s_ring[i] = t;
++		/* (mk_ringwait.py) black until it is written, not what the pool memory held */
++		memset(va, fmt == 0x34323066u ? 0 : 16, (size_t)bpr * h);
++		memset((uint8_t *)va + (size_t)bpr * h, 128, (size_t)bpr * h / 2);
+ 		static uint32_t told;
+ 		if (told++ < 3) {
+ 			const struct sweet_surface_plane *a = &p->planes[0], *b = &p->planes[1];
+@@ -316,6 +400,37 @@ m2s_twin(SweetSurface *p)
+ 			    p->pixelFormat >> 24, (p->pixelFormat >> 16) & 0xff, (p->pixelFormat >> 8) & 0xff, p->pixelFormat & 0xff,
+ 			    a->width, a->height, a->bytesPerRow, a->offset, b->width, b->height, b->bytesPerRow, b->offset, p->allocSize);
+ 		}
++		}
++	}
++	s_ring_when[i] = now;                   /* (mk_ringwait.py) */
++	s_ring_await[i] = 1;
++	s_ring_busy = t;
++	{
++		/* lv_m2s_first_ms: the first picture after a pause stays the one shown, for that long (a tool) */
++		static uint32_t first_ms = ~0u, first_id;
++		static uint64_t first_at, last_at;
++		if (first_ms == ~0u) {
++			first_ms = 0;
++			PE_parse_boot_argn("lv_m2s_first_ms", &first_ms, sizeof(first_ms));
++		}
++		if (first_ms != 0) {
++			uint64_t gap = 0, win = 0;
++			nanoseconds_to_absolutetime(300ull * NSEC_PER_MSEC, &gap);
++			nanoseconds_to_absolutetime((uint64_t)first_ms * NSEC_PER_MSEC, &win);
++			if (now - last_at > gap) {
++				first_id = t->id;
++				first_at = now;
++				IOLog("LV M2S: first picture %u of a preview (%ux%u), held %u ms\n", t->id, w, h, first_ms);
++			}
++			last_at = now;
++			if (now - first_at < win && first_id != t->id) {
++				t->retain();
++				sweet_surface_tags(t, p);
++				sweet_surface_709(t);
++				p->showID = first_id;
++				return t;
++			}
++		}
+ 	}
+ 	if (s_ring_tc == NULL) {
+ 		s_ring_tc = thread_call_allocate(m2s_ring_idle, NULL);
+@@ -1026,6 +1141,9 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 		t_in = t1 - t0;
+ 		t_work = t2 - t1;
+ 		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (s.va == cva ? "filtered, pool view" : "filtered");
++		if (pk != NULL && s_ring_busy == d.s) {
++			s_ring_busy = NULL;             /* (mk_ringwait.py) written */
++		}
+ 		sweet_surface_touch(d.s);
+ 	}
+ out:
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index bbd1d82..d4a728d 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -99,6 +99,7 @@ sweet_hold_set(SweetSurface **set, bool on)
+ class AppleCLCD;
+ static AppleCLCD *sweet_cons_fb;
+ extern "C" int lv_fb_holds(SweetSurface *s);    /* lavender (mk_m2sshown.py) */
++extern "C" void lv_m2s_swapped(SweetSurface *s);        /* LavenderM2Scaler.cpp (mk_ringwait.py) */
+ static void sweet_cons_show(void);
+ class OSDictionary;
+ static void sweet_bl_log(const char *who, OSDictionary *d);
+@@ -2302,12 +2303,21 @@ AppleCLCD::swap(const uint8_t *rec)
+ 				static uint32_t told;
+ 				memcpy(&shownRec[0x54 + 4 * i], &other, sizeof(other));
+ 				changed = true;
++				lv_m2s_swapped(z);              /* (mk_ringwait.py) the ring's picture has its swap */
+ 				if (told++ < 3) {
+ 					IOLog("SWEET FB: surface %u is shown as surface %u (lv-show)\n", sid, other);
+ 				}
+ 			}
+ 			if (z != NULL) {
+ 				z->release();
++			} else if (s != NULL && (s->pixelFormat == 0x70343230u || s->pixelFormat == 0x70663230u)) {
++				/* (mk_ringwait.py) a packed camera surface without its 8-bit picture: counted */
++				static uint32_t self, said;
++				self++;
++				if (self - said >= 30 || said == 0) {
++					IOLog("SWEET FB: %u packed camera pictures shown as themselves (surface %u names %u)\n", self, sid, other);
++					said = self;
++				}
+ 			}
+ 			if (s != NULL) {
+ 				s->release();
+-- 
+2.53.0
+

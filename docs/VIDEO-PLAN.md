@@ -483,7 +483,25 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   16 MB do not come from the GPU pool). With the first two 27.3 frames a second, with all three 30.0 and no frame
   skipped (stages 26 and 29.5 ms; the enlargement itself 21 -> 11 ms once the copy no longer takes the DRAM).
   The pipe's log line names the parts of both stages. (30.0 with the Gold cores at 1747 MHz or more; when the
-  camera's heat cap holds them at 1113 MHz the second stage is 34 ms and Panorama gives 26-28.) 1466 (mk_torchlevel.py): PM660L takes the torch target
+  camera's heat cap holds them at 1113 MHz the second stage is 34 ms and Panorama gives 26-28.)
+  **1589 (mk_ringwait.py, lv_m2s_await), the preview no longer trembles on movement:** in Slo-mo every picture
+  reached the panel one refresh after the other and still the picture trembled whenever the phone moved. The preview
+  goes through the scaler's ring of 8-bit pictures, and CoreAnimation shows a picture 2-4 frames after it was written
+  (40 ms on average from the write to its swap, 59 at most measured); with the three the display holds, a picture
+  is busy for 6-7 frames at 60 a second. The ring had five and skipped only those the display held, so the scaler
+  wrote over pictures that still waited in the queue: the panel showed a later moment in an earlier picture's place.
+  Now a picture is kept from its write until its swap (200 ms at most) and 40 ms after it, and the ring grows on
+  demand to twelve (when the pool has no room: the one that waited longest). Written over while waiting, of 1800
+  pictures: 18-40 with eight in the old order, 12-33 with eight protected, 7-15 with twelve at mode switches only,
+  none in steady Slo-mo. A new picture starts black. Two counters are logged: pictures written over, and packed
+  camera surfaces the display had to show as themselves (0-1 in a tour of ten modes). lv_m2s_first_ms=N is a tool:
+  the first picture after a pause stays on the panel for N ms, for a screenshot.
+  **1590 (mk_hotlinger.py), black preview after a quick switch:** the hot switch of 1581 leaves a request and sets
+  the standby's abort flag; the standby began by clearing that flag. A request that came between the end of the
+  stream and the start of the standby (iOS stops one camera and starts the other ~60 ms apart) was slept through for
+  up to 4 s; iOS gave up after 2 s, reopened the camera and asked again, and the new camera then streamed nothing:
+  a black preview in every mode until the next switch (3 of 6 tours at Time-lapse -> front camera, with and without
+  1589). The standby is now neither entered nor continued when the other camera is asked for: 4 of 4 tours clean. 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,

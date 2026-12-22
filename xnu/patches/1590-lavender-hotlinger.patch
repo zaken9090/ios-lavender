@@ -1,0 +1,37 @@
+From 86341ce712ac3bbbbc5161362016ec03357ce088 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 16:18:45 +0000
+Subject: [PATCH] lavender: a camera switch asked for just before the standby
+ is not slept through
+
+---
+ bsd/dev/sweet_cam.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index d06b0cd..7066e01 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1691,11 +1691,18 @@ cam_live_linger(uint32_t res, uint32_t front)
+ 	if (ms == 0) {
+ 		return false;
+ 	}
++	/*
++	 * lavender (mk_hotlinger.py): the other camera asked for already (cam_sw; its abort came before this standby
++	 * began and would be cleared here): no standby
++	 */
++	if (cam_sw != 0 && cam_sw != 0x10) {
++		return false;
++	}
+ 	cam_linger_abort = 0;
+ 	OSMemoryBarrier();
+ 	cam_lingering = 1;
+ 	OSMemoryBarrier();
+-	for (uint32_t t = 0; t < ms && cam_lingering == 1 && !cam_linger_abort; t += 5) {
++	for (uint32_t t = 0; t < ms && cam_lingering == 1 && !cam_linger_abort && (cam_sw == 0 || cam_sw == 0x10); t += 5) {
+ 		IOSleep(5);
+ 	}
+ 	if (OSCompareAndSwap(1, 0, &cam_lingering)) {
+-- 
+2.53.0
+
