@@ -1,6 +1,6 @@
-From 0fe844cd20aef03b33e458aaeb4551167463aee8 Mon Sep 17 00:00:00 2001
+From bbf1a5a06cf7d1b9e8dc74c755ae39ae9b07bf9b Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 02:46:45 +0000
+Date: Tue, 22 Dec 2026 02:49:58 +0000
 Subject: [PATCH] lavender: "charging" reaches iOS when the first lock screen
  is shown
 
