@@ -462,8 +462,13 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   lines longer or shorter (frame length register; an eighth of the error a frame, 2 % at most, the exposure leaves
   that room): the sensor runs 0.1 % off the panel otherwise and the phase walks through a refresh in ~9 s. Error
   +-0.5 ms on both cameras; with it Slo-mo has no repeated picture and the tick takes no sensor frame twice (11
-  in 45 s without). Still uneven: Video with the telephoto (the tick's work is 35 ms of 33: frames are skipped at
-  the source). 1466 (mk_torchlevel.py): PM660L takes the torch target
+  in 45 s without). **1587 (mk_telecache.py, lv_tele_cached):** Video with the telephoto still skipped frames at
+  the source: the tick's work was 21 + 11 ms of 33. The telephoto's frame is the middle half of the wide picture
+  enlarged twice, and it read that picture through the surface's kernel mapping, which for pool memory is
+  write-combined: every load goes to the DRAM by itself. It now reads through the pool's cacheable view (the
+  window's lines dropped from the cache first, the CPP writes behind it), and so does the depth feed. The telephoto
+  step 10-11 -> 3-5 ms a frame; Video 27.7 frames a second with 20+ skipped in 10 s -> 29.9 with none, uneven gaps
+  20-30 % -> 3.5 %; kernel_task in Photo ~250 % -> ~160 %, in Video ~190 % -> ~100 %. 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,

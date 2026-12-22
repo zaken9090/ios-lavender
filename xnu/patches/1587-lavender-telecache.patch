@@ -1,0 +1,73 @@
+From 57cfc177279454fadc81fe31a27e51abd152a947 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 12:23:07 +0000
+Subject: [PATCH] lavender: the telephoto picture reads the wide one through
+ the pool's cached view
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 35 ++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 13bc4c2..e4e9fd2 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -3296,6 +3296,30 @@ isp_dep_work(thread_call_param_t, thread_call_param_t)
+ 	s_dep.busy = 0;
+ }
+ 
++/*
++ * lavender (mk_telecache.py): bytes [off, off + len) of a pool surface for reading: the pool's cacheable view, those
++ * lines dropped from the cache first (the CPP wrote them into the DRAM behind it). NULL: not a pool surface, or
++ * lv_tele_cached=0. The surface's own kernel mapping is write-combined: every load from it goes to the DRAM by itself.
++ */
++static const uint8_t *
++isp_pool_read(SweetSurface *s, uint64_t off, uint64_t len)
++{
++	static int cached = -1;
++	if (cached < 0) {
++		cached = 1;
++		PE_parse_boot_argn("lv_tele_cached", &cached, sizeof(cached));
++	}
++	if (cached == 0 || s == NULL || !s->gpuPool || s->scanoutPhys == 0 || s->memory == NULL ||
++	    s->memory->getLength() >= (1ull << 31) || off + len > s->memory->getLength()) {
++		return NULL;
++	}
++	const uint8_t *cv = (const uint8_t *)topaz_gpu_pool_cached(s->scanoutPhys);
++	if (cv != NULL) {
++		sweet_dcache_flush((vm_offset_t)(cv + off), (unsigned)len);
++	}
++	return cv;
++}
++
+ /* both views of this tick, for the thread when it is free: main: the whole picture of the main camera */
+ static void
+ isp_dep_feed(SweetSurface *main)
+@@ -3312,6 +3336,11 @@ isp_dep_feed(SweetSurface *main)
+ 		return;
+ 	}
+ 	const struct sweet_surface_plane *y = &main->planes[0];
++	{                                       /* (mk_telecache.py) the middle half's rows through the cached view */
++		const uint8_t *cv = isp_pool_read(main, y->offset + (uint64_t)(y->height / 4) * y->bytesPerRow,
++		    (uint64_t)(y->height / 2) * y->bytesPerRow);
++		v = cv != NULL ? cv : v;
++	}
+ 	s_dep.busy = 1;
+ 	isp_dep_shrink(DEP_PIC(0), v + y->offset + (uint64_t)(y->height / 4) * y->bytesPerRow + y->width / 4, y->bytesPerRow, y->width / 2,
+ 	    y->height / 2);
+@@ -3444,6 +3473,12 @@ isp_tele_fill(SweetSurface *d, SweetSurface *w, uint32_t fno)
+ 		const uint32_t x0 = (y->width / 4) & ~1u, y0 = (y->height / 4) & ~1u;
+ 		const uint32_t g[8] = { y->bytesPerRow, c->bytesPerRow, (y->width / 2) & ~1u, (y->height / 2) & ~1u, dy->bytesPerRow,
+ 			                dc->bytesPerRow, dy->width & ~15u, dy->height & ~1u };
++		{                               /* (mk_telecache.py) the window's rows of both planes through the cached view */
++			const uint64_t from = y->offset + (uint64_t)y0 * y->bytesPerRow;
++			const uint64_t to = c->offset + (uint64_t)(y0 / 2 + g[3] / 2 + 1) * c->bytesPerRow;
++			const uint8_t *cv = to > from ? isp_pool_read(w, from, MIN(to, (uint64_t)w->allocSize) - from) : NULL;
++			sv = cv != NULL ? cv : sv;
++		}
+ 		if (isp_fit(sv + y->offset + (uint64_t)y0 * y->bytesPerRow + x0, sv + c->offset + (uint64_t)(y0 / 2) * c->bytesPerRow + x0,
+ 		    dv + dy->offset, dv + dc->offset, g)) {
+ 			sweet_dcache_flush((vm_offset_t)(dv + dy->offset), (unsigned)(dc->offset + (uint64_t)dc->bytesPerRow * dc->height -
+-- 
+2.53.0
+
