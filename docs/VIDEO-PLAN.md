@@ -501,7 +501,17 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   stream and the start of the standby (iOS stops one camera and starts the other ~60 ms apart) was slept through for
   up to 4 s; iOS gave up after 2 s, reopened the camera and asked again, and the new camera then streamed nothing:
   a black preview in every mode until the next switch (3 of 6 tours at Time-lapse -> front camera, with and without
-  1589). The standby is now neither entered nor continued when the other camera is asked for: 4 of 4 tours clean. 1466 (mk_torchlevel.py): PM660L takes the torch target
+  1589). The standby is now neither entered nor continued when the other camera is asked for: 4 of 4 tours clean.
+  **1591 (mk_nopacked.py, lv_fb_nopacked), no frame of stripes over the preview:** a packed 10-bit preview surface is
+  shown as the 8-bit picture it names; when that picture went back to the pool before the surface had its swap the
+  display showed the packed memory itself: one frame of stripes over the whole preview in Video, Slo-mo and
+  Time-lapse. It went back when the pool had no room for one more picture of the ring (Video keeps the pool full,
+  and since 1589 the ring asks for more on demand: then every picture the display did not hold was given back, eight
+  bare surfaces a mode), and when the first pictures of a mode with another size replaced the old ones. Now, with no
+  room, the ring takes the picture that waited longest, and a surface that names nothing is shown as the last 8-bit
+  picture once more (or its layer is left out when the size differs). Bare surfaces shown: 0 in four tours, two
+  Slo-mo runs and the regression. In 100 s of steady Slo-mo no picture is written over while it waits (the 12-31 of
+  the first 1800 are the pauses of the mode switches, the same with a larger pool reserve: lv_pool_keep_mb stays 24). 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,

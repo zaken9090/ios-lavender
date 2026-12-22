@@ -1,0 +1,86 @@
+From e991830cbd4ec5bf7a093412013f3670434cb86e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 20:19:43 +0000
+Subject: [PATCH] lavender: a packed camera picture is never shown as itself
+
+---
+ iokit/Kernel/arm/LavenderM2Scaler.cpp |  4 +++-
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 31 ++++++++++++++++++++++++---
+ 2 files changed, 31 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index 3ed06f1..9bfd250 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -350,7 +350,9 @@ m2s_twin(SweetSurface *p)
+ 		uint64_t size = ((uint64_t)bpr * h * 3 / 2 + PAGE_MASK) & ~(uint64_t)PAGE_MASK;
+ 		void *va = NULL;
+ 		uint64_t pa = topaz_gpu_pool_alloc(size, &va);
+-		if (pa == 0) {
++		/* (mk_nopacked.py) not when one that waits can be taken: giving them back leaves their surfaces bare */
++		if (pa == 0 && !(waits >= 0 && s_ring[waits] != NULL && s_ring[waits]->width == w && s_ring[waits]->height == h &&
++		    s_ring[waits]->pixelFormat == fmt)) {
+ 			/* (mk_ringfree.py) the ring's pictures that the display does not hold go back first */
+ 			for (int k = 0; k < M2S_RING; k++) {
+ 				if (s_ring[k] != NULL && lv_fb_holds(s_ring[k]) == 0) {
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index d4a728d..baa3976 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -100,6 +100,7 @@ class AppleCLCD;
+ static AppleCLCD *sweet_cons_fb;
+ extern "C" int lv_fb_holds(SweetSurface *s);    /* lavender (mk_m2sshown.py) */
+ extern "C" void lv_m2s_swapped(SweetSurface *s);        /* LavenderM2Scaler.cpp (mk_ringwait.py) */
++static uint32_t lv_last_twin;                           /* (mk_nopacked.py) the last 8-bit picture shown for a packed one */
+ static void sweet_cons_show(void);
+ class OSDictionary;
+ static void sweet_bl_log(const char *who, OSDictionary *d);
+@@ -2304,6 +2305,7 @@ AppleCLCD::swap(const uint8_t *rec)
+ 				memcpy(&shownRec[0x54 + 4 * i], &other, sizeof(other));
+ 				changed = true;
+ 				lv_m2s_swapped(z);              /* (mk_ringwait.py) the ring's picture has its swap */
++				lv_last_twin = other;           /* (mk_nopacked.py) */
+ 				if (told++ < 3) {
+ 					IOLog("SWEET FB: surface %u is shown as surface %u (lv-show)\n", sid, other);
+ 				}
+@@ -2311,11 +2313,34 @@ AppleCLCD::swap(const uint8_t *rec)
+ 			if (z != NULL) {
+ 				z->release();
+ 			} else if (s != NULL && (s->pixelFormat == 0x70343230u || s->pixelFormat == 0x70663230u)) {
+-				/* (mk_ringwait.py) a packed camera surface without its 8-bit picture: counted */
+-				static uint32_t self, said;
++				/*
++				 * (mk_ringwait.py) a packed camera surface without its 8-bit picture: counted;
++				 * (mk_nopacked.py) and not shown as it is: the last picture once more, or no camera layer
++				 */
++				static uint32_t self, said, again;
++				static int nopacked = -1;
++				if (nopacked < 0) {
++					nopacked = 1;
++					PE_parse_boot_argn("lv_fb_nopacked", &nopacked, sizeof(nopacked));
++				}
+ 				self++;
++				if (nopacked != 0) {
++					SweetSurface *q = lv_last_twin != 0 ? sweet_surface_copy(lv_last_twin) : NULL;
++					uint32_t put = 0;
++					if (q != NULL && q->gpuPool && q->width == s->width && q->height == s->height) {
++						put = lv_last_twin;
++						again++;
++					} else {
++						uint32_t mask = get32(shownRec, 0x104) & ~(1u << i);
++						memcpy(&shownRec[0x104], &mask, sizeof(mask));
++					}
++					memcpy(&shownRec[0x54 + 4 * i], &put, sizeof(put));
++					changed = true;
++					OSSafeReleaseNULL(q);
++				}
+ 				if (self - said >= 30 || said == 0) {
+-					IOLog("SWEET FB: %u packed camera pictures shown as themselves (surface %u names %u)\n", self, sid, other);
++					IOLog("SWEET FB: %u packed camera pictures without their 8-bit picture (surface %u): %u shown as the last "
++					    "one, %u left out\n", self, sid, again, nopacked != 0 ? self - again : 0);
+ 					said = self;
+ 				}
+ 			}
+-- 
+2.53.0
+
