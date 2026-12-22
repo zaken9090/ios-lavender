@@ -3,7 +3,7 @@
 Every buffer of selector 6 is remembered (surface, pool, refcon, time); a completion that names the surface forgets it.
 At ReturnAllUnusedBuffers the ones that are neither completed nor in the queue are printed, and the queue by pool and refcon.
 
-usage: python mk_ispacct.py XNU_TREE   (after mk_telestop.py)
+usage: python mk_ispacct.py XNU_TREE   (after mk_lingerrace.py)
 """
 import sys
 
@@ -90,40 +90,60 @@ sub('''		IOLockLock(s_isp_lock);
 		b.gen = s_isp_gen[ISP_TCH(b.pool)];     /* (mk_ispreturn.py) */
 ''')
 sub('''		LOG("t=%u gave back %u buffers (ReturnAllUnusedBuffers)", isp_ms(), isp_return_all(a0 == 1 ? 1 : 0));
-''', '''		LOG("t=%u gave back %u buffers (ReturnAllUnusedBuffers)", isp_ms(), isp_return_all(a0 == 1 ? 1 : 0));
-		if (s_acct_lock != NULL) {              /* lavender DIAG (mk_ispacct.py) */
-			static struct { uint32_t sid, pool, ms; uint64_t refcon; } out[ISP_NACCT];
-			uint32_t no = 0, shown = 0, inq = 0;
-			IOSimpleLockLock(s_acct_lock);
-			for (int i = 0; i < ISP_NACCT; i++) {
-				if (s_acct[i].sid != 0) {
-					out[no].sid = s_acct[i].sid;
-					out[no].pool = s_acct[i].pool;
-					out[no].ms = s_acct[i].ms;
-					out[no++].refcon = s_acct[i].refcon;
-				}
-			}
-			IOSimpleLockUnlock(s_acct_lock);
-			for (uint32_t i = 0; i < no; i++) {
-				bool q = false;
-				IOLockLock(s_isp_lock);
-				for (uint32_t j = 0; j < s_isp_nbuf && !q; j++) {
-					q = s_isp_buf[j].sid == out[i].sid;
-				}
-				IOLockUnlock(s_isp_lock);
-				if (q) {
-					inq++;
-					if (ISP_TCH(out[i].pool) == (a0 == 1 ? 1u : 0u) || (out[i].refcon & 0xfff) == 0) {
-						LOG("acct: still queued: surface %u pool %u refcon ..%05llx", out[i].sid, out[i].pool,
-						    (unsigned long long)(out[i].refcon & 0xfffff));
-					}
-				} else if (shown++ < 24) {
-					LOG("acct: NOT called back and not queued: surface %u pool %u refcon ..%05llx, sent %u ms ago", out[i].sid,
-					    out[i].pool, (unsigned long long)(out[i].refcon & 0xfffff), isp_ms() - out[i].ms);
-				}
-			}
-			LOG("acct: channel %u: %u sent and not called back, %u of them queued (table overflow %u)", a0 == 1 ? 1u : 0u, no, inq,
-			    s_acct_lost);
+''', '''		isp_acct_dump("before the return", a0 == 1 ? 1u : 0u);   /* lavender DIAG (mk_ispacct.py) */
+		LOG("t=%u gave back %u buffers (ReturnAllUnusedBuffers)", isp_ms(), isp_return_all(a0 == 1 ? 1 : 0));
+		isp_acct_dump("after the return", a0 == 1 ? 1u : 0u);
+''')
+sub('''/* lavender (mk_ispreturn.py): a new session: the buffers of a stopped one that nobody asked back are dropped */
+''', '''/* lavender DIAG (mk_ispacct.py): what is out, by receiver (refcon) and pool; the ones not in the queue one by one */
+static void
+isp_acct_dump(const char *when, uint32_t ch)
+{
+	static struct { uint32_t sid, pool, ms; uint64_t refcon; bool q; } out[ISP_NACCT];
+	uint32_t no = 0, shown = 0, inq = 0;
+	if (s_acct_lock == NULL) {
+		return;
+	}
+	IOSimpleLockLock(s_acct_lock);
+	for (int i = 0; i < ISP_NACCT; i++) {
+		if (s_acct[i].sid != 0) {
+			out[no].sid = s_acct[i].sid;
+			out[no].pool = s_acct[i].pool;
+			out[no].ms = s_acct[i].ms;
+			out[no++].refcon = s_acct[i].refcon;
 		}
+	}
+	IOSimpleLockUnlock(s_acct_lock);
+	IOLockLock(s_isp_lock);
+	for (uint32_t i = 0; i < no; i++) {
+		out[i].q = false;
+		for (uint32_t j = 0; j < s_isp_nbuf && !out[i].q; j++) {
+			out[i].q = s_isp_buf[j].sid == out[i].sid;
+		}
+		inq += out[i].q;
+	}
+	IOLockUnlock(s_isp_lock);
+	LOG("acct: channel %u %s: %u sent and not called back, %u of them queued (table overflow %u)", ch, when, no, inq, s_acct_lost);
+	for (uint32_t i = 0; i < no; i++) {
+		uint32_t same = 0, sq = 0;
+		bool first = true;
+		for (uint32_t j = 0; j < no; j++) {
+			if (out[j].refcon == out[i].refcon && out[j].pool == out[i].pool) {
+				same++;
+				sq += out[j].q;
+				first = first && j >= i;
+			}
+		}
+		if (first) {
+			LOG("acct:   refcon ..%05llx pool %u: %u (%u queued)", (unsigned long long)(out[i].refcon & 0xfffff), out[i].pool, same, sq);
+		}
+		if (!out[i].q && shown++ < 24) {
+			LOG("acct:   NOT queued: surface %u pool %u refcon ..%05llx, sent %u ms ago", out[i].sid, out[i].pool,
+			    (unsigned long long)(out[i].refcon & 0xfffff), isp_ms() - out[i].ms);
+		}
+	}
+}
+
+/* lavender (mk_ispreturn.py): a new session: the buffers of a stopped one that nobody asked back are dropped */
 ''')
 open(p, 'w', newline='').write(s)

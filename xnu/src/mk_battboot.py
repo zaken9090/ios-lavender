@@ -1,21 +1,23 @@
-"""lavender: "charging" reaches iOS when the first lock screen is near (patch 1576).
+"""lavender: "charging" reaches iOS when the first lock screen is shown (patch 1576).
 
-The user's report: two bolts on the battery icon of the first lock screen after the boot logo. The second one is the
-"Large_Bolt" view of the iPhone X charging animation of the status bar: battery state 0 -> 1 on a live status bar starts an
-expansion (0.3 s), a hold (3 s) and a collapse (0.3 s), each animation with a watchdog of 0.6 s. SpringBoard gets its first
-battery state right after its start-up, when its main thread is busiest; here that takes longer than on an iPhone, the watchdog
-ends the animation early ("Status bar animation took longer than expected and was ended early"), the view is kept and made
-opaque, and it stays until the next update of the status bar (7 of 11 boots; with lv_bootlogo_wake=0 the two bolts are there
-from the lock screen's first frame, 3 of 3).
+The user's report: two bolts on the battery icon of the first lock screen after the boot logo, and often no cellular item on
+the home screen. The second bolt is the "Large_Bolt" view of the iPhone X charging animation of the status bar: battery state
+0 -> 1 on a live status bar starts an expansion (0.3 s), a hold (3 s) and a collapse (0.3 s), each animation with a watchdog
+of 0.6 s, and the other items of that corner are hidden meanwhile. SpringBoard's status bar starts at "no battery state" and
+gets the real one a moment later, on its busiest seconds; here they are longer than an iPhone's, the watchdog ends the
+animation early, the view is kept and made opaque, and the hidden items may stay hidden (7 of 11 boots).
 
-A change from "on external power, not charging" (state 2) to "charging" (1) does not start that animation. So the driver
-tells iOS "charging" only when the boot logo is about to go: at iOS's display on under the logo, or when the lock screen is
-shown; until then it says "on external power, not charging", as a charger does in its first seconds. The change itself is an
-update of the status bar. Without those events (no logo) the hold ends lv_batt_boot seconds after the driver's start.
+A change from "on external power, not charging" (state 2) to "charging" (1) does not start that animation, nor does 0 -> 2.
+powerd's "Is Charging" is our IsCharging, but BatteryCenter also takes "Show Charging UI", which is AppleRawExternalConnected,
+as charging (a hold of IsCharging alone changed nothing: 8 of 16 boots with two bolts). So from its start until the first
+lock screen is shown the driver says: external power connected, raw external not yet, not charging - as a charger's first
+moments; then the measured state. The bolt comes with the lock screen, no animation, nothing else fires (chime, wake and the
+lock screen's charging view go by ExternalConnected, which stays true).
 
-Boot-arg: lv_batt_boot=N (120): the longest hold, seconds; 0: "charging" from the first reading, as before. (The first lock
-screen comes 45-60 s after the driver's start: a limit of 40 s ended the hold before SpringBoard was there, 2 of 4 boots
-had the two bolts again.)
+Not held when the battery is at 25 % or less: SpringBoard's Low Battery alert goes by IsCharging.
+
+Boot-args: lv_batt_boot=N (120): the longest hold, seconds from the driver's start; 0: no hold, as before.
+lv_batt_boot_ms=N (0): the state is told N ms after the lock screen is shown.
 
 usage: python mk_battboot.py XNU_TREE   (after mk_isppll.py)
 """
@@ -38,14 +40,14 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
     bool capable, bool charging, bool full, bool measured, bool currentValid)
 {
 ''', '''/*
- * lavender (mk_battboot.py): "charging" waits for the first lock screen (the status bar's charging animation, started by
- * the first battery state SpringBoard gets, is cut by its watchdog at start-up and leaves a second bolt).
- * 1 held, 0 told; sweet_battery_boot_release: the logo is about to go (SweetFramebuffer.cpp).
+ * lavender (mk_battboot.py): "charging" and the raw external flag wait for the first lock screen (the status bar's charging
+ * animation, started by a first battery state "charging", is cut by its watchdog at SpringBoard's start and leaves a second
+ * bolt). 1 held, 0 told; sweet_battery_boot_release: the lock screen is shown (SweetFramebuffer.cpp).
  */
 static volatile UInt32 lv_batt_boot = 2;        /* 2: the boot-arg not read yet */
 static uint64_t lv_batt_boot_t0;
 static uint32_t lv_batt_boot_s = 120;           /* the longest hold, s (lv_batt_boot) */
-static uint32_t lv_batt_boot_ms = 2000;         /* "charging" this long after the lock screen is shown (lv_batt_boot_ms) */
+static uint32_t lv_batt_boot_ms = 0;            /* "charging" this long after the lock screen is shown (lv_batt_boot_ms) */
 static volatile UInt32 lv_batt_boot_asked;
 static uint64_t lv_batt_boot_at;                /* when to tell; 0 not known yet */
 static IOTimerEventSource *lv_batt_timer;
@@ -68,6 +70,7 @@ void
 SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
     bool capable, bool charging, bool full, bool measured, bool currentValid)
 {
+	bool lv_batt_held = false;
 	if (lv_batt_boot == 2) {
 		(void)PE_parse_boot_argn("lv_batt_boot", &lv_batt_boot_s, sizeof(lv_batt_boot_s));
 		(void)PE_parse_boot_argn("lv_batt_boot_ms", &lv_batt_boot_ms, sizeof(lv_batt_boot_ms));
@@ -85,10 +88,16 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
 				IOLog("SWEET BATTERY: no first lock screen in %u s: iOS is told the charging state now\\n",
 				    lv_batt_boot_s);
 			}
+		} else if (!external || percent <= 25) {
+			(void)OSCompareAndSwap(1, 0, &lv_batt_boot);    /* nothing to hold, or the Low Battery alert's range */
 		} else {
 			charging = false;
+			lv_batt_held = true;
 		}
 	}
+'''),
+    ('''	putBool("AppleRawExternalConnected", external);
+''', '''	putBool("AppleRawExternalConnected", external && !lv_batt_held);       /* lavender (mk_battboot.py): "Show Charging UI" */
 '''),
     ('''			fTimerAdded = true;
 			fRunning = true;
