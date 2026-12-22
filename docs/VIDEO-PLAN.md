@@ -445,7 +445,25 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   level of the first (207 MB, 172 MB with the camera closed; was +15 MB a pause). **1583 (mk_poolkeep.py,
   lv_pool_keep_mb=24):** in Video and Slo-mo mediaserverd's 28-41 capture frames took pool memory up to its end
   (267-272 of 277 MB) and the ring, which comes after them, could still find none; 4:2:0 frames now stop 24 MB
-  before the end (a frame without pool memory costs a copy). 1466 (mk_torchlevel.py): PM660L takes the torch target
+  before the end (a frame without pool memory costs a copy). **1584-1586, even preview frames (2026-12-22):** Photo
+  showed 16-50 % of the gaps between preview pictures as pairs of one and three panel refreshes, Slo-mo lost a quarter
+  of its 60 pictures a second, although the frame tick skipped nothing. CoreAnimation shows a queued picture at the
+  refresh its display time names and wakes the render server a quarter of a refresh before it; here that swap reaches
+  the display driver 12-16 ms after the vsync tick, the presenter thread needs 1-3 ms more, and the MDP's flush fell
+  within a millisecond or two of the panel's frame start, on either side by chance. 1586 (mk_camhold.py,
+  lv_cam_hold_us=4500, lv:camhold): a swap that brings a new 4:2:0 picture less than 4.5 ms before the panel's frame
+  start waits until the start is past, so it is always the next frame that takes it; other swaps are untouched.
+  Photo: 0-0.7 % uneven gaps (429 of 429 "two" in a 20 s window; 50 % with lv:camhold 0 in the same boot); Slo-mo: 543
+  of 543 pictures one refresh each, none replaced unseen (was 305 one / 90 two / 90 unseen). 1585 (mk_camlatch.py):
+  the SWEET CAM line counts by the panel's frame starts (tick - sweetfb_lock_us), not by the tick: with the tick as
+  the base a swap near it fell on either side whichever frame took it, which once made a tick 12 ms after the frame
+  start look like a cure. 1584 (mk_camgenlock.py, lv_cam_genlock, lv_cam_genlock_us=8000, lv:camphase): at each
+  start of frame the live loop compares its moment with the panel's vsync tick and makes the sensor's frame a few
+  lines longer or shorter (frame length register; an eighth of the error a frame, 2 % at most, the exposure leaves
+  that room): the sensor runs 0.1 % off the panel otherwise and the phase walks through a refresh in ~9 s. Error
+  +-0.5 ms on both cameras; with it Slo-mo has no repeated picture and the tick takes no sensor frame twice (11
+  in 45 s without). Still uneven: Video with the telephoto (the tick's work is 35 ms of 33: frames are skipped at
+  the source). 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,

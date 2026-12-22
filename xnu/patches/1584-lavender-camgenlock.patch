@@ -1,0 +1,183 @@
+From 412527337c120c5059aad762be2056ea8dc0807a Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 11:45:17 +0000
+Subject: [PATCH] lavender: the sensor's frames in step with the panel's
+
+---
+ bsd/dev/sweet_cam.c                   | 78 ++++++++++++++++++++++++++-
+ bsd/dev/sweet_usb.c                   |  6 +++
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 10 ++++
+ 3 files changed, 92 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 7397846..d06b0cd 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1573,6 +1573,71 @@ cam_live_expose(uint32_t exp, uint32_t gain)
+ 	}
+ }
+ 
++/*
++ * lavender (mk_camgenlock.py): the sensor's frames in step with the panel's. At a start of frame: how long after the
++ * panel's last vsync tick it came, against the wanted moment (lv_cam_genlock_us; 120 frames a second: two to a panel
++ * frame). The frame gets an eighth of the error shorter or longer (2 % at most), by the frame length register.
++ * Returns the write's error.
++ */
++extern uint64_t lv_fb_vsync(uint32_t *period_us);       /* SweetFramebuffer.cpp */
++static uint32_t cam_gl = 1, cam_gl_us = 8000, cam_gl_parsed, cam_gl_force, cam_gl_pus;
++static int32_t cam_gl_e, cam_gl_trim;   /* the error (us, smoothed); the lines the frame has more now */
++#define CAM_GL_ROOM(vts)        (cam_gl ? (vts) / 50 + 2 : 0)   /* lines the exposure leaves for a shorter frame */
++
++void lv_cam_genlock_set(uint32_t us);
++void
++lv_cam_genlock_set(uint32_t us)
++{
++	cam_gl_parsed = 1;
++	cam_gl = us < 50000;
++	cam_gl_us = us < 50000 ? us : cam_gl_us;
++	printf("LV CAM: genlock %s, a frame starts %u us after the panel's tick\n", cam_gl ? "on" : "off", cam_gl_us);
++}
++
++static int
++cam_genlock(uint32_t vts)
++{
++	if (!cam_gl_parsed) {
++		cam_gl_parsed = 1;
++		(void)PE_parse_boot_argn("lv_cam_genlock", &cam_gl, sizeof(cam_gl));
++		(void)PE_parse_boot_argn("lv_cam_genlock_us", &cam_gl_us, sizeof(cam_gl_us));
++	}
++	const unsigned fps = cam_live_fps;
++	if (vts < 200 || vts > 0x7000 || (fps != 30 && fps != 60 && fps != 120)) {
++		return 0;
++	}
++	uint32_t pus = 0;
++	const uint64_t v = lv_fb_vsync(&pus), now = mach_absolute_time();
++	uint64_t ns = 0;
++	int32_t want = 0;
++	if (v != 0 && now >= v) {
++		absolutetime_to_nanoseconds(now - v, &ns);
++	}
++	cam_gl_pus = pus;
++	if (cam_gl && v != 0 && now >= v && ns < 100000000ull && pus >= 8000 && pus <= 20000) {
++		const int32_t mod = (int32_t)(fps > 60 ? pus * 60 / fps : pus);
++		int32_t e = (int32_t)((ns / 1000) % (uint32_t)mod) - (int32_t)(cam_gl_us % (uint32_t)mod);
++		if (e > mod / 2) {
++			e -= mod;
++		} else if (e < -mod / 2) {
++			e += mod;
++		}
++		/* smoothed (the loop sees a start of frame up to 2 ms late), but not across the wrap */
++		cam_gl_e = (e - cam_gl_e > mod / 2 || cam_gl_e - e > mod / 2) ? e : cam_gl_e + (e - cam_gl_e) / 4;
++		const int32_t line_ns = (int32_t)(1000000000u / fps / vts), most = (int32_t)(vts / 50);
++		want = -cam_gl_e * 1000 / 8 / (line_ns > 0 ? line_ns : 1);      /* later than wanted: shorter frames */
++		want = want > most ? most : want < -most ? -most : want;
++	}
++	if (!cam_gl_force && want - cam_gl_trim < 2 && cam_gl_trim - want < 2) {
++		return 0;
++	}
++	cam_gl_force = 0;
++	cam_gl_trim = want;
++	const uint32_t n = (uint32_t)((int32_t)vts + want);
++	uint8_t b[4] = { cam_front ? 0x38 : 0x03, cam_front ? 0x0e : 0x40, (uint8_t)(n >> 8), (uint8_t)n };
++	return cci_write(1, cam_front ? 0x36 : 0x10, b, 4);
++}
++
+ /* lavender (mk_camfast2.py): a marker in the frame's last bytes; still there at frame done: not written whole */
+ static void
+ cam_buf_mark(unsigned i)
+@@ -2972,7 +3037,7 @@ lv_cam_live_bias(int32_t ev)
+ 	}
+ 	uint32_t e = exp, g = gain;
+ 	if (ev != 0) {
+-		cam_ev(exp, gain, ev, cam_live_vts - 16, &e, &g);
++		cam_ev(exp, gain, ev, cam_live_vts - 16 - CAM_GL_ROOM(cam_live_vts), &e, &g);  /* (mk_camgenlock.py) */
+ 	} else {
+ 		exp = 0;
+ 	}
+@@ -3450,6 +3515,8 @@ cam_live_run(void)
+ 	uint32_t sof = 0, done = 0, ovf = 0, said = 0, nset = 0, vfrom = 2;
+ 	int werr = 0;
+ 	cam_live_up = 1;
++	cam_gl_force = 1;                       /* (mk_camgenlock.py) the table's frame length is in the sensor */
++	cam_gl_trim = 0;
+ 	(void)PE_parse_boot_argn("lv_vfe_pix", &vf_en, sizeof(vf_en));    /* lavender (mk_vfepix.py) */
+ 	while (cam_live_on && cam_sw == 0) {    /* (mk_camhot.py) */
+ 		uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
+@@ -3466,6 +3533,8 @@ cam_live_run(void)
+ 		}
+ 		if (done >= 2 && OSCompareAndSwap(1, 2, &sh_state)) {  /* (mk_shot12.py) */
+ 			(void)cam_shot(lres, exp, gain, cr_bufs_pa[bprog]);
++			cam_gl_force = 1;               /* (mk_camgenlock.py) the mode's table came back */
++			cam_gl_trim = 0;
+ 			vfrom = done + 2;
+ 			continue;
+ 		}
+@@ -3490,6 +3559,7 @@ cam_live_run(void)
+ 			wr(cr_vfe, 0x0a4, (uint32_t)cr_bufs_pa[bprog]);
+ 			wr(cr_vfe, 0x0ac, (uint32_t)cr_bufs_pa[bprog]);
+ 			wr(cr_vfe, 0x4ac, 2);
++			werr |= cam_genlock(vts) << 16;         /* (mk_camgenlock.py) */
+ 		}
+ 		if (ae && (exp != cam_live_want_exp || gain != cam_live_want_gain)) {
+ 			exp = cam_live_want_exp;
+@@ -3538,6 +3608,10 @@ cam_live_run(void)
+ 			printf("LV CAM: live: %u s: start of frame %u, frames written %u (torn %u, %u buffers), overflow %u; exposure %u "
+ 			    "gain 0x%x (%u writes, errors 0x%x; the sensor has 0x%x 0x%x)\n", said, sof, done, torn, cr_nb, ovf, exp, gain,
+ 			    nset, werr, re, rg);
++			if (cam_gl) {                   /* (mk_camgenlock.py) */
++				printf("LV CAM: genlock: a frame starts %d us from the wanted moment (%u us after the panel's tick of "
++				    "%u us), frame %+d lines of %u\n", cam_gl_e, cam_gl_us, cam_gl_pus, cam_gl_trim, vts);
++			}
+ 		}
+ 		IOSleep(2);
+ 	}
+@@ -4885,7 +4959,7 @@ uint32_t lv_cam_live_ae(uint32_t lin16);
+ uint32_t
+ lv_cam_live_ae(uint32_t lin16)
+ {
+-	uint32_t vts = cam_live_vts, maxexp = vts - 16, target = 1000;
++	uint32_t vts = cam_live_vts, maxexp = vts - 16 - CAM_GL_ROOM(vts), target = 1000;       /* (mk_camgenlock.py) */
+ 	(void)PE_parse_boot_argn("lv_cam_maxexp", &maxexp, sizeof(maxexp));
+ 	(void)PE_parse_boot_argn("lv_cam_aetarget", &target, sizeof(target));
+ 	uint32_t p10 = vts * cam_live_fps / 100;        /* lines in 10 ms (mk_camhfr.py: at the sensor's rate) */
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index fef0c61..f5d12b6 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1605,6 +1605,12 @@ ud_rx_done(void)
+ 		char name[MAXCOMLEN + 1];
+ 		strlcpy(name, cmd + 9, sizeof(name));
+ 		proc_iterate(PROC_ALLPROCLIST, lv_vmmap_one, name, NULL, NULL);    /* (mk_lvvmmap.py) */
++	} else if (strncmp(cmd, "lv:camphase ", 12) == 0) {     /* lavender (mk_camgenlock.py) */
++		extern void lv_cam_genlock_set(uint32_t us);
++		int us = -1;
++		if (ud_numbers(cmd + 12, &us, 1) == 1 && us >= 0) {
++			lv_cam_genlock_set((uint32_t)us);
++		}
+ 	} else if (strncmp(cmd, "lv:hold ", 8) == 0) {
+ 		ud_hold(cmd + 8);
+ 	} else if (strcmp(cmd, "lv:power") == 0) {
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index c06b919..8cf16ee 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -4232,6 +4232,16 @@ sweet_fb_bllog_diag(int lines)
+ }
+ #endif /* SWEET */
+ 
++/* lavender (mk_camgenlock.py): the last vsync tick (mach time) and the panel's period */
++extern "C" uint64_t lv_fb_vsync(uint32_t *period_us);
++uint64_t
++lv_fb_vsync(uint32_t *period_us)
++{
++	AppleCLCD *fb = sweet_cons_fb;
++	*period_us = fb != NULL && fb->fVLock && fb->fPanelUS != 0 ? fb->fPanelUS : SWEET_FB_VSYNC_US;
++	return sweet_fps_tick;
++}
++
+ /* lavender (mk_m2sshown.py): is the surface on the panel? 1 pending, 2 shown, 4 replaced at the last vsync */
+ extern "C" int
+ lv_fb_holds(SweetSurface *s)
+-- 
+2.53.0
+

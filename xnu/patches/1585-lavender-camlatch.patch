@@ -1,0 +1,64 @@
+From a0c200e83c22e9c74fe16cc0742425e83e3ed718 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 11:45:17 +0000
+Subject: [PATCH] lavender: the SWEET CAM line counts the panel's own frames
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 8cf16ee..f59a36a 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -62,6 +62,7 @@ bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* Red
+  * one vsync after the next frame replaced it on the panel.
+  */
+ static uint64_t sweet_fps_tick;         /* mach time of the last vsync tick (SWEET FPS) */
++static uint32_t lv_lock_us_now;         /* lavender (mk_camlatch.py): the tick comes this long after the panel's frame start */
+ 
+ /* boot-arg sweetfb_nohold=1 (a test): frames on the panel are not marked in use */
+ static bool
+@@ -1769,6 +1770,7 @@ AppleCLCD::vsyncNext(void)
+ 		if (lock_us == 0 || lock_us > 12000) {
+ 			lock_us = 300;
+ 		}
++		lv_lock_us_now = lock_us;       /* (mk_camlatch.py) */
+ 	}
+ 	uint32_t next = left + lock_us;
+ 	/* lavender (mk_vlock60.py): 12 ms was for a 127 Hz panel (every second frame); a 60 Hz one gets every frame */
+@@ -1987,6 +1989,22 @@ lv_cam_surface(SweetSurface *s)
+  * lavender (mk_camgaps.py): the camera layer's pictures as the panel gets them: a swap whose camera surface is another
+  * one, and the panel periods since the last such swap (sweetfps=1: the SWEET CAM line, once a second)
+  */
++/* lavender (mk_camlatch.py): the panel frame start that latches what is flushed at t (the vsync tick follows the panel) */
++static uint64_t
++lv_latch_after(uint64_t t)
++{
++	AppleCLCD *fb = sweet_cons_fb;
++	const uint64_t tick = sweet_fps_tick;
++	uint64_t p = 0, l = 0;
++	if (fb == NULL || tick == 0 || !fb->fVLock || fb->fPanelUS == 0 || lv_lock_us_now == 0) {
++		return tick != 0 ? tick : t;
++	}
++	nanoseconds_to_absolutetime((uint64_t)fb->fPanelUS * 1000, &p);
++	nanoseconds_to_absolutetime((uint64_t)lv_lock_us_now * 1000, &l);
++	const uint64_t s = tick - l;            /* the panel's frame start before that tick */
++	return t <= s || p == 0 ? s : s + ((t - s) / p + 1) * p;
++}
++
+ static void
+ lv_cam_gaps(uint32_t id)
+ {
+@@ -2001,7 +2019,7 @@ lv_cam_gaps(uint32_t id)
+ 		return;
+ 	}
+ 	was = id;
+-	const uint64_t now = sweet_fps_tick != 0 ? sweet_fps_tick : mach_absolute_time();
++	const uint64_t now = lv_latch_after(mach_absolute_time());       /* (mk_camlatch.py) */
+ 	uint64_t gap = 0, ns = 0;
+ 	if (last != 0 && now >= last) {
+ 		absolutetime_to_nanoseconds(now - last, &gap);
+-- 
+2.53.0
+
