@@ -1,6 +1,6 @@
-From a145bcfcb2df80ddd13fa95ff565cd14f8331de1 Mon Sep 17 00:00:00 2001
+From 7935fb0fce4d3fe6e718a98cf24ff987368cca2a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 10:56:35 +0000
+Date: Tue, 22 Dec 2026 11:19:51 +0000
 Subject: [PATCH] lavender DIAG: who holds the GPU pool (lv:pool)
 
 ---
@@ -10,12 +10,12 @@ Subject: [PATCH] lavender DIAG: who holds the GPU pool (lv:pool)
  3 files changed, 125 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
-index 34c07e2..f6b5846 100644
+index 41e4e6f..a78d109 100644
 --- a/bsd/dev/sweet_usb.c
 +++ b/bsd/dev/sweet_usb.c
 @@ -1617,6 +1617,11 @@ ud_rx_done(void)
- 		if (ud_numbers(cmd + 14, &us, 1) == 1 && us >= 0) {
- 			lv_fb_vsync_early((uint32_t)us);
+ 		if (ud_numbers(cmd + 11, &us, 1) == 1 && us >= 0) {
+ 			lv_fb_cam_hold((uint32_t)us);
  		}
 +	} else if (strcmp(cmd, "lv:pool") == 0) {       /* lavender DIAG (mk_poolwho.py) */
 +		extern void lv_pool_who(void);

@@ -1,6 +1,6 @@
-From 329dbe71cf4e6b9f59dfe481b879c7f6c0055793 Mon Sep 17 00:00:00 2001
+From 3758c323b61d7e0b578ae6252cbf5ba09962dbb3 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 10:56:37 +0000
+Date: Tue, 22 Dec 2026 11:19:52 +0000
 Subject: [PATCH] lavender DIAG: where a camera picture's time goes between the
  ISP and the panel
 
@@ -54,10 +54,10 @@ index bc4ba6b..c5b1ee4 100644
  out:
  	/* lavender (mk_m2slog.py): past the budget, failures and the first transfer of each kind (sizes, formats) */
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 280c9c6..cbb3c9c 100644
+index bbd1d82..589912a 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -2022,9 +2022,108 @@ lv_latch_after(uint64_t t)
+@@ -2005,9 +2005,108 @@ lv_latch_after(uint64_t t)
  	return t <= s || p == 0 ? s : s + ((t - s) / p + 1) * p;
  }
  
@@ -166,7 +166,7 @@ index 280c9c6..cbb3c9c 100644
  	static int on = -1;
  	static uint32_t was, n, g[5];
  	static uint64_t last, window;
-@@ -3206,6 +3305,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
+@@ -3249,6 +3348,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
  			v->release();
  			if (shown) {
  				lv_cam_want = true;
@@ -174,7 +174,7 @@ index 280c9c6..cbb3c9c 100644
  				lv_cam_gaps(get32(rec, 0x54 + 4 * layer));       /* (mk_camgaps.py) */
  				memcpy(lv_cam_rec, rec, sizeof(lv_cam_rec));
  				lv_cam_idx = layer;
-@@ -3249,6 +3349,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
+@@ -3292,6 +3392,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
  			return false;
  		}
  		lv_cam_want = true;

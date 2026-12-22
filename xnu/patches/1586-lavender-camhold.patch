@@ -1,0 +1,109 @@
+From 64fb2f250079bfadf492f0db97be36dea08f0c96 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 11:19:50 +0000
+Subject: [PATCH] lavender: a picture that comes just before the panel's frame
+ start waits for the next one
+
+---
+ bsd/dev/sweet_usb.c                   |  6 +++
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 60 +++++++++++++++++++++++++++
+ 2 files changed, 66 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index f5d12b6..41e4e6f 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1611,6 +1611,12 @@ ud_rx_done(void)
+ 		if (ud_numbers(cmd + 12, &us, 1) == 1 && us >= 0) {
+ 			lv_cam_genlock_set((uint32_t)us);
+ 		}
++	} else if (strncmp(cmd, "lv:camhold ", 11) == 0) {      /* lavender (mk_camhold.py) */
++		extern void lv_fb_cam_hold(uint32_t us);
++		int us = -1;
++		if (ud_numbers(cmd + 11, &us, 1) == 1 && us >= 0) {
++			lv_fb_cam_hold((uint32_t)us);
++		}
+ 	} else if (strncmp(cmd, "lv:hold ", 8) == 0) {
+ 		ud_hold(cmd + 8);
+ 	} else if (strcmp(cmd, "lv:power") == 0) {
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index f59a36a..bbd1d82 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -2434,6 +2434,65 @@ AppleCLCD::presenter(void)
+ 	}
+ }
+ 
++/*
++ * lavender (mk_camhold.py): a swap with a new 4:2:0 picture (camera preview, video) that the presenter gets less than
++ * lv_cam_hold_us before the panel's frame start waits until that start is past: flushed now, it would be taken by
++ * this frame or the next by chance.
++ */
++static uint32_t lv_cam_hold_us = ~0u;
++extern "C" void lv_fb_cam_hold(uint32_t us);
++void
++lv_fb_cam_hold(uint32_t us)
++{
++	lv_cam_hold_us = us <= 12000 ? us : 12000;
++	IOLog("SWEET FB: a new camera or video picture waits for the panel's next frame when %u us or less are left to its start\n",
++	    lv_cam_hold_us);
++}
++
++static void
++lv_cam_hold(AppleCLCD *fb, SweetSurface **held)
++{
++	static uint32_t was, all, waited;
++	uint32_t id = 0;
++	if (lv_cam_hold_us == ~0u) {
++		uint32_t us = 4500;
++		PE_parse_boot_argn("lv_cam_hold_us", &us, sizeof(us));
++		lv_fb_cam_hold(us);
++	}
++	for (int i = 0; i < 4 && id == 0; i++) {
++		if (held[i] != NULL && (held[i]->pixelFormat == 0x34323076u || held[i]->pixelFormat == 0x34323066u)) {
++			id = held[i]->id;
++		}
++	}
++	if (id == 0 || id == was) {
++		return;
++	}
++	was = id;
++	const uint64_t tick = sweet_fps_tick;
++	if (lv_cam_hold_us == 0 || tick == 0 || !fb->fVLock || fb->fPanelUS == 0 || lv_lock_us_now == 0) {
++		return;
++	}
++	uint64_t p = 0, l = 0, g = 0, a = 0;
++	nanoseconds_to_absolutetime((uint64_t)fb->fPanelUS * 1000, &p);
++	nanoseconds_to_absolutetime((uint64_t)lv_lock_us_now * 1000, &l);
++	nanoseconds_to_absolutetime((uint64_t)lv_cam_hold_us * 1000, &g);
++	nanoseconds_to_absolutetime(300 * 1000, &a);
++	const uint64_t now = mach_absolute_time(), s = tick - l;        /* (the panel's frame start before that tick) */
++	all++;
++	if (now > s && p != 0) {
++		const uint64_t next = s + ((now - s) / p + 1) * p;
++		if (next - now < g) {
++			clock_delay_until(next + a);
++			waited++;
++		}
++	}
++	if (all % 1800 == 0) {
++		IOLog("SWEET FB: %u of %u camera or video pictures waited for the panel's next frame\n", waited, all);
++		waited = 0;
++		all = 0;
++	}
++}
++
+ void
+ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+ {
+@@ -2461,6 +2520,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+ 				IOLog("SWEET FB: screenshot did not finish in 3 s, frames no longer held\n");
+ 			}
+ 		}
++		lv_cam_hold(this, held);                /* lavender (mk_camhold.py) */
+ 		uint64_t waited = mach_absolute_time(), wns = 0;  /* (present waits for the GPU too) */
+ 		present(rec);
+ 		/* lavender: sleep until the panel's frame is nearly over, then look (xnu/src/mk_latchsleep.py) */
+-- 
+2.53.0
+
