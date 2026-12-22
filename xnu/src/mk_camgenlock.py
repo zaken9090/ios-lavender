@@ -1,14 +1,15 @@
-"""lavender: the sensor's frames in step with the panel's (lv_cam_genlock, lv_cam_genlock_us).
+"""lavender: the sensor's frames in step with the panel's (patch 1584; lv_cam_genlock, lv_cam_genlock_us).
 
-iOS shows a preview frame at the refresh its insert into the image queue reaches, not at "stamp + constant". The
-sensor ran on its own clock, so the moment a frame reached the queue drifted across the window server's render
-moment: every crossing made a pair of one and three refreshes instead of two and two (16-40 % of the gaps in Photo
-and Video although the frame tick skipped nothing).
+The sensor ran on its own clock, about 0.1 % off the panel's: the moment a frame reached iOS walked through a whole
+refresh every ~9 s at 30 frames a second. Each time it passed the frame tick's or the render server's own sampling
+moments a sensor frame was taken twice or skipped and a preview picture was shown twice (Slo-mo: 11 such ticks and 3
+repeated pictures in 45 s; none with the lock).
 
 The live loop now measures, at every start of frame, how long after the panel's last vsync tick it came, and makes
 the next frames a few lines longer or shorter (the sensor's frame length register) so that this stays at
 lv_cam_genlock_us. One eighth of the error a frame, 2 % of the frame at most; the exposure leaves that much room.
 30, 60 and 120 frames a second only. lv:camphase US moves the wanted moment at run time (50000 or more: off).
+(The uneven one/three gaps of the preview were not this: see mk_camhold.py.)
 
 usage: python mk_camgenlock.py XNU_TREE
 """

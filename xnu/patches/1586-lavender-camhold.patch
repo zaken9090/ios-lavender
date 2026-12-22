@@ -1,6 +1,6 @@
-From 64fb2f250079bfadf492f0db97be36dea08f0c96 Mon Sep 17 00:00:00 2001
+From c48f76b1985ddddb09700d92def638276e1b6f08 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 11:19:50 +0000
+Date: Tue, 22 Dec 2026 11:45:18 +0000
 Subject: [PATCH] lavender: a picture that comes just before the panel's frame
  start waits for the next one
 
