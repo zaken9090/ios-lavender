@@ -3,7 +3,7 @@
 Every buffer of selector 6 is remembered (surface, pool, refcon, time); a completion that names the surface forgets it.
 At ReturnAllUnusedBuffers the ones that are neither completed nor in the queue are printed, and the queue by pool and refcon.
 
-usage: python mk_ispacct.py XNU_TREE   (after mk_telereturn.py)
+usage: python mk_ispacct.py XNU_TREE   (after mk_fdpool.py)
 """
 import sys
 
