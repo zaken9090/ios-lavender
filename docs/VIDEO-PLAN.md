@@ -482,7 +482,8 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   frame, reads a source that is ordinary cached memory where it is instead of copying all 18 MB first (frames above
   16 MB do not come from the GPU pool). With the first two 27.3 frames a second, with all three 30.0 and no frame
   skipped (stages 26 and 29.5 ms; the enlargement itself 21 -> 11 ms once the copy no longer takes the DRAM).
-  The pipe's log line names the parts of both stages. 1466 (mk_torchlevel.py): PM660L takes the torch target
+  The pipe's log line names the parts of both stages. (30.0 with the Gold cores at 1747 MHz or more; when the
+  camera's heat cap holds them at 1113 MHz the second stage is 34 ms and Panorama gives 26-28.) 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,
