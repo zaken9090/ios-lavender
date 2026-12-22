@@ -1,0 +1,69 @@
+From 9e490802bdeeb9634666b7199c034bed42557d7c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 02:49:58 +0000
+Subject: [PATCH] lavender: a start of the other camera ends the standby it did
+ not see yet
+
+---
+ bsd/dev/sweet_cam.c | 33 ++++++++++++++++++++++++---------
+ 1 file changed, 24 insertions(+), 9 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index b91f2ef..5991cd0 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -3770,15 +3770,13 @@ lv_cam_raw(const char *arg)
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+ 
+ #ifdef ARM64_BOARD_CONFIG_SWEET
+-/* lavender (mk_camlive.py) */
+-void
+-lv_cam_live_start(unsigned front)
++/*
++ * lavender (mk_camlinger.py) the sensor waiting in standby: the same camera and mode resumes (true), another ends the wait.
++ * (mk_lingerrace.py) asked again while a start waits: the old session may reach its standby only then.
++ */
++static bool
++cam_linger_take(unsigned front)
+ {
+-	thread_t thread;
+-	uint32_t waitms = 1500, waited = 0;     /* (mk_livewait.py) */
+-
+-	(void)PE_parse_boot_argn("lv_cam_startwait_ms", &waitms, sizeof(waitms));
+-	/* (mk_camlinger.py) the sensor waiting in standby: the same camera and mode resumes, another ends the wait */
+ 	if (cam_lingering == 1) {
+ 		unsigned lres = front ? 1 : cam_live_fps_next > 90 ? 5 : cam_live_fps_next > 60 ? 4 : cam_live_fps_next > 30 ? 3 : 2;
+ 		uint32_t remode = 1;            /* (mk_camremode.py) */
+@@ -3791,11 +3789,28 @@ lv_cam_live_start(unsigned front)
+ 			OSMemoryBarrier();
+ 			cam_live_on = 1;
+ 			printf("LV CAM: live: the %s camera resumes from standby\n", front ? "front" : "main");
+-			return;
++			return true;
+ 		}
+ 		cam_linger_abort = 1;
+ 	}
++	return false;
++}
++
++/* lavender (mk_camlive.py) */
++void
++lv_cam_live_start(unsigned front)
++{
++	thread_t thread;
++	uint32_t waitms = 1500, waited = 0;     /* (mk_livewait.py) */
++
++	(void)PE_parse_boot_argn("lv_cam_startwait_ms", &waitms, sizeof(waitms));
++	if (cam_linger_take(front)) {
++		return;
++	}
+ 	while (!OSCompareAndSwap(0, 1, &cam_busy)) {
++		if (cam_linger_take(front)) {           /* (mk_lingerrace.py) */
++			return;
++		}
+ 		/* (mk_livewait.py) the last live session is still stopping (lens park, sensor off): wait for it */
+ 		if (cam_mode != 2 || cam_live_on || waited >= waitms) {
+ 			printf("LV CAM: live: the camera is busy (waited %u ms)\n", waited);
+-- 
+2.53.0
+

@@ -413,7 +413,11 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   session: the same camera at the same mode resumes without powering up or moving the lens (first frame 100 ms
   instead of 870). 1465 (mk_ispgeneric.py): H10ISP's general process-frame receiver waited ~2 s at every session
   stop for completions of selector 42 that our kernel never sent; now each request is completed at once (mode
-  switch: camera stop to start 2.6 s -> 0.13-0.5 s). 1466 (mk_torchlevel.py): PM660L takes the torch target
+  switch: camera stop to start 2.6 s -> 0.13-0.5 s). **1577 (mk_lingerrace.py, 2026-12-22):** a start of the *other*
+  camera that came while the old session was still on its way down did not end the standby (it looked once, before
+  its wait), gave up after 1.5 s ("the camera is busy") and iOS opened the camera again after 2 s without a frame:
+  Time-lapse, main -> front, 4.5 s of a black preview. The start now looks at the standby at every step of its wait:
+  1.9 s from the tap to the picture. 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,

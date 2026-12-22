@@ -123,7 +123,39 @@ Read with the LVCPU / LVPMIC report, `lv:peek`, `lv:pmic` (tools/lvcmd.py) and t
 | So | at 868 mV stock would allow about 1900 MHz (interpolated); 2208 MHz runs **80 mV under** the stock open-loop voltage. It has been stable so far (checksum runs in the shim, days of iOS), but with no known margin |
 | Other rails | PM660L S1 1128 mV, S2 1016-1040 (changes between boots), S3 848 (CX, RPM smpb3), S5 908 (MX); PM660 S4 1840, S5 1328, S6 792 |
 | TSENS map (stock DT) | sensor 1 = Silver cluster, 3/4/5/6 = Gold cores 0-3, 8 = GPU; stock msm-thermal: core limit 70 C, hotplug 105 C, reset 115 C. We have no throttling |
-| Charger / fuel gauge | PM660 charges on its own: SDP, input limit 500 mA (0x1370 = 0x14), FCC 2 A, float 4.395 V. Fuel gauge 0x41A0.. gives V and I: idle -100 mA (charging), bench +450..530 mA (the battery drains under load on a PC port). iOS still shows the static 100 % (SweetBattery reads topaz addresses) |
+| Charger / fuel gauge | PM660 charges on its own: SDP, input limit 500 mA (0x1370 = 0x14), FCC 2 A, float 4.395 V. Fuel gauge 0x41A0.. gives V and I: idle -100 mA (charging), bench +450..530 mA (the battery drains under load on a PC port). iOS still shows the static 100 % (SweetBattery reads topaz addresses). **Charging state at boot (xnu 1576, `lv_batt_boot`):** until the first lock screen comes, the driver tells iOS "external power, not charging" (`IsCharging` and `AppleRawExternalConnected` false, `ExternalConnected` true), then the measured state: see "Two bolts" below |
 
 Gold clock at run time (xnu 1161): `lv:gold L` over USB or boot-arg `lv_gold_l=L`, the same park / relock / switch
 sequence; measured after each change (1747.1 and 1401.5 MHz at L 91 and 73).
+
+## Two bolts on the first lock screen, no cellular item on the home screen (xnu 1576)
+
+Seen since the start of the port in about 6 boots of 10: the battery icon of the first lock screen after the boot logo had
+two bolts until the display went off or the phone was unlocked, and on the home screen the cellular item was often missing.
+
+Both are one stock mechanism. The iPhone X status bar plays a charging animation when its battery entry goes from "not
+charging" (0) to "charging" (1) on a live status bar: a large bolt slides in over an enlarged battery (0.3 s), stays 3 s and
+slides out (0.3 s), and the other items of that corner are hidden meanwhile. Each animation has a watchdog of 0.6 s.
+SpringBoard's status bar starts without a battery state and gets the real one a moment later, on SpringBoard's busiest
+seconds; here those are longer than on an iPhone, the watchdog ends the animation early ("Status bar animation took longer
+than expected and was ended early"), the large bolt's view is kept and made opaque, and the hidden items may stay hidden.
+Control boots without the logo's re-wake had the two bolts from the lock screen's first frame: display off, the re-wake and
+the driver's timing play no part.
+
+What iOS takes for "charging": powerd's "Is Charging" is the registry's `IsCharging`, but BatteryCenter also counts powerd's
+"Show Charging UI", which is `AppleRawExternalConnected`. On an iPhone "external power, not charging" is its own state (2),
+drawn without a bolt, and neither 0 -> 2 nor 2 -> 1 starts the animation. The chime, the wake and the lock screen's charging
+view go by `ExternalConnected`; the Low Battery alert goes by `IsCharging`.
+
+So from its start the driver publishes `ExternalConnected` true with `IsCharging` and `AppleRawExternalConnected` false,
+as a charger's first moments, and the measured state when the first lock screen comes: at iOS's display on under the logo
+(the re-wake of 1339, a second or two before the logo goes; `lv_batt_boot_early=0`: only when the lock screen is shown,
+then the icon's change from white to green is on its first frames), `lv_batt_boot_ms` later (0). Not held at 25 % or less
+(the alert) and no longer than `lv_batt_boot` seconds from the driver's start (120; 0 = no hold at all).
+
+| | boots | two bolts | cellular item missing on the home screen |
+|---|---|---|---|
+| before | 11 | 7 | 4 of 12 |
+| `IsCharging` alone held (until the lock screen, +2 s, +8 s, +20 s) | 16 | 8 | - |
+| 1576, told when the lock screen is shown | 5 | 0 | 0 |
+| 1576, told at the display on under the logo (default) | 8 | 0 | 0 |

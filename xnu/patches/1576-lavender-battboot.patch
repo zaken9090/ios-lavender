@@ -1,0 +1,152 @@
+From bbf1a5a06cf7d1b9e8dc74c755ae39ae9b07bf9b Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 02:49:58 +0000
+Subject: [PATCH] lavender: "charging" reaches iOS when the first lock screen
+ is shown
+
+---
+ iokit/Kernel/arm/SweetBattery.cpp     | 62 ++++++++++++++++++++++++++-
+ iokit/Kernel/arm/SweetFramebuffer.cpp |  5 +++
+ 2 files changed, 66 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
+index f5faee7..6a8c5f5 100644
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -120,10 +120,68 @@ SweetBattery::putBool(const char *key, bool value)
+ 	}
+ }
+ 
++/*
++ * lavender (mk_battboot.py): "charging" and the raw external flag wait for the first lock screen (the status bar's charging
++ * animation, started by a first battery state "charging", is cut by its watchdog at SpringBoard's start and leaves a second
++ * bolt). 1 held, 0 told; sweet_battery_boot_release: the lock screen is shown (SweetFramebuffer.cpp).
++ */
++static volatile UInt32 lv_batt_boot = 2;        /* 2: the boot-arg not read yet */
++static uint64_t lv_batt_boot_t0;
++static uint32_t lv_batt_boot_s = 120;           /* the longest hold, s (lv_batt_boot) */
++static uint32_t lv_batt_boot_ms = 0;            /* "charging" this long after the lock screen is shown (lv_batt_boot_ms) */
++static uint32_t lv_batt_boot_early = 1;         /* told at iOS's display on under the logo already (lv_batt_boot_early) */
++static volatile UInt32 lv_batt_boot_asked;
++static uint64_t lv_batt_boot_at;                /* when to tell; 0 not known yet */
++static IOTimerEventSource *lv_batt_timer;
++
++extern "C" void
++sweet_battery_boot_release(int early)
++{
++	if (early && !lv_batt_boot_early) {
++		return;
++	}
++	if (lv_batt_boot == 1 && OSCompareAndSwap(0, 1, &lv_batt_boot_asked)) {
++		uint64_t d = 0;
++		nanoseconds_to_absolutetime((uint64_t)lv_batt_boot_ms * 1000000ull, &d);
++		lv_batt_boot_at = mach_absolute_time() + d;
++		IOLog("SWEET BATTERY: the first lock screen %s: iOS is told the charging state in %u ms\n", early ? "comes" : "is shown",
++		    lv_batt_boot_ms);
++		if (lv_batt_timer != NULL) {
++			lv_batt_timer->setTimeoutMS(lv_batt_boot_ms + 1);       /* a reading then, on the work loop */
++		}
++	}
++}
++
+ void
+ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
+     bool capable, bool charging, bool full, bool measured, bool currentValid)
+ {
++	bool lv_batt_held = false;
++	if (lv_batt_boot == 2) {
++		(void)PE_parse_boot_argn("lv_batt_boot", &lv_batt_boot_s, sizeof(lv_batt_boot_s));
++		(void)PE_parse_boot_argn("lv_batt_boot_ms", &lv_batt_boot_ms, sizeof(lv_batt_boot_ms));
++		(void)PE_parse_boot_argn("lv_batt_boot_early", &lv_batt_boot_early, sizeof(lv_batt_boot_early));
++		lv_batt_boot_t0 = mach_absolute_time();
++		lv_batt_boot = lv_batt_boot_s != 0 ? 1 : 0;
++	}
++	if (lv_batt_boot == 1) {
++		const uint64_t now = mach_absolute_time();
++		uint64_t ns = 0;
++		absolutetime_to_nanoseconds(now - lv_batt_boot_t0, &ns);
++		if (lv_batt_boot_at != 0 && now >= lv_batt_boot_at) {
++			(void)OSCompareAndSwap(1, 0, &lv_batt_boot);
++		} else if (ns > (uint64_t)lv_batt_boot_s * 1000000000ull) {
++			if (OSCompareAndSwap(1, 0, &lv_batt_boot)) {    /* no logo told us: not for ever */
++				IOLog("SWEET BATTERY: no first lock screen in %u s: iOS is told the charging state now\n",
++				    lv_batt_boot_s);
++			}
++		} else if (!external || percent <= 25) {
++			(void)OSCompareAndSwap(1, 0, &lv_batt_boot);    /* nothing to hold, or the Low Battery alert's range */
++		} else {
++			charging = false;
++			lv_batt_held = true;
++		}
++	}
+ 	/* Use consistent mAh units (DT nominal=5020). powerd computes C*100/M. */
+ 	const unsigned capacity = (fDesign * percent + 50u) / 100u;
+ 	{
+@@ -152,7 +210,7 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
+ 	setTimeRemaining(-1); /* Unknown; never publish zero minutes on error. */
+ 	setCycleCount(0);     /* Placeholder: cycle learning is not implemented. */
+ 	putBool("FullyCharged", full);
+-	putBool("AppleRawExternalConnected", external);
++	putBool("AppleRawExternalConnected", external && !lv_batt_held);       /* lavender (mk_battboot.py): "Show Charging UI" */
+ 	putNumber("AppleRawCurrentCapacity", capacity);
+ 	putNumber("AppleRawMaxCapacity", fDesign);
+ 	putNumber("DesignCapacity", fDesign);
+@@ -575,6 +633,7 @@ SweetBattery::start(IOService *provider)
+ 		if (fLoop && fTimer && fLoop->addEventSource(fTimer) == kIOReturnSuccess) {
+ 			fTimerAdded = true;
+ 			fRunning = true;
++			lv_batt_timer = fTimer;                 /* lavender (mk_battboot.py) */
+ 			fTimer->setTimeoutMS(10000);
+ 		} else {
+ 			fReal = fLavender = false;
+@@ -606,6 +665,7 @@ SweetBattery::stopPolling(OSObject *owner, void *, void *, void *, void *)
+ 		return kIOReturnBadArgument;
+ 	}
+ 	self->fRunning = false;
++	lv_batt_timer = NULL;                           /* lavender (mk_battboot.py) */
+ 	self->fTimer->cancelTimeout();
+ 	self->fTimer->disable();
+ 	return kIOReturnSuccess;
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index e991d42..dcf1b0a 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -898,6 +898,7 @@ static volatile UInt32 lv_rewake;       /* 0 not yet, 1 the wallpaper is there:
+ static uint64_t lv_rewake_on;           /* when iOS lit the display last */
+ static thread_call_t lv_rewake_call;
+ extern "C" void sweet_hid_key(int key, int down);      /* SweetHID.cpp */
++extern "C" void sweet_battery_boot_release(int early);  /* SweetBattery.cpp (mk_battboot.py) */
+ static thread_call_t lv_lock_call;      /* does the late display-off */
+ static volatile UInt32 lv_lock_watch;   /* 1: from the end of the hold to the first display-off */
+ static bool lv_lock_done;               /* once per boot */
+@@ -1682,9 +1683,11 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	if (lv_logo_state == 1 && lv_logo_settle_timer(now)) {
+ 		lv_logo_settle_say();           /* lavender (mk_logosettle.py): the last frame is behind the logo */
+ 		IOLog("LV LOGO +%u ms: the lock screen shown\n", lv_logo_since());
++		sweet_battery_boot_release(0);          /* lavender (mk_battboot.py) */
+ 		lv_logo_end(fb);
+ 	} else if (lv_logo_state == 1 && now > lv_logo_until) {
+ 		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\n", lv_logo_since());
++		sweet_battery_boot_release(0);          /* lavender (mk_battboot.py) */
+ 		lv_logo_end(fb);          /* lavender (mk_bootlogo.py) */
+ 	} else if (lv_logo_state == 0 && lv_logo_buf != NULL && now > lv_logo_armed_until) {
+ 		IOLog("LV LOGO: no logo frame after boot, off\n");
+@@ -3393,6 +3396,7 @@ lv_logo_after(AppleCLCD *fb)
+ 	if (lit >= 6 && !lv_rewake_hold() && lv_logo_settled(fb->fWidth, fb->fHeight)) {    /* lavender: mk_logowake.py, mk_logosettle.py */
+ 		lv_logo_over = false;           /* this frame is on the panel now */
+ 		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\n", lv_logo_since(), lit);
++		sweet_battery_boot_release(0);          /* lavender (mk_battboot.py) */
+ 		lv_logo_end(fb);
+ 		lv_lock_frame(fb);              /* lavender (mk_logolock.py): its brightness is the first one */
+ 		return;
+@@ -4027,6 +4031,7 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
+ 				lv_logo_end(fFB);
+ 			} else if (!off && OSCompareAndSwap(1, 0, &lv_logo_offwait)) {
+ 				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\n", lv_logo_since());
++				sweet_battery_boot_release(1);          /* lavender (mk_battboot.py) the lock screen comes in a second or two */
+ 				lv_bl_low = fFB->fBlLevel;      /* lavender (mk_logosettle.py): wait for iOS's backlight level */
+ 				lv_bl_rose = false;
+ 				lv_bl_wait = true;
+-- 
+2.53.0
+
