@@ -1,0 +1,81 @@
+From 90acac6d3a8777c266680a43288e9ac569828044 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 10:02:44 +0000
+Subject: [PATCH] lavender: 4:2:0 frames leave a part of the GPU pool free
+
+---
+ iokit/Kernel/arm/SweetSurface.cpp | 29 ++++++++++++++++++++++++++++-
+ iokit/Kernel/arm/TopazAdreno.cpp  | 10 ++++++++++
+ 2 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 13c5755..d2f16d4 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -864,6 +864,33 @@ sweet_dict_u32(OSDictionary *dict, const char *key, uint32_t def)
+ static IOReturn sweet_surface_use_task_memory(SweetSurface *s, task_t task, uint64_t address, uint64_t size);
+ 
+ 
++/*
++ * lavender (mk_poolkeep.py): 4:2:0 frames leave lv_pool_keep_mb of the pool free. The scaler's ring of preview
++ * pictures must find room there (without it the preview stands still); a frame without pool memory costs a copy.
++ */
++extern "C" uint64_t topaz_gpu_pool_left(void);
++static bool
++lv_pool_kept(const SweetSurface *s, uint64_t take)
++{
++	static uint32_t keep = 24, parsed, told;
++	if (!parsed) {
++		parsed = 1;
++		PE_parse_boot_argn("lv_pool_keep_mb", &keep, sizeof(keep));
++	}
++	if (s->pixelFormat != 0x34323066u && s->pixelFormat != 0x34323076u) {
++		return false;
++	}
++	const uint64_t left = topaz_gpu_pool_left();
++	if (left >= take + ((uint64_t)keep << 20)) {
++		return false;
++	}
++	if (told++ < 4) {
++		IOLog("SWEET SURF: a %ux%u 4:2:0 frame without pool memory: the %llu MB left there are kept\n", s->width, s->height,
++		    left >> 20);
++	}
++	return true;
++}
++
+ /*
+  * With gpu=1 the screen-sized surfaces come from the GPU pool: contiguous, below 4 GiB,
+  * write-combined. The GPU draws into them in place (no frame copied out by the CPU) and the
+@@ -1467,7 +1494,7 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
+ 		 * a command buffer, read back as addresses (SMMU FAR 0x0001ff497b7b11c0: a grey pixel).
+ 		 */
+ 		uint64_t take = s->allocSize + 64ull * s->bytesPerRow;
+-		uint64_t pa = topaz_gpu_pool_alloc(take, &va);
++		uint64_t pa = lv_pool_kept(s, take) ? 0 : topaz_gpu_pool_alloc(take, &va);     /* (mk_poolkeep.py) */
+ 		IOMemoryDescriptor *md = pa != 0 ? topaz_gpu_pool_md(pa, s->allocSize) : NULL;
+ 		if (md != NULL) {
+ 			s->poolSize = take;
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 90d9d11..0d4e4da 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -429,6 +429,16 @@ topaz_gpu_pool_alloc(uint64_t size, void **va)
+ 	return pa;
+ }
+ 
++/* lavender (mk_poolkeep.py): bytes of the pool not given out */
++extern "C" uint64_t topaz_gpu_pool_left(void);
++uint64_t
++topaz_gpu_pool_left(void)
++{
++	const uint64_t all = (uint64_t)(GPU_POOL_SIZE / GPU_POOL_CHUNK) * (GPU_POOL_CHUNK - GPU_POOL_UNIT);
++	const uint64_t used = pool_used;
++	return all > used ? all - used : 0;
++}
++
+ static void pool_give_back(uint64_t pa, uint64_t size);
+ extern "C" void topaz_gpu_pool_free(uint64_t pa, uint64_t size);
+ void
+-- 
+2.53.0
+

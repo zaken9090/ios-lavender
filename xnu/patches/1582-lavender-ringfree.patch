@@ -1,0 +1,116 @@
+From 0389c79df191ebc7fe4384d0adac10994a3d1a05 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 10:02:44 +0000
+Subject: [PATCH] lavender: the scaler's ring of pictures really goes back to
+ the GPU pool
+
+---
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 26 ++++++++++++++++++++++++--
+ iokit/Kernel/arm/SweetSurface.cpp     | 23 +++++++++++++++++++++++
+ iokit/Kernel/arm/SweetSurface.h       |  1 +
+ 3 files changed, 48 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index 3d7d241..bc4ba6b 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -234,11 +234,22 @@ m2s_packed(uint32_t f)
+ static void
+ m2s_ring_idle(thread_call_param_t, thread_call_param_t)
+ {
++	bool kept = false;
+ 	IOLockLock(s_m2s_lock);
+ 	for (int i = 0; i < M2S_RING; i++) {
+-		OSSafeReleaseNULL(s_ring[i]);
++		if (s_ring[i] != NULL && lv_fb_holds(s_ring[i]) != 0) {
++			kept = true;                    /* (mk_ringfree.py) still on the panel: the next pass */
++			continue;
++		}
++		sweet_surface_retire_physical(s_ring[i]);
++		s_ring[i] = NULL;
+ 	}
+ 	IOLockUnlock(s_m2s_lock);
++	if (kept && s_ring_tc != NULL) {
++		uint64_t dl = 0;
++		clock_interval_to_deadline(5, kSecondScale, &dl);
++		thread_call_enter_delayed(s_ring_tc, dl);
++	}
+ }
+ 
+ /* the next 8-bit picture of the ring for the packed surface p (retained), named as the one shown for p */
+@@ -256,7 +267,8 @@ m2s_twin(SweetSurface *p)
+ 	}
+ 	SweetSurface *t = s_ring[i];
+ 	if (t != NULL && (t->width != w || t->height != h || t->pixelFormat != fmt)) {
+-		OSSafeReleaseNULL(s_ring[i]);
++		sweet_surface_retire_physical(s_ring[i]);       /* (mk_ringfree.py) */
++		s_ring[i] = NULL;
+ 		t = NULL;
+ 	}
+ 	if (t == NULL) {
+@@ -264,6 +276,16 @@ m2s_twin(SweetSurface *p)
+ 		uint64_t size = ((uint64_t)bpr * h * 3 / 2 + PAGE_MASK) & ~(uint64_t)PAGE_MASK;
+ 		void *va = NULL;
+ 		uint64_t pa = topaz_gpu_pool_alloc(size, &va);
++		if (pa == 0) {
++			/* (mk_ringfree.py) the ring's pictures that the display does not hold go back first */
++			for (int k = 0; k < M2S_RING; k++) {
++				if (s_ring[k] != NULL && lv_fb_holds(s_ring[k]) == 0) {
++					sweet_surface_retire_physical(s_ring[k]);
++					s_ring[k] = NULL;
++				}
++			}
++			pa = topaz_gpu_pool_alloc(size, &va);
++		}
+ 		if (pa == 0) {
+ 			static uint32_t told;
+ 			if (told++ < 4) {
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 62da299..13c5755 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -823,6 +823,29 @@ sweet_surface_create_physical(uint64_t phys, uint32_t width, uint32_t height,
+ 	return s;
+ }
+ 
++/*
++ * lavender (mk_ringfree.py): the end of a surface made by sweet_surface_create_physical. The table holds a reference
++ * and a user of its own for it, which no client's close ever drops: without this the surface and its memory stayed
++ * for good after the maker's release. A packed surface that named it as its shown picture forgets it (the id may
++ * be given out again).
++ */
++void
++sweet_surface_retire_physical(SweetSurface *s)
++{
++	if (s == NULL) {
++		return;
++	}
++	IOLockLock(sweet_surface_lock);
++	for (SweetSurface *t = sweet_surface_all; t != NULL; t = t->allNext) {
++		if (t != s && t->showID == s->id) {
++			t->showID = 0;
++		}
++	}
++	IOLockUnlock(sweet_surface_lock);
++	sweet_surface_put(s);
++	s->release();
++}
++
+ mach_port_name_t
+ sweet_surface_port_in_task(SweetSurface *s, task_t task)
+ {
+diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
+index 0dcd1aa..6c31527 100644
+--- a/iokit/Kernel/arm/SweetSurface.h
++++ b/iokit/Kernel/arm/SweetSurface.h
+@@ -81,6 +81,7 @@ void sweet_surface_touch(SweetSurface *s);
+  * retained surface that stays in the id table until released by the caller
+  * and every user.
+  */
++void sweet_surface_retire_physical(SweetSurface *s);    /* lavender (mk_ringfree.py) */
+ SweetSurface *sweet_surface_create_physical(uint64_t phys, uint32_t width,
+     uint32_t height, uint32_t bytesPerRow, uint32_t pixelFormat);
+ 
+-- 
+2.53.0
+

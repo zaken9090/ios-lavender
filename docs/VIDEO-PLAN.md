@@ -423,7 +423,29 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   (0x10d, +0x74 / +0x78), which we left at zero; pool 0 is the wide camera's metadata here, so its 10 buffers went
   out as metadata of wide frames to a receiver that does not know them, and never came back to their own. Channel
   1's info now names pool 15: the 10 wait in the queue and go back at ReturnAllUnusedBuffers(1). StopCamera(1) to
-  StopCamera(0): 2320 ms -> 18 ms; Photo, main -> front: the picture 2.1 s after the tap (was about 4 s). 1466 (mk_torchlevel.py): PM660L takes the torch target
+  StopCamera(0): 2320 ms -> 18 ms; Photo, main -> front: the picture 2.1 s after the tap (was about 4 s).
+  **1579 (mk_camgaps.py):** with sweetfps=1 the display driver prints `SWEET CAM: N pictures in M ms; panel periods
+  between them: one A, two B, three C, more D`: the swaps that brought another camera surface, in panel periods since
+  the last one. Even 30 frames a second is "two" every time; Photo and Video show 16-45 % of the gaps as one/three
+  pairs although the frame tick skips nothing (open, see below). **1580 (mk_camstart2.py, lv_act_late,
+  lv_cam_deadwait):** the back camera's start waited 0.3 s for the lens to glide to its start code, and every start
+  waited 100 ms for a frame boundary on the other camera's path, which carries no frames. The glide now runs in the
+  live loop while frames already come, the dead path gets 2 ms. First frame after the start: back cold 666 -> 400 ms,
+  back after front 766 -> 300 ms, front after back 466 -> 333 ms; the line `LV CAM: start: of the path:` splits it.
+  **1581 (mk_camhot.py, lv_cam_hot):** a switch between back and front was a whole power cycle (park the lens 0.35 s,
+  rails and clocks off, the other start waiting for that, its sensor library read again, everything up again). All
+  modules are powered in every session anyway: the start of the other camera now leaves a request, and the session's
+  thread goes on with the other sensor; libraries stay in memory, the front camera's loop parks the back lens step by
+  step. The picture after the flip tap: back 1.0 s, front 1.4 s (was ~2 s). **1582 (mk_ringfree.py):** the camera
+  froze after some dozens of mode changes (the ISP still ticking, the UI at 12 frames a second): the GPU pool was
+  full, the scaler found no room for its 8-bit preview picture and every transfer into the packed preview surface
+  failed. The ring of five such pictures is given back after 5 s without a transfer, but a surface made by
+  sweet_surface_create_physical also has the table's reference, which nothing dropped: each pause of a packed preview
+  left 15 MB behind. They are now retired (sweet_surface_retire_physical); three tours of all modes end at the pool
+  level of the first (207 MB, 172 MB with the camera closed; was +15 MB a pause). **1583 (mk_poolkeep.py,
+  lv_pool_keep_mb=24):** in Video and Slo-mo mediaserverd's 28-41 capture frames took pool memory up to its end
+  (267-272 of 277 MB) and the ring, which comes after them, could still find none; 4:2:0 frames now stop 24 MB
+  before the end (a frame without pool memory costs a copy). 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,

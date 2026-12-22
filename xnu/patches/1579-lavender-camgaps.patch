@@ -1,0 +1,79 @@
+From 9937bfe7cde21e3c1995fdb1451b743fce4ad09e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 10:02:42 +0000
+Subject: [PATCH] lavender: how evenly the camera's pictures reach the panel
+
+---
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 42 +++++++++++++++++++++++++++
+ 1 file changed, 42 insertions(+)
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index dcf1b0a..c06b919 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1983,6 +1983,46 @@ lv_cam_surface(SweetSurface *s)
+ 	       s->gpuPool && s->scanoutPhys != 0;
+ }
+ 
++/*
++ * lavender (mk_camgaps.py): the camera layer's pictures as the panel gets them: a swap whose camera surface is another
++ * one, and the panel periods since the last such swap (sweetfps=1: the SWEET CAM line, once a second)
++ */
++static void
++lv_cam_gaps(uint32_t id)
++{
++	static int on = -1;
++	static uint32_t was, n, g[5];
++	static uint64_t last, window;
++	if (on < 0) {
++		uint32_t v = 0;
++		on = PE_parse_boot_argn("sweetfps", &v, sizeof(v)) && v != 0;
++	}
++	if (!on || id == was) {
++		return;
++	}
++	was = id;
++	const uint64_t now = sweet_fps_tick != 0 ? sweet_fps_tick : mach_absolute_time();
++	uint64_t gap = 0, ns = 0;
++	if (last != 0 && now >= last) {
++		absolutetime_to_nanoseconds(now - last, &gap);
++	}
++	last = now;
++	if (window == 0 || gap > 500000000ull) {
++		window = now;
++		n = g[0] = g[1] = g[2] = g[3] = g[4] = 0;
++		return;
++	}
++	n++;
++	g[gap < 8000000ull ? 4 : gap <= 25000000ull ? 0 : gap <= 42000000ull ? 1 : gap <= 58000000ull ? 2 : 3]++;
++	absolutetime_to_nanoseconds(now - window, &ns);
++	if (ns >= 1000000000ull) {
++		IOLog("SWEET CAM: %u pictures in %llu ms; panel periods between them: one %u, two %u, three %u, more %u; "
++		    "%u replaced unseen\n", n, ns / 1000000, g[0], g[1], g[2], g[3], g[4]);
++		window = now;
++		n = g[0] = g[1] = g[2] = g[3] = g[4] = 0;
++	}
++}
++
+ /* VIG1 + the mixer for the 4:2:0 surface s, source rect a and logical rect b (swap record) */
+ static bool
+ lv_cam_program(volatile uint32_t *ctl0, SweetSurface *s, const uint8_t *a, const uint8_t *b, uint32_t pw, uint32_t ph,
+@@ -3131,6 +3171,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
+ 			v->release();
+ 			if (shown) {
+ 				lv_cam_want = true;
++				lv_cam_gaps(get32(rec, 0x54 + 4 * layer));       /* (mk_camgaps.py) */
+ 				memcpy(lv_cam_rec, rec, sizeof(lv_cam_rec));
+ 				lv_cam_idx = layer;
+ 				lv_ui_idx = SWEET_FB_LAYERS;    /* none */
+@@ -3173,6 +3214,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
+ 			return false;
+ 		}
+ 		lv_cam_want = true;
++		lv_cam_gaps(get32(rec, 0x54 + 4 * cam));        /* (mk_camgaps.py) */
+ 		memcpy(lv_cam_rec, rec, sizeof(lv_cam_rec));
+ 		lv_cam_idx = cam;
+ 		lv_ui_idx = ui;
+-- 
+2.53.0
+
