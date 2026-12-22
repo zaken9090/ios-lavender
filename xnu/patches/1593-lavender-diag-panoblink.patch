@@ -1,0 +1,33 @@
+From 916ee7fe05faacc3f5a2dd2a6d388999e989fa2f Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 23:17:05 +0000
+Subject: [PATCH] lavender DIAG: every second Panorama picture white
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 284f6df..790bba2 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -2202,6 +2202,16 @@ isp_pp_out(uint32_t k, const uint32_t geo[7], uint8_t *dv, const struct sweet_su
+ 	const uint32_t g[8] = { ps, ps, uw, h, yp->bytesPerRow, cp->bytesPerRow, W, H };
+ 	const uint32_t ux = ((w - uw) / 2) & ~1u;
+ 	const uint8_t *pc = ok ? p + n : s_pp.dva[k] + at + (uint64_t)(y / 2) * st0 + x;
++	static int blink = -1;                  /* DIAG (mk_panoblink.py) */
++	static uint32_t blinks;
++	if (blink < 0) {
++		blink = 0;
++		PE_parse_boot_argn("lv_pano_blink", &blink, sizeof(blink));
++	}
++	if (blink != 0 && (blinks++ & 1) != 0) {
++		memset(dv + yp->offset, 235, (size_t)yp->bytesPerRow * H);
++		memset(dv + cp->offset, 128, (size_t)cp->bytesPerRow * (H / 2));
++	} else
+ 	if (!isp_fit(p + ux, pc + ux, dv + yp->offset, dv + cp->offset, g)) {
+ 		return false;
+ 	}
+-- 
+2.53.0
+
