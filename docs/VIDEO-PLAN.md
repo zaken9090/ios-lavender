@@ -473,7 +473,16 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   20-30 % -> 3.5 %; kernel_task in Photo ~250 % -> ~160 %, in Video ~190 % -> ~100 %. Twelve minutes of camera off
   the charger (Photo 5, Video 4, Portrait 3 min; before -> after 1584-1587): Photo 3.32 -> 3.17 W, all CPU 402 ->
   307 %; Video 3.14 -> 2.99 W, 296 -> 207 %; Portrait 3.83 -> 3.73 W, 355 -> 275 %; hottest sensor 57-62 C and
-  level the whole run (60-67 C before), no frame timeout. 1466 (mk_torchlevel.py): PM660L takes the torch target
+  level the whole run (60-67 C before), no frame timeout. **1588 (mk_panofast.py, lv_pano_fast=7), Panorama at 30:**
+  Panorama gave 22 frames a second with a third of the sensor's frames skipped: the second stage of its pipe took
+  43-47 ms a frame (noise reduction 13, enlargement to 4032x3024 21, then 9 ms to write the 18 MB result out of the
+  cache on one thread), the first 34 (develop 16, two flushes and the dark fade 17). Three changes, a bit each: the
+  result is written out by the band threads (9 -> 2 ms); the first stage does not drop its buffer from the cache
+  before the develop (nothing is dirty there); and the scaler, which Camera asks for a small copy of every 12 MP
+  frame, reads a source that is ordinary cached memory where it is instead of copying all 18 MB first (frames above
+  16 MB do not come from the GPU pool). With the first two 27.3 frames a second, with all three 30.0 and no frame
+  skipped (stages 26 and 29.5 ms; the enlargement itself 21 -> 11 ms once the copy no longer takes the DRAM).
+  The pipe's log line names the parts of both stages. 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,

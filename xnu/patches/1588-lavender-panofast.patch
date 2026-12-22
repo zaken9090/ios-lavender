@@ -1,0 +1,160 @@
+From 461496a98f446eb0d4b1dc64963f8c5594bee898 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 13:39:56 +0000
+Subject: [PATCH] lavender: Panorama frames with less memory traffic
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp      | 56 ++++++++++++++++++++++++++-
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 17 +++++++-
+ 2 files changed, 69 insertions(+), 4 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index e4e9fd2..284f6df 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -2109,9 +2109,26 @@ static struct {
+ 	const struct sweet_surface_plane *yp, *cp;
+ 	SweetSurface *bsurf;            /* B's surface, held until the tick has waited for it */
+ 	uint64_t a_sum, b_sum, w_sum;
++	uint64_t q_sum, c_sum, f_sum;   /* (mk_panofast.py) B: the wait for the CPP, its run, the enlargement */
++	uint64_t w_sum2;                /* and the flush of the result */
++	uint64_t a1_sum, a2_sum;        /* A: the develop itself, the fade of the darks */
+ 	uint32_t n;
+ } s_pp;
+ 
++/* lavender (mk_panofast.py): lv_pano_fast: 1 the result flushed by the band threads, 2 no flush before the develop */
++static uint32_t
++isp_pano_fast(void)
++{
++	static uint32_t on = ~0u;
++	if (on == ~0u) {
++		uint32_t v = 7;
++		PE_parse_boot_argn("lv_pano_fast", &v, sizeof(v));
++		on = v;
++	}
++	return on;
++}
++static void isp_flush(const uint8_t *va, uint32_t len);
++
+ static bool
+ isp_pp_bufs(void)
+ {
+@@ -2161,11 +2178,16 @@ isp_pp_out(uint32_t k, const uint32_t geo[7], uint8_t *dv, const struct sweet_su
+ 		PE_parse_boot_argn("lv_cpp_stb", &pct[1], sizeof(pct[1]));
+ 		PE_parse_boot_argn("lv_cpp_str", &pct[2], sizeof(pct[2]));
+ 	}
++	const uint64_t q0 = mach_absolute_time();
+ 	isp_cpp_take();                         /* the strengths are the CPP's too: set and put back inside */
++	const uint64_t c0 = mach_absolute_time();
+ 	lv_cam_cpp_strength(pct[0], pct[1], pct[2]);
+ 	const bool ok = s_cpp_begin_raw(pl, st, w, h, s_cam_dg) && s_cpp_end_raw();
+ 	lv_cam_cpp_strength(100, 100, 100);
+ 	isp_cpp_give();
++	const uint64_t f0 = mach_absolute_time();
++	s_pp.q_sum += c0 - q0;
++	s_pp.c_sum += f0 - c0;
+ 	const uint8_t *p;
+ 	uint32_t ps;
+ 	if (ok) {
+@@ -2183,7 +2205,18 @@ isp_pp_out(uint32_t k, const uint32_t geo[7], uint8_t *dv, const struct sweet_su
+ 	if (!isp_fit(p + ux, pc + ux, dv + yp->offset, dv + cp->offset, g)) {
+ 		return false;
+ 	}
+-	sweet_dcache_flush((vm_offset_t)(dv + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
++	const uint64_t f1 = mach_absolute_time();
++	if (isp_pano_fast() & 1) {              /* by the band threads */
++		isp_flush(dv + yp->offset, (uint32_t)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height - yp->offset));
++	} else {
++		sweet_dcache_flush((vm_offset_t)(dv + yp->offset), (unsigned)(cp->offset + (uint64_t)cp->bytesPerRow * cp->height -
++		    yp->offset));
++	}
++	s_pp.f_sum += f1 - f0;
++	s_pp.w_sum2 += mach_absolute_time() - f1;
++	if (s_pp.n == 1) {
++		LOG("pano pipe: %ux%u (%u used) -> %ux%u, %u band threads", w, h, uw, W, H, s_band_threads);
++	}
+ 	return true;
+ }
+ 
+@@ -2193,13 +2226,19 @@ isp_pp_work(thread_call_param_t, thread_call_param_t)
+ {
+ 	const uint64_t t0 = mach_absolute_time();
+ 	const uint32_t k = s_pp.job, at = s_pp.at, len = s_pp.at + s_pp.stride * s_pp.oh / 2;
+-	sweet_dcache_flush((vm_offset_t)s_pp.dva[k], len);
++	if (!(isp_pano_fast() & 2)) {           /* (mk_panofast.py) nothing dirty there: the fade's lines were written out */
++		sweet_dcache_flush((vm_offset_t)s_pp.dva[k], len);
++	}
++	const uint64_t a0 = mach_absolute_time();
+ 	bool ok = lv_cam_develop(s_pp.raw, s_pp.dpa[k], s_pp.dpa[k] + at, s_pp.a, s_isp_m);
++	const uint64_t a1 = mach_absolute_time();
+ 	sweet_dcache_flush((vm_offset_t)s_pp.dva[k], len);
+ 	if (ok) {
+ 		isp_darkfade(s_pp.dva[k], s_pp.dva[k] + at, s_pp.stride, s_pp.oh, true);
+ 		sweet_dcache_flush((vm_offset_t)s_pp.dva[k], len);
+ 	}
++	s_pp.a1_sum += a1 - a0;
++	s_pp.a2_sum += mach_absolute_time() - a1;
+ 	s_pp.a_sum += mach_absolute_time() - t0;
+ 	IOLockLock(s_pp.lock);
+ 	s_pp.state = ok ? 2 : 3;
+@@ -2332,6 +2371,19 @@ isp_develop_pipe(SweetSurface *s, uint64_t raw, const uint32_t g[8], const uint3
+ 		absolutetime_to_nanoseconds(s_pp.w_sum, &us[2]);
+ 		LOG("pano pipe (60 frames): develop %llu, noise reduction + enlargement %llu (both beside), the tick waited %llu us a frame",
+ 		    us[0] / 60000, us[1] / 60000, us[2] / 60000);
++		{
++			uint64_t p[6];
++			absolutetime_to_nanoseconds(s_pp.a1_sum, &p[0]);
++			absolutetime_to_nanoseconds(s_pp.a2_sum, &p[1]);
++			absolutetime_to_nanoseconds(s_pp.q_sum, &p[2]);
++			absolutetime_to_nanoseconds(s_pp.c_sum, &p[3]);
++			absolutetime_to_nanoseconds(s_pp.f_sum, &p[4]);
++			absolutetime_to_nanoseconds(s_pp.w_sum2, &p[5]);
++			LOG("pano pipe parts: develop %llu + flushes and dark fade %llu; wait for the CPP %llu, noise reduction %llu, "
++			    "enlargement %llu, its flush %llu us a frame", p[0] / 60000, p[1] / 60000, p[2] / 60000, p[3] / 60000,
++			    p[4] / 60000, p[5] / 60000);
++			s_pp.a1_sum = s_pp.a2_sum = s_pp.q_sum = s_pp.c_sum = s_pp.f_sum = s_pp.w_sum2 = 0;
++		}
+ 		s_pp.a_sum = s_pp.b_sum = s_pp.w_sum = 0;
+ 		s_pp.n = 0;
+ 	}
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index bc4ba6b..48a3a1b 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -885,10 +885,23 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
+ 			sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);
+ 		}
++		/*
++		 * lavender (mk_panofast.py): a source that is ordinary cached kernel memory (not the pool's, not write-combined:
++		 * Panorama's 18 MB frames) is read where it is: the copy of all of it was 16 ms a transfer
++		 */
++		static int srcin = -1;
++		if (srcin < 0) {
++			uint32_t v = 7;
++			PE_parse_boot_argn("lv_pano_fast", &v, sizeof(v));
++			srcin = (v & 4) != 0;
++		}
++		const bool sin = srcin != 0 && cva == NULL && !s.s->gpuPool && s.s->scanoutPhys == 0 && !s.s->wrapped &&
++		    s.s->arenaChunk < 0 && s.s->mapCache == kIOMapDefaultCache && d.s != s.s &&
++		    OSDynamicCast(IOBufferMemoryDescriptor, s.s->memory) != NULL;
+ 		if (sb != NULL && db != NULL) {
+ 			if (cva != NULL) {
+ 				s.va = cva;                             /* (the camera's frames come from the pool) */
+-			} else {
++			} else if (!sin) {
+ 				memcpy(sb, s.va, s.s->allocSize);
+ 				s.va = sb;
+ 			}
+@@ -904,7 +917,7 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 		    (s.full == d.full || (d.full && s_m2s_neon != 0 && ((rot & 1) != 0 || tf == 0))) &&      /* (mk_m2sfull.py, mk_vidsolo.py) */
+ 		    (x0 & 0x1ffff) == 0 && (y0 & 0x1ffff) == 0 &&
+ 		    w16 == (uint64_t)uw << 16 && h16 == (uint64_t)uh << 16 && (x0 >> 16) + uw <= s.w && (y0 >> 16) + uh <= s.h &&
+-		    dx == 0 && dy == 0 && dw == d.w && dh == d.h && (s.va == sb || s.va == cva);
++		    dx == 0 && dy == 0 && dw == d.w && dh == d.h && (s.va == sb || s.va == cva || sin);
+ 		if (plain) {
+ 			m2s_move420(&s, &d, rot, tf, x0 >> 16, y0 >> 16);
+ 			dh = 0;                                 /* the loop below has nothing to do */
+-- 
+2.53.0
+
