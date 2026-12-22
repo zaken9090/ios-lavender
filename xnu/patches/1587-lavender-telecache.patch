@@ -1,0 +1,44 @@
+From ae4552d620c3d5f282314842f7765474bf845015 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 11:47:08 +0000
+Subject: [PATCH] lavender: the telephoto picture reads the wide one through
+ the pool's cached view
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 13bc4c2..2dce5a7 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -3444,6 +3444,26 @@ isp_tele_fill(SweetSurface *d, SweetSurface *w, uint32_t fno)
+ 		const uint32_t x0 = (y->width / 4) & ~1u, y0 = (y->height / 4) & ~1u;
+ 		const uint32_t g[8] = { y->bytesPerRow, c->bytesPerRow, (y->width / 2) & ~1u, (y->height / 2) & ~1u, dy->bytesPerRow,
+ 			                dc->bytesPerRow, dy->width & ~15u, dy->height & ~1u };
++		{
++			/*
++			 * lavender (mk_telecache.py): the wide picture through the pool's cached view; the window's lines out of
++			 * the cache first (the CPP wrote them behind it). The write-combined mapping gives every load its own trip
++			 * to the DRAM.
++			 */
++			static int cached = -1;
++			if (cached < 0) {
++				cached = 1;
++				PE_parse_boot_argn("lv_tele_cached", &cached, sizeof(cached));
++			}
++			const uint8_t *cv = cached != 0 && w->gpuPool && w->scanoutPhys != 0 && w->memory != NULL &&
++			    w->memory->getLength() < (1ull << 31) ? (const uint8_t *)topaz_gpu_pool_cached(w->scanoutPhys) : NULL;
++			if (cv != NULL) {
++				sweet_dcache_flush((vm_offset_t)(cv + y->offset + (uint64_t)y0 * y->bytesPerRow), g[3] * y->bytesPerRow);
++				sweet_dcache_flush((vm_offset_t)(cv + c->offset + (uint64_t)(y0 / 2) * c->bytesPerRow),
++				    (g[3] / 2 + 1) * c->bytesPerRow);
++				sv = cv;
++			}
++		}
+ 		if (isp_fit(sv + y->offset + (uint64_t)y0 * y->bytesPerRow + x0, sv + c->offset + (uint64_t)(y0 / 2) * c->bytesPerRow + x0,
+ 		    dv + dy->offset, dv + dc->offset, g)) {
+ 			sweet_dcache_flush((vm_offset_t)(dv + dy->offset), (unsigned)(dc->offset + (uint64_t)dc->bytesPerRow * dc->height -
+-- 
+2.53.0
+

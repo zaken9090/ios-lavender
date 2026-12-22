@@ -1,6 +1,6 @@
-From 3758c323b61d7e0b578ae6252cbf5ba09962dbb3 Mon Sep 17 00:00:00 2001
+From 14a830cb092011fb8de4f79e2b1784ed99c4d35d Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 11:19:52 +0000
+Date: Tue, 22 Dec 2026 11:47:10 +0000
 Subject: [PATCH] lavender DIAG: where a camera picture's time goes between the
  ISP and the panel
 
@@ -11,7 +11,7 @@ Subject: [PATCH] lavender DIAG: where a camera picture's time goes between the
  3 files changed, 108 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 13bc4c2..67f17af 100644
+index 2dce5a7..801f68b 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
 @@ -671,6 +671,7 @@ isp_af_frame(uint32_t mean)
@@ -22,7 +22,7 @@ index 13bc4c2..67f17af 100644
  static uint32_t s_cam_wb_r = 346, s_cam_wb_b = 561;     /* 1/256: the grey-world gains of run cr1212c */
  /* lavender (mk_camawb.py): automatic white balance (lv_cam_awb), each camera's gains (0 back, 1 front) */
  static uint32_t s_cam_awb = 1;
-@@ -3837,6 +3838,7 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
+@@ -3857,6 +3858,7 @@ isp_frame_tick(thread_call_param_t, thread_call_param_t)
  			}
  		}
  		IOReturn r = isp_send_async(ref, a, two ? 5 : 4);         /* (mk_ispvideo.py) */
