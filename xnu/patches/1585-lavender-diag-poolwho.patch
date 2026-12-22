@@ -1,0 +1,186 @@
+From 180590321341b1f7a6ca28e7fc316004b2d950a4 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 10:13:04 +0000
+Subject: [PATCH] lavender DIAG: who holds the GPU pool (lv:pool)
+
+---
+ bsd/dev/sweet_usb.c               |  5 +++
+ iokit/Kernel/arm/SweetSurface.cpp | 56 +++++++++++++++++++++++++++
+ iokit/Kernel/arm/TopazAdreno.cpp  | 64 +++++++++++++++++++++++++++++++
+ 3 files changed, 125 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index f5d12b6..4ad0150 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1611,6 +1611,11 @@ ud_rx_done(void)
+ 		if (ud_numbers(cmd + 12, &us, 1) == 1 && us >= 0) {
+ 			lv_cam_genlock_set((uint32_t)us);
+ 		}
++	} else if (strcmp(cmd, "lv:pool") == 0) {       /* lavender DIAG (mk_poolwho.py) */
++		extern void lv_pool_who(void);
++		extern void lv_pool_surfaces(void);
++		lv_pool_who();
++		lv_pool_surfaces();
+ 	} else if (strncmp(cmd, "lv:hold ", 8) == 0) {
+ 		ud_hold(cmd + 8);
+ 	} else if (strcmp(cmd, "lv:power") == 0) {
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index d2f16d4..5436eae 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -473,6 +473,62 @@ OSDefineMetaClassAndStructors(SweetSurface, OSObject);
+  */
+ static SweetSurface *sweet_surface_all;     /* sweet_surface_lock */
+ 
++/* lavender DIAG (mk_poolwho.py): the live surfaces with GPU pool memory, by creator, size and format */
++extern "C" void lv_pool_surfaces(void);
++void
++lv_pool_surfaces(void)
++{
++	static struct { char name[20]; uint32_t w, h, f, n, pub, refs; uint64_t b; } by[64];
++	unsigned names = 0, n = 0, missed = 0;
++	uint64_t all = 0;
++	if (sweet_surface_lock == NULL) {
++		return;
++	}
++	IOLockLock(sweet_surface_lock);
++	for (SweetSurface *t = sweet_surface_all; t != NULL; t = t->allNext) {
++		if (!t->gpuPool) {
++			continue;
++		}
++		const char *who = t->creator[0] ? t->creator : "?";
++		unsigned i;
++		for (i = 0; i < names && !(by[i].w == t->width && by[i].h == t->height && by[i].f == t->pixelFormat &&
++		    strncmp(by[i].name, who, sizeof(by[i].name)) == 0); i++) {
++		}
++		if (i == names && names < 64) {
++			bzero(&by[i], sizeof(by[i]));
++			strlcpy(by[i].name, who, sizeof(by[i].name));
++			by[i].w = t->width;
++			by[i].h = t->height;
++			by[i].f = t->pixelFormat;
++			names++;
++		}
++		n++;
++		all += t->poolSize;
++		if (i < names) {
++			by[i].n++;
++			by[i].b += t->poolSize;
++			if (t->id < SWEET_SURFACE_MAX_ID && sweet_surface_table[t->id] == t) {
++				by[i].pub++;
++			} else {
++				by[i].refs += (uint32_t)t->getRetainCount();
++			}
++		} else {
++			missed++;
++		}
++	}
++	IOLockUnlock(sweet_surface_lock);
++	IOLog("LV POOL SURF: %u surfaces with pool memory, %llu KB\n", n, all >> 10);
++	for (unsigned i = 0; i < names; i++) {
++		const uint32_t f = by[i].f;
++		IOLog("LV POOL SURF: %s %ux%u '%c%c%c%c': %u, %llu KB, %u published, retains of the others %u\n", by[i].name, by[i].w,
++		    by[i].h, (char)(f >> 24) ? (char)(f >> 24) : '.', (char)(f >> 16) ? (char)(f >> 16) : '.',
++		    (char)(f >> 8) ? (char)(f >> 8) : '.', (char)f ? (char)f : '.', by[i].n, by[i].b >> 10, by[i].pub, by[i].refs);
++	}
++	if (missed != 0) {
++		IOLog("LV POOL SURF: %u more of other kinds\n", missed);
++	}
++}
++
+ extern "C" void sweet_surface_report(void);
+ void
+ sweet_surface_report(void)
+diff --git a/iokit/Kernel/arm/TopazAdreno.cpp b/iokit/Kernel/arm/TopazAdreno.cpp
+index 0d4e4da..aba3658 100644
+--- a/iokit/Kernel/arm/TopazAdreno.cpp
++++ b/iokit/Kernel/arm/TopazAdreno.cpp
+@@ -219,6 +219,56 @@ static bool gpu_pool_ready;
+ static struct { uint64_t start, size; } pool_free[2048];
+ static unsigned pool_free_count;
+ static uint64_t pool_used, pool_peak;           /* lavender: bytes of the pool given out (mk_gpupoolstat.py) */
++/* lavender DIAG (mk_poolwho.py): each buffer given out, with the caller's return address */
++#define POOL_WHO 2048
++static struct { uint64_t pa, size; uintptr_t lr; } pool_who[POOL_WHO];
++extern vm_offset_t vm_kernel_slide;
++extern "C" void lv_pool_who(void);
++void
++lv_pool_who(void)
++{
++	struct { uintptr_t lr; uint64_t b; uint32_t n; } by[32];
++	unsigned names = 0, n = 0, missed = 0;
++	uint64_t all = 0, most = 0, freeb = 0;
++	lck_mtx_lock(&gpu_pool_lock);
++	for (unsigned i = 0; i < POOL_WHO; i++) {
++		if (pool_who[i].pa == 0) {
++			continue;
++		}
++		unsigned k;
++		for (k = 0; k < names && by[k].lr != pool_who[i].lr; k++) {
++		}
++		if (k == names && names < 32) {
++			by[k].lr = pool_who[i].lr;
++			by[k].b = 0;
++			by[k].n = 0;
++			names++;
++		}
++		if (k < names) {
++			by[k].b += pool_who[i].size;
++			by[k].n++;
++		} else {
++			missed++;
++		}
++		all += pool_who[i].size;
++		n++;
++	}
++	for (unsigned i = 0; i < pool_free_count; i++) {
++		freeb += pool_free[i].size;
++		most = pool_free[i].size > most ? pool_free[i].size : most;
++	}
++	const unsigned ranges = pool_free_count;
++	const uint64_t used = pool_used;
++	lck_mtx_unlock(&gpu_pool_lock);
++	IOLog("LV POOL: %llu KB given out (%u buffers on the list, %llu KB); free %llu KB in %u ranges, the largest %llu KB\n",
++	    used >> 10, n, all >> 10, freeb >> 10, ranges, most >> 10);
++	for (unsigned k = 0; k < names; k++) {
++		IOLog("LV POOL: caller %#lx: %u buffers, %llu KB\n", (unsigned long)(by[k].lr - vm_kernel_slide), by[k].n, by[k].b >> 10);
++	}
++	if (missed != 0) {
++		IOLog("LV POOL: %u buffers of more callers\n", missed);
++	}
++}
+ 
+ extern "C" void topaz_gpu_pool_stat(uint32_t *used_mb, uint32_t *peak_mb, uint32_t *chunks);
+ void
+@@ -423,6 +473,14 @@ topaz_gpu_pool_alloc(uint64_t size, void **va)
+ 		*va = gpu_chunk_va[c] + (pa - GPU_POOL_BASE - c * GPU_POOL_CHUNK);
+ 	}
+ 	lck_mtx_lock(&gpu_pool_lock);
++	for (unsigned i = 0; i < POOL_WHO; i++) {       /* lavender DIAG (mk_poolwho.py) */
++		if (pool_who[i].pa == 0) {
++			pool_who[i].pa = pa;
++			pool_who[i].size = size;
++			pool_who[i].lr = (uintptr_t)__builtin_return_address(0);
++			break;
++		}
++	}
+ 	pool_used += size;                              /* lavender: mk_gpupoolstat.py */
+ 	pool_peak = pool_used > pool_peak ? pool_used : pool_peak;
+ 	lck_mtx_unlock(&gpu_pool_lock);
+@@ -454,6 +512,12 @@ pool_give_back(uint64_t pa, uint64_t size)
+ 	if (pa >= GPU_POOL_BASE && pa + size <= GPU_POOL_BASE + GPU_POOL_SIZE) {
+ 		lck_mtx_lock(&gpu_pool_lock);   /* lavender (mk_poollock.py) */
+ 		range_free(pool_free, &pool_free_count, 2048, pa, size);
++		for (unsigned i = 0; i < POOL_WHO; i++) {       /* lavender DIAG (mk_poolwho.py) */
++			if (pool_who[i].pa == pa) {
++				pool_who[i].pa = 0;
++				break;
++			}
++		}
+ 		pool_used = pool_used >= size ? pool_used - size : 0;      /* lavender: mk_gpupoolstat.py */
+ 		lck_mtx_unlock(&gpu_pool_lock);
+ 	}
+-- 
+2.53.0
+
