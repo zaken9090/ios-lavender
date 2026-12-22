@@ -2645,3 +2645,24 @@ lvmtl_flush(int wait)
    }
    UNLOCK;
 }
+
+/* flush and hand out what to wait for with lvmtl_wait: the caller goes on at once */
+LVMTL_EXPORT void *
+lvmtl_flush_fence(void)
+{
+   struct pipe_fence_handle *f = NULL;
+   LOCK;
+   pctx->flush(pctx, &f, 0);
+   UNLOCK;
+   return f;
+}
+
+LVMTL_EXPORT void
+lvmtl_wait(void *fence)
+{
+   struct pipe_fence_handle *f = fence;
+   if (f) {
+      screen->fence_finish(screen, NULL, f, OS_TIMEOUT_INFINITE);
+      screen->fence_reference(screen, &f, NULL);
+   }
+}

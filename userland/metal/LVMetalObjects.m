@@ -845,16 +845,20 @@ lv_diag_check(id enc, const struct lvmtl_api *g)
 	}
 	const struct lvmtl_api *g = lv_gpu();
 	for (LVTexture *t in list) {
-		if (g == NULL || g->texture_download == NULL || IOSurfaceLock(t->_iosurface, 0, NULL) != 0) {
-			continue;
+		/* (under the texture's lock: a commit on another thread must not see the surface's new seed before _stagedSeed
+		 * has it, or it would fill the GPU's copy from the surface again) */
+		@synchronized (t) {
+			if (g == NULL || g->texture_download == NULL || IOSurfaceLock(t->_iosurface, 0, NULL) != 0) {
+				continue;
+			}
+			if (!t->_stagedYUV) {
+				g->texture_download(t->_gpu, 0, 0, 0, 0, (unsigned)t->_width, (unsigned)t->_height, [t lv_stagedBase],
+				    [t lv_stagedRowBytes]);
+				lv_stage_note("back", t, [t lv_stagedBase], [t lv_stagedRowBytes]);
+			}
+			IOSurfaceUnlock(t->_iosurface, 0, NULL);
+			t->_stagedSeed = IOSurfaceGetSeed(t->_iosurface);      /* (what it holds is the GPU copy) */
 		}
-		if (!t->_stagedYUV) {
-			g->texture_download(t->_gpu, 0, 0, 0, 0, (unsigned)t->_width, (unsigned)t->_height, [t lv_stagedBase],
-			    [t lv_stagedRowBytes]);
-			lv_stage_note("back", t, [t lv_stagedBase], [t lv_stagedRowBytes]);
-		}
-		IOSurfaceUnlock(t->_iosurface, 0, NULL);
-		t->_stagedSeed = IOSurfaceGetSeed(t->_iosurface);      /* (what it holds is the GPU copy) */
 	}
 }
 
@@ -2155,7 +2159,126 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 @end
 
 /* ---- MTLCommandBuffer ---- */
+/*
+ * lv_metal_stat=1: where the commits' time goes, a line every two seconds (all threads together):
+ * putting the work together, waiting for the GPU, copying staged pictures back, the handlers, and callers in waitUntilCompleted.
+ */
+static _Atomic unsigned long lv_stat_us[5], lv_stat_n[5];
+static void
+lv_stat_add(int what, CFAbsoluteTime s)
+{
+	static int on = -1;
+	static _Atomic unsigned long last;
+	if (on < 0) {
+		on = (int)lv_bootarg("lv_metal_stat", 0);
+	}
+	if (!on) {
+		return;
+	}
+	lv_stat_us[what] += (unsigned long)(s * 1e6);
+	lv_stat_n[what]++;
+	const unsigned long now = (unsigned long)(CFAbsoluteTimeGetCurrent() * 1e3), was = last;
+	if (now - was >= 2000 && atomic_compare_exchange_strong(&last, &(unsigned long){ was }, now) && was != 0) {
+		unsigned long us[5], n[5];
+		for (int i = 0; i < 5; i++) {
+			us[i] = atomic_exchange(&lv_stat_us[i], 0);
+			n[i] = atomic_exchange(&lv_stat_n[i], 0);
+		}
+		fprintf(stderr, "LVMetal: stat %lu ms: %lu commits, work %lu ms, GPU wait %lu, back %lu, handlers %lu; %lu waitUntilCompleted %lu ms\n",
+		    now - was, n[0], us[0] / 1000, us[1] / 1000, us[2] / 1000, us[3] / 1000, n[4], us[4] / 1000);
+	}
+}
+
+/*
+ * commit returns when its work is with the GPU, as Metal's does (lv_metal_async=0: it waits, as it did). The rest (the wait, the staged pictures
+ * back to their surfaces, the handlers) is done by one queue in commit order; waitUntilCompleted waits for it. A handler
+ * that waits for a later commit is on that queue itself: it does the ends up to that commit in place.
+ */
+static os_unfair_lock lv_pend_lock = OS_UNFAIR_LOCK_INIT;
+static NSMutableArray *lv_pending;
+static char lv_done_key;
+static void lv_finish_upto(LVCommandBuffer *cb);
+
+static dispatch_queue_t
+lv_done_queue(void)
+{
+	static dispatch_queue_t q;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		q = dispatch_queue_create("lv.metal.done", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,
+		    QOS_CLASS_USER_INTERACTIVE, 0));
+		dispatch_queue_set_specific(q, &lv_done_key, &lv_done_key, NULL);
+	});
+	return q;
+}
+
+/* every commit that did not wait is at its end (before work that reads the surfaces by itself) */
+static void
+lv_finish_all(void)
+{
+	os_unfair_lock_lock(&lv_pend_lock);
+	const BOOL any = lv_pending.count != 0;
+	os_unfair_lock_unlock(&lv_pend_lock);
+	if (!any) {
+		return;
+	}
+	if (dispatch_get_specific(&lv_done_key) != NULL) {
+		lv_finish_upto(nil);
+	} else {
+		dispatch_sync(lv_done_queue(), ^{ });
+	}
+}
+
 @implementation LVCommandBuffer
+/* on the queue only: the ends of the commits in their order, up to and with cb (nil: all there are) */
+static void
+lv_finish_upto(LVCommandBuffer *cb)
+{
+	for (;;) {
+		LVCommandBuffer *first = nil;
+		os_unfair_lock_lock(&lv_pend_lock);
+		if ((cb == nil || cb->_pending) && lv_pending.count != 0) {
+			first = lv_pending[0];
+			[lv_pending removeObjectAtIndex:0];
+			first->_pending = NO;
+		}
+		os_unfair_lock_unlock(&lv_pend_lock);
+		if (first == nil) {
+			break;
+		}
+		[first lv_finish];
+	}
+}
+
+- (void)lv_finish
+{
+	const struct lvmtl_api *g = lv_gpu();
+	const CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+	g->wait(_fence);
+	_fence = NULL;
+	const CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
+	[LVTexture lv_stagedBack:_staged];
+	for (LVBuffer *b in _surfaceBuffers) {
+		[b lv_surfaceOut];
+	}
+	_staged = _surfaceBuffers = nil;
+	const CFAbsoluteTime t2 = CFAbsoluteTimeGetCurrent();
+	_status = MTLCommandBufferStatusCompleted;
+	for (MTLCommandBufferHandler h in _scheduled) {
+		h(self);
+	}
+	for (id<MTLDrawable> d in _drawables) {
+		[d present];
+	}
+	for (MTLCommandBufferHandler h in _completed) {
+		h(self);
+	}
+	lv_stat_add(1, t1 - t0);
+	lv_stat_add(2, t2 - t1);
+	lv_stat_add(3, CFAbsoluteTimeGetCurrent() - t2);
+	dispatch_group_leave(_done);
+}
+
 - (instancetype)initWithQueue:(LVCommandQueue *)queue
 {
 	if ((self = [super initWithDevice:queue.device])) {
@@ -2220,7 +2343,19 @@ lv_tt_texture(LVComputePipeline *p, id<MTLTexture> t, NSUInteger i)
 - (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)t { (void)t; [_drawables addObject:drawable]; }
 - (void)enqueue { _status = MTLCommandBufferStatusEnqueued; }
 - (void)waitUntilScheduled { }
-- (void)waitUntilCompleted { }
+- (void)waitUntilCompleted
+{
+	const CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
+	dispatch_group_t done = _done;
+	if (done != nil) {
+		if (dispatch_get_specific(&lv_done_key) != NULL) {
+			lv_finish_upto(self);
+		} else {
+			dispatch_group_wait(done, DISPATCH_TIME_FOREVER);
+		}
+	}
+	lv_stat_add(4, CFAbsoluteTimeGetCurrent() - t0);
+}
 /* (VideoToolbox commits this way: forwarded to nothing, its transfers never ran, run vtf) */
 - (void)commitAndWaitUntilSubmitted { [self commit]; }
 - (NSError *)error { return nil; }
@@ -2470,6 +2605,9 @@ lv_thumb(id enc, unsigned commit)
 				}
 			}
 			if (mine != nil && g != NULL) {
+				void *const mine_staged = lv_staged_written;
+				lv_finish_all();                /* (earlier commits' pictures are back on their surfaces first) */
+				lv_staged_written = mine_staged;
 				g->flush(1);
 				[LVTexture lv_stagedBack:staged];
 				for (LVBuffer *b in surfaceBuffers) {
@@ -2558,12 +2696,44 @@ lv_thumb(id enc, unsigned commit)
 			}
 		}
 	}
+	static int async = -1;
+	if (async < 0) {
+		async = (int)lv_bootarg("lv_metal_async", 1);
+	}
+	const CFAbsoluteTime t1 = CFAbsoluteTimeGetCurrent();
+	lv_stat_add(0, t1 - t0);
+	if (g != NULL && async && g->flush_fence != NULL && g->wait != NULL && lv_prof() == 0) {
+		_fence = g->flush_fence();
+		lv_staged_written = NULL;
+		_staged = staged;
+		_surfaceBuffers = surfaceBuffers;
+		extern volatile unsigned lv_commits;
+		lv_commits++;
+		_status = MTLCommandBufferStatusCommitted;
+		dispatch_queue_t q = lv_done_queue();
+		_done = dispatch_group_create();
+		dispatch_group_enter(_done);
+		os_unfair_lock_lock(&lv_pend_lock);
+		if (lv_pending == nil) {
+			lv_pending = [NSMutableArray array];
+		}
+		[lv_pending addObject:self];
+		_pending = YES;
+		os_unfair_lock_unlock(&lv_pend_lock);
+		dispatch_async(q, ^{
+			lv_finish_upto(self);
+		});
+		return;
+	}
 	if (g != NULL) {
 		g->flush(1);
+		const CFAbsoluteTime t2 = CFAbsoluteTimeGetCurrent();
 		[LVTexture lv_stagedBack:staged];
 		for (LVBuffer *b in surfaceBuffers) {
 			[b lv_surfaceOut];
 		}
+		lv_stat_add(1, t2 - t1);
+		lv_stat_add(2, CFAbsoluteTimeGetCurrent() - t2);
 	}
 	lv_staged_written = NULL;
 	extern volatile unsigned lv_commits;

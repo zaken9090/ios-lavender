@@ -492,4 +492,10 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   On the screen, the same userland, blur running (last 12 s): `lv_pyr7=0` 9.8 frames a second, longest gap 116 ms, GPU 72 % busy;
   default 13.3, 88 ms, 61 %. The GPU is no longer the whole limit: what is left is spread over a dozen kernels of 5-10 ms
   (split, composite, guided filter, masked blur, the lanczos scalings of 60 taps a pixel) and the waits between the commits.
+  commit waited for the GPU inside the caller, so iOS's own work after a commit (Portrait: three commits a picture, no
+  waitUntilCompleted, completion handlers) stood still meanwhile. Now commit returns when the work is with the GPU, as Metal's
+  does: one queue waits for each commit's fence in order, copies staged pictures back to their surfaces and calls the handlers;
+  waitUntilCompleted waits for that. `lv_metal_async=0`: as before. `lv_metal_stat=1`: a line every 2 s with the commits' time
+  (work, GPU wait, copies back, handlers). Portrait on the screen: 13.7 -> 16.4 frames a second, longest gap 88 -> 68 ms, GPU
+  62 -> 75 % busy; two photos, a Portrait photo, a panorama, a video and the mode tour as before.
   All camera modes toured: no timeouts, pictures right.
