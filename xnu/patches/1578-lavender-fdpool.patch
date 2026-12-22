@@ -1,0 +1,36 @@
+From 2f0fefc09a8c16a0b68e967076d22267e41c7abc Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 03:51:42 +0000
+Subject: [PATCH] lavender: the telephoto's face-detection pool gets an id of
+ its own
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index becef9b..13bc4c2 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -4411,6 +4411,18 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 			isp_put32(buf, len, 0x64, a0 == 1 ? ISP_TP : 0);
+ 			isp_put32(buf, len, 0x68, 0x3ff0);
+ 			isp_put32(buf, len, 0xb4, (a0 == 1 ? ISP_TP : 0) + 3);   /* (mk_ispstill.py) still metadata pool id */
++			{
++				/* lavender (mk_fdpool.py): the face-detection pool: an id no other pool of the channel has */
++				static uint32_t fdpool = ~0u;
++				if (fdpool == ~0u) {
++					fdpool = 1;
++					(void)PE_parse_boot_argn("lv_isp_fdpool", &fdpool, sizeof(fdpool));
++				}
++				if (fdpool >= 2 || (fdpool == 1 && a0 == 1)) {
++					isp_put32(buf, len, 0x74, (a0 == 1 ? ISP_TP : 0) + 5);
++					isp_put32(buf, len, 0x78, 0x3ff0);
++				}
++			}
+ 			/* lavender (mk_ispmodule.py): the module's IDs (H10ISP's ModuleInfo): integrator, lens, and for the
+ 			 * back camera focus + actuator (an autofocus module); the tuning's focal length characterisation
+ 			 * is looked up by them - without one there is no motion attachments processor */
+-- 
+2.53.0
+

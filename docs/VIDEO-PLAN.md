@@ -417,7 +417,13 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   camera that came while the old session was still on its way down did not end the standby (it looked once, before
   its wait), gave up after 1.5 s ("the camera is busy") and iOS opened the camera again after 2 s without a frame:
   Time-lapse, main -> front, 4.5 s of a black preview. The start now looks at the standby at every step of its wait:
-  1.9 s from the tap to the picture. 1466 (mk_torchlevel.py): PM660L takes the torch target
+  1.9 s from the tap to the picture. **1578 (mk_fdpool.py, 2026-12-22):** leaving any mode that runs both back cameras
+  (Photo, Portrait) took 2.3 s more than leaving a one-camera mode: H10ISPFrameReceiver::stopReceive of the telephoto
+  stream waited its whole 2001 x 1 ms. Its face-detection pool took id and buffer size from the channel info
+  (0x10d, +0x74 / +0x78), which we left at zero; pool 0 is the wide camera's metadata here, so its 10 buffers went
+  out as metadata of wide frames to a receiver that does not know them, and never came back to their own. Channel
+  1's info now names pool 15: the 10 wait in the queue and go back at ReturnAllUnusedBuffers(1). StopCamera(1) to
+  StopCamera(0): 2320 ms -> 18 ms; Photo, main -> front: the picture 2.1 s after the tap (was about 4 s). 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,
