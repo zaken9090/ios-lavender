@@ -17,7 +17,10 @@ lock screen's charging view go by ExternalConnected, which stays true).
 Not held when the battery is at 25 % or less: SpringBoard's Low Battery alert goes by IsCharging.
 
 Boot-args: lv_batt_boot=N (120): the longest hold, seconds from the driver's start; 0: no hold, as before.
-lv_batt_boot_ms=N (0): the state is told N ms after the lock screen is shown.
+lv_batt_boot_ms=N (0): the state is told N ms after the event. lv_batt_boot_early=0: the event is the lock screen shown
+only; default 1: also iOS's display on under the logo (the re-wake of 1339, a second or two before the lock screen is shown),
+so that the lock screen comes with its bolt (told at the lock screen, the icon's change from white to green was on its first
+frames).
 
 usage: python mk_battboot.py XNU_TREE   (after mk_isppll.py)
 """
@@ -48,18 +51,23 @@ static volatile UInt32 lv_batt_boot = 2;        /* 2: the boot-arg not read yet 
 static uint64_t lv_batt_boot_t0;
 static uint32_t lv_batt_boot_s = 120;           /* the longest hold, s (lv_batt_boot) */
 static uint32_t lv_batt_boot_ms = 0;            /* "charging" this long after the lock screen is shown (lv_batt_boot_ms) */
+static uint32_t lv_batt_boot_early = 1;         /* told at iOS's display on under the logo already (lv_batt_boot_early) */
 static volatile UInt32 lv_batt_boot_asked;
 static uint64_t lv_batt_boot_at;                /* when to tell; 0 not known yet */
 static IOTimerEventSource *lv_batt_timer;
 
 extern "C" void
-sweet_battery_boot_release(void)
+sweet_battery_boot_release(int early)
 {
+	if (early && !lv_batt_boot_early) {
+		return;
+	}
 	if (lv_batt_boot == 1 && OSCompareAndSwap(0, 1, &lv_batt_boot_asked)) {
 		uint64_t d = 0;
 		nanoseconds_to_absolutetime((uint64_t)lv_batt_boot_ms * 1000000ull, &d);
 		lv_batt_boot_at = mach_absolute_time() + d;
-		IOLog("SWEET BATTERY: the first lock screen is shown: iOS is told the charging state in %u ms\\n", lv_batt_boot_ms);
+		IOLog("SWEET BATTERY: the first lock screen %s: iOS is told the charging state in %u ms\\n", early ? "comes" : "is shown",
+		    lv_batt_boot_ms);
 		if (lv_batt_timer != NULL) {
 			lv_batt_timer->setTimeoutMS(lv_batt_boot_ms + 1);       /* a reading then, on the work loop */
 		}
@@ -74,6 +82,7 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
 	if (lv_batt_boot == 2) {
 		(void)PE_parse_boot_argn("lv_batt_boot", &lv_batt_boot_s, sizeof(lv_batt_boot_s));
 		(void)PE_parse_boot_argn("lv_batt_boot_ms", &lv_batt_boot_ms, sizeof(lv_batt_boot_ms));
+		(void)PE_parse_boot_argn("lv_batt_boot_early", &lv_batt_boot_early, sizeof(lv_batt_boot_early));
 		lv_batt_boot_t0 = mach_absolute_time();
 		lv_batt_boot = lv_batt_boot_s != 0 ? 1 : 0;
 	}
@@ -118,18 +127,22 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
 patch(tree + '/iokit/Kernel/arm/SweetFramebuffer.cpp', [
     ('''extern "C" void sweet_hid_key(int key, int down);      /* SweetHID.cpp */
 ''', '''extern "C" void sweet_hid_key(int key, int down);      /* SweetHID.cpp */
-extern "C" void sweet_battery_boot_release(void);      /* SweetBattery.cpp (mk_battboot.py) */
+extern "C" void sweet_battery_boot_release(int early);  /* SweetBattery.cpp (mk_battboot.py) */
 '''),
     ('''		IOLog("LV LOGO +%u ms: the lock screen shown\\n", lv_logo_since());
 ''', '''		IOLog("LV LOGO +%u ms: the lock screen shown\\n", lv_logo_since());
-		sweet_battery_boot_release();           /* lavender (mk_battboot.py) */
+		sweet_battery_boot_release(0);          /* lavender (mk_battboot.py) */
 '''),
     ('''		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\\n", lv_logo_since());
 ''', '''		IOLog("LV LOGO +%u ms: no wallpaper in time, the lock screen shown as it is\\n", lv_logo_since());
-		sweet_battery_boot_release();           /* lavender (mk_battboot.py) */
+		sweet_battery_boot_release(0);          /* lavender (mk_battboot.py) */
 '''),
     ('''		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\\n", lv_logo_since(), lit);
 ''', '''		IOLog("LV LOGO +%u ms: the wallpaper is there (%d of 9 lit), the lock screen shown\\n", lv_logo_since(), lit);
-		sweet_battery_boot_release();           /* lavender (mk_battboot.py) */
+		sweet_battery_boot_release(0);          /* lavender (mk_battboot.py) */
+'''),
+    ('''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\\n", lv_logo_since());
+''', '''				IOLog("LV LOGO +%u ms: display on again, the deferred off is dropped\\n", lv_logo_since());
+				sweet_battery_boot_release(1);          /* lavender (mk_battboot.py) the lock screen comes in a second or two */
 '''),
 ])

@@ -1,6 +1,6 @@
-From 2b938c6d8764305ae5ba75ed8579cae12d553ff2 Mon Sep 17 00:00:00 2001
+From 368e8abcdfb9be5fd9ca8e210841ddec806456c7 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 02:20:15 +0000
+Date: Tue, 22 Dec 2026 02:46:46 +0000
 Subject: [PATCH] lavender DIAG: buffers sent and never called back
 
 ---
