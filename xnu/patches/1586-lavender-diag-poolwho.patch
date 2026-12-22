@@ -1,6 +1,6 @@
-From 180590321341b1f7a6ca28e7fc316004b2d950a4 Mon Sep 17 00:00:00 2001
+From 2436fa289a81526a89df0e2c6a9f37635752124a Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 10:13:04 +0000
+Date: Tue, 22 Dec 2026 10:28:46 +0000
 Subject: [PATCH] lavender DIAG: who holds the GPU pool (lv:pool)
 
 ---

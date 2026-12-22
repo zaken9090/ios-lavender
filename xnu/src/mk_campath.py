@@ -112,6 +112,40 @@ lv_cam_gaps(uint32_t id)
 '''),
 ])
 
+patch('iokit/Kernel/arm/SweetFramebuffer.cpp', [
+    ('''/* lavender DIAG (mk_campath.py) */
+static uint32_t lv_cp_bins[3][8];''', '''/* lavender DIAG (mk_campath.py): the head of the swap record of a camera picture, twice a second */
+static void
+lv_cp_rechead(const void *rec)
+{
+	static uint32_t n;
+	static uint64_t win;
+	const uint64_t now = mach_absolute_time();
+	uint64_t ns = 0, v[10];
+	absolutetime_to_nanoseconds(now - win, &ns);
+	if (ns > 1000000000ull) {
+		win = now;
+		n = 0;
+	}
+	if (n++ < 2) {
+		memcpy(v, rec, sizeof(v));
+		IOLog("SWEET CAM REC: now %llu tick %llu: %llx %llx %llx %llx %llx %llx %llx %llx %llx %llx\\n", now, sweet_fps_tick,
+		    v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
+	}
+}
+
+/* lavender DIAG (mk_campath.py) */
+static uint32_t lv_cp_bins[3][8];'''),
+    ('''				lv_cam_gaps(get32(rec, 0x54 + 4 * layer));       /* (mk_camgaps.py) */
+''', '''				lv_cp_rechead(rec);                               /* DIAG (mk_campath.py) */
+				lv_cam_gaps(get32(rec, 0x54 + 4 * layer));       /* (mk_camgaps.py) */
+'''),
+    ('''		lv_cam_gaps(get32(rec, 0x54 + 4 * cam));        /* (mk_camgaps.py) */
+''', '''		lv_cp_rechead(rec);                               /* DIAG (mk_campath.py) */
+		lv_cam_gaps(get32(rec, 0x54 + 4 * cam));        /* (mk_camgaps.py) */
+'''),
+])
+
 patch('iokit/Kernel/arm/LavenderM2Scaler.cpp', [
     ('''		sweet_surface_touch(d.s);
 	}

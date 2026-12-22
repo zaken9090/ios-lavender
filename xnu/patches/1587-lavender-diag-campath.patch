@@ -1,14 +1,14 @@
-From 099a6754c8cb054d87e749d000c4e3c2959a9545 Mon Sep 17 00:00:00 2001
+From ea7c02fbae82a98dd041ddc580adc8cb4735caaa Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 10:13:05 +0000
+Date: Tue, 22 Dec 2026 10:28:47 +0000
 Subject: [PATCH] lavender DIAG: where a camera picture's time goes between the
  ISP and the panel
 
 ---
- iokit/Kernel/arm/LavenderIsp.cpp      |  2 +
- iokit/Kernel/arm/LavenderM2Scaler.cpp |  5 ++
- iokit/Kernel/arm/SweetFramebuffer.cpp | 79 +++++++++++++++++++++++++++
- 3 files changed, 86 insertions(+)
+ iokit/Kernel/arm/LavenderIsp.cpp      |   2 +
+ iokit/Kernel/arm/LavenderM2Scaler.cpp |   5 ++
+ iokit/Kernel/arm/SweetFramebuffer.cpp | 101 ++++++++++++++++++++++++++
+ 3 files changed, 108 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
 index 13bc4c2..67f17af 100644
@@ -54,13 +54,33 @@ index bc4ba6b..c5b1ee4 100644
  out:
  	/* lavender (mk_m2slog.py): past the budget, failures and the first transfer of each kind (sizes, formats) */
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 8cf16ee..f503c12 100644
+index f59a36a..77a1956 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -1987,9 +1987,88 @@ lv_cam_surface(SweetSurface *s)
-  * lavender (mk_camgaps.py): the camera layer's pictures as the panel gets them: a swap whose camera surface is another
-  * one, and the panel periods since the last such swap (sweetfps=1: the SWEET CAM line, once a second)
-  */
+@@ -2005,9 +2005,108 @@ lv_latch_after(uint64_t t)
+ 	return t <= s || p == 0 ? s : s + ((t - s) / p + 1) * p;
+ }
+ 
++/* lavender DIAG (mk_campath.py): the head of the swap record of a camera picture, twice a second */
++static void
++lv_cp_rechead(const void *rec)
++{
++	static uint32_t n;
++	static uint64_t win;
++	const uint64_t now = mach_absolute_time();
++	uint64_t ns = 0, v[10];
++	absolutetime_to_nanoseconds(now - win, &ns);
++	if (ns > 1000000000ull) {
++		win = now;
++		n = 0;
++	}
++	if (n++ < 2) {
++		memcpy(v, rec, sizeof(v));
++		IOLog("SWEET CAM REC: now %llu tick %llu: %llx %llx %llx %llx %llx %llx %llx %llx %llx %llx\n", now, sweet_fps_tick,
++		    v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
++	}
++}
++
 +/* lavender DIAG (mk_campath.py) */
 +static uint32_t lv_cp_bins[3][8];       /* sent, written, swapped: eighths of the panel's period after the vsync tick */
 +static struct { uint32_t id; uint64_t at; } lv_cp_wrote[32];
@@ -146,6 +166,22 @@ index 8cf16ee..f503c12 100644
  	static int on = -1;
  	static uint32_t was, n, g[5];
  	static uint64_t last, window;
+@@ -3189,6 +3288,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
+ 			v->release();
+ 			if (shown) {
+ 				lv_cam_want = true;
++				lv_cp_rechead(rec);                               /* DIAG (mk_campath.py) */
+ 				lv_cam_gaps(get32(rec, 0x54 + 4 * layer));       /* (mk_camgaps.py) */
+ 				memcpy(lv_cam_rec, rec, sizeof(lv_cam_rec));
+ 				lv_cam_idx = layer;
+@@ -3232,6 +3332,7 @@ AppleCLCD::directPresent(const uint8_t *rec)
+ 			return false;
+ 		}
+ 		lv_cam_want = true;
++		lv_cp_rechead(rec);                               /* DIAG (mk_campath.py) */
+ 		lv_cam_gaps(get32(rec, 0x54 + 4 * cam));        /* (mk_camgaps.py) */
+ 		memcpy(lv_cam_rec, rec, sizeof(lv_cam_rec));
+ 		lv_cam_idx = cam;
 -- 
 2.53.0
 
