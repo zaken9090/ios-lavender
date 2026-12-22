@@ -1,0 +1,44 @@
+From 2f55e88a0e78c8d97b420f780b8296793417dbaf Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Tue, 22 Dec 2026 21:53:49 +0000
+Subject: [PATCH] lavender: a packed camera surface tells which 8-bit picture
+ stands for it
+
+---
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 1 +
+ iokit/Kernel/arm/SweetSurface.cpp     | 7 +++++++
+ 2 files changed, 8 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index 9bfd250..ef47969 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -390,6 +390,7 @@ m2s_twin(SweetSurface *p)
+ 		t->gpuPool = true;
+ 		t->scanoutPhys = pa;
+ 		t->poolSize = size;
++		t->mapCache = kIOMapCopybackCache;      /* (mk_twinvalue.py) user mappings: backboardd reads the picture */
+ 		s_ring[i] = t;
+ 		/* (mk_ringwait.py) black until it is written, not what the pool memory held */
+ 		memset(va, fmt == 0x34323066u ? 0 : 16, (size_t)bpr * h);
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index d2f16d4..a68fcb7 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -1807,6 +1807,13 @@ IOSurfaceRootUserClient::valueCall(uint32_t selector, IOExternalMethodArguments
+ 				s->gpuWriter = w != NULL && w->unsigned32BitValue() != 0 ? proc_selfpid() : 0;
+ 				lv_fresh_note(s, "lv-gpuw set", 0);
+ 			}
++			if (key->isEqualTo("lv-twin-ask")) {            /* lavender: mk_twinvalue.py */
++				OSNumber *twin = OSNumber::withNumber(s->showID, 32);
++				if (twin != NULL) {
++					s->values->setObject("lv-twin", twin);
++					twin->release();
++				}
++			}
+ 			if (key->isEqualTo("lv-show")) {                /* lavender: mk_scanout.py */
+ 				OSNumber *show = OSDynamicCast(OSNumber, array->getObject(0));
+ 				s->showID = show != NULL ? show->unsigned32BitValue() : 0;
+-- 
+2.53.0
+

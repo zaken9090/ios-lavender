@@ -511,7 +511,16 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   room, the ring takes the picture that waited longest, and a surface that names nothing is shown as the last 8-bit
   picture once more (or its layer is left out when the size differs). Bare surfaces shown: 0 in four tours, two
   Slo-mo runs and the regression. In 100 s of steady Slo-mo no picture is written over while it waits (the 12-31 of
-  the first 1800 are the pauses of the mode switches, the same with a larger pool reserve: lv_pool_keep_mb stays 24). 1466 (mk_torchlevel.py): PM660L takes the torch target
+  the first 1800 are the pauses of the mode switches, the same with a larger pool reserve: lv_pool_keep_mb stays 24).
+  **1592 (mk_twinvalue.py) + userland patch_packedattach.py (glpacked), the blurred transition in the 10-bit modes:**
+  while the mode or the camera changes CoreAnimation hands the preview's surface to OpenGL ES as a picture, for the
+  blurred snapshot it lays over the preview. For the packed surfaces of Video, Slo-mo and Time-lapse the GL stand-in
+  refused (4-6 times a switch), so those modes had no blur: the new mode's first frames were seen as they came, and
+  after a tap on a mode of the other camera the old camera's picture stood upside down for a moment (Camera turns
+  the layer at the tap, the stream stops later). The stand-in now asks the kernel which 8-bit picture stands for the
+  surface (values "lv-twin-ask" / "lv-twin") and fills the texture from it. Refusals 0; the upside-down picture in
+  the first screenshot after the tap: 1 of 9 switches (before: about every second one); screen frames in the second
+  after a start as before but for Slo-mo's (50 against 60, with the Gold cores held at 1113 MHz). 1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,
