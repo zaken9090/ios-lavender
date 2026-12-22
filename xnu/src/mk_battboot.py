@@ -11,9 +11,11 @@ from the lock screen's first frame, 3 of 3).
 A change from "on external power, not charging" (state 2) to "charging" (1) does not start that animation. So the driver
 tells iOS "charging" only when the boot logo is about to go: at iOS's display on under the logo, or when the lock screen is
 shown; until then it says "on external power, not charging", as a charger does in its first seconds. The change itself is an
-update of the status bar. Without those events (no logo) the hold ends 40 s after the driver's start.
+update of the status bar. Without those events (no logo) the hold ends lv_batt_boot seconds after the driver's start.
 
-Boot-arg: lv_batt_boot=0: "charging" from the first reading, as before.
+Boot-arg: lv_batt_boot=N (120): the longest hold, seconds; 0: "charging" from the first reading, as before. (The first lock
+screen comes 45-60 s after the driver's start: a limit of 40 s ended the hold before SpringBoard was there, 2 of 4 boots
+had the two bolts again.)
 
 usage: python mk_battboot.py XNU_TREE   (after mk_isppll.py)
 """
@@ -42,6 +44,7 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
  */
 static volatile UInt32 lv_batt_boot = 2;        /* 2: the boot-arg not read yet */
 static uint64_t lv_batt_boot_t0;
+static uint32_t lv_batt_boot_s = 120;           /* the longest hold, s (lv_batt_boot) */
 static IOTimerEventSource *lv_batt_timer;
 
 extern "C" void
@@ -60,16 +63,18 @@ SweetBattery::publish(unsigned percent, unsigned mv, int ma, bool external,
     bool capable, bool charging, bool full, bool measured, bool currentValid)
 {
 	if (lv_batt_boot == 2) {
-		uint32_t on = 1;
-		(void)PE_parse_boot_argn("lv_batt_boot", &on, sizeof(on));
+		(void)PE_parse_boot_argn("lv_batt_boot", &lv_batt_boot_s, sizeof(lv_batt_boot_s));
 		lv_batt_boot_t0 = mach_absolute_time();
-		lv_batt_boot = on != 0 ? 1 : 0;
+		lv_batt_boot = lv_batt_boot_s != 0 ? 1 : 0;
 	}
 	if (lv_batt_boot == 1) {
 		uint64_t ns = 0;
 		absolutetime_to_nanoseconds(mach_absolute_time() - lv_batt_boot_t0, &ns);
-		if (ns > 40ull * 1000000000ull) {
-			(void)OSCompareAndSwap(1, 0, &lv_batt_boot);    /* no logo told us: not for ever */
+		if (ns > (uint64_t)lv_batt_boot_s * 1000000000ull) {
+			if (OSCompareAndSwap(1, 0, &lv_batt_boot)) {    /* no logo told us: not for ever */
+				IOLog("SWEET BATTERY: no first lock screen in %u s: iOS is told the charging state now\\n",
+				    lv_batt_boot_s);
+			}
 		} else {
 			charging = false;
 		}

@@ -1,6 +1,6 @@
-From b889980ea269f258d0ac9ddf394212e301c1dca7 Mon Sep 17 00:00:00 2001
+From 2bfe760ef690f5179caf7186f51ec74940db99a0 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 00:54:25 +0000
+Date: Tue, 22 Dec 2026 01:11:30 +0000
 Subject: [PATCH] lavender: a start of the other camera ends the standby it did
  not see yet
 

@@ -1,19 +1,19 @@
-From 0d0457dc0d290c4a0a9989b816fe437439f17c7f Mon Sep 17 00:00:00 2001
+From f8ea14d889d87feba6b6172dad360c5e6b0011df Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Tue, 22 Dec 2026 00:49:46 +0000
+Date: Tue, 22 Dec 2026 01:11:30 +0000
 Subject: [PATCH] lavender: "charging" reaches iOS when the first lock screen
  is near
 
 ---
- iokit/Kernel/arm/SweetBattery.cpp     | 37 +++++++++++++++++++++++++++
+ iokit/Kernel/arm/SweetBattery.cpp     | 40 +++++++++++++++++++++++++++
  iokit/Kernel/arm/SweetFramebuffer.cpp |  5 ++++
- 2 files changed, 42 insertions(+)
+ 2 files changed, 45 insertions(+)
 
 diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
-index f5faee7..d29b5e2 100644
+index f5faee7..2114fe9 100644
 --- a/iokit/Kernel/arm/SweetBattery.cpp
 +++ b/iokit/Kernel/arm/SweetBattery.cpp
-@@ -120,10 +120,45 @@ SweetBattery::putBool(const char *key, bool value)
+@@ -120,10 +120,48 @@ SweetBattery::putBool(const char *key, bool value)
  	}
  }
  
@@ -24,6 +24,7 @@ index f5faee7..d29b5e2 100644
 + */
 +static volatile UInt32 lv_batt_boot = 2;        /* 2: the boot-arg not read yet */
 +static uint64_t lv_batt_boot_t0;
++static uint32_t lv_batt_boot_s = 120;           /* the longest hold, s (lv_batt_boot) */
 +static IOTimerEventSource *lv_batt_timer;
 +
 +extern "C" void
@@ -42,16 +43,18 @@ index f5faee7..d29b5e2 100644
      bool capable, bool charging, bool full, bool measured, bool currentValid)
  {
 +	if (lv_batt_boot == 2) {
-+		uint32_t on = 1;
-+		(void)PE_parse_boot_argn("lv_batt_boot", &on, sizeof(on));
++		(void)PE_parse_boot_argn("lv_batt_boot", &lv_batt_boot_s, sizeof(lv_batt_boot_s));
 +		lv_batt_boot_t0 = mach_absolute_time();
-+		lv_batt_boot = on != 0 ? 1 : 0;
++		lv_batt_boot = lv_batt_boot_s != 0 ? 1 : 0;
 +	}
 +	if (lv_batt_boot == 1) {
 +		uint64_t ns = 0;
 +		absolutetime_to_nanoseconds(mach_absolute_time() - lv_batt_boot_t0, &ns);
-+		if (ns > 40ull * 1000000000ull) {
-+			(void)OSCompareAndSwap(1, 0, &lv_batt_boot);    /* no logo told us: not for ever */
++		if (ns > (uint64_t)lv_batt_boot_s * 1000000000ull) {
++			if (OSCompareAndSwap(1, 0, &lv_batt_boot)) {    /* no logo told us: not for ever */
++				IOLog("SWEET BATTERY: no first lock screen in %u s: iOS is told the charging state now\n",
++				    lv_batt_boot_s);
++			}
 +		} else {
 +			charging = false;
 +		}
@@ -59,7 +62,7 @@ index f5faee7..d29b5e2 100644
  	/* Use consistent mAh units (DT nominal=5020). powerd computes C*100/M. */
  	const unsigned capacity = (fDesign * percent + 50u) / 100u;
  	{
-@@ -575,6 +610,7 @@ SweetBattery::start(IOService *provider)
+@@ -575,6 +613,7 @@ SweetBattery::start(IOService *provider)
  		if (fLoop && fTimer && fLoop->addEventSource(fTimer) == kIOReturnSuccess) {
  			fTimerAdded = true;
  			fRunning = true;
@@ -67,7 +70,7 @@ index f5faee7..d29b5e2 100644
  			fTimer->setTimeoutMS(10000);
  		} else {
  			fReal = fLavender = false;
-@@ -606,6 +642,7 @@ SweetBattery::stopPolling(OSObject *owner, void *, void *, void *, void *)
+@@ -606,6 +645,7 @@ SweetBattery::stopPolling(OSObject *owner, void *, void *, void *, void *)
  		return kIOReturnBadArgument;
  	}
  	self->fRunning = false;
