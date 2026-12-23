@@ -86,6 +86,7 @@ jobs:
           python3 userland/gpu/patch_sidefree.py work/gpu/eagl.c
           python3 userland/gpu/patch_sideunder.py work/gpu/eagl.c
           python3 userland/gpu/patch_hwastc.py work/gpu/eagl.c
+          python3 userland/gpu/patch_botrim.py work/gpu/eagl.c
           python3 userland/gpu/patch_ctxref.py work/gpu/eagl.c
           python3 userland/gpu/patch_packedattach.py work/gpu/eagl.c
           python3 userland/gpu/patch_planeshare.py work/gpu

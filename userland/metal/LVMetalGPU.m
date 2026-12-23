@@ -243,6 +243,14 @@ lv_gpu(void)
 		if (!lv_bootarg("lv_endnop", 1)) {
 			setenv("FD_IR3_ENDNOP", "0", 1);        /* freedreno-a5xx-enddelay.patch: no delay before the end of compute programs */
 		}
+		{
+			/* freedreno-botrim.patch: Mesa's cache of freed GPU buffers is emptied when the program stops drawing. Mesa looks at
+			 * it only when a buffer is freed, so after iOS's camera preparation at boot mediaserverd held 227 buffers, 230 MB,
+			 * for good - over its memory limit whenever iOS applied that. lv_bo_trim=MS (3000; 0: never) */
+			char ms[16];
+			snprintf(ms, sizeof(ms), "%d", lv_bootarg("lv_bo_trim", 3000));
+			setenv("FD_BO_TRIM_MS", ms, 1);
+		}
 		ok = api.init();
 		fprintf(stderr, "LVMetal: GPU path %s\n", ok ? "on" : "not available (lvmtl_init failed)");
 		if (ok) {

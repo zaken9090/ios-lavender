@@ -1,0 +1,86 @@
+--- a/src/freedreno/drm/freedreno_bo_cache.c
++++ b/src/freedreno/drm/freedreno_bo_cache.c
+@@ -263,6 +263,65 @@
+    return NULL;
+ }
+ 
++/* A cache that nobody frees into any more is emptied as well.
++ *
++ * fd_bo_cache_cleanup() runs only from fd_bo_cache_free() and leaves what was
++ * freed within the last second, so a program that lets go of many buffers at
++ * once and then stops drawing keeps all of them for good (a camera daemon
++ * after its preparation at boot: 227 buffers, 230 MB).  With FD_BO_TRIM_MS=N
++ * a one-shot timer looks again N ms later and goes on for as long as the
++ * cache has buffers.  Not set or 0: as before.  (The device lives as long as
++ * its process here, so the timer needs no reference to it.)
++ */
++#ifdef __APPLE__
++#include <dispatch/dispatch.h>
++
++static void lv_trim_arm(struct fd_bo_cache *cache);
++
++static void
++lv_trim_fire(void *arg)
++{
++   struct fd_bo_cache *cache = arg;
++   struct timespec time;
++   bool left = false;
++
++   clock_gettime(CLOCK_MONOTONIC, &time);
++   p_atomic_set(&cache->lv_trim_armed, 0);
++   fd_bo_cache_cleanup(cache, time.tv_sec);
++
++   simple_mtx_lock(&cache->lock);
++   for (int i = 0; i < cache->num_buckets && !left; i++)
++      left = !list_is_empty(&cache->cache_bucket[i].list);
++   simple_mtx_unlock(&cache->lock);
++
++   if (left)
++      lv_trim_arm(cache);
++}
++
++static void
++lv_trim_arm(struct fd_bo_cache *cache)
++{
++   static int ms = -1;
++
++   if (ms < 0) {
++      const char *e = getenv("FD_BO_TRIM_MS");
++      int v = e ? (int)strtol(e, NULL, 0) : 0;
++      ms = v < 0 ? 0 : v;
++   }
++   if (ms == 0 || p_atomic_cmpxchg(&cache->lv_trim_armed, 0, 1) != 0)
++      return;
++   dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * 1000000),
++                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), cache,
++                    lv_trim_fire);
++}
++#else
++static void
++lv_trim_arm(struct fd_bo_cache *cache)
++{
++   (void)cache;
++}
++#endif
++
+ int
+ fd_bo_cache_free(struct fd_bo_cache *cache, struct fd_bo *bo)
+ {
+@@ -289,6 +348,7 @@
+ 
+       fd_alloc_log(bo, FD_ALLOC_ACTIVE, FD_ALLOC_CACHE);
+       fd_bo_cache_cleanup(cache, time.tv_sec);
++      lv_trim_arm(cache);
+ 
+       return 0;
+    }
+--- a/src/freedreno/drm/freedreno_priv.h
++++ b/src/freedreno/drm/freedreno_priv.h
+@@ -114,6 +114,7 @@
+    struct fd_bo_bucket cache_bucket[14 * 4];
+    int num_buckets;
+    time_t time;
++   int lv_trim_armed;
+ };
+ 
+ /* Probably good for the block size to be a multiple of an available
