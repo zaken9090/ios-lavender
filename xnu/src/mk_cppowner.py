@@ -12,6 +12,7 @@ after Panorama's pipeline had run once in the boot - iOS's own preparation after
 that reach Slo-mo before Panorama never met it.
 
 The owner is now "the tick" for whatever thread the tick works on, and a thread only for the others (Panorama's B).
+lv_cpp_owner=0: a thread, as before.
 
 usage: python mk_cppowner.py XNU_TREE
 """
@@ -42,8 +43,13 @@ static volatile thread_t s_tick_thread;         /* the thread the frame tick wor
 static thread_t
 isp_cpp_me(void)
 {
+	static uint32_t tick = 1, parsed;       /* lv_cpp_owner=0: a thread, as before */
+	if (!parsed) {
+		parsed = 1;
+		(void)PE_parse_boot_argn("lv_cpp_owner", &tick, sizeof(tick));
+	}
 	const thread_t me = current_thread();
-	return me == s_tick_thread ? ISP_CPP_TICK : me;
+	return tick && me == s_tick_thread ? ISP_CPP_TICK : me;
 }
 
 static void
