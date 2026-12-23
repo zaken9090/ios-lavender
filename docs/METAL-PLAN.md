@@ -499,3 +499,7 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   (work, GPU wait, copies back, handlers). Portrait on the screen: 13.7 -> 16.4 frames a second, longest gap 88 -> 68 ms, GPU
   62 -> 75 % busy; two photos, a Portrait photo, a panorama, a video and the mode tour as before.
   All camera modes toured: no timeouts, pictures right.
+- The photo library daemon (2026-12-23). assetsd aborted four times at every boot (launchd then held it back) and the
+  port had always logged it: its picture pipeline asserts at start that the phone has a Metal device. assetsd is in the default
+  `lv_metal_procs` now; it asks the device for its feature profile and nothing else. Boots with it: 0 aborts, one start
+  (before: 4 aborts, 5 starts); photos, a Portrait photo, video and the mode tour as before.
