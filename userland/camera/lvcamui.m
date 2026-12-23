@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <math.h>
 
-static SEL sBox, sModes, sItems, sSelected, sCentreFor, sNearest, sSelect, sRecentre, sStyle, sVertical, sItemSelect;
+static SEL sBox, sModes, sItems, sSelected, sNearest, sSelect, sRecentre, sStyle, sVertical, sItemSelect;
 
 static UIView *
 dial_box(UIView *dial)
@@ -34,10 +34,14 @@ dial_selected(UIView *dial)
 	return ((NSInteger (*)(id, SEL))objc_msgSend)(dial, sSelected);
 }
 
+/* where the strip's centre is when the label of `mode` is in the dial's middle (the dial's own
+ * -_horizontalContainerCenterForMode: answers for the selected label whatever mode it is asked for) */
 static CGFloat
 dial_centre_for(UIView *dial, NSNumber *mode)
 {
-	return ((CGPoint (*)(id, SEL, NSInteger))objc_msgSend)(dial, sCentreFor, mode.integerValue).x;
+	UIView *box = dial_box(dial), *label = ((NSDictionary * (*)(id, SEL))objc_msgSend)(dial, sItems)[mode];
+	const CGFloat middle = [box.superview convertPoint:CGPointMake(CGRectGetMidX(dial.bounds), 0) fromView:dial].x;
+	return label == nil ? box.center.x : middle + CGRectGetMidX(box.bounds) - label.center.x;
 }
 
 /* the mode whose label is under the dial's middle, were the strip `glide` further along */
@@ -174,14 +178,13 @@ dial_hook(int tries)
 	sModes = sel_registerName("_modes");
 	sItems = sel_registerName("_items");
 	sSelected = sel_registerName("selectedMode");
-	sCentreFor = sel_registerName("_horizontalContainerCenterForMode:");
 	sNearest = sel_registerName("_nearestCaptureModeForLocation:");
 	sSelect = sel_registerName("setSelectedMode:animated:");
 	sRecentre = sel_registerName("_updateContainerCenterFromSelectedModeAnimated:");
 	sStyle = sel_registerName("layoutStyle");
 	sVertical = sel_registerName("wantsVerticalModeDialForLayoutStyle:");
 	sItemSelect = sel_registerName("setSelected:animated:");
-	const SEL need[] = { sBox, sModes, sItems, sSelected, sCentreFor, sNearest, sSelect, sRecentre, sStyle };
+	const SEL need[] = { sBox, sModes, sItems, sSelected, sNearest, sSelect, sRecentre, sStyle };
 	for (unsigned i = 0; i < sizeof(need) / sizeof(need[0]); i++) {
 		if (![dial instancesRespondToSelector:need[i]]) {
 			fprintf(stderr, "lv-camui: CAMModeDial has no -%s: the dial is left as it is\n", sel_getName(need[i]));
