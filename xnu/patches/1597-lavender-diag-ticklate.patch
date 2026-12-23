@@ -1,0 +1,33 @@
+From 0d868cd65efaa929ede046573e8d38bd598d9d24 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 11:53:53 +0000
+Subject: [PATCH] lavender DIAG: every Nth frame tick of the camera is late
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 887571a..5010a57 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -3946,6 +3946,16 @@ isp_frame_tick_one(void)                /* lavender (mk_ticksolo.py): the tick's
+ 			    bi.pool, bm.sid, r, s_isp_back, s_isp_nbuf);
+ 		}
+ 	}
++	{                                       /* lavender DIAG (mk_ticklate.py) */
++		static uint32_t late, parsed, n;
++		if (!parsed) {
++			parsed = 1;
++			(void)PE_parse_boot_argn("lv_isp_late", &late, sizeof(late));
++		}
++		if (late != 0 && ++n % late == 0) {
++			IOSleep(25);
++		}
++	}
+ 	isp_arm();
+ }
+ 
+-- 
+2.53.0
+
