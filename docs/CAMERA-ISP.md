@@ -333,3 +333,24 @@ it inserted (`kern.exec_inject`), only when the payload brings it. `lv_cam_dial=
 Photo -> Pano (the end), 900 px back Pano -> Video, a slow 240 px one label, a fast 750 px Photo -> Time-lapse (the other
 end), each with one camera start; the camera regression as before. (The strip's range is worked out from the labels: the
 dial's `-_horizontalContainerCenterForMode:` answers for the selected label whatever mode it is asked for.)
+
+Slo-mo restarting every 4.7 s (xnu 1595 + 1596, 2026-12-24). Seen by hand: "heavy lag" in Slo-mo that never ended. In the
+log the camera ran 2.1 s, stopped, was closed 2.3 s later and opened again, 83 times in a row without a touch; in
+mediaserverd the stack of that moment is CMCapture's handler of "Frame Receive Timeout", which invalidates the device. The
+kernel had sent 3-4 frames in those 2 s with buffers still queued, or all nine with none coming back, and one conversion
+call in the log had taken 37 s. Cause: since Panorama's pipeline the CPP has one user at a time, kept by a mutex whose
+owner was a thread. At 60 frames/s the frame tick begins a frame's noise reduction and the next tick ends it; a tick that
+is late arms the next one at once, and the thread-call pool runs that one on another thread before the first is back in
+the pool. Its end did not give the CPP back (not the owner) and its begin slept for the owner without a limit, with a pair
+of buffers taken and the chain of ticks ended. After iOS's timeout the next start's tick ran on the owner's thread and its
+give woke the sleeper, which went on with a frame of the stream before - next to the new chain, in code written for one
+thread. Needs Panorama's pipeline to have run once in the boot; iOS's own preparation after a boot does that, the mode
+tours that reach Slo-mo before Panorama do not, so the tours were clean.
+1596: the owner is "the tick" on whatever thread it works (`lv_cpp_owner=0`: a thread, as before). 1595: one frame tick at
+a time - a tick that meets one at work leaves and the one at work arms the next; a stop first lets the tick at work end
+(300 ms at most) and holds new ones off before the sensor goes (`lv_isp_solo=0`: as before); ticks over 250 ms and ticks
+that met one at work are logged. Check with a test kernel that makes every 4th tick late (branch diag-late,
+`lv_isp_late=4`), Panorama then Slo-mo: old rules 6 restarts in 70 s and ticks of 40-127 ms, new rules none; the kernel
+without the test patch: Slo-mo 41 s + 30 s after Panorama at 60.0, capture run and mode tour as before. The summaries'
+"timeouts 0" reads mediaserverd's stderr and saw none of this without `sweetstderr=mediaserverd`: count the kernel's own
+lines instead (stopped, closed 2.3 s later, opened, started).
