@@ -3,10 +3,11 @@
  *
  * The kernel names it on the IOAcceleratorES service (xnu 1226: boot-args lv_metal_plugin=LVMetal,
  * lv_metal_class=LVMetalDevice). Metal then loads this bundle and makes an LVMetalDevice. A device is given only
- * to the processes in boot-arg lv_metal_procs (comma list, default AegirPoster,SpringBoard,mediaserverd,nebulad,Camera -
+ * to the processes in boot-arg lv_metal_procs (comma list, default AegirPoster,SpringBoard,mediaserverd,nebulad,Camera,assetsd -
  * mediaserverd for the camera, Camera for Panorama (its noise reduction runs in the app: without a device its picture is empty
  * and the app dies on it), nebulad for time-lapse movies: without a device the stabiliser fails, -11801, and
- * AVOfflineVideoStabilizer's error path frees its processor twice); everywhere else the init answers nil and the process stays on its GL path as before.
+ * AVOfflineVideoStabilizer's error path frees its processor twice), assetsd for the photo library: its picture pipeline asserts that
+ * the phone has a Metal device when it starts, so without one the daemon aborted four times at every boot); everywhere else the init answers nil and the process stays on its GL path as before.
  *
  * Stage 1a (this file): find out what Metal and its users ask of a device. Every message the class does not
  * implement is written to stderr ("LVMetal: -selector") and answered with nil/0, so a process walks on
@@ -43,7 +44,7 @@ lv_metal_allowed(void)
 	}
 	char args[1024] = "";
 	size_t len = sizeof(args) - 1;
-	strlcpy(lv_procs, "AegirPoster,SpringBoard,mediaserverd,nebulad,Camera", sizeof(lv_procs));
+	strlcpy(lv_procs, "AegirPoster,SpringBoard,mediaserverd,nebulad,Camera,assetsd", sizeof(lv_procs));
 	if (sysctlbyname("kern.bootargs", args, &len, NULL, 0) == 0) {
 		args[len] = 0;
 		const char *p = strstr(args, "lv_metal_procs=");
