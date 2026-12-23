@@ -1,0 +1,187 @@
+From abb43cd5b8d3ccee3c18cea713e5db7a28228dcb Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 15:49:48 +0000
+Subject: [PATCH] lavender: a thermal limit takes the GPU's top clock down in
+ steps
+
+---
+ iokit/Kernel/arm/LavenderMetrics.cpp | 20 +++++++--
+ iokit/Kernel/arm/TopazRpm.cpp        | 67 +++++++++++++++++++++++++---
+ 2 files changed, 78 insertions(+), 9 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index 90fe4a3..4c94097 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -1677,6 +1677,9 @@ OSDefineMetaClassAndStructors(AppleCLPC, LVThermAct);
+ OSDefineMetaClassAndStructors(ApplePMGR, LVThermAct);
+ 
+ extern "C" volatile uint32_t lv_gpu_ios_hot;    /* TopazRpm.cpp: 1 = hold 300 MHz */
++extern "C" volatile uint32_t lv_gpu_ios_pm;     /* TopazRpm.cpp (mk_gpugrade.py): the top clock's limit, 1/1000 */
++static uint32_t ta_gpu_grade = 1;               /* lv_therm_gpu_grade=0: under the line 300 MHz, as before */
++static uint32_t ta_gpu_top_mw = 1200;           /* lv_therm_gpu_top_mw: what the GPU takes at its top clock */
+ extern "C" IOReturn lv_therm_act_props(const char *svc, OSObject *properties);
+ extern "C" void lv_therm_act_publish(IOService *provider);
+ 
+@@ -1719,13 +1722,20 @@ ta_apply(void)
+ 			gold_cap_ios = cap;
+ 		}
+ 	}
+-	uint32_t hot = ta_gpu_mw < ta_gpu_min_mw;
++	/* (mk_gpugrade.py) the target against what this GPU takes at its top clock; a lower clock takes its share */
++	const uint32_t line = ta_gpu_grade ? ta_gpu_top_mw : ta_gpu_min_mw;
++	uint32_t hot = ta_gpu_mw < line;
+ 	static uint32_t was_hot;
++	if (ta_gpu_grade && ta_mode == 1) {
++		const uint32_t pm = hot ? (uint32_t)((uint64_t)ta_gpu_mw * 1000 / line) : 1000;
++		lv_gpu_ios_pm = pm == 0 ? 1 : pm;
++	}
+ 	if (hot != was_hot) {
+-		IOLog("LV THERMAL: iOS GPU target %u mW (the line %u): %s%s\n", ta_gpu_mw, ta_gpu_min_mw,
+-		    hot ? "GPU held at 300 MHz" : "GPU free again", ta_mode == 1 ? "" : " - not followed (lv_therm_ios)");
++		IOLog("LV THERMAL: iOS GPU target %u mW (the line %u): %s%s\n", ta_gpu_mw, line,
++		    !hot ? "GPU free again" : ta_gpu_grade ? "the GPU's top clock follows it" : "GPU held at 300 MHz",
++		    ta_mode == 1 ? "" : " - not followed (lv_therm_ios)");
+ 		was_hot = hot;
+-		if (ta_mode == 1) {
++		if (ta_mode == 1 && !ta_gpu_grade) {
+ 			lv_gpu_ios_hot = hot;
+ 		}
+ 	}
+@@ -1818,6 +1828,8 @@ lv_therm_act_publish(IOService *provider)
+ 	(void)PE_parse_boot_argn("lv_therm_ios", &ta_mode, sizeof(ta_mode));
+ 	(void)PE_parse_boot_argn("lv_therm_ref_mw", &ta_ref_mw, sizeof(ta_ref_mw));
+ 	(void)PE_parse_boot_argn("lv_therm_gpu_mw", &ta_gpu_min_mw, sizeof(ta_gpu_min_mw));
++	(void)PE_parse_boot_argn("lv_therm_gpu_grade", &ta_gpu_grade, sizeof(ta_gpu_grade));    /* (mk_gpugrade.py) */
++	(void)PE_parse_boot_argn("lv_therm_gpu_top_mw", &ta_gpu_top_mw, sizeof(ta_gpu_top_mw));
+ 	if (ta_mode == 0) {
+ 		return;
+ 	}
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+index f118f49..8e0bb3f 100644
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1398,6 +1398,13 @@ extern "C" volatile uint32_t lv_gpu_hot;        /* LavenderMetrics thermal guard
+ volatile uint32_t lv_gpu_hot;
+ extern "C" volatile uint32_t lv_gpu_ios_hot;    /* LavenderMetrics (mk_thermalact.py): thermalmonitord's GPU limit */
+ volatile uint32_t lv_gpu_ios_hot;
++/*
++ * lavender (mk_gpugrade.py): a limit takes the top clock down in steps. GPU PLL0 runs at 2 x lv_gpu_hi_mhz; the
++ * root divides it by 2, 2.5, 3, 3.5 or 4 (codes 3..7).
++ */
++extern "C" volatile uint32_t lv_gpu_ios_pm;     /* LavenderMetrics: thermalmonitord's limit, 1/1000 of the top clock; 0, 1000: none */
++volatile uint32_t lv_gpu_ios_pm;
++static uint32_t lv_gpu_top_div = 3, lv_gpu_cap_mhz;     /* lv_gpu_cap: a limit of our own, MHz (0 none) */
+ extern "C" volatile uint32_t lv_gpu_bat;        /* LavenderMetrics (mk_vbatguard.py): the battery sags, hold 300 */
+ volatile uint32_t lv_gpu_bat;
+ 
+@@ -1474,6 +1481,41 @@ lv_gpu_rail(bool up)
+ 	    before, lv_cx_mv());
+ }
+ 
++/* (mk_gpugrade.py) what the root's divider code gives of GPU PLL0, MHz */
++static uint32_t
++lv_gpu_div_mhz(uint32_t code)
++{
++	return lv_gpu_hi_mhz * 4 / (code + 1);
++}
++
++/* (mk_gpugrade.py) the divider code of the fastest step the limits leave; 0: none of them, 300 MHz it is */
++static uint32_t
++lv_gpu_grade_step(void)
++{
++	const uint32_t pm = lv_gpu_ios_pm;
++	uint32_t cap = lv_gpu_cap_mhz;
++
++	if (pm != 0 && pm < 1000) {
++		uint32_t c = lv_gpu_hi_mhz * pm / 1000;
++		c = c == 0 ? 1 : c;             /* (a target of nothing is a limit too: 0 is "none") */
++		cap = cap != 0 && cap < c ? cap : c;
++	}
++	if (cap == 0) {
++		return 3;
++	}
++	if (!lv_gpu_pll_ok) {
++		return cap >= 600 ? 3 : 0;      /* GPLL0 has the two clocks only */
++	}
++	for (uint32_t code = 3; code <= 7; code++) {
++		/* up a step only with 2 % of the top clock to spare */
++		const uint32_t f = lv_gpu_div_mhz(code);
++		if (f + (code < lv_gpu_top_div ? lv_gpu_hi_mhz / 50 : 0) <= cap) {
++			return code;
++		}
++	}
++	return 0;
++}
++
+ /* mk_gpupll.py: the top clock is GPU PLL0 / 2 (a second running source), 600 MHz without it; down is GPLL0 / 2 */
+ static void
+ lv_gpu_clock(bool high)
+@@ -1481,7 +1523,7 @@ lv_gpu_clock(bool high)
+ 	if (!high) {
+ 		lv_gpu_rcg(5, 3, 300);
+ 	} else if (lv_gpu_pll_ok) {
+-		lv_gpu_rcg(1, 3, lv_gpu_hi_mhz);
++		lv_gpu_rcg(1, lv_gpu_top_div, lv_gpu_div_mhz(lv_gpu_top_div));  /* (mk_gpugrade.py) */
+ 	} else {
+ 		lv_gpu_rcg(5, 1, 600);
+ 	}
+@@ -1503,12 +1545,27 @@ lv_gpu_dvfs_loop(void)
+ 	PE_parse_boot_argn("lv_gpu_off", &lv_gpu_off, sizeof(lv_gpu_off));
+ 	PE_parse_boot_argn("lv_gpu_off_lvl", &lv_gpu_off_lvl, sizeof(lv_gpu_off_lvl));
+ 	PE_parse_boot_argn("lv_gpu_cx_min", &lv_gpu_cx_min, sizeof(lv_gpu_cx_min));
+-	uint32_t ups = 0, downs = 0;
++	PE_parse_boot_argn("lv_gpu_cap", &lv_gpu_cap_mhz, sizeof(lv_gpu_cap_mhz));     /* (mk_gpugrade.py) */
++	uint32_t ups = 0, downs = 0, held = 0;
+ 	LOG("LVDVFS on: %u ms, up above %u %% at 300, down below %u %% at %u MHz (%s)", period, up, down,
+ 	    lv_gpu_pll_ok ? lv_gpu_hi_mhz : 600, lv_gpu_pll_ok ? "GPU PLL0" : "GPLL0");
+ 	lv_ddr_loop = 1;                        /* (mk_camddr.py) */
+ 	for (;;) {
+ 		IOSleep(period);
++		/* (mk_gpugrade.py) the top step the limits leave now */
++		const uint32_t step = lv_gpu_grade_step();
++		if (step != (held ? 0 : lv_gpu_top_div)) {
++			const uint32_t from = held ? 300 : lv_gpu_pll_ok ? lv_gpu_div_mhz(lv_gpu_top_div) : 600;
++			LOG("LVGPU limit: top clock %u -> %u MHz (iOS %u of 1000, lv_gpu_cap %u)", from,
++			    step == 0 ? 300 : lv_gpu_pll_ok ? lv_gpu_div_mhz(step) : 600, (uint32_t)lv_gpu_ios_pm, lv_gpu_cap_mhz);
++			held = step == 0;
++			if (step != 0 && step != lv_gpu_top_div) {
++				lv_gpu_top_div = step;
++				if (high) {
++					lv_gpu_clock(true);
++				}
++			}
++		}
+ 		if (lv_ddr_waits != 0 && !lv_cam_powered() && OSCompareAndSwap(1, 0, &lv_ddr_waits)) {  /* (mk_camddr.py) */
+ 			if (lv_gpu_scr_off != 0) {
+ 				lv_ddr_vote(false);
+@@ -1538,7 +1595,7 @@ lv_gpu_dvfs_loop(void)
+ 					wake_hi = 1;
+ 					(void)PE_parse_boot_argn("lv_gpu_wake_hi", &wake_hi, sizeof(wake_hi));
+ 				}
+-				if (wake_hi && !high && !lv_gpu_hot && !lv_gpu_ios_hot && !lv_gpu_bat) {
++				if (wake_hi && !high && !lv_gpu_hot && !lv_gpu_ios_hot && !lv_gpu_bat && !held) {
+ 					/* lavender (mk_blankswap.py): the wake's first frames at the high clock; the governor goes on from there */
+ 					lv_gpu_clock(true);
+ 					high = true;
+@@ -1576,7 +1633,7 @@ lv_gpu_dvfs_loop(void)
+ 		if (t0 != 0 && busy >= was && ns != 0) {
+ 			uint64_t share = (busy - was) * 100000 / ((uint64_t)lv_gpu_now_mhz * ns);
+ 			bool want = high;
+-			if (lv_gpu_hot || lv_gpu_ios_hot || lv_gpu_bat || scr_off) {
++			if (lv_gpu_hot || lv_gpu_ios_hot || lv_gpu_bat || scr_off || held) {
+ 				want = false;
+ 			} else if (!high && share > up) {
+ 				want = true;
+@@ -1597,7 +1654,7 @@ lv_gpu_dvfs_loop(void)
+ 		if (now - said >= 1000000000ull) {
+ 			if (span != 0) {
+ 				LOG("LVDVFS: %u ups, %u downs, %llu %% of the time at %u MHz%s", ups, downs, at_high * 100 / span,
+-				    lv_gpu_pll_ok ? lv_gpu_hi_mhz : 600, lv_gpu_hot ? " (hot: held at 300)" : "");
++				    lv_gpu_pll_ok ? lv_gpu_div_mhz(lv_gpu_top_div) : 600, lv_gpu_hot ? " (hot: held at 300)" : "");
+ 			}
+ 			said = now;
+ 			ups = downs = 0;
+-- 
+2.53.0
+

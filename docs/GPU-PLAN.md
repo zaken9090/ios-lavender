@@ -1339,3 +1339,22 @@ The base builds the userland **locally on a Mac** — there is no workflow; we n
   current lazily, per thread; mediaanalysisd's Core Image frees its contexts on another thread than the one that drew. Mesa's
   current pointer then pointed into freed memory (crash in _mesa_update_valid_to_render_state under st_destroy_context). A context
   now counts the threads that have it current and goes when the last one lets it go.
+- 2026-12-23, **a warm phone kept the GPU at 300 MHz** (xnu 1597, `mk_gpugrade.py`). thermalmonitord's GPU power target is the
+  output of a control loop: once the phone is warm it comes down about 110 mW every 5 s and then stays at 1150 mW for as long as
+  the phone stays warm (lower only far above its limits, where iOS also stops the camera). 1349 held the GPU at 300 MHz under
+  3000 mW - a few minutes into a camera session, and 60 s after the boot of a phone that was warm already. Portrait's preview,
+  the one thing here that is GPU-bound, went from 16.7 to 11.4 pictures a second; a 30 minute camera run ended that way.
+  Measured first, with a limit of our own (`lv_gpu_cap=MHz`), Portrait on the desk: 647 MHz 17 pictures a second, 518 MHz 16,
+  431 MHz 15, 370 MHz 14, 300 MHz 11.4, the GPU 75-80 % busy at every clock (memory-bound; the rate is quantised by the sensor's
+  frames); the whole phone at the battery 2.47 W, 2.45, 2.40, 2.21 at 323 MHz. The clock's share of the GPU's power is about
+  0.75 W at the top clock and full load, while the budget iOS hands out is meant for a GPU that takes several watts.
+  Now the target is held against this GPU: `lv_therm_gpu_top_mw` (1200, with room for what the GPU makes memory spend) is its
+  power at the top clock, a lower clock takes its share, and the fastest step that fits is the governor's top clock. Steps come
+  from the gfx3d root's divider over GPU PLL0, which keeps running at twice the top clock: / 2, 2.5, 3, 3.5, 4 = 647, 518, 431,
+  370, 323 MHz (one register write, no PLL relock; each step ran Portrait and the home screen without a GPU fault); under the
+  last one 300 MHz from GPLL0 as before. A faster step needs 2 % of the top clock to spare. The chip's own guard (85 C) and the
+  battery's still hold 300 MHz. `lv_therm_gpu_grade=0`: the old rule.
+  The same 30 minute camera run (four rounds of every mode): iOS's target reaches 1150 mW in the second round, the top clock
+  goes to 518 MHz and stays; Portrait 16.8, 14.7, 14.7 pictures a second (before: 16.6, 16.7, 11.4 - the Gold cap of 1113 MHz
+  is what is left of the difference); battery 46 C, chip 59-62 C, PMIC 54-56 C against 46, 57-62, 53-54; no restart of the
+  camera in either. A first version that scaled the old 3000 mW line ended at 300 MHz all the same (target 1150 = 38 %).
