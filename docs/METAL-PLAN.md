@@ -503,3 +503,12 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   port had always logged it: its picture pipeline asserts at start that the phone has a Metal device. assetsd is in the default
   `lv_metal_procs` now; it asks the device for its feature profile and nothing else. Boots with it: 0 aborts, one start
   (before: 4 aborts, 5 starts); photos, a Portrait photo, video and the mode tour as before.
+- Mesa's buffer cache in a program that stops drawing (2026-12-23). mediaserverd held 264 MB of GPU buffers on the home
+  screen before the camera had ever been opened, and 57 MB after it was closed: 227 buffers of Mesa's bucket sizes
+  (`cmd lv:vmmap mediaserverd`). Mesa looks at its cache of freed buffers only when another one is freed and leaves what
+  was freed within the last second; iOS's preparation of the camera's effects after a boot (479 MB for half a minute)
+  ends with all its textures given back at once, and then nothing is freed any more. `freedreno-botrim.patch`: a one-shot
+  timer looks again FD_BO_TRIM_MS later, for as long as the cache has buffers. LVMetal sets it for its processes
+  (`lv_bo_trim`, 3000 ms; 0: never); backboardd, which draws all the time and has no memory limit, only with
+  `gl_bo_trim=MS`. mediaserverd's footprint before the camera 302 -> 52 MB, after it 108 -> 67 MB; with the camera on as
+  before (Photo 295, Portrait 345, Video 126-168). Photos, a Portrait photo, video and the mode tour as before.
