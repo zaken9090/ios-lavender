@@ -126,6 +126,7 @@ FW_ZAPMEM = 0x10000
 
 
 USERLAND_FILES = ("libOSMesa.8.dylib", "libtopaz-gl.dylib", "libtopaz-inject.dylib", "backboardd", "LVMetal", "LVMetal.plist",
+                  "liblv-camui.dylib",   # the camera's mode dial follows the finger (userland/camera, xnu 1594)
                   "LVMetal.cache")   # LVMetal.cache: tools/metalcache.py, local only (made from Apple metallibs)
 # files for the iOS root the kernel writes in place (patch 1035), kept out of the repo (Apple's, changed)
 ROOT_FILES = ("launchd.plist", "CoreWiFi.plist", "coremedia.plist", "ave_log.cfg", "camlog.plist")  # camlog.plist: DIAG, xnu/src/mk_rootcamlog.py; ave_log.cfg: DIAG, xnu/src/mk_rootave.py; CoreWiFi.plist: DIAG, xnu/src/mk_rootff.py; coremedia.plist: DIAG, mk_rootcm.py

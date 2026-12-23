@@ -1,0 +1,48 @@
+From dba144fa327495d1cbd750fa666cbba6aa9c0a65 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 06:57:24 +0000
+Subject: [PATCH] lavender: the camera's mode dial follows the finger: the
+ library is installed and inserted
+
+---
+ bsd/dev/topaz_fw.c   | 3 ++-
+ bsd/kern/kern_exec.c | 9 +++++++++
+ 2 files changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
+index 85baf36..812ad07 100644
+--- a/bsd/dev/topaz_fw.c
++++ b/bsd/dev/topaz_fw.c
+@@ -424,7 +424,8 @@ void
+ lavender_userland_install(void)
+ {
+ 	lv_bbfw_install();
+-	static const char *const libs[] = { "libOSMesa.8.dylib", "libtopaz-gl.dylib", "libtopaz-inject.dylib" };
++	static const char *const libs[] = { "libOSMesa.8.dylib", "libtopaz-gl.dylib", "libtopaz-inject.dylib",
++		                            "liblv-camui.dylib" };      /* lavender (mk_camui.py) */
+ 	const char *real = "/usr/sbin/backboardd", *bbd = "/usr/libexec/backboardd";
+ 	uint32_t un = 0, size = 0;
+ 	int changed = 0;
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index b5167a3..02efe08 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5656,6 +5656,15 @@ exec_inject_env(struct image_params *imgp, char *env, size_t size)
+ 			/* lavender (xnu/src/mk_glsoft.py): the GL loader for CoreImage in mediaserverd (softpipe) */
+ 			strlcpy(exec_inject_conf, "/usr/lib/libtopaz-inject.dylib mediaserverd Preferences mediaanalysisd photoanalysisd", sizeof(exec_inject_conf));     /* (mk_glprefs.py) */
+ 		}
++		{
++			/* lavender (mk_camui.py): the camera's mode dial follows the finger (userland/camera/lvcamui.m) */
++			extern const uint8_t *lavender_fw(const char *name, uint32_t *size);
++			uint32_t dial = 1, size = 0;
++			(void)PE_parse_boot_argn("lv_cam_dial", &dial, sizeof(dial));
++			if (dial != 0 && lavender_fw("liblv-camui.dylib", &size) != NULL) {
++				strlcat(exec_inject_conf, "; /usr/lib/liblv-camui.dylib Camera", sizeof(exec_inject_conf));
++			}
++		}
+ 		exec_inject_loaded = 1;
+ 	}
+ 	p = exec_inject_conf;
+-- 
+2.53.0
+
