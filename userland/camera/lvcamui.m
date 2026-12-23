@@ -84,8 +84,12 @@ dial_mode_at_middle(UIView *dial, CGFloat glide)
 		_shown = selected;
 	/* fallthrough */
 	case UIGestureRecognizerStateChanged: {
-		const CGFloat a = dial_centre_for(dial, modes.firstObject), b = dial_centre_for(dial, modes.lastObject);
-		const CGFloat lo = MIN(a, b), hi = MAX(a, b);
+		CGFloat lo = _start.x, hi = _start.x;           /* the strip's centre for the modes at its two ends */
+		for (NSNumber *mode in modes) {                 /* (the list is not in the order of the labels) */
+			const CGFloat c = dial_centre_for(dial, mode);
+			lo = MIN(lo, c);
+			hi = MAX(hi, c);
+		}
 		CGFloat x = _start.x + [g translationInView:dial].x;
 		x = x < lo ? lo - (lo - x) / 3 : x > hi ? hi + (x - hi) / 3 : x;        /* past an end: a third of the way */
 		[CATransaction begin];
