@@ -184,6 +184,7 @@ off unless a boot-arg). **SUPERSEDED** replaced by a later patch (code still the
 | 1553 ispduo | FEATURE (`lv_cam_duo=0`; only with `lv_cam_tele=1`) | Portrait's wide view comes from the second camera, for the depth map. In work. |
 | 1552 isppair | FEATURE | The calibration of the back pair (0x7002): no distortion, a baseline (`lv_cam_base`, 1/8 mm). In work. |
 | 1551 msdlimit, 1593 msdbusy | WORKAROUND (`lv_msd_extra`, `lv_msd_busy`) | mediaserverd's memory limit: 60 MB more than iOS's 75 when idle, and the active limit while a camera streams or it uses the GPU, as Mesa, its shaders, its buffers and LVMetal live in the process; on an iPhone the GPU driver's memory is elsewhere. |
+| 1594 camui | ADDITION (`lv_cam_dial`) | Camera's mode dial scrolls with the finger: a library inserted into Apple's Camera adds a pan to its dial. iOS 16 itself changes one mode a swipe; asked for by the user (2026-12-24) as other phones scroll the strip. |
 | 1550 isptele | FEATURE (`lv_cam_tele=1`, off by default) | D22's telephoto channel: the middle half of the main camera's picture. In work. |
 | 1549 cam2 | FEATURE | The second back camera (S5K5E8) beside the main one. Runs only when asked for. |
 | 1548 glanalysis | WORKAROUND, as 1468 for Settings | mediaanalysisd / photoanalysisd get our EAGLContext on softpipe: without a Metal device CoreImage asked iOS's EAGLContext, which has no driver here, and the daemon died (pc 0 in CI::GLContext::init) after every camera session. The whole answer is LVMetal in them too. |

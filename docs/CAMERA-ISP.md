@@ -320,3 +320,16 @@ Not checked: a real sweep (the phone has to be moved by hand); colour noise in t
 
 **Measure what is seen.** The ISP's `tick` lines say how many frames iOS gets, not how many reach the panel. A change here counts
 only with the SWEET FPS lines (frames and the longest gap) of the same seconds; both mistakes above came from the tick lines alone.
+
+The mode dial (xnu 1594 + userland/camera/lvcamui.m, 2026-12-24). iOS 16's Camera changes one mode a swipe: its dial is a
+control without a pan (a tap picks the label under the finger), and the viewfinder controller's two swipe recognisers go to
+the next or the previous mode wherever the finger went - a drag of 600 px across the dial moved one label. With a mode change
+of 1-2 s here, crossing the dial took a swipe and a wait for every mode; later iOS versions scroll the strip. Now a pan
+recogniser on the dial moves the strip of labels with the finger, shows the label in the middle as chosen, and on release
+selects it the way the dial's own tap does (`-setSelectedMode:animated:` and the value-changed action): one mode change for
+the whole way. The swipes that start on the dial wait for the pan to fail; a swipe on the picture is one mode as before, a
+tap on a label as before. The library is `liblv-camui.dylib`; the kernel installs it from the payload and starts Camera with
+it inserted (`kern.exec_inject`), only when the payload brings it. `lv_cam_dial=0`: not inserted. Checked: a drag of 800 px
+Photo -> Pano (the end), 900 px back Pano -> Video, a slow 240 px one label, a fast 750 px Photo -> Time-lapse (the other
+end), each with one camera start; the camera regression as before. (The strip's range is worked out from the labels: the
+dial's `-_horizontalContainerCenterForMode:` answers for the selected label whatever mode it is asked for.)
