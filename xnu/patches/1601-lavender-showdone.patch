@@ -1,0 +1,38 @@
+From 41949f5414348f03630408c6a426211c8eae779e Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 17:33:53 +0000
+Subject: [PATCH] lavender: a packed camera surface names its 8-bit picture
+ when that picture is written
+
+---
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index ef47969..6718e34 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -446,7 +446,9 @@ m2s_twin(SweetSurface *p)
+ 	t->retain();
+ 	sweet_surface_tags(t, p);               /* lavender (mk_fbmatrix.py) */
+ 	sweet_surface_709(t);                   /* (mk_m2slazy.py) */
+-	p->showID = t->id;
++	if (p->showID == 0) {
++		p->showID = t->id;              /* (mk_showdone.py) its first: nothing older to stand for it */
++	}
+ 	return t;
+ }
+ 
+@@ -1144,6 +1146,9 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 		t_in = t1 - t0;
+ 		t_work = t2 - t1;
+ 		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (s.va == cva ? "filtered, pool view" : "filtered");
++		if (pk != NULL) {
++			pk->showID = d.s->id;           /* (mk_showdone.py) written: now the packed surface is shown as it */
++		}
+ 		if (pk != NULL && s_ring_busy == d.s) {
+ 			s_ring_busy = NULL;             /* (mk_ringwait.py) written */
+ 		}
+-- 
+2.53.0
+
