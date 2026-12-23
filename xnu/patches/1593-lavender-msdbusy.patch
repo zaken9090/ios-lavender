@@ -1,0 +1,115 @@
+From f54333e8223582ebc67484eadd40b0e0a1a3869c Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 01:30:42 +0000
+Subject: [PATCH] lavender: mediaserverd's idle memory limit is not for a
+ mediaserverd that works
+
+---
+ bsd/kern/kern_memorystatus.c     | 24 ++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderIsp.cpp |  8 ++++++++
+ iokit/Kernel/arm/RedwoodGPU.cpp  |  5 +++++
+ osfmk/kern/task.c                |  7 ++++++-
+ 4 files changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/kern/kern_memorystatus.c b/bsd/kern/kern_memorystatus.c
+index b1dcfb3..2cf2d36 100644
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -2368,6 +2368,30 @@ lv_msd_limit(int32_t mb)
+ 	return mb > 0 && mb < 75 + (int32_t)extra ? 75 + (int32_t)extra : mb;
+ }
+ 
++/* lavender (mk_msdbusy.py): the idle limit is not for a mediaserverd that works */
++volatile uint64_t lv_msd_gpu_stamp;     /* its last GPU submission (RedwoodGPU.cpp) */
++int32_t lv_msd_active_mb = 1600;        /* the active limit iOS asked for last (task.c) */
++extern int lv_isp_running(void);        /* LavenderIsp.cpp */
++int32_t lv_msd_busy_limit(int32_t mb);
++int32_t
++lv_msd_busy_limit(int32_t mb)
++{
++	static int on = -1;
++	if (on < 0) {
++		on = 1;
++		(void)PE_parse_boot_argn("lv_msd_busy", &on, sizeof(on));
++	}
++	if (on == 0 || mb <= 0 || mb >= lv_msd_active_mb) {
++		return mb;
++	}
++	const uint64_t stamp = lv_msd_gpu_stamp;
++	uint64_t ns = ~0ull;
++	if (stamp != 0) {
++		absolutetime_to_nanoseconds(mach_absolute_time() - stamp, &ns);
++	}
++	return lv_isp_running() != 0 || ns < 10000000000ull ? lv_msd_active_mb : mb;
++}
++
+ int
+ memorystatus_update(proc_t p, int priority, uint64_t user_data, boolean_t is_assertion, boolean_t effective, boolean_t update_memlimit,
+     int32_t memlimit_active, boolean_t memlimit_active_is_fatal,
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 284f6df..b959012 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -4981,3 +4981,11 @@ lv_isp_start(void)
+ 	svc->release();
+ 	LOG("t=%u AppleH10CamIn published (lv_isp=%u: every call logged and answered with success)", isp_ms(), on);
+ }
++
++/* lavender (mk_msdbusy.py): a camera streams (for mediaserverd's memory limit, bsd/kern/kern_memorystatus.c) */
++extern "C" int lv_isp_running(void);
++extern "C" int
++lv_isp_running(void)
++{
++	return s_isp_run != 0;
++}
+diff --git a/iokit/Kernel/arm/RedwoodGPU.cpp b/iokit/Kernel/arm/RedwoodGPU.cpp
+index 038eb92..d0e0c22 100644
+--- a/iokit/Kernel/arm/RedwoodGPU.cpp
++++ b/iokit/Kernel/arm/RedwoodGPU.cpp
+@@ -231,6 +231,8 @@ static struct {
+ 	uint64_t words;
+ } lv_who[LV_WHO];
+ 
++extern "C" volatile uint64_t lv_msd_gpu_stamp;  /* lavender (mk_msdbusy.py), bsd/kern/kern_memorystatus.c */
++
+ static void
+ lv_who_add(uint32_t words)
+ {
+@@ -238,6 +240,9 @@ lv_who_add(uint32_t words)
+ 	unsigned i;
+ 
+ 	proc_selfname(name, sizeof(name));
++	if (strncmp(name, "mediaserverd", sizeof(name)) == 0) {
++		lv_msd_gpu_stamp = mach_absolute_time();
++	}
+ 	for (i = 0; i < LV_WHO && lv_who[i].subs != 0; i++) {
+ 		if (strncmp(lv_who[i].name, name, sizeof(name)) == 0) {
+ 			break;
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+index 1ef918c..dba504e 100644
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -6843,7 +6843,8 @@ task_footprint_exceeded(int warning, __unused const void *param0, __unused const
+ 	if (get_bsdtask_info(task) != NULL && strcmp(proc_name_address(get_bsdtask_info(task)), "mediaserverd") == 0) {
+ 		/* lavender (mk_msdlimit.py): a limit that came by another way */
+ 		extern int32_t lv_msd_limit(int32_t mb);
+-		const int had = (int)(max_footprint >> 20), want = lv_msd_limit(had);
++		extern int32_t lv_msd_busy_limit(int32_t mb);  /* lavender (mk_msdbusy.py) */
++		const int had = (int)(max_footprint >> 20), want = lv_msd_busy_limit(lv_msd_limit(had));
+ 		printf("LV: mediaserverd %s its memory limit: %d MB, ours %d\n", is_warning ? "nears" : "is over", had, want);
+ 		if (want > had) {
+ 			ledger_set_limit(task->ledger, task_ledgers.phys_footprint, (ledger_amount_t)want << 20, PHYS_FOOTPRINT_WARNING_LEVEL);
+@@ -6948,6 +6949,10 @@ task_set_phys_footprint_limit_internal(
+ 		extern int32_t lv_msd_limit(int32_t mb);
+ 		const int asked = new_limit_mb;
+ 		new_limit_mb = lv_msd_limit(asked);
++		if (memlimit_is_active) {               /* lavender (mk_msdbusy.py) */
++			extern int32_t lv_msd_active_mb;
++			lv_msd_active_mb = new_limit_mb;
++		}
+ 		printf("LV: mediaserverd's memory limit: %d MB, asked for %d (%s)\n", new_limit_mb, asked,
+ 		    memlimit_is_active ? "active" : "inactive");
+ 	}
+-- 
+2.53.0
+
