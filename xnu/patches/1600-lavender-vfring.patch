@@ -1,0 +1,70 @@
+From 6096bfe7735b59059fef3d168185b2e7b8daa296 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 17:32:30 +0000
+Subject: [PATCH] lavender: the hardware ISP's newest picture is not the next
+ one to be written over
+
+---
+ bsd/dev/sweet_cam.c | 30 ++++++++++++++++++++++++------
+ 1 file changed, 24 insertions(+), 6 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 7f1fe0e..397d62a 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1721,7 +1721,8 @@ cam_live_linger(uint32_t res, uint32_t front)
+  * LavenderIsp says the size it needs (lv_cam_vfe_want) and the colour (lv_cam_vfe_colour), takes the newest frame
+  * (lv_cam_vfe_frame). Configured before CAMIF starts, restarted for another size.
+  */
+-#define VF_NB           3
++#define VF_NB           4                       /* (mk_vfring.py) the most; vf_nb of them are used */
++static uint32_t vf_nb = 4;                      /* lv_vfe_nb: 3 = three buffers, the newest frame not spared (as before) */
+ #define VF_GAP          4096u                   /* (mk_vfegap.py) between the planes: the luma's writer goes past its end */
+ #define VF_BUF          (2048u * 1536u * 3u / 2u + VF_GAP)
+ static uint32_t vf_en = 1;                      /* lv_vfe_pix */
+@@ -2260,7 +2261,15 @@ vf_start(void)
+ 		printf("LV VFE: pixel path: no %ux%u from %ux%u at %u,%u\n", w, h, cw, ch, cx, cy);
+ 		return;
+ 	}
+-	for (uint32_t i = 0; i < VF_NB; i++) {
++	{
++		static bool read;               /* (mk_vfring.py) */
++		if (!read) {
++			read = true;
++			(void)PE_parse_boot_argn("lv_vfe_nb", &vf_nb, sizeof(vf_nb));
++			vf_nb = vf_nb < 3 ? 3 : vf_nb > VF_NB ? VF_NB : vf_nb;
++		}
++	}
++	for (uint32_t i = 0; i < vf_nb; i++) {
+ 		if (vf_pa[i] == 0) {
+ 			void *va = NULL;
+ 			uint64_t pa = topaz_gpu_pool_alloc(VF_BUF, &va);
+@@ -2352,12 +2361,21 @@ vf_start(void)
+ 	    vf_want_full ? "full range" : "video range", vf_starts);
+ }
+ 
++/* the next buffer: not the one written now, not the newest whole frame (mk_vfring.py: the frame tick takes it a
++ * moment later), not the one LavenderIsp holds */
+ static uint32_t
+-vf_next(uint32_t cur)                   /* the next buffer: not the one written now, not the one LavenderIsp holds */
++vf_next(uint32_t cur)
+ {
+-	for (uint32_t k = 1; k <= VF_NB; k++) {
+-		uint32_t n = (cur == ~0u ? 0 : cur + k) % VF_NB;
+-		if (n != cur && n != vf_hold) {
++	const uint32_t latest = vf_nb > 3 ? vf_latest : ~0u, hold = vf_hold;
++	for (uint32_t k = 1; k <= vf_nb; k++) {
++		uint32_t n = (cur == ~0u ? 0 : cur + k) % vf_nb;
++		if (n != cur && n != latest && n != hold) {
++			return n;
++		}
++	}
++	for (uint32_t k = 1; k <= vf_nb; k++) {
++		uint32_t n = (cur == ~0u ? 0 : cur + k) % vf_nb;
++		if (n != cur && n != hold) {
+ 			return n;
+ 		}
+ 	}
+-- 
+2.53.0
+

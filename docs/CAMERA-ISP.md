@@ -354,3 +354,39 @@ that met one at work are logged. Check with a test kernel that makes every 4th t
 without the test patch: Slo-mo 41 s + 30 s after Panorama at 60.0, capture run and mode tour as before. The summaries'
 "timeouts 0" reads mediaserverd's stderr and saw none of this without `sweetstderr=mediaserverd`: count the kernel's own
 lines instead (stopped, closed 2.3 s later, opened, started).
+
+## The manual check of 2026-12-23 (xnu 1598-1603)
+
+From the user's report on the kernel with 1597 (the picture trembles in Slo-mo after zooming in and out, a first frame
+"with artifacts" at a mode switch, Panorama's preview tearing, the lens heard as before):
+- **Camera commands are not all logged (1598).** The driver logged every command of iOS and every focus window; a zoom
+  gesture sends some 550 a second (25 thousand of the 67 thousand lines of a 15 minute session). Four lines a second for
+  a command kind now, the rest counted (`lv_isp_cmdlog=1`: all). Measured with three zoom drags in Slo-mo: 757 -> 39 log
+  lines a second during a drag; the pictures a second on the screen are the same with a cool phone (49 for the first
+  second of a drag, then 59-61), so the log was a cost, not the cause of the trembling, which the user saw with the
+  Gold cores capped by iOS's thermal control.
+- **Focus is kept when nothing changed (1599).** iOS asks for focus at every camera start, and the climb moved the lens
+  three or four times in 32-code jumps to end where it began (97 runs in the session, 90 asked by iOS, the end a median
+  27 codes from the start): the ticks the user hears. A request that comes within `lv_af_keep_fr` (60) frames after a
+  start, with the lens on the last lock's code, the sharpness within `lv_af_keep` (15 %, twice that upwards) of the
+  lock's and the brightness within 25, is answered without a move ("AF kept at code N"). Measured: 3 of 3 starts kept
+  in one run, 7 of 12 in a tour over all modes and both cameras (3 climbs, 2 starts without a request).
+  `lv_af_keep=0`: always climb. A try, off by default: `lv_af_glide=N` moves the lens in steps of N codes.
+- **The hardware preview's ring has four buffers (1600).** The VFE's next target was chosen among three buffers and only
+  the one being written and the one held by a reader were spared: the newest whole frame could become the next target
+  before the tick had taken it, and a tick that read late (Panorama at 1x, where the preview's CPP job waits for the
+  12 MP one; Slo-mo with a capped CPU) read a buffer the sensor was writing again. Four buffers, the newest spared too
+  (`lv_vfe_nb=3`: as before).
+- **A packed surface names its picture when the picture is written (1601).** The scaler named the 8-bit ring picture
+  for a packed preview surface before writing it; a swap that still carried the surface from its last use showed the
+  new picture half written ("swapped while written", 2 in the 15 minutes).
+- **A tool (1603): `lv:shotms MS`, `lv:shotarm N`.** The frame on the panel MS milliseconds after the next `lv:tap`
+  (or the N-th frame the display is given after the next camera start) stays there until `lv:shot` has fetched it,
+  8 s at most: what the panel shows for a few frames at a mode switch can be looked at. Ordinary screenshots come
+  hundreds of milliseconds late and showed none of it. First use: the "first frame with artifacts" is not a camera
+  frame - 0.5-0.6 s after the tap, while the blurred snapshot that Camera lays over the preview fades, the snapshot is
+  drawn as copies of itself 6 x 17 pixels apart (streaks leaning one way at Photo -> Video, the other way back), for
+  some 150 ms. It is there with the GPU's frame compression off and with compressed texture uploads off; open.
+
+Regression on 1598-1602 (capture run, tour over the modes, Slo-mo after Panorama): no restart, no tick complaint, 16
+stills, Slo-mo at 60.0.

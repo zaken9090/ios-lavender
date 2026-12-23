@@ -1,0 +1,106 @@
+From 2dcada2faf1d4150db701a08730bd868ed03a427 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 17:18:11 +0000
+Subject: [PATCH] lavender: the lens does not move for a focus request that
+ finds the picture as sharp as it was
+
+---
+ bsd/dev/sweet_cam.c              | 16 +++++++++++++++-
+ iokit/Kernel/arm/LavenderIsp.cpp | 26 ++++++++++++++++++++++++++
+ 2 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 7066e01..7f1fe0e 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -3603,7 +3603,21 @@ cam_live_run(void)
+ 				werr |= cam_act_move(at > to ? at - st : at + st) << 8;
+ 			}
+ 		} else if (cam_act.ok && !cam_front && af != 0xffffffffu && af != cam_live_af && !cam_act_busy()) {   /* (mk_actwait.py) */
+-			werr |= cam_act_move(af) << 8;
++			/* lavender (mk_afkeep.py) lv_af_glide=N: steps of N codes at most, an eighth of the way at least */
++			static uint32_t glide = ~0u;
++			const uint32_t at = cam_live_af;
++			if (glide == ~0u) {
++				glide = 0;
++				(void)PE_parse_boot_argn("lv_af_glide", &glide, sizeof(glide));
++			}
++			if (glide != 0 && at != 0xffffffffu) {
++				const uint32_t d = at > af ? at - af : af - at;
++				uint32_t st = (d + 7) / 8 > glide ? (d + 7) / 8 : glide;
++				st = st > d ? d : st;
++				werr |= cam_act_move(at > af ? at - st : at + st) << 8;
++			} else {
++				werr |= cam_act_move(af) << 8;
++			}
+ 		}
+ 		uint64_t ns = 0;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 524d66c..358e585 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -407,6 +407,10 @@ isp_af_scan(const char *why, uint32_t mean)
+ 
+ /* (mk_aflocal.py) a climb from the locked code; a whole sweep before the first lock or with lv_af_local=0 */
+ static uint32_t s_af_local = 1;
++/* (mk_afkeep.py) lv_af_keep: per cent the sharpness may be under the lock's for a request after a start to be
++ * answered without a move (0: always climb); lv_af_keep_fr: for so many frames after the start */
++static uint32_t s_af_keep = 15, s_af_keep_fr = 60;
++static volatile uint32_t s_af_keep_left;
+ static uint32_t s_af_minluma = 10;      /* (mk_afdark.py) lv_af_minluma */
+ 
+ static void
+@@ -553,6 +557,9 @@ isp_af_frame(uint32_t mean)
+ 		return;
+ 	}
+ 	uint32_t v = s_af_sharp;
++	if (s_af_keep_left != 0) {              /* (mk_afkeep.py) frames since the camera's start */
++		s_af_keep_left--;
++	}
+ 	/* scans start only on a settled exposure: the mean within 4 of the last frame's for 6 frames */
+ 	int dl = (int)mean - (int)s_afs.lastmean;
+ 	s_afs.still = dl > -4 && dl < 4 ? s_afs.still + 1 : 0;
+@@ -576,6 +583,22 @@ isp_af_frame(uint32_t mean)
+ 		}
+ 	}
+ 	if (s_afs.phase == 0 && s_afs.oneshot) {
++		const int km = (int)mean - (int)s_afs.lockmean;
++		if (s_af_keep != 0 && s_af_keep_left != 0 && s_afs.lockv != 0 && code != s_afs.best) {
++			return;                         /* (mk_afkeep.py) the start's glide is on its way to the locked code */
++		}
++		if (s_af_keep != 0 && s_af_keep_left != 0 && s_afs.lockv != 0 && code == s_afs.best && km >= -25 && km <= 25 &&
++		    (uint64_t)v * 100 >= (uint64_t)s_afs.lockv * (100 - (s_af_keep > 90 ? 90 : s_af_keep)) &&
++		    (uint64_t)v * 100 <= (uint64_t)s_afs.lockv * (100 + 2 * s_af_keep)) {
++			/* (mk_afkeep.py) as sharp as at the lock: the request is answered, the lens stays */
++			s_afs.oneshot = 0;
++			s_afs.drift = 0;
++			s_afs.lastpos = isp_af_pos(s_afs.best);
++			s_afs.lastscore = v;
++			LOG("AF kept at code %u (asked by iOS %u frames after the start: sharpness %u, at the lock %u)", s_afs.best,
++			    s_af_keep_fr - s_af_keep_left, v, s_afs.lockv);
++			return;
++		}
+ 		isp_af_rescan("asked by iOS", mean);    /* (mk_afios.py; mk_aflocal.py: a climb once locked) */
+ 		return;
+ 	}
+@@ -5043,6 +5066,7 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 			}
+ 			lv_cam_live_start(front);
+ 		}
++		s_af_keep_left = s_af_keep_fr;          /* (mk_afkeep.py) */
+ 		LOG("t=%u camera started (channel %llu): %s frames at %u fps", isp_ms(),
+ 		    args->scalarInputCount >= 1 ? (unsigned long long)args->scalarInput[0] : 0ull,
+ 		    s_isp_frames == 2 ? "sensor" : "test-pattern", s_isp_fps);
+@@ -5089,6 +5113,8 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_af_log", &s_af_log, sizeof(s_af_log));
+ 	PE_parse_boot_argn("lv_cam_front_rot", &s_front_rot, sizeof(s_front_rot));      /* (mk_frontrot.py) */
+ 	PE_parse_boot_argn("lv_af_local", &s_af_local, sizeof(s_af_local));     /* (mk_aflocal.py) */
++	PE_parse_boot_argn("lv_af_keep", &s_af_keep, sizeof(s_af_keep));        /* (mk_afkeep.py) */
++	PE_parse_boot_argn("lv_af_keep_fr", &s_af_keep_fr, sizeof(s_af_keep_fr));
+ 	PE_parse_boot_argn("lv_af_minluma", &s_af_minluma, sizeof(s_af_minluma));       /* (mk_afdark.py) */
+ 	PE_parse_boot_argn("lv_af_zoomkeep", &s_af_zoomkeep, sizeof(s_af_zoomkeep));    /* (mk_afzoom.py) */
+ 	if (s_af == 0) {
+-- 
+2.53.0
+

@@ -1,0 +1,178 @@
+From fd901ee7d3ca0651430515affe36b44104c22a42 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 19:40:59 +0000
+Subject: [PATCH] lavender: lv:shotarm N - the N-th frame after the next camera
+ start stays on the panel for a screenshot
+
+---
+ bsd/dev/sweet_usb.c                   | 63 ++++++++++++++++++++++++++-
+ iokit/Kernel/arm/LavenderIsp.cpp      |  2 +
+ iokit/Kernel/arm/SweetFramebuffer.cpp |  5 ++-
+ 3 files changed, 66 insertions(+), 4 deletions(-)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 41e4e6f..7316daa 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -19,6 +19,11 @@
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+ extern volatile int sweet_shot_busy;    /* lavender: mk_shotfreeze.py */
++/* lavender (mk_shotarm.py): lv:shotarm N: frames still to let through after the next camera start, + 1 */
++static volatile int lv_shot_arm, lv_shot_go;
++static volatile uint32_t lv_shot_ms;            /* lv:shotms: armed for the next lv:tap */
++static volatile uint64_t lv_shot_due;           /* the time from which the frame on the panel is kept */
++static volatile int lv_shot_sent;               /* a screenshot has begun to go out since the frame was kept */
+ extern uint64_t sweet_fb_shot_compose(uint32_t *w, uint32_t *h, uint32_t *stride);       /* (mk_fbyuv.py) */
+ extern int sweet_fb_wled_diag(int raw);         /* SweetFramebuffer.cpp (mk_dispdiag.py) */
+ extern void sweet_fb_bllog_diag(int lines);
+@@ -1472,6 +1477,22 @@ ud_rx_done(void)
+ 		ud_reboot_bootloader();
+ 	} else if (strcmp(cmd, "lv:sync") == 0) {
+ 		ud_reboot_sync("lv:sync (no reset)");  /* the same write-out, its log line can still go out */
++	} else if (strncmp(cmd, "lv:shotms ", 10) == 0) {   /* lavender: mk_shotarm.py */
++		uint32_t n = 0;
++		for (const char *c = cmd + 10; *c >= '0' && *c <= '9'; c++) {
++			n = n * 10 + (uint32_t)(*c - '0');
++		}
++		lv_shot_due = 0;
++		lv_shot_ms = n;
++		printf("LV USB: lv:shotms: the frame on the panel %u ms after the next tap will be kept\n", n);
++	} else if (strncmp(cmd, "lv:shotarm ", 11) == 0) {  /* lavender: mk_shotarm.py */
++		int n = 0;
++		for (const char *c = cmd + 11; *c >= '0' && *c <= '9'; c++) {
++			n = n * 10 + (*c - '0');
++		}
++		lv_shot_go = 0;
++		lv_shot_arm = n + 1;
++		printf("LV USB: lv:shotarm: frame %d after the next camera start will be kept\n", n);
+ 	} else if (strcmp(cmd, "lv:shot") == 0) {
+ 		ud.shot_pending = true;
+ 		static int freeze = -1;
+@@ -1479,11 +1500,17 @@ ud_rx_done(void)
+ 			freeze = 1;
+ 			PE_parse_boot_argn("lv_shot_freeze", &freeze, sizeof(freeze));
+ 		}
+-		sweet_shot_busy = freeze;
++		sweet_shot_busy = sweet_shot_busy == 2 ? 2 : freeze;   /* (mk_shotarm.py: the kept frame stays kept) */
+ 	} else if (strncmp(cmd, "lv:time ", 8) == 0) {
+ 		ud_set_time(cmd + 8);
+ 	} else if (strncmp(cmd, "lv:tap ", 7) == 0) {
+ 		ud_touch(cmd + 7, false);
++		if (lv_shot_ms != 0) {                  /* (mk_shotarm.py) */
++			uint64_t d = 0;
++			nanoseconds_to_absolutetime((uint64_t)lv_shot_ms * NSEC_PER_MSEC, &d);
++			lv_shot_ms = 0;
++			lv_shot_due = mach_absolute_time() + d;
++		}
+ 	} else if (strncmp(cmd, "lv:swipe ", 9) == 0) {
+ 		ud_touch(cmd + 9, true);
+ 	} else if (strncmp(cmd, "lv:peek ", 8) == 0) {
+@@ -1640,6 +1667,33 @@ static volatile uint32_t *ud_vig0;        /* lavender: MDP VIG0, what the panel
+ 
+ /* lavender: while a screenshot goes out the presenter shows no new frame (xnu/src/mk_shotfreeze.py) */
+ volatile int sweet_shot_busy;
++/* lavender (mk_shotarm.py) */
++void lv_shot_cam_started(void);
++void
++lv_shot_cam_started(void)
++{
++	if (lv_shot_arm > 0) {
++		lv_shot_go = 1;
++	}
++}
++/* the display is about to put a frame on the panel; always 0 */
++int lv_shot_frame(void);
++int
++lv_shot_frame(void)
++{
++	const uint64_t due = lv_shot_due;
++	if (due != 0 && mach_absolute_time() >= due) {
++		lv_shot_due = 0;
++		sweet_shot_busy = 2;
++		printf("LV USB: lv:shotms: the frame on the panel is kept for lv:shot\n");
++	}
++	if (lv_shot_go && lv_shot_arm > 0 && --lv_shot_arm == 0) {
++		lv_shot_go = 0;
++		sweet_shot_busy = 2;
++		printf("LV USB: lv:shotarm: the frame on the panel is kept for lv:shot\n");
++	}
++	return 0;
++}
+ 
+ /* lavender (mk_camraw2.py): lv:camraw's frame out like a screenshot - physical, contiguous */
+ static volatile uint64_t ud_raw_pa;
+@@ -1664,6 +1718,7 @@ ud_tx_shot(void)
+ 		uint32_t const *w = NULL, *h = NULL, *stride = NULL;
+ 		unsigned int size = 0;
+ 		ud.shot_pending = false;
++		lv_shot_sent = 1;                       /* (mk_shotarm.py) */
+ 		if (ud_raw_pa != 0) {
+ 			ud.shot_pa = ud_raw_pa;
+ 			ud_raw_pa = 0;
+@@ -1708,7 +1763,11 @@ ud_tx_shot(void)
+ 		return true;
+ 	}
+ 	if (ud.shot_left == 0) {
+-		sweet_shot_busy = 0;            /* (the last piece has gone) */
++		/* (mk_shotarm.py) a frame kept for a screenshot that has not been asked for yet stays kept */
++		if (sweet_shot_busy != 2 || lv_shot_sent) {
++			sweet_shot_busy = 0;            /* (the last piece has gone) */
++		}
++		lv_shot_sent = 0;
+ 		return false;
+ 	}
+ 	/*
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 358e585..f813089 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -16,6 +16,7 @@
+ 
+ extern "C" int proc_selfname(char *buf, int size);
+ extern "C" void lv_isp_start(void);
++extern "C" void lv_shot_cam_started(void);     /* bsd/dev/sweet_usb.c (mk_shotarm.py) */
+ 
+ #define LOG(fmt, ...)       IOLog("LV ISP: " fmt "\n", ##__VA_ARGS__)
+ 
+@@ -5067,6 +5068,7 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 			lv_cam_live_start(front);
+ 		}
+ 		s_af_keep_left = s_af_keep_fr;          /* (mk_afkeep.py) */
++		lv_shot_cam_started();                  /* (mk_shotarm.py) */
+ 		LOG("t=%u camera started (channel %llu): %s frames at %u fps", isp_ms(),
+ 		    args->scalarInputCount >= 1 ? (unsigned long long)args->scalarInput[0] : 0ull,
+ 		    s_isp_frames == 2 ? "sensor" : "test-pattern", s_isp_fps);
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index baa3976..740fad0 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -52,6 +52,7 @@ extern "C" void sweet_amfi_service_init(void);
+ extern "C" void sweet_busy_init(void);              /* iokit/Kernel/arm/SweetBusy.cpp (boot-arg sweetbusy=N) */             /* iokit/Kernel/arm/TopazModem.cpp (boot-arg modem=1) */
+ extern "C" int sweet_console_copy_dirty(void *dst);
+ extern "C" volatile int sweet_shot_busy;           /* bsd/dev/sweet_usb.c (xnu/src/mk_shotfreeze.py) */
++extern "C" int lv_shot_frame(void);                /* (mk_shotarm.py) */
+ extern "C" void topaz_adreno_init(void);           /* iokit/Kernel/arm/TopazAdreno.cpp (boot-arg gpu=1) */
+ bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);   /* RedwoodGPU.cpp */
+ 
+@@ -2544,7 +2545,7 @@ AppleCLCD::showDirect(const uint8_t *rec, SweetSurface **heldIn)
+ 		IOLockUnlock(fLock);
+ 		sweet_hold_set(dropped, false);
+ 		/* lavender: a screenshot is going out: the frame on the panel stays (xnu/src/mk_shotfreeze.py) */
+-		for (int t = 0; sweet_shot_busy && t < 1500; t++) {
++		for (int t = lv_shot_frame(); sweet_shot_busy && t < (sweet_shot_busy == 2 ? 4000 : 1500); t++) {
+ 			IOSleep(2);
+ 		}
+ 		if (sweet_shot_busy) {
+@@ -3660,7 +3661,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 		}
+ 		return;
+ 	}
+-	for (int t = 0; sweet_shot_busy && t < 1500; t++) {     /* (mk_vidsolo.py) a screenshot is being sent from a buffer */
++	for (int t = lv_shot_frame(); sweet_shot_busy && t < (sweet_shot_busy == 2 ? 4000 : 1500); t++) {     /* (mk_vidsolo.py) a screenshot is being sent from a buffer */
+ 		IOSleep(2);
+ 	}
+ 	lv_fps_copied++;
+-- 
+2.53.0
+
