@@ -223,6 +223,16 @@ second sensor stops. Otherwise the reset never ends and the main camera gives no
 
 With the telephoto present iOS prepares Portrait's renderer at mediaserverd's start: 86-104 MB, over its limit of 75 (xnu 1551).
 
+mediaserverd's memory limits (xnu 1593, 2026-12-23). iOS gives it 1600 MB while it counts as active and 75 MB (135 here) when
+idle, and on this phone the two change in bursts that have nothing to do with the camera (66 times at an unlock, for the
+wallpaper's movie), or not at all in a boot - so the camera often ran under the idle limit. Its footprint, with the GPU
+driver's buffers in the process: Photo 295 MB, Portrait 345, Photo after Portrait 362, Video 126-168, iOS's preparation of the
+effects after a boot 479 MB for half a minute; before and after the camera 52-67 MB (Mesa's buffer cache, METAL-PLAN). Every
+test and every build checked by hand had `lv_msd_extra=300` on its command line, which hid it: in a plain boot mediaserverd
+was killed at the unlock or with the camera on (2 of 2 tours with the rule off, footprint 308-311 MB against 135). Now, over
+the idle limit, it gets the active one while a camera streams or it gave the GPU work in the last 10 s (`lv_msd_busy=0`: as
+before): 2 of 2 tours without a kill, no `lv_msd_extra`.
+
 The live depth (xnu 1554, `lv_cam_depth`): iOS asks the ISP for the buffer pools of its depth engine (command 0x116) and expects one more
 surface in a frame's completion, plus the scale and the offset of its values in the frame's metadata. The kernel computes the map: both
 pictures at 320x240, block matching of their gradients over 40 shifts in NEON on a thread of its own, unsure places marked invalid;
