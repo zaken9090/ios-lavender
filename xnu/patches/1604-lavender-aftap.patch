@@ -1,0 +1,64 @@
+From 3c9f25c4b6db0992e2c86651bf7da2166f22f575 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 21:11:23 +0000
+Subject: [PATCH] lavender: a tap on the picture always focuses, also right
+ after a camera start
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index f813089..86d648e 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -412,6 +412,7 @@ static uint32_t s_af_local = 1;
+  * answered without a move (0: always climb); lv_af_keep_fr: for so many frames after the start */
+ static uint32_t s_af_keep = 15, s_af_keep_fr = 60;
+ static volatile uint32_t s_af_keep_left;
++static volatile uint32_t s_af_asked;    /* (mk_aftap.py) a focus request has come since the camera's start */
+ static uint32_t s_af_minluma = 10;      /* (mk_afdark.py) lv_af_minluma */
+ 
+ static void
+@@ -600,6 +601,7 @@ isp_af_frame(uint32_t mean)
+ 			    s_af_keep_fr - s_af_keep_left, v, s_afs.lockv);
+ 			return;
+ 		}
++		s_af_keep_left = 0;                     /* (mk_aftap.py) the start's keeping ends with its first climb */
+ 		isp_af_rescan("asked by iOS", mean);    /* (mk_afios.py; mk_aflocal.py: a climb once locked) */
+ 		return;
+ 	}
+@@ -4748,8 +4750,12 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 	case 0x8415:
+ 		s_afs.oneshot = 1;
+ 		s_afs.manual = 0;
++		s_af_asked = 1;                         /* (mk_aftap.py) */
+ 		if (op == 0x8415 && len >= 0x2c) {
+ 			s_afs.hold = buf[0xd] != 0;
++			if (s_afs.hold) {
++				s_af_keep_left = 0;             /* (mk_aftap.py) a tap: the lens is to look for the best place */
++			}
+ 			memcpy(&s_afs.focustag, buf + 0x28, 4);
+ 		} else {
+ 			s_afs.hold = 0;
+@@ -4813,6 +4819,9 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 			} else {
+ 				s_afs.oneshot = 1;
+ 				s_afs.hold = 0;
++				if (s_af_asked) {
++					s_af_keep_left = 0;     /* (mk_aftap.py) new windows after the start's request: a tap */
++				}
+ 			}
+ 		}
+ 		s_afs.winnew = 0;
+@@ -5068,6 +5077,7 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 			lv_cam_live_start(front);
+ 		}
+ 		s_af_keep_left = s_af_keep_fr;          /* (mk_afkeep.py) */
++		s_af_asked = 0;                         /* (mk_aftap.py) */
+ 		lv_shot_cam_started();                  /* (mk_shotarm.py) */
+ 		LOG("t=%u camera started (channel %llu): %s frames at %u fps", isp_ms(),
+ 		    args->scalarInputCount >= 1 ? (unsigned long long)args->scalarInput[0] : 0ull,
+-- 
+2.53.0
+

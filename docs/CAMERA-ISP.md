@@ -387,6 +387,29 @@ From the user's report on the kernel with 1597 (the picture trembles in Slo-mo a
   frame - 0.5-0.6 s after the tap, while the blurred snapshot that Camera lays over the preview fades, the snapshot is
   drawn as copies of itself 6 x 17 pixels apart (streaks leaning one way at Photo -> Video, the other way back), for
   some 150 ms. It is there with the GPU's frame compression off and with compressed texture uploads off; open.
+- **A tap on the picture always focuses (1604).** 1599 kept the lens for every request of the 60 frames after a start,
+  and a tap on the picture in those two seconds is such a request: the second manual session has a tap 42 frames after
+  a change of mode answered "AF kept" twice. The keeping now ends with the start's first climb, with a request that
+  carries iOS's hold flag (a tap), and with focus windows that change after the start's own request. Checked: six taps
+  a second after six changes of mode, six climbs. What the same run shows of 1599 itself: between Photo and Video it
+  keeps nothing (16 requests, 16 climbs) - the two modes' focus windows differ in size and so does the sharpness
+  number, which is compared with the last lock's; it only works for a restart in the same mode.
+- **The hardware preview's first frames after a start are not handed on (1605).** The user's "first frame is the front
+  camera upside down" at Time-lapse on the front camera -> Slo-mo: `lv:shotms` shows, 0.65-0.95 s after the tap and
+  for several frames, the front camera's last picture drawn the back camera's way. Held frames with it: 8 of 24
+  without the patch, 0 of 8 with it (same kernel, `lv_vfe_skip=0`: 4 of 8). The preview ring's buffers keep the last
+  session's pictures, and a frame-done interrupt right after the pixel path is put on named such a buffer the newest
+  whole frame. The first `lv_vfe_skip` (2) finished frames of a start are skipped; the tick has the raw path's picture
+  (CPU conversion) meanwhile, as before the first hardware frame.
+- **That manual session was a hot one.** It began at a battery temperature of 45-46 C after an hour of test runs: iOS
+  cut the package power target from 3.6 to 1.2 W and the Gold cores stood at 1113 MHz in half of the seconds. "The
+  camera works worse" was that, not the kernel. A manual check needs a phone that has cooled.
 
 Regression on 1598-1602 (capture run, tour over the modes, Slo-mo after Panorama): no restart, no tick complaint, 16
 stills, Slo-mo at 60.0.
+
+Regression on 1604 + 1605 (the same three runs, a hot phone: battery 46 C): no restart, Slo-mo at 60.0, Portrait
+14.4-15.0 on the screen. Two "a frame tick took" lines (302 and 312 ms against a limit of 300) at the two photo series
+of the capture run; the series take 268-277 ms as in older runs, which stayed just under the limit. That run ended in
+Slo-mo, not Time-lapse (two of three mode taps after the second series were not taken), so it has 12 stills and no
+time-lapse ones; not repeated on a cool phone yet.

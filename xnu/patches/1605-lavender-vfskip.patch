@@ -1,0 +1,63 @@
+From bd6973743c6e341238c8b1ee8e57865f2f70b3ff Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Wed, 23 Dec 2026 21:39:24 +0000
+Subject: [PATCH] lavender: the hardware preview's first frames after a start
+ are not handed on
+
+---
+ bsd/dev/sweet_cam.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 397d62a..438644d 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1731,6 +1731,8 @@ static vm_offset_t vf_va[VF_NB];
+ static uint32_t vf_on, vf_w, vf_h, vf_gen, vf_prog, vf_cur, vf_first, vf_col_done, vf_ydone;
+ static uint32_t vf_frames, vf_starts;
+ static volatile uint32_t vf_latest = ~0u, vf_hold = ~0u, vf_seq;
++/* (mk_vfskip.py) lv_vfe_skip: so many finished frames after a start are not handed on; those left of them */
++static uint32_t vf_skip = 2, vf_skip_left, vf_skipped;
+ static volatile uint64_t vf_when;      /* lavender (mk_isplock.py) when the latest frame was complete */
+ static volatile uint32_t vf_want_w, vf_want_h, vf_want_x, vf_want_y, vf_want_cw, vf_want_ch, vf_want_full, vf_want_gen;
+ static volatile int32_t vf_ccm[9] = { 128, 0, 0, 0, 128, 0, 0, 0, 128 };   /* Q7, G B R order */
+@@ -2004,7 +2006,7 @@ vf_stop(void)
+ 	vf_on = 0;
+ 	vf_latest = ~0u;
+ 	(void)cam_rcg(0x3600, 0x609, "vfe0");
+-	printf("LV VFE: pixel path off (%u frames)\n", vf_frames);
++	printf("LV VFE: pixel path off (%u frames, %u of the starts not handed on)\n", vf_frames, vf_skipped);
+ }
+ 
+ /*
+@@ -2266,6 +2268,7 @@ vf_start(void)
+ 		if (!read) {
+ 			read = true;
+ 			(void)PE_parse_boot_argn("lv_vfe_nb", &vf_nb, sizeof(vf_nb));
++			(void)PE_parse_boot_argn("lv_vfe_skip", &vf_skip, sizeof(vf_skip));     /* (mk_vfskip.py) */
+ 			vf_nb = vf_nb < 3 ? 3 : vf_nb > VF_NB ? VF_NB : vf_nb;
+ 		}
+ 	}
+@@ -2353,6 +2356,7 @@ vf_start(void)
+ 	wr(cr_vfe, 0x47c, 0x40);
+ 	wr(cr_vfe, 0x478, 4);
+ 	wr(cr_vfe, 0x478, 1);
++	vf_skip_left = vf_skip;                         /* (mk_vfskip.py) before the interrupt can see it */
+ 	vf_on = 1;
+ 	vf_first = 1;
+ 	vf_ydone = 0;
+@@ -2397,6 +2401,11 @@ vf_irq(uint32_t s0)
+ 	if (s0 & (1u << 10)) {
+ 		vf_ydone = 1;
+ 	}
++	if ((s0 & (1u << 11)) && vf_ydone && vf_cur < VF_NB && vf_skip_left != 0) {
++		vf_ydone = 0;                           /* (mk_vfskip.py) a frame of the start: not handed on */
++		vf_skip_left--;
++		vf_skipped++;
++	} else
+ 	if ((s0 & (1u << 11)) && vf_ydone && vf_cur < VF_NB) {  /* Y and CbCr of the frame are in its buffer */
+ 		vf_ydone = 0;
+ 		vf_latest = vf_cur;
+-- 
+2.53.0
+
