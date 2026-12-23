@@ -383,10 +383,8 @@ From the user's report on the kernel with 1597 (the picture trembles in Slo-mo a
 - **A tool (1603): `lv:shotms MS`, `lv:shotarm N`.** The frame on the panel MS milliseconds after the next `lv:tap`
   (or the N-th frame the display is given after the next camera start) stays there until `lv:shot` has fetched it,
   8 s at most: what the panel shows for a few frames at a mode switch can be looked at. Ordinary screenshots come
-  hundreds of milliseconds late and showed none of it. First use: the "first frame with artifacts" is not a camera
-  frame - 0.5-0.6 s after the tap, while the blurred snapshot that Camera lays over the preview fades, the snapshot is
-  drawn as copies of itself 6 x 17 pixels apart (streaks leaning one way at Photo -> Video, the other way back), for
-  some 150 ms. It is there with the GPU's frame compression off and with compressed texture uploads off; open.
+  hundreds of milliseconds late and showed none of it. What it showed of the "first frame with artifacts" is under
+  1605 below.
 - **A tap on the picture always focuses (1604).** 1599 kept the lens for every request of the 60 frames after a start,
   and a tap on the picture in those two seconds is such a request: the second manual session has a tap 42 frames after
   a change of mode answered "AF kept" twice. The keeping now ends with the start's first climb, with a request that
@@ -401,6 +399,14 @@ From the user's report on the kernel with 1597 (the picture trembles in Slo-mo a
   session's pictures, and a frame-done interrupt right after the pixel path is put on named such a buffer the newest
   whole frame. The first `lv_vfe_skip` (2) finished frames of a start are skipped; the tick has the raw path's picture
   (CPU conversion) meanwhile, as before the first hardware frame.
+  The "first frame with artifacts" at Photo <-> Video is the same stale buffer: the two modes' hardware pictures have
+  another row length (1664 x 1244 and 2000 x 1116), and the last session's picture read with this session's is fine
+  vertical streaks over the whole preview - leaning one way at Photo -> Video, the other way back, a green band where
+  the old picture ends - under the blurred snapshot that Camera fades out. Held frames with streaks: 14 of some 110
+  without the patch, 2 of 16 on the patched kernel with `lv_vfe_skip=0`, 0 of 40 with the default. (Not the
+  compositor: the streaks are there with frame compression, compressed texture uploads and the draw memo off, and the
+  GL trace of a switch draws nothing of the kind. The single-pass blur function that CoreAnimation's OpenGL ES
+  renderer lacks is no defect either: asked for it, the renderer says no and CoreAnimation blurs in two passes.)
 - **That manual session was a hot one.** It began at a battery temperature of 45-46 C after an hour of test runs: iOS
   cut the package power target from 3.6 to 1.2 W and the Gold cores stood at 1113 MHz in half of the seconds. "The
   camera works worse" was that, not the kernel. A manual check needs a phone that has cooled.

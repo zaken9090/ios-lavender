@@ -12,6 +12,13 @@ frame before the hardware had written this session's picture into it. The frame-
 interrupts right after the pixel path is put on (the write masters are switched on at the first register update,
 while a frame runs) are the ones that can do that; which of them it is was not looked at further.
 
+The same thing is the "first frame with artifacts" at Photo <-> Video (2026-12-24): the two modes' pictures have
+another row length (1664 x 1244 and 2000 x 1116), so the last session's picture read as this session's is fine
+vertical streaks over the whole preview, leaning one way at Photo -> Video and the other way back, with a green
+band where the old picture ends. Held frames with streaks: 14 of some 110 on kernels without this patch, 2 of 16
+on this kernel with lv_vfe_skip=0 (q22e38), 0 of 40 with it (q22e29-q22e39). (It was first taken for the blurred
+snapshot drawn wrong by the compositor: the GL traces of the switch show nothing of the kind.)
+
 New: the first lv_vfe_skip (2) finished frames after each start of the pixel path are not made the newest
 frame. The frame tick has the raw path's picture for those (the CPU converts it, as before the first hardware
 frame), so the first picture comes no later. lv_vfe_skip=0: as before.
