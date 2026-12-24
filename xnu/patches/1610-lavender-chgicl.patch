@@ -1,0 +1,103 @@
+From c2598617fdb0e2f0b6cba1fc6416b49372583250 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 24 Dec 2026 10:35:14 +0000
+Subject: [PATCH] lavender: the charger's input current follows the kind of
+ adapter
+
+---
+ bsd/dev/sweet_usb.c               | 10 +++++++
+ iokit/Kernel/arm/SweetBattery.cpp | 45 +++++++++++++++++++++++++++++++
+ 2 files changed, 55 insertions(+)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 0da6554..c1ff4a8 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -1217,6 +1217,16 @@ volatile int lv_sns_fake[4];            /* lavender (mk_snsfake.py): value + 1 f
+ #define LV_USBIN_CMD_IL         0x1340u         /* PM660 SID 0: USBIN_CMD_IL, bit 0 USBIN_SUSPEND */
+ static thread_call_t lv_chg_call;
+ 
++/* lavender (mk_chgicl.py): USBIN_CURRENT_LIMIT_CFG, 25 mA a step; called by the battery service's poll */
++int lv_chg_icl(unsigned ma);
++int
++lv_chg_icl(unsigned ma)
++{
++	uint8_t v = (uint8_t)((ma > 2000 ? 2000 : ma < 100 ? 100 : ma) / 25);
++
++	return spmi_byte(true, 0x1370, &v);
++}
++
+ static void
+ lv_chg_set(bool suspend)
+ {
+diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
+index 6a8c5f5..292c016 100644
+--- a/iokit/Kernel/arm/SweetBattery.cpp
++++ b/iokit/Kernel/arm/SweetBattery.cpp
+@@ -16,6 +16,7 @@
+ /* bsd/dev/sweet_spmi.c */
+ extern "C" int sweet_spmi_init(void);
+ extern "C" int sweet_spmi_read(unsigned sid, unsigned addr, uint8_t *out);
++extern "C" int lv_chg_icl(unsigned ma);                 /* bsd/dev/sweet_usb.c (mk_chgicl.py) */
+ /* bsd/dev/sweet_i2c1.c: topaz battery bus (QUP0 SE1) */
+ extern "C" int sweet_i2c1_init(void);
+ extern "C" int sweet_cpufreq_max(void);    /* bsd/dev/sweet_cpufreq.c */
+@@ -529,11 +530,55 @@ SweetBattery::pollLavender(void)
+ 	fTenths = ((kelvin4 + 2) / 4 - 273) * 10;
+ 	sweet_batt_tenths_now = fTenths;
+ 	fDesign = 4000;
++	static unsigned icl_kind, icl_ma, icl_settled;         /* lavender (mk_chgicl.py): the last adapter */
++	{
++		static int on = -1;
++		static uint32_t dcp = 1500, hot = 420;
++		static unsigned cur = 500;              /* what the register holds: the boot loader's 500 mA at first */
++		static bool warm, settle;
++		uint8_t done = 0, kind = 0, got = 0;
++
++		if (on < 0) {
++			on = 1;
++			(void)PE_parse_boot_argn("lv_chg_icl", &on, sizeof(on));
++			(void)PE_parse_boot_argn("lv_chg_dcp", &dcp, sizeof(dcp));
++			(void)PE_parse_boot_argn("lv_chg_hot", &hot, sizeof(hot));
++			dcp = dcp < 500 ? 500 : dcp > 2000 ? 2000 : dcp;
++		}
++		if (on != 0 && lv_pmic_byte(0, 0x1307, &done) == 0 && lv_pmic_byte(0, 0x1308, &kind) == 0) {
++			/* APSD: bit 0 a computer's port, 1 other charger, 2 charging downstream port, 3 dedicated charger, 4 floating */
++			kind = external && (done & 1u) ? (uint8_t)(kind & 0x1fu) : 0;
++			warm = fTenths >= (int)hot || (warm && fTenths > (int)hot - 20);
++			const unsigned lim = warm ? 500 : (kind & 0x08u) ? dcp : (kind & 0x04u) ? 1500 : (kind & 0x12u) ? 1000 : 500;
++			if (settle && lv_pmic_byte(0, 0x1607, &got) == 0) {
++				icl_settled = got * 25u;
++				IOLog("SWEET BATTERY: adapter kind %#x, input limit %u mA: the charger settled at %u mA\n", icl_kind, icl_ma,
++				    icl_settled);
++			}
++			settle = false;
++			if (lim != cur) {
++				const int r = lv_chg_icl(lim);
++				IOLog("SWEET BATTERY: adapter kind %#x%s, input limit %u -> %u mA: %s (%d)\n", kind, warm ? ", battery warm" : "",
++				    cur, lim, r == 0 ? "set" : "FAILED", r);
++				if (r == 0) {
++					cur = lim;
++					settle = kind != 0;
++				}
++			}
++			if (kind != 0) {
++				icl_kind = kind;
++				icl_ma = cur;
++			}
++		}
++	}
+ 	/* IOPMPowerSource: positive = into the battery */
+ 	publish(full ? 100 : percent, (unsigned)mv, -ma, external, external, charging, full, true, true);
+ 	if (logs++ % 30 == 0) {
+ 		IOLog("SWEET BATTERY: PM660 %u%% (msoc %u) %d mV %d mA %d.%d C charger %u usb %d\n", full ? 100 : percent, msoc, mv, -ma,
+ 		    fTenths / 10, fTenths % 10, state, external);
++		if (icl_kind != 0) {                    /* lavender (mk_chgicl.py) */
++			IOLog("SWEET BATTERY: last adapter kind %#x, input limit %u mA, settled at %u mA\n", icl_kind, icl_ma, icl_settled);
++		}
+ 	}
+ 	return true;
+ }
+-- 
+2.53.0
+
