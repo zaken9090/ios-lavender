@@ -1,0 +1,192 @@
+From a1291fe45bdb5ea694d4649fae94fdfd3e4cd916 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 24 Dec 2026 14:34:18 +0000
+Subject: [PATCH] lavender DIAG: who reads a camera picture while it is written
+
+---
+ bsd/dev/sweet_cam.c                   | 39 +++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderIsp.cpp      | 36 +++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderM2Scaler.cpp | 21 +++++++++++++++
+ 3 files changed, 96 insertions(+)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 438644d..6721cc7 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1731,6 +1731,9 @@ static vm_offset_t vf_va[VF_NB];
+ static uint32_t vf_on, vf_w, vf_h, vf_gen, vf_prog, vf_cur, vf_first, vf_col_done, vf_ydone;
+ static uint32_t vf_frames, vf_starts;
+ static volatile uint32_t vf_latest = ~0u, vf_hold = ~0u, vf_seq;
++/* DIAG (mk_diag_tearwho.py): how often each buffer was begun; start-of-frame interrupts together with an end, odd gaps */
++static volatile uint32_t vf_dg_wn[VF_NB], vf_dg_coal, vf_dg_odd, vf_dg_held;
++static uint64_t vf_dg_sof;
+ /* (mk_vfskip.py) lv_vfe_skip: so many finished frames after a start are not handed on; those left of them */
+ static uint32_t vf_skip = 2, vf_skip_left, vf_skipped;
+ static volatile uint64_t vf_when;      /* lavender (mk_isplock.py) when the latest frame was complete */
+@@ -2416,6 +2419,24 @@ vf_irq(uint32_t s0)
+ 	}
+ 	if (s0 & 1u) {                                  /* start of frame: it writes the buffer given before */
+ 		vf_cur = vf_prog;
++		{                                       /* DIAG (mk_diag_tearwho.py) */
++			const uint64_t now = mach_absolute_time();
++			uint64_t ns = 0;
++			absolutetime_to_nanoseconds(now - vf_dg_sof, &ns);
++			if (vf_dg_sof != 0 && (ns < 20000000ull || ns > 45000000ull)) {
++				vf_dg_odd++;
++			}
++			vf_dg_sof = now;
++			if (s0 & (1u << 11)) {
++				vf_dg_coal++;
++			}
++			if (vf_cur < VF_NB) {
++				vf_dg_wn[vf_cur]++;
++				if (vf_cur == vf_hold) {
++					vf_dg_held++;           /* the buffer LavenderIsp holds is written from now on */
++				}
++			}
++		}
+ 		vf_prog = vf_next(vf_cur);
+ 		vf_wm_addr(cr_vfe, 2, vf_pa[vf_prog], vf_w * vf_h);
+ 		vf_wm_addr(cr_vfe, 3, vf_pa[vf_prog] + lv_cam_vfe_chroma(vf_w, vf_h), vf_w * vf_h / 2);
+@@ -2565,6 +2586,24 @@ lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq)
+ 	return 0;
+ }
+ 
++/* DIAG (mk_diag_tearwho.py): how often the buffer at pa was begun; *cur: it is written now; st: coalesced, odd, held */
++uint32_t lv_cam_vfe_wn(uint64_t pa, uint32_t *cur, uint32_t st[3]);
++uint32_t
++lv_cam_vfe_wn(uint64_t pa, uint32_t *cur, uint32_t st[3])
++{
++	st[0] = vf_dg_coal;
++	st[1] = vf_dg_odd;
++	st[2] = vf_dg_held;
++	for (uint32_t i = 0; i < vf_nb && i < VF_NB; i++) {
++		if (vf_pa[i] == pa) {
++			*cur = vf_cur == i;
++			return vf_dg_wn[i];
++		}
++	}
++	*cur = 0;
++	return 0;
++}
++
+ /*
+  * lavender (mk_vfefetch.py): VFE1 develops a raw frame in memory (RAW10 as the sensor sends it, whole 8-byte words a line):
+  * NV12 of the same size less 8 lines, full range, Y and CbCr at y, c with ostride bytes a line. Nothing else uses VFE1. It is set
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 99b90de..3d16f2a 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1186,6 +1186,12 @@ extern "C" uint32_t lv_cam_vfe_enabled(void);
+ extern "C" void lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch, uint32_t full);
+ extern "C" void lv_cam_vfe_colour(const int32_t m[9], uint32_t wr, uint32_t wb, uint32_t dg);
+ extern "C" int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
++/* DIAG (mk_diag_tearwho.py) */
++extern "C" uint32_t lv_cam_vfe_wn(uint64_t pa, uint32_t *cur, uint32_t st[3]);
++extern "C" {
++volatile uint64_t lv_diag_cpp_dst, lv_diag_cpp_last;   /* the surface the CPP writes now (0: none), wrote last */
++volatile uint32_t lv_diag_cpp_begins, lv_diag_m2s_hits, lv_diag_m2s_reads;
++}
+ extern "C" uint32_t lv_cam_cpp_enabled(void);         /* lavender (mk_cpp.py): the camera post processor */
+ extern "C" bool lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t dg);
+ extern "C" bool lv_cam_cpp_end(void);
+@@ -1634,6 +1640,9 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+ 		s_vfe_neon++;
+ 		return false;
+ 	}
++	uint32_t dg_c0 = 0, dg_st[3];           /* DIAG (mk_diag_tearwho.py) */
++	const uint32_t dg_w0 = lv_cam_vfe_wn(pa, &dg_c0, dg_st);
++	const uint64_t dg_t0 = mach_absolute_time();
+ 	if (seq == s_vfe_lastseq) {                     /* lavender (mk_isplock.py) */
+ 		s_vfe_dup++;
+ 	} else if (seq - s_vfe_lastseq < 16) {
+@@ -1690,6 +1699,12 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+ 			sweet_dcache_flush((vm_offset_t)(va + yp->offset), yp->bytesPerRow * H);
+ 			sweet_dcache_flush((vm_offset_t)(va + cp->offset), cp->bytesPerRow * H / 2);
+ 			cpp = lv_cam_cpp_begin(pl, st, sw, sh, s_cam_dg);
++			if (cpp) {                      /* DIAG (mk_diag_tearwho.py) */
++				lv_diag_cpp_last = d->scanoutPhys;
++				lv_diag_cpp_begins++;
++				OSMemoryBarrier();
++				lv_diag_cpp_dst = d->scanoutPhys;
++			}
+ 		} else {
+ 			const uint32_t k = s_cpp_cur ^= 1;
+ 			const uint64_t pl[4] = { pa, pa + coff, s_cpp_pa[k], s_cpp_pa[k] + (uint64_t)sw * sh };
+@@ -1835,6 +1850,27 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+ 			sweet_dcache_flush((vm_offset_t)srcc, fw * fh / 2);
+ 		}
+ 	}
++	lv_diag_cpp_dst = 0;                    /* DIAG (mk_diag_tearwho.py) */
++	{
++		static uint32_t dg_n, dg_hits, dg_told;
++		uint32_t c1 = 0, st1[3];
++		const uint32_t w1 = lv_cam_vfe_wn(pa, &c1, st1);
++		uint64_t ns = 0;
++		absolutetime_to_nanoseconds(mach_absolute_time() - dg_t0, &ns);
++		if (w1 != dg_w0 || dg_c0 || c1) {
++			dg_hits++;
++			if (dg_told < 40) {
++				dg_told++;
++				LOG("DIAG tear: VFE0 wrote the buffer the CPP read: frame %u, begun %u -> %u times, written now %u / %u, "
++				    "%llu us after it was taken (direct %d, CPP %d)", seq, dg_w0, w1, dg_c0, c1, ns / 1000, direct, cpp);
++			}
++		}
++		if (++dg_n % 300 == 0) {
++			LOG("DIAG tear: %u hardware frames: VFE0 under the CPP %u; the scaler read %u camera surfaces, %u of them while "
++			    "the CPP wrote; start of frame with an end %u, odd gaps %u, held buffer begun %u; this one %llu us", dg_n,
++			    dg_hits, lv_diag_m2s_reads, lv_diag_m2s_hits, st1[0], st1[1], st1[2], ns / 1000);
++		}
++	}
+ 	for (int k = 0; !direct && k < (s_job.va2 != NULL ? 2 : 1); k++) {
+ 		uint8_t *dva = k ? s_job.va2 : va;
+ 		const struct sweet_surface_plane *dy = k ? s_job.yp2 : yp, *dc = k ? s_job.cp2 : cp;
+diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+index 6718e34..1502118 100644
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -20,6 +20,9 @@ extern "C" void lv_m2s_start(void);
+ extern "C" void sweet_dcache_flush(vm_offset_t addr, unsigned length);
+ extern "C" void iokit_release_port_send(mach_port_t port);
+ extern "C" void *topaz_gpu_pool_cached(uint64_t pa);      /* TopazAdreno.cpp (mk_fbyuv.py) */
++/* DIAG (mk_diag_tearwho.py), LavenderIsp.cpp */
++extern "C" volatile uint64_t lv_diag_cpp_dst, lv_diag_cpp_last;
++extern "C" volatile uint32_t lv_diag_cpp_begins, lv_diag_m2s_hits, lv_diag_m2s_reads;
+ extern "C" int lv_fb_holds(SweetSurface *s);    /* SweetFramebuffer.cpp (mk_m2sshown.py) */
+ static uint32_t s_m2s_shown = 1, s_m2s_shown_n;
+ 
+@@ -996,6 +999,11 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 			db = d.va;
+ 			din = true;
+ 		}
++		/* DIAG (mk_diag_tearwho.py): does the CPP write this source while it is read? */
++		const uint64_t dg_sp = s.s->gpuPool ? s.s->scanoutPhys : 0;
++		const uint32_t dg_n0 = lv_diag_cpp_begins;
++		const bool dg_b0 = dg_sp != 0 && lv_diag_cpp_dst == dg_sp;
++		const bool dg_cam = dg_sp != 0 && lv_diag_cpp_last != 0 && s.kind == M2_YUV420;
+ 		if (s.s->gpuPool && s.s->scanoutPhys != 0 && s.s->memory != NULL && s.s->memory->getLength() < (1ull << 31)) {
+ 			cva = (uint8_t *)topaz_gpu_pool_cached(s.s->scanoutPhys);    /* the GPU pool's cacheable view, invalidated */
+ 			if (cva != NULL) {
+@@ -1139,6 +1147,19 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 			}
+ 			d.va = dva;
+ 		}
++		if (dg_cam) {                           /* DIAG (mk_diag_tearwho.py) */
++			static uint32_t told;
++			const bool b1 = lv_diag_cpp_dst == dg_sp, again = lv_diag_cpp_begins != dg_n0 && lv_diag_cpp_last == dg_sp;
++			lv_diag_m2s_reads++;
++			if (dg_b0 || b1 || again) {
++				lv_diag_m2s_hits++;
++				if (told < 40) {
++					told++;
++					LOG("DIAG tear: the scaler read surface %u while the CPP wrote it (at the start %d, at the end %d, begun "
++					    "meanwhile %d)", sid, dg_b0, b1, again);
++				}
++			}
++		}
+ 		sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
+ 		if (pk == NULL && s.kind != M2_BGRA && d.kind != M2_BGRA) {
+ 			sweet_surface_label(d.s, s.s);  /* (mk_vidsolo.py) */
+-- 
+2.53.0
+
