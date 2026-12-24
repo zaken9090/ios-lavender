@@ -1,0 +1,86 @@
+From f8698251b7e96ff83ca0e0bd19d8d2b09f32f33d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 24 Dec 2026 15:22:27 +0000
+Subject: [PATCH] lavender: a frame's buffer goes to the write master's idle
+ address
+
+---
+ bsd/dev/sweet_cam.c | 34 ++++++++++++++++++++++++++++++----
+ 1 file changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
+index 438644d..332dccd 100644
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -1969,6 +1969,25 @@ vf_wm_addr(vm_offset_t vb, uint32_t n, uint64_t pa, uint32_t size)
+ 	wr(vb, b + 0x10, (uint32_t)pa + size);
+ }
+ 
++/*
++ * lavender (mk_vfepp.py): the next frame's buffer: to the address the frame in progress does not use (0x338 bit n: the
++ * second one, pong, is written now). Both at once made the write master change buffers in the middle of a frame.
++ */
++static uint32_t vf_pp = 1, cam_rdi_pp = 1;      /* lv_vfe_pp, lv_rdi_pp: 0 both addresses, 2 the one in use */
++
++static void
++vf_wm_next(vm_offset_t vb, uint32_t n, uint64_t pa, uint32_t size)
++{
++	const uint32_t b = 0xa0 + 0x2c * n;
++	if (vf_pp == 0) {
++		vf_wm_addr(vb, n, pa, size);
++		return;
++	}
++	const bool ping = (((rd(vb, 0x338) >> n) & 1) != 0) == (vf_pp == 1);
++	wr(vb, b + (ping ? 0x04 : 0x0c), (uint32_t)pa);
++	wr(vb, b + (ping ? 0x08 : 0x10), (uint32_t)pa + size);
++}
++
+ static void
+ vf_wm(vm_offset_t vb, uint32_t n, uint64_t pa, uint32_t w, uint32_t h, uint32_t ub)
+ {
+@@ -2269,6 +2288,7 @@ vf_start(void)
+ 			read = true;
+ 			(void)PE_parse_boot_argn("lv_vfe_nb", &vf_nb, sizeof(vf_nb));
+ 			(void)PE_parse_boot_argn("lv_vfe_skip", &vf_skip, sizeof(vf_skip));     /* (mk_vfskip.py) */
++			(void)PE_parse_boot_argn("lv_vfe_pp", &vf_pp, sizeof(vf_pp));           /* (mk_vfepp.py) */
+ 			vf_nb = vf_nb < 3 ? 3 : vf_nb > VF_NB ? VF_NB : vf_nb;
+ 		}
+ 	}
+@@ -2417,8 +2437,8 @@ vf_irq(uint32_t s0)
+ 	if (s0 & 1u) {                                  /* start of frame: it writes the buffer given before */
+ 		vf_cur = vf_prog;
+ 		vf_prog = vf_next(vf_cur);
+-		vf_wm_addr(cr_vfe, 2, vf_pa[vf_prog], vf_w * vf_h);
+-		vf_wm_addr(cr_vfe, 3, vf_pa[vf_prog] + lv_cam_vfe_chroma(vf_w, vf_h), vf_w * vf_h / 2);
++		vf_wm_next(cr_vfe, 2, vf_pa[vf_prog], vf_w * vf_h);                     /* (mk_vfepp.py) */
++		vf_wm_next(cr_vfe, 3, vf_pa[vf_prog] + lv_cam_vfe_chroma(vf_w, vf_h), vf_w * vf_h / 2);
+ 		if (vf_col_done != vf_col_gen) {
+ 			vf_col_done = vf_col_gen;
+ 			vf_colour_live();
+@@ -3552,6 +3572,7 @@ cam_live_run(void)
+ 	cam_gl_force = 1;                       /* (mk_camgenlock.py) the table's frame length is in the sensor */
+ 	cam_gl_trim = 0;
+ 	(void)PE_parse_boot_argn("lv_vfe_pix", &vf_en, sizeof(vf_en));    /* lavender (mk_vfepix.py) */
++	(void)PE_parse_boot_argn("lv_rdi_pp", &cam_rdi_pp, sizeof(cam_rdi_pp));    /* lavender (mk_vfepp.py) */
+ 	while (cam_live_on && cam_sw == 0) {    /* (mk_camhot.py) */
+ 		uint32_t s0 = rd(cr_vfe, 0x06c), s1 = rd(cr_vfe, 0x070);
+ 		wr(cr_vfe, 0x064, s0);
+@@ -3590,8 +3611,13 @@ cam_live_run(void)
+ 			if (cr_nb > 1) {
+ 				cam_buf_mark(bprog);
+ 			}
+-			wr(cr_vfe, 0x0a4, (uint32_t)cr_bufs_pa[bprog]);
+-			wr(cr_vfe, 0x0ac, (uint32_t)cr_bufs_pa[bprog]);
++			if (cam_rdi_pp == 0) {
++				wr(cr_vfe, 0x0a4, (uint32_t)cr_bufs_pa[bprog]);
++				wr(cr_vfe, 0x0ac, (uint32_t)cr_bufs_pa[bprog]);
++			} else {                        /* lavender (mk_vfepp.py): the idle address only */
++				const bool ping = ((rd(cr_vfe, 0x338) & 1) != 0) == (cam_rdi_pp == 1);
++				wr(cr_vfe, ping ? 0x0a4 : 0x0ac, (uint32_t)cr_bufs_pa[bprog]);
++			}
+ 			wr(cr_vfe, 0x4ac, 2);
+ 			werr |= cam_genlock(vts) << 16;         /* (mk_camgenlock.py) */
+ 		}
+-- 
+2.53.0
+
