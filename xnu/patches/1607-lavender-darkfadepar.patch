@@ -1,0 +1,129 @@
+From e5f9eebb7e218dc86cb376637deba39a8d992431 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 24 Dec 2026 02:08:38 +0000
+Subject: [PATCH] lavender: the dark tones' fade runs on the conversion's band
+ threads
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 68 ++++++++++++++++++++++++++++----
+ 1 file changed, 61 insertions(+), 7 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 3e9af80..3ce5e05 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1340,6 +1340,7 @@ static struct {
+ 	uint8_t *d[2];
+ 	uint32_t g[8];
+ 	uint32_t len;                   /* not 0: s[0], so many bytes: out of the caches */
++	uint32_t fade;                  /* (mk_darkfadepar.py) not 0: the dark fade - s[0] luma, d[0] chroma, g: w, h, lo, hi */
+ } s_fit;
+ 
+ /* ---- lavender (mk_shot12.py): the back sensor's 12 megapixels */
+@@ -1494,8 +1495,26 @@ static bool s_vfe_lazy;                 /* (mk_isplean.py) the last picture came
+ extern "C" uint32_t lv_cam_gain32(void);
+ extern "C" void lv_neon_darkfade(const uint8_t *y0, const uint8_t *y1, uint8_t *c, uint32_t w, uint32_t lo, uint32_t hi);
+ 
++/* lavender (mk_darkfadepar.py): row pairs p0 .. p1 - 1 of the fade, out of the caches before and after */
+ static void
+-isp_darkfade(const uint8_t *y, uint8_t *c, uint32_t w, uint32_t h, bool full)
++isp_fade_rows(const uint8_t *y, uint8_t *c, uint32_t w, uint32_t p0, uint32_t p1, uint32_t lo, uint32_t hi)
++{
++	if (p1 <= p0) {
++		return;
++	}
++	sweet_dcache_flush((vm_offset_t)(y + (uint64_t)2 * p0 * w), 2 * (p1 - p0) * w);
++	sweet_dcache_flush((vm_offset_t)(c + (uint64_t)p0 * w), (p1 - p0) * w);
++	for (uint32_t p = p0; p < p1; p++) {
++		lv_neon_darkfade(y + (uint64_t)2 * p * w, y + (uint64_t)(2 * p + 1) * w, c + (uint64_t)p * w, w, lo, hi);
++	}
++	sweet_dcache_flush((vm_offset_t)(c + (uint64_t)p0 * w), (p1 - p0) * w);
++}
++
++/* (the same, shared out among the band threads; false: not done) */
++static bool isp_fade_run(const uint8_t *y, uint8_t *c, uint32_t w, uint32_t h, uint32_t lo, uint32_t hi);
++
++static void
++isp_darkfade(const uint8_t *y, uint8_t *c, uint32_t w, uint32_t h, bool full, bool par = false)
+ {
+ 	static uint32_t pc = ~0u, n;
+ 	static uint64_t took;
+@@ -1519,12 +1538,9 @@ isp_darkfade(const uint8_t *y, uint8_t *c, uint32_t w, uint32_t h, bool full)
+ 		hi = 16 + hi * 220 / 256;
+ 	}
+ 	const uint64_t t0 = mach_absolute_time();
+-	sweet_dcache_flush((vm_offset_t)y, w * h);
+-	sweet_dcache_flush((vm_offset_t)c, w * h / 2);
+-	for (uint32_t r = 0; r + 1 < h; r += 2) {
+-		lv_neon_darkfade(y + (uint64_t)r * w, y + (uint64_t)(r + 1) * w, c + (uint64_t)(r / 2) * w, w, lo, hi);
++	if (!(par && isp_fade_run(y, c, w, h, lo, hi))) {       /* lavender (mk_darkfadepar.py) */
++		isp_fade_rows(y, c, w, 0, h / 2, lo, hi);
+ 	}
+-	sweet_dcache_flush((vm_offset_t)c, w * h / 2);
+ 	took += mach_absolute_time() - t0;
+ 	if (++n % 300 == 1) {
+ 		uint64_t ns = 0;
+@@ -1634,7 +1650,7 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+ 	if (faded_pa != pa || faded_seq != seq) {
+ 		faded_pa = pa;
+ 		faded_seq = seq;
+-		isp_darkfade(src, (uint8_t *)(uintptr_t)srcc, fw, sh, full);
++		isp_darkfade(src, (uint8_t *)(uintptr_t)srcc, fw, sh, full, true);
+ 	}
+ 	/* lavender (mk_cpp.py): the noise reduction, straight into the surface, or into a buffer when the picture is still
+ 	 * to be turned, enlarged or wanted twice. It works while the statistics below are gathered */
+@@ -1977,6 +1993,19 @@ isp_band_timed(unsigned k)
+ {
+ 	uint64_t ns;
+ 	const uint64_t t0 = mach_absolute_time();
++	if (s_fit.on && s_fit.fade != 0) {      /* (mk_darkfadepar.py) row pairs by weight: Gold bands 100, Silver ones s_cam_ewt */
++		const uint32_t n = s_job.bands, pairs = s_fit.g[1] / 2;
++		uint32_t tw = 0, a0 = 0, a1 = 0;
++		for (uint32_t i = 0; i < n; i++) {
++			const uint32_t wt = i < s_cam_gold ? 100 : s_cam_ewt;
++			tw += wt;
++			a0 += i < k ? wt : 0;
++			a1 += i <= k ? wt : 0;
++		}
++		isp_fade_rows(s_fit.s[0], s_fit.d[0], s_fit.g[0], (uint32_t)((uint64_t)pairs * a0 / tw),
++		    k + 1 == n ? pairs : (uint32_t)((uint64_t)pairs * a1 / tw), s_fit.g[2], s_fit.g[3]);
++		return;
++	}
+ 	if (s_fit.on && s_fit.len != 0) {       /* (mk_vfefetch.py) */
+ 		const uint32_t n = s_job.bands, part = (s_fit.len / n + 63) & ~63u, at = MIN(part * k, s_fit.len);
+ 		sweet_dcache_flush((vm_offset_t)s_fit.s[0] + at, k + 1 == n ? s_fit.len - at : MIN(part, s_fit.len - at));
+@@ -2096,6 +2125,31 @@ isp_fit_run(void)
+ 	return true;
+ }
+ 
++/* lavender (mk_darkfadepar.py): the dark fade as a job of the band threads */
++static bool
++isp_fade_run(const uint8_t *y, uint8_t *c, uint32_t w, uint32_t h, uint32_t lo, uint32_t hi)
++{
++	static uint32_t on = ~0u;
++	if (on == ~0u) {
++		uint32_t v = 1;
++		(void)PE_parse_boot_argn("lv_vfe_fade_par", &v, sizeof(v));
++		on = v != 0;
++	}
++	if (on == 0 || s_band_threads == 0 || h < 256) {
++		return false;
++	}
++	s_fit.s[0] = y;
++	s_fit.d[0] = c;
++	s_fit.g[0] = w;
++	s_fit.g[1] = h;
++	s_fit.g[2] = lo;
++	s_fit.g[3] = hi;
++	s_fit.fade = 1;
++	const bool ok = isp_fit_run();
++	s_fit.fade = 0;
++	return ok;
++}
++
+ static void
+ isp_flush(const uint8_t *va, uint32_t len)
+ {
+-- 
+2.53.0
+

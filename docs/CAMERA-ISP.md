@@ -174,6 +174,17 @@ Measured on a black surface in a dim room (red and blue above green, of 255): ph
 Slo-mo +12/+11 -> +3/+2, the same in the files. In good light nothing runs and nothing changes. It takes 2 ms a frame at 1504x1128 and
 3.4 at 1920x1080; Slo-mo's frame 12.7 instead of 9.1 ms, still 60 frames/s.
 
+On the band threads (xnu 1607): the fade ran on the frame tick's thread, a Gold core. Once iOS has cut the Gold cores to 1113 MHz
+for the heat (made on the desk with `lv:tempfake 10`), Slo-mo's tick took 15.4 of its 16.6 ms in dim light and pictures were shown
+twice, 22 times in 17 s: the user's "the picture trembles" in Slo-mo on a warm phone in the evening. The hardware made the picture,
+so the conversion's four Silver band threads have nothing to do: the fade's row pairs are shared out among them and the tick's thread
+by the conversion's weights, each band taking its rows out of the caches and writing them out. The fade 3.4 -> 1.4-1.6 ms a frame at
+1920x1080; Slo-mo's tick 12.9 -> 10.3 ms at 1747 MHz and 15.4 -> 13.3 at 1113; pictures shown twice at 1113 MHz: 6 in 21 s.
+`mk_darkfadepar.py`, `lv_vfe_fade_par=0`: as before. Still slow at 1113 MHz is the zoom drag itself (18-46 pictures a second, 43-57
+at full speed): iOS zooms the preview in the scaler's transfer, which then filters two megapixels a frame on five threads (8-13 ms a
+transfer against 4 unzoomed, `lv_m2s_log=3000`). Where the band threads are busy
+themselves (Portrait's second camera, the panorama pipe) the fade waits for them: 4.0-4.7 ms a frame, 5.2-5.6 before.
+
 ## Photos by the second VFE (xnu 1544)
 
 All photos (12 megapixels, the HDR series, dim light, the front camera, a photo while recording) are made from their raw frame by VFE1,
@@ -441,3 +452,6 @@ time-lapse ones; not repeated on a cool phone yet.
 Regression on 1606 and the userland's lazy packed textures and first-frame rule (docs/VIDEO-PLAN.md; the same three
 runs, battery 44-46 C, at night with the flash badge lit: photos are single flash stills, no series): no restart, no
 tick complaint, Slo-mo at 60.0, Portrait 16.7-17.0 on the screen.
+
+Regression on 1607 (the same three runs, battery 44-46 C, at night): no restart, no tick complaint, Slo-mo at 60.0,
+Portrait 16.5-16.8 on the screen.
