@@ -27,7 +27,7 @@ work - see [What does not work](#what-does-not-work).
 | Sound | works | speaker (MAX98927), earpiece, headphone jack with detection, microphones, through the ADSP ([AUDIO-PLAN](docs/AUDIO-PLAN.md)) |
 | Wi-Fi | works | WCN3990 behind Apple's 802.11 interface: scan, WPA2, 40 MHz channels, 50+ Mbit/s, power save |
 | Bluetooth | partly | pairing and A2DP audio to a speaker ([BT-PLAN](docs/BT-PLAN.md)); other profiles not verified |
-| Sensors | works | accelerometer and gyroscope through the sensor hub: the screen rotates |
+| Sensors | works | accelerometer, gyroscope and the light sensor through the sensor hub: the screen rotates, the brightness follows the room's light; proximity during a call not verified |
 | Haptics, torch | works | the vibration motor as iOS's actuator; the flashlight with its brightness levels |
 | Battery, heat | works | gauge and charging state; 33 temperature sensors go to iOS's thermal daemon, and its limits drive the CPU and GPU clocks |
 | USB | partly | device mode with a log and command channel for development; Apple's multiplexer transport is there, pairing with a computer is not (see below) |
