@@ -1,0 +1,254 @@
+From b3dd099a8e5c7a0c7f6c2b8d6ab8ed434d339c15 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 24 Dec 2026 00:01:19 +0000
+Subject: [PATCH] lavender: the focus is kept at a camera start in another
+ mode's picture too
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 134 ++++++++++++++++++++++++++++++-
+ 1 file changed, 132 insertions(+), 2 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 86d648e..3e9af80 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -329,6 +329,7 @@ static struct {
+ 	uint16_t win[16][4];
+ 	uint32_t setbox[4], lockw, rebase, zoomwait;    /* (mk_afzoom.py) the last window set's box; its width at the lock */
+ 	uint32_t pc[12], pv[12], pn;                    /* (mk_afpeak.py) the climb's positions and their sharpness */
++	uint32_t lockkey;                               /* (mk_afgain.py) the picture the lock's sharpness was measured in */
+ } s_afs;
+ static uint32_t s_af_peak = 1;                  /* (mk_afpeak.py) lv_af_peak */
+ static uint32_t s_af_zoomkeep = 1;      /* lavender (mk_afzoom.py): lv_af_zoomkeep */
+@@ -413,6 +414,84 @@ static uint32_t s_af_local = 1;
+ static uint32_t s_af_keep = 15, s_af_keep_fr = 60;
+ static volatile uint32_t s_af_keep_left;
+ static volatile uint32_t s_af_asked;    /* (mk_aftap.py) a focus request has come since the camera's start */
++/*
++ * (mk_afgain.py) the sharpness is a number of the mode's picture: s_af_key is the picture the last one was measured
++ * in (width << 16 | height), s_af_gains what makes two pictures' numbers comparable (sharpness x gain / 4096), learned
++ * from climbs that end where they began (s_af_learn: the lock's picture and sharpness, this picture's at the start).
++ * lv_af_gain=0: off; lv_af_gain_codes: how near its start such a climb has to end.
++ */
++static uint32_t s_af_gain_on = 1, s_af_gain_codes = 8;
++static volatile uint32_t s_af_key;
++static volatile uint32_t s_af_firstset; /* no window set has come since the camera's start */
++static volatile uint32_t s_af_own_left; /* frames left in which window sets are the mode's own (no tap since the start) */
++static struct {
++	uint32_t key, gain;
++} s_af_gains[12];
++static struct {
++	uint32_t from, to, fromv, tov, code;
++} s_af_learn;
++
++static uint32_t
++isp_af_gain(uint32_t key)
++{
++	for (unsigned i = 0; i < 12; i++) {
++		if (s_af_gains[i].key == key) {
++			return s_af_gains[i].gain;
++		}
++	}
++	return 0;
++}
++
++static void
++isp_af_gain_set(uint32_t key, uint32_t gain)
++{
++	static unsigned next;
++	unsigned at = 12;
++	for (unsigned i = 0; i < 12; i++) {
++		if (s_af_gains[i].key == key) {
++			at = i;
++			break;
++		}
++		if (at == 12 && s_af_gains[i].key == 0) {
++			at = i;
++		}
++	}
++	if (at == 12) {
++		at = next++ % 12;
++	}
++	s_af_gains[at].key = key;
++	s_af_gains[at].gain = gain;
++}
++
++/* a climb has locked at "best": when it began at the locked code in another picture and ended there, the ratio */
++static void
++isp_af_gain_learn(uint32_t best)
++{
++	const uint32_t d = best > s_af_learn.code ? best - s_af_learn.code : s_af_learn.code - best;
++	if (s_af_learn.from == 0 || s_af_learn.to != s_af_key || s_af_learn.tov == 0 || s_af_learn.fromv == 0) {
++		s_af_learn.from = 0;
++		return;
++	}
++	if (d <= s_af_gain_codes) {
++		uint32_t gf = isp_af_gain(s_af_learn.from);
++		const uint32_t old = isp_af_gain(s_af_learn.to);
++		if (gf == 0) {
++			gf = old != 0 ? (uint32_t)((uint64_t)old * s_af_learn.tov / s_af_learn.fromv) : 4096;
++			gf = gf < 256 ? 256 : gf > 65536 ? 65536 : gf;
++			isp_af_gain_set(s_af_learn.from, gf);
++		}
++		uint64_t g = (uint64_t)gf * s_af_learn.fromv / s_af_learn.tov;
++		g = g < 256 ? 256 : g > 65536 ? 65536 : g;
++		if (old != 0) {
++			g = (g + old) / 2;              /* (the scene's share of the ratio evens out) */
++		}
++		isp_af_gain_set(s_af_learn.to, (uint32_t)g);
++		LOG("AF gain: %ux%u measures %u where %ux%u measured %u (the climb ended %u codes from its start): gains %u and %llu "
++		    "of 4096", s_af_learn.to >> 16, s_af_learn.to & 0xffff, s_af_learn.tov, s_af_learn.from >> 16,
++		    s_af_learn.from & 0xffff, s_af_learn.fromv, d, gf, g);
++	}
++	s_af_learn.from = 0;
++}
+ static uint32_t s_af_minluma = 10;      /* (mk_afdark.py) lv_af_minluma */
+ 
+ static void
+@@ -514,6 +593,8 @@ isp_af_climb(uint32_t v, uint32_t mean, unsigned bits)
+ 			s_afs.best = (uint32_t)at;
+ 			s_afs.phase = 0;
+ 			s_afs.lockv = s_afs.bestv;
++			s_afs.lockkey = s_af_key;               /* (mk_afgain.py) */
++			isp_af_gain_learn(s_afs.best);
+ 			{
+ 				uint32_t b[4];
+ 				s_afs.lockw = isp_af_box(b) ? b[2] : 0;
+@@ -562,6 +643,9 @@ isp_af_frame(uint32_t mean)
+ 	if (s_af_keep_left != 0) {              /* (mk_afkeep.py) frames since the camera's start */
+ 		s_af_keep_left--;
+ 	}
++	if (s_af_own_left != 0) {               /* (mk_afgain.py) */
++		s_af_own_left--;
++	}
+ 	/* scans start only on a settled exposure: the mean within 4 of the last frame's for 6 frames */
+ 	int dl = (int)mean - (int)s_afs.lastmean;
+ 	s_afs.still = dl > -4 && dl < 4 ? s_afs.still + 1 : 0;
+@@ -573,6 +657,7 @@ isp_af_frame(uint32_t mean)
+ 		s_afs.drift = 0;
+ 		if (--s_afs.rebase == 0) {
+ 			s_afs.lockv = v != 0 ? v : 1;
++			s_afs.lockkey = s_af_key;               /* (mk_afgain.py) */
+ 		}
+ 		return;
+ 	}
+@@ -589,18 +674,44 @@ isp_af_frame(uint32_t mean)
+ 		if (s_af_keep != 0 && s_af_keep_left != 0 && s_afs.lockv != 0 && code != s_afs.best) {
+ 			return;                         /* (mk_afkeep.py) the start's glide is on its way to the locked code */
+ 		}
++		/* (mk_afgain.py) the lock's sharpness as this picture would measure it */
++		const bool other = s_af_gain_on != 0 && s_afs.lockkey != 0 && s_af_key != 0 && s_af_key != s_afs.lockkey;
++		const uint32_t gl = other ? isp_af_gain(s_afs.lockkey) : 0, gn = other ? isp_af_gain(s_af_key) : 0;
++		const uint64_t ref = gl != 0 && gn != 0 ? (uint64_t)s_afs.lockv * gl / gn : s_afs.lockv;
+ 		if (s_af_keep != 0 && s_af_keep_left != 0 && s_afs.lockv != 0 && code == s_afs.best && km >= -25 && km <= 25 &&
+-		    (uint64_t)v * 100 >= (uint64_t)s_afs.lockv * (100 - (s_af_keep > 90 ? 90 : s_af_keep)) &&
+-		    (uint64_t)v * 100 <= (uint64_t)s_afs.lockv * (100 + 2 * s_af_keep)) {
++		    (uint64_t)v * 100 >= ref * (100 - (s_af_keep > 90 ? 90 : s_af_keep)) &&
++		    (uint64_t)v * 100 <= ref * (100 + 2 * s_af_keep)) {
+ 			/* (mk_afkeep.py) as sharp as at the lock: the request is answered, the lens stays */
+ 			s_afs.oneshot = 0;
+ 			s_afs.drift = 0;
+ 			s_afs.lastpos = isp_af_pos(s_afs.best);
+ 			s_afs.lastscore = v;
++			if (other) {
++				uint32_t b[4];
++				LOG("AF kept at code %u (asked by iOS %u frames after the start: sharpness %u, at the lock %u; from %ux%u: "
++				    "expected %llu)", s_afs.best, s_af_keep_fr - s_af_keep_left, v, s_afs.lockv, s_afs.lockkey >> 16,
++				    s_afs.lockkey & 0xffff, ref);
++				/* (mk_afgain.py) the lock's numbers in this picture from here on */
++				s_afs.lockv = v != 0 ? v : 1;
++				s_afs.lockmean = mean;
++				s_afs.lockw = isp_af_box(b) ? b[2] : 0;
++				s_afs.lockkey = s_af_key;
++				return;
++			}
+ 			LOG("AF kept at code %u (asked by iOS %u frames after the start: sharpness %u, at the lock %u)", s_afs.best,
+ 			    s_af_keep_fr - s_af_keep_left, v, s_afs.lockv);
+ 			return;
+ 		}
++		s_af_learn.from = 0;
++		if (other && s_af_keep != 0 && s_af_keep_left != 0 && s_afs.lockv != 0 && code == s_afs.best && km >= -25 && km <= 25 &&
++		    v != 0) {
++			/* (mk_afgain.py) the climb will tell whether the lens was in its place: then these two are the ratio */
++			s_af_learn.from = s_afs.lockkey;
++			s_af_learn.to = s_af_key;
++			s_af_learn.fromv = s_afs.lockv;
++			s_af_learn.tov = v;
++			s_af_learn.code = code;
++		}
+ 		s_af_keep_left = 0;                     /* (mk_aftap.py) the start's keeping ends with its first climb */
+ 		isp_af_rescan("asked by iOS", mean);    /* (mk_afios.py; mk_aflocal.py: a climb once locked) */
+ 		return;
+@@ -675,6 +786,8 @@ isp_af_frame(uint32_t mean)
+ 		} else {
+ 			s_afs.phase = 0;
+ 			s_afs.lockv = s_afs.bestv;
++			s_afs.lockkey = s_af_key;               /* (mk_afgain.py) */
++			s_af_learn.from = 0;
+ 			{                       /* lavender (mk_afzoom.py) */
+ 				uint32_t b[4];
+ 				s_afs.lockw = isp_af_box(b) ? b[2] : 0;
+@@ -2793,6 +2906,7 @@ isp_fill_camera(SweetSurface *s)
+ 	if (learn && an != 0 && asumY != 0) {
+ 		uint64_t my = asumY / an + 1;           /* (mk_af.py) per sample, at mean luma 128 */
+ 		s_af_sharp = (uint32_t)MIN(asum * 16384 / (my * my) / an * 64, 0xffffffffull);
++		s_af_key = W << 16 | (H & 0xffff);      /* (mk_afgain.py) the picture it is a number of */
+ 	}
+ 	if (learn && gn != 0) {
+ 		s_cam_lin16 = (uint32_t)(gsum * 4 / gn);        /* 10-bit above black / 4 = 8-bit, x16 */
+@@ -4755,6 +4869,7 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 			s_afs.hold = buf[0xd] != 0;
+ 			if (s_afs.hold) {
+ 				s_af_keep_left = 0;             /* (mk_aftap.py) a tap: the lens is to look for the best place */
++				s_af_own_left = 0;              /* (mk_afgain.py) */
+ 			}
+ 			memcpy(&s_afs.focustag, buf + 0x28, 4);
+ 		} else {
+@@ -4811,8 +4926,18 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 	case 0x8403:            /* the windows' weights: the end of a window set; a new region focuses again (tap to focus) */
+ 		if (s_afs.winnew) {
+ 			const bool zoom = isp_af_zoomed();      /* lavender (mk_afzoom.py) */
++			/*
++			 * (mk_afgain.py) a session's first windows, and others about the same middle while the start is young,
++			 * are the mode's own, not a zoom and not a tap: the lock's sharpness is measured anew in them
++			 */
++			const bool own = s_af_gain_on != 0 && s_af_own_left != 0 && (s_af_firstset != 0 || zoom);
+ 			if (s_afs.manual || s_afs.lockv == 0) {
+ 				;
++			} else if (own) {
++				uint32_t b[4];
++				s_afs.lockw = isp_af_box(b) ? b[2] : 0;
++				s_afs.rebase = 4;
++				s_afs.zoomwait = 0;
+ 			} else if (zoom && s_af_zoomkeep != 0) {
+ 				s_afs.rebase = 4;
+ 				s_afs.zoomwait = 15;
+@@ -4825,6 +4950,7 @@ isp_command(const char *who, uint64_t uaddr, uint64_t ulen)
+ 			}
+ 		}
+ 		s_afs.winnew = 0;
++		s_af_firstset = 0;                      /* (mk_afgain.py) */
+ 		what = "focus window weights";
+ 		break;
+ 	case 0x703:
+@@ -5078,6 +5204,8 @@ AppleH10CamInUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		}
+ 		s_af_keep_left = s_af_keep_fr;          /* (mk_afkeep.py) */
+ 		s_af_asked = 0;                         /* (mk_aftap.py) */
++		s_af_firstset = 1;                      /* (mk_afgain.py) */
++		s_af_own_left = s_af_keep_fr;
+ 		lv_shot_cam_started();                  /* (mk_shotarm.py) */
+ 		LOG("t=%u camera started (channel %llu): %s frames at %u fps", isp_ms(),
+ 		    args->scalarInputCount >= 1 ? (unsigned long long)args->scalarInput[0] : 0ull,
+@@ -5127,6 +5255,8 @@ lv_isp_start(void)
+ 	PE_parse_boot_argn("lv_af_local", &s_af_local, sizeof(s_af_local));     /* (mk_aflocal.py) */
+ 	PE_parse_boot_argn("lv_af_keep", &s_af_keep, sizeof(s_af_keep));        /* (mk_afkeep.py) */
+ 	PE_parse_boot_argn("lv_af_keep_fr", &s_af_keep_fr, sizeof(s_af_keep_fr));
++	PE_parse_boot_argn("lv_af_gain", &s_af_gain_on, sizeof(s_af_gain_on));  /* (mk_afgain.py) */
++	PE_parse_boot_argn("lv_af_gain_codes", &s_af_gain_codes, sizeof(s_af_gain_codes));
+ 	PE_parse_boot_argn("lv_af_minluma", &s_af_minluma, sizeof(s_af_minluma));       /* (mk_afdark.py) */
+ 	PE_parse_boot_argn("lv_af_zoomkeep", &s_af_zoomkeep, sizeof(s_af_zoomkeep));    /* (mk_afzoom.py) */
+ 	if (s_af == 0) {
+-- 
+2.53.0
+

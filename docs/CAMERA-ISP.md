@@ -407,6 +407,23 @@ From the user's report on the kernel with 1597 (the picture trembles in Slo-mo a
   compositor: the streaks are there with frame compression, compressed texture uploads and the draw memo off, and the
   GL trace of a switch draws nothing of the kind. The single-pass blur function that CoreAnimation's OpenGL ES
   renderer lacks is no defect either: asked for it, the renderer says no and CoreAnimation blurs in two passes.)
+- **The lens stays where it is when the mode changes (1606).** The user: "the lens is heard". The actuator is set up
+  the same way by all three module makers' libraries, and the microphone hardly sees a climb (48-52 against a floor
+  of 42-50; the full scan of a camera start: 61-75): what is heard is the number of moves. A tour of 17 mode starts
+  (Photo <-> Video four times, Photo <-> Portrait three times, a tap on the picture) moved the lens at 13 of them, for
+  two reasons.
+  The sharpness number belongs to the mode's picture: with the lens at one position, one scene measures 26368 in
+  Video's picture (2304 x 1296) where Photo's (1504 x 1128) measured 32768, so 1599's comparison with the last lock
+  failed at every change between the two. A table now keeps a gain per picture size. It is learned from a climb that
+  starts at the lock of another picture in about the same light and ends within `lv_af_gain_codes` (8) lens codes of
+  its start: the lens was in focus all along, so the two numbers are one scene's. The comparison takes the lock's
+  number scaled by the two gains (the log: "... from 2304x1296: expected N").
+  Portrait sends a second set of focus windows shortly after its start, and that was taken for a zoom (a "zoomed"
+  climb at every start). A start's first windows, and later ones about the same middle within the start's keep time,
+  are now the mode's own; a tap ends that as it ends the keeping.
+  The same tour on the patched kernel: 4 moves - the climb the gain is learned from, the tap, and the two starts after
+  the tap, whose lock was measured in the tap's window - and none at Portrait; Photo <-> Video kept 7 times of 7, the
+  measured number within 2 % of the expected one. `lv_af_gain=0`: as before.
 - **That manual session was a hot one.** It began at a battery temperature of 45-46 C after an hour of test runs: iOS
   cut the package power target from 3.6 to 1.2 W and the Gold cores stood at 1113 MHz in half of the seconds. "The
   camera works worse" was that, not the kernel. A manual check needs a phone that has cooled.
