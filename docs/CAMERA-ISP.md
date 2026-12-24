@@ -335,8 +335,9 @@ tones' fade is at work (gain from 8x):
   into the shared description before taking the band threads' lock and took their mark back after giving it. A band thread that
   woke late for the enlargement could find the tick's next job there and leave its rows of the 12 MP picture as they were two
   frames before; the Camera application makes Panorama's preview out of these pictures. The lock is now taken first; the
-  enlargement's tables and row buffers belong to its holder too. Found by reading; the bench cannot see a stale band, so this one
-  waits for the user's eye.
+  enlargement's tables and row buffers belong to its holder too. Found by reading. The user's next check (the same day, both
+  patches in) still saw vertical tears in Panorama's preview: this was not their cause, or not all of it. Kept: the description
+  did lack an owner.
 Line: `LV ISP: pano pipe: enlargement by band ... us`.
 
 ## Taking a panorama (2026-12-21)
