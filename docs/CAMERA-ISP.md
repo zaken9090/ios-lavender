@@ -321,6 +321,24 @@ before it sends the frame, the next tick for A. The picture in pool 1 is one fra
 buffers (two developed pictures, one CPP output, 15 MB of the GPU pool). Once the pipeline has run, the CPP and the band threads
 each have a lock (one job at a time). 14 -> 25 frames a second. `lv_pano_pipe=0`: in line. Line: `LV ISP: pano pipe (60 frames)`.
 
+### Panorama in dim light (xnu 1611, 1612)
+
+The user's check of 2026-12-24: "in a dark room the preview tears a little in Panorama". Two things, both only where the dark
+tones' fade is at work (gain from 8x):
+- **The tick ran over its frame (1611).** B's enlargement to 4032x3024 gave its rows to the band threads in equal parts: one Gold
+  band (the caller's) and four Silver ones, 2.7 against 7.3 ms a fifth, so the whole took a Silver fifth's time, and longer when
+  the preview's fade (a band job too) came in between: B 31-34 ms, the tick 33.4-34.7 ms of its 33.3, 16-21 of 300 sensor frames
+  lost (run q24f2; the manual run had 16-20). Now the rows go by weight as the conversion's and the fade's do, a Gold band 100, a
+  Silver one `lv_fit_ewt` (37: 5.2 against 5.6 ms a band; 0: equal parts). Enlargement 13-16 -> 9 ms, the tick 29.5 ms, 0-1 of
+  300 frames lost (runs q24f5-q24f7); a 12 MP still's enlargement 6 ms.
+- **A band job's description had no owner (1612).** The tick (fade, flushes) and B (enlargement, its flush) each wrote their job
+  into the shared description before taking the band threads' lock and took their mark back after giving it. A band thread that
+  woke late for the enlargement could find the tick's next job there and leave its rows of the 12 MP picture as they were two
+  frames before; the Camera application makes Panorama's preview out of these pictures. The lock is now taken first; the
+  enlargement's tables and row buffers belong to its holder too. Found by reading; the bench cannot see a stale band, so this one
+  waits for the user's eye.
+Line: `LV ISP: pano pipe: enlargement by band ... us`.
+
 ## Taking a panorama (2026-12-21)
 
 Panorama showed a preview but never saved a picture, and its preview stayed blurred for 3-6 s. Two causes, both on our side:

@@ -1,0 +1,140 @@
+From 3c38dafd36d3640228acb0a570d7b6512911e36d Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 24 Dec 2026 12:45:25 +0000
+Subject: [PATCH] lavender: a band job's description is written under the band
+ threads' lock
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 62 ++++++++++++++++++++++----------
+ 1 file changed, 43 insertions(+), 19 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 4696798..99b90de 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1194,6 +1194,25 @@ static bool (*const s_cpp_begin_raw)(const uint64_t pl[4], const uint32_t st[2],
+ static bool (*const s_cpp_end_raw)(void) = lv_cam_cpp_end;
+ static IOLock *s_cpp_mx;
+ static IOLock *s_band_mx;               /* the band threads: B's enlargement or a conversion */
++
++/* lavender (mk_bandjob.py): the band threads for one job; its description (s_fit), the enlargement's tables too */
++static IOLock *
++isp_bands_take(void)
++{
++	IOLock *const mx = s_band_mx;
++	if (mx != NULL) {
++		IOLockLock(mx);
++	}
++	return mx;
++}
++
++static void
++isp_bands_give(IOLock *mx)
++{
++	if (mx != NULL) {
++		IOLockUnlock(mx);
++	}
++}
+ static volatile bool s_cpp_held;
+ static thread_t s_cpp_owner;
+ 
+@@ -1824,7 +1843,10 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+ 			continue;
+ 		}
+ 		const uint32_t g[8] = { sw, sw, sw, sh, dy->bytesPerRow, dc->bytesPerRow, W, H };
+-		if (!lv_neon_fit(py, pc, dva + dy->offset, dva + dc->offset, g)) {
++		IOLock *const mx = isp_bands_take();    /* (mk_bandjob.py) */
++		const bool fit = lv_neon_fit(py, pc, dva + dy->offset, dva + dc->offset, g);
++		isp_bands_give(mx);
++		if (!fit) {
+ 			return false;
+ 		}
+ 	}
+@@ -2105,10 +2127,7 @@ extern "C" void lv_cam_shot_free(void);
+ static bool
+ isp_fit_run(void)
+ {
+-	const uint32_t workers = s_band_threads;
+-	if (s_band_mx != NULL) {
+-		IOLockLock(s_band_mx);          /* lavender (mk_panopipe.py) */
+-	}
++	const uint32_t workers = s_band_threads;       /* (mk_bandjob.py) the caller holds the band threads */
+ 	const uint32_t bands_was = s_job.bands;
+ 	s_fit.on = true;
+ 	s_job.bands = MIN(workers + 1, 8);
+@@ -2135,9 +2154,6 @@ isp_fit_run(void)
+ 	IOLockUnlock(s_band_lock);
+ 	s_fit.on = false;
+ 	s_job.bands = bands_was;
+-	if (s_band_mx != NULL) {
+-		IOLockUnlock(s_band_mx);
+-	}
+ 	return true;
+ }
+ 
+@@ -2154,6 +2170,7 @@ isp_fade_run(const uint8_t *y, uint8_t *c, uint32_t w, uint32_t h, uint32_t lo,
+ 	if (on == 0 || s_band_threads == 0 || h < 256) {
+ 		return false;
+ 	}
++	IOLock *const mx = isp_bands_take();    /* (mk_bandjob.py) */
+ 	s_fit.s[0] = y;
+ 	s_fit.d[0] = c;
+ 	s_fit.g[0] = w;
+@@ -2163,6 +2180,7 @@ isp_fade_run(const uint8_t *y, uint8_t *c, uint32_t w, uint32_t h, uint32_t lo,
+ 	s_fit.fade = 1;
+ 	const bool ok = isp_fit_run();
+ 	s_fit.fade = 0;
++	isp_bands_give(mx);
+ 	return ok;
+ }
+ 
+@@ -2170,10 +2188,12 @@ static void
+ isp_flush(const uint8_t *va, uint32_t len)
+ {
+ 	if (s_band_threads != 0 && len >= (1u << 20)) {
++		IOLock *const mx = isp_bands_take();    /* (mk_bandjob.py) */
+ 		s_fit.s[0] = va;
+ 		s_fit.len = len;
+ 		const bool ok = isp_fit_run();
+ 		s_fit.len = 0;
++		isp_bands_give(mx);
+ 		if (ok) {
+ 			return;
+ 		}
+@@ -2184,18 +2204,22 @@ isp_flush(const uint8_t *va, uint32_t len)
+ static bool
+ isp_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8])
+ {
++	IOLock *const mx = isp_bands_take();    /* (mk_bandjob.py) */
++	bool ok;
+ 	if (s_band_threads == 0 || g[7] < 1024) {
+-		return lv_neon_fit(sy, sc, dy, dc, g);
+-	}
+-	if (!lv_neon_fit_part(sy, sc, dy, dc, g, 0, 0)) {       /* can it be done; the tables */
+-		return false;
+-	}
+-	s_fit.s[0] = sy;
+-	s_fit.s[1] = sc;
+-	s_fit.d[0] = dy;
+-	s_fit.d[1] = dc;
+-	memcpy(s_fit.g, g, sizeof(s_fit.g));
+-	return isp_fit_run() || lv_neon_fit(sy, sc, dy, dc, g);
++		ok = lv_neon_fit(sy, sc, dy, dc, g);
++	} else if (!lv_neon_fit_part(sy, sc, dy, dc, g, 0, 0)) {        /* can it be done; the tables */
++		ok = false;
++	} else {
++		s_fit.s[0] = sy;
++		s_fit.s[1] = sc;
++		s_fit.d[0] = dy;
++		s_fit.d[1] = dc;
++		memcpy(s_fit.g, g, sizeof(s_fit.g));
++		ok = isp_fit_run() || lv_neon_fit(sy, sc, dy, dc, g);
++	}
++	isp_bands_give(mx);
++	return ok;
+ }
+ 
+ /*
+-- 
+2.53.0
+

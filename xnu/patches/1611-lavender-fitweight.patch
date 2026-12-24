@@ -1,0 +1,100 @@
+From d3ab753726c61cf7dc90a24fbcf2e93c573a7cd8 Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 24 Dec 2026 12:45:25 +0000
+Subject: [PATCH] lavender: an enlargement's rows are shared out among the band
+ threads by weight
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp  | 22 ++++++++++++++++++++--
+ iokit/Kernel/arm/LavenderNeon.cpp | 12 +++++++++++-
+ 2 files changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 3ce5e05..4696798 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -942,6 +942,10 @@ static uint32_t s_cam_gold = ISP_NGOLD;         /* lavender (mk_ispgoldsilver.py
+ static volatile uint32_t s_job_gen;
+ static volatile SInt32 s_job_done;
+ static uint32_t s_band_us[ISP_NBAND];           /* lavender (mk_ispwait.py): each band's time in the last frame */
++/* lavender (mk_fitweight.py): an enlargement's rows by weight: a Gold band 100, a Silver one s_fit_ewt (0: equal parts) */
++static uint32_t s_fit_ewt = 37, s_fit_us[ISP_NBAND];
++extern "C" bool lv_neon_fit_span(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8], uint32_t k0,
++    uint32_t a0, uint32_t a1, uint32_t n);
+ static IOLock *s_band_lock;
+ static uint8_t s_lut[3][1024];
+ static uint32_t s_colb[4096];
+@@ -2011,8 +2015,18 @@ isp_band_timed(unsigned k)
+ 		sweet_dcache_flush((vm_offset_t)s_fit.s[0] + at, k + 1 == n ? s_fit.len - at : MIN(part, s_fit.len - at));
+ 		return;
+ 	}
+-	if (s_fit.on) {
+-		(void)lv_neon_fit_part(s_fit.s[0], s_fit.s[1], s_fit.d[0], s_fit.d[1], s_fit.g, k, s_job.bands);
++	if (s_fit.on) {                         /* (mk_fitweight.py) */
++		const uint32_t n = s_job.bands;
++		uint32_t tw = 0, a0 = 0, a1 = 0;
++		for (uint32_t i = 0; i < n; i++) {
++			const uint32_t wt = i < s_cam_gold || s_fit_ewt == 0 ? 100 : s_fit_ewt;
++			tw += wt;
++			a0 += i < k ? wt : 0;
++			a1 += i <= k ? wt : 0;
++		}
++		(void)lv_neon_fit_span(s_fit.s[0], s_fit.s[1], s_fit.d[0], s_fit.d[1], s_fit.g, k, a0, a1, tw);
++		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++		s_fit_us[k & (ISP_NBAND - 1)] = (uint32_t)(ns / 1000);
+ 		return;
+ 	}
+ 	isp_band(k);
+@@ -2061,6 +2075,8 @@ isp_bands_start(void)
+ 	/* lavender (mk_ispebands.py): Silver bands after the Gold ones (only with all four Gold bands) */
+ 	PE_parse_boot_argn("lv_cam_ebands", &s_cam_ebands, sizeof(s_cam_ebands));
+ 	PE_parse_boot_argn("lv_cam_ewt", &s_cam_ewt, sizeof(s_cam_ewt));
++	PE_parse_boot_argn("lv_fit_ewt", &s_fit_ewt, sizeof(s_fit_ewt));        /* (mk_fitweight.py) */
++	s_fit_ewt = s_fit_ewt > 200 ? 200 : s_fit_ewt;
+ 	s_cam_ebands = s_cam_ebands <= ISP_NBAND - ISP_NGOLD ? s_cam_ebands : 0;      /* (mk_ispgoldsilver.py) any Gold count */
+ 	s_cam_gold = s_cam_bands;
+ 	s_cam_ewt = s_cam_ewt < 5 ? 5 : s_cam_ewt > 200 ? 200 : s_cam_ewt;
+@@ -2593,6 +2609,8 @@ isp_develop_pipe(SweetSurface *s, uint64_t raw, const uint32_t g[8], const uint3
+ 			    "enlargement %llu, its flush %llu us a frame", p[0] / 60000, p[1] / 60000, p[2] / 60000, p[3] / 60000,
+ 			    p[4] / 60000, p[5] / 60000);
+ 			s_pp.a1_sum = s_pp.a2_sum = s_pp.q_sum = s_pp.c_sum = s_pp.f_sum = s_pp.w_sum2 = 0;
++			LOG("pano pipe: enlargement by band %u %u %u %u %u us (a Silver band's weight %u)", s_fit_us[0], s_fit_us[1],
++			    s_fit_us[2], s_fit_us[3], s_fit_us[4], s_fit_ewt);   /* (mk_fitweight.py) the last frame's */
+ 		}
+ 		s_pp.a_sum = s_pp.b_sum = s_pp.w_sum = 0;
+ 		s_pp.n = 0;
+diff --git a/iokit/Kernel/arm/LavenderNeon.cpp b/iokit/Kernel/arm/LavenderNeon.cpp
+index d14cc79..72e50cf 100644
+--- a/iokit/Kernel/arm/LavenderNeon.cpp
++++ b/iokit/Kernel/arm/LavenderNeon.cpp
+@@ -105,8 +105,18 @@ lv_neon_fit(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, cons
+ }
+ 
+ /* (mk_vfefetch.py) rows k of n parts, each by a thread of its own; n 0: is it possible, and the tables (first of all) */
++bool lv_neon_fit_span(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8], uint32_t k0,
++    uint32_t a0, uint32_t a1, uint32_t n);
+ bool
+ lv_neon_fit_part(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8], uint32_t k0, uint32_t n)
++{
++	return lv_neon_fit_span(sy, sc, dy, dc, g, k0, k0, k0 + 1, n);
++}
++
++/* lavender (mk_fitweight.py): rows a0 / n .. a1 / n of the picture, with the row buffers of thread k0; n 0: the tables */
++bool
++lv_neon_fit_span(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc, const uint32_t g[8], uint32_t k0,
++    uint32_t a0, uint32_t a1, uint32_t n)
+ {
+ 	static struct scn_h8 t[2][FIT_W / 8];
+ 	static uint32_t tsw, tdw;
+@@ -132,7 +142,7 @@ lv_neon_fit_part(const uint8_t *sy, const uint8_t *sc, uint8_t *dy, uint8_t *dc,
+ 		const uint32_t rows = c ? j.dh / 2 : j.dh, srows = c ? j.sh / 2 : j.sh;
+ 		uint32_t at[2] = { ~0u, ~0u };
+ 		uint8_t *d = c ? dc : dy;
+-		const uint32_t v0 = rows * k0 / n, v1 = rows * (k0 + 1) / n;
++		const uint32_t v0 = (uint32_t)((uint64_t)rows * a0 / n), v1 = (uint32_t)((uint64_t)rows * a1 / n);
+ 		d += (uint64_t)v0 * dbpr;
+ 		for (uint32_t v = v0; v < v1; v++, d += dbpr) {
+ 			uint32_t w;
+-- 
+2.53.0
+
