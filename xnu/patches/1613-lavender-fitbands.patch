@@ -1,0 +1,105 @@
+From d328c9c388e83972330b8378e02dee997f9e464a Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 24 Dec 2026 16:44:23 +0000
+Subject: [PATCH] lavender: a fit job's band count is its own, not the
+ conversion's
+
+---
+ iokit/Kernel/arm/LavenderIsp.cpp | 32 ++++++++++++++++++++++++++------
+ 1 file changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
+index 99b90de..1665a68 100644
+--- a/iokit/Kernel/arm/LavenderIsp.cpp
++++ b/iokit/Kernel/arm/LavenderIsp.cpp
+@@ -1364,8 +1364,22 @@ static struct {
+ 	uint32_t g[8];
+ 	uint32_t len;                   /* not 0: s[0], so many bytes: out of the caches */
+ 	uint32_t fade;                  /* (mk_darkfadepar.py) not 0: the dark fade - s[0] luma, d[0] chroma, g: w, h, lo, hi */
++	uint32_t bands;                 /* (mk_fitbands.py) the job's bands: the caller's and the band threads' */
+ } s_fit;
+ 
++/*
++ * lavender (mk_fitbands.py): a fit job's band count. It stood in s_job.bands for the job's time, and the tick writes
++ * that (1 after every hardware preview) while Panorama's pipe has a job with the band threads: a thread that woke
++ * just then skipped its band. lv_fit_own=0: as before.
++ */
++static uint32_t s_fit_own = 1;
++
++static inline uint32_t
++isp_fit_bands(void)
++{
++	return s_fit_own ? s_fit.bands : s_job.bands;
++}
++
+ /* ---- lavender (mk_shot12.py): the back sensor's 12 megapixels */
+ extern "C" bool lv_cam_shot(uint32_t n, const int32_t *ev, uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride);
+ extern "C" bool lv_cam_shot_next(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *stride);
+@@ -2020,7 +2034,7 @@ isp_band_timed(unsigned k)
+ 	uint64_t ns;
+ 	const uint64_t t0 = mach_absolute_time();
+ 	if (s_fit.on && s_fit.fade != 0) {      /* (mk_darkfadepar.py) row pairs by weight: Gold bands 100, Silver ones s_cam_ewt */
+-		const uint32_t n = s_job.bands, pairs = s_fit.g[1] / 2;
++		const uint32_t n = isp_fit_bands(), pairs = s_fit.g[1] / 2;     /* (mk_fitbands.py) */
+ 		uint32_t tw = 0, a0 = 0, a1 = 0;
+ 		for (uint32_t i = 0; i < n; i++) {
+ 			const uint32_t wt = i < s_cam_gold ? 100 : s_cam_ewt;
+@@ -2033,12 +2047,12 @@ isp_band_timed(unsigned k)
+ 		return;
+ 	}
+ 	if (s_fit.on && s_fit.len != 0) {       /* (mk_vfefetch.py) */
+-		const uint32_t n = s_job.bands, part = (s_fit.len / n + 63) & ~63u, at = MIN(part * k, s_fit.len);
++		const uint32_t n = isp_fit_bands(), part = (s_fit.len / n + 63) & ~63u, at = MIN(part * k, s_fit.len);
+ 		sweet_dcache_flush((vm_offset_t)s_fit.s[0] + at, k + 1 == n ? s_fit.len - at : MIN(part, s_fit.len - at));
+ 		return;
+ 	}
+ 	if (s_fit.on) {                         /* (mk_fitweight.py) */
+-		const uint32_t n = s_job.bands;
++		const uint32_t n = isp_fit_bands();
+ 		uint32_t tw = 0, a0 = 0, a1 = 0;
+ 		for (uint32_t i = 0; i < n; i++) {
+ 			const uint32_t wt = i < s_cam_gold || s_fit_ewt == 0 ? 100 : s_fit_ewt;
+@@ -2073,7 +2087,7 @@ isp_band_worker(void *arg, wait_result_t)
+ 		seen = s_job_gen;
+ 		IOLockUnlock(s_band_lock);
+ 		OSMemoryBarrier();
+-		if (k < s_job.bands) {
++		if (k < (s_fit.on ? isp_fit_bands() : s_job.bands)) {    /* (mk_fitbands.py) */
+ 			isp_band_timed(k);
+ 		}
+ 		OSMemoryBarrier();
+@@ -2098,6 +2112,7 @@ isp_bands_start(void)
+ 	PE_parse_boot_argn("lv_cam_ebands", &s_cam_ebands, sizeof(s_cam_ebands));
+ 	PE_parse_boot_argn("lv_cam_ewt", &s_cam_ewt, sizeof(s_cam_ewt));
+ 	PE_parse_boot_argn("lv_fit_ewt", &s_fit_ewt, sizeof(s_fit_ewt));        /* (mk_fitweight.py) */
++	PE_parse_boot_argn("lv_fit_own", &s_fit_own, sizeof(s_fit_own));        /* (mk_fitbands.py) */
+ 	s_fit_ewt = s_fit_ewt > 200 ? 200 : s_fit_ewt;
+ 	s_cam_ebands = s_cam_ebands <= ISP_NBAND - ISP_NGOLD ? s_cam_ebands : 0;      /* (mk_ispgoldsilver.py) any Gold count */
+ 	s_cam_gold = s_cam_bands;
+@@ -2129,8 +2144,11 @@ isp_fit_run(void)
+ {
+ 	const uint32_t workers = s_band_threads;       /* (mk_bandjob.py) the caller holds the band threads */
+ 	const uint32_t bands_was = s_job.bands;
++	s_fit.bands = MIN(workers + 1, 8);      /* (mk_fitbands.py) */
+ 	s_fit.on = true;
+-	s_job.bands = MIN(workers + 1, 8);
++	if (!s_fit_own) {
++		s_job.bands = s_fit.bands;
++	}
+ 	s_job_done = 0;
+ 	OSMemoryBarrier();
+ 	IOLockLock(s_band_lock);
+@@ -2153,7 +2171,9 @@ isp_fit_run(void)
+ 	}
+ 	IOLockUnlock(s_band_lock);
+ 	s_fit.on = false;
+-	s_job.bands = bands_was;
++	if (!s_fit_own) {
++		s_job.bands = bands_was;
++	}
+ 	return true;
+ }
+ 
+-- 
+2.53.0
+
