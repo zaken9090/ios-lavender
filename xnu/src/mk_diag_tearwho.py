@@ -9,6 +9,9 @@ line along the sensor's rows, at 40-65 % of the picture. Two hand-overs read a p
 Counted here, each hit told (the first 40), totals every 300 hardware frames:
   LV ISP: DIAG tear: ...
 Also: start-of-frame interrupts that came with the end of frame in one status word, and their odd distances.
+And what the picture holds, whoever is at fault: a signature of every row (64 bytes of it; the noise makes it one of a
+kind) of the hardware frame as the tick takes it, of the same buffer when the CPP is done, and of the CPP's picture
+as the scaler reads it. Rows whose signature is that of one of the six pictures before: an old picture's rows.
 
 usage: python mk_diag_tearwho.py XNU_TREE (after mk_bandjob.py)
 """
@@ -96,6 +99,123 @@ extern "C" {
 volatile uint64_t lv_diag_cpp_dst, lv_diag_cpp_last;   /* the surface the CPP writes now (0: none), wrote last */
 volatile uint32_t lv_diag_cpp_begins, lv_diag_m2s_hits, lv_diag_m2s_reads;
 }
+#define DG_ROWS 1600u
+#define DG_KEEP 6u
+struct dg_sig {
+	uint64_t key;
+	uint32_t n, h, set, live;
+	uint32_t r[DG_ROWS];
+};
+static struct dg_sig s_dg_sig[2][DG_KEEP];
+static uint32_t s_dg_n[2], s_dg_part[2], s_dg_whole[2], s_dg_told[2], s_dg_tmp[DG_ROWS], s_dg_moved;
+static uint64_t s_dg_live[2];
+
+/* 4 x 16 bytes of a row at 1/8, 3/8, 5/8, 7/8 of it; 0: all of them one value */
+static uint32_t
+dg_row(const uint8_t *p, uint32_t w)
+{
+	uint64_t h = 0x9e3779b97f4a7c15ull, first = 0;
+	bool flat = true;
+	for (uint32_t k = 0; k < 4; k++) {
+		const uint8_t *q = p + (((uint64_t)(w - 16) * (2 * k + 1) / 8) & ~15ull);
+		uint64_t a, b;
+		memcpy(&a, q, 8);
+		memcpy(&b, q + 8, 8);
+		if (k == 0) {
+			first = a;
+		}
+		flat = flat && a == first && b == first;
+		h = (h ^ a) * 0xff51afd7ed558ccdull;
+		h ^= h >> 29;
+		h = (h ^ b) * 0xc4ceb9fe1a85ec53ull;
+		h ^= h >> 31;
+	}
+	if (flat && first == (first & 0xff) * 0x0101010101010101ull) {
+		return 0;
+	}
+	return (uint32_t)(h ^ (h >> 32)) | 1;
+}
+
+extern "C" void
+lv_diag_rows(uint32_t where, uint64_t key, const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h)
+{
+	if (where > 1 || h > DG_ROWS || h < 480 || w < 640) {
+		return;
+	}
+	const uint32_t n = ++s_dg_n[where];
+	struct dg_sig *const me = &s_dg_sig[where][n % DG_KEEP];
+	me->set = 0;
+	me->key = key;
+	me->n = n;
+	me->h = h;
+	me->live = 0;
+	for (uint32_t i = 0; i < h; i++) {
+		me->r[i] = dg_row(y + (uint64_t)i * bpr, w);
+		me->live += me->r[i] != 0;
+	}
+	s_dg_live[where] += me->live;
+	for (uint32_t k = 1; k < DG_KEEP; k++) {
+		const struct dg_sig *const o = &s_dg_sig[where][(n + DG_KEEP - k) % DG_KEEP];
+		if (o->set == 0 || o->h != h) {
+			continue;
+		}
+		uint32_t run = 0, best = 0, b0 = 0, eq = 0;
+		for (uint32_t i = 0; i < h; i++) {
+			if (me->r[i] != 0 && me->r[i] == o->r[i]) {
+				eq++;
+				if (++run > best) {
+					best = run;
+					b0 = i + 1 - run;
+				}
+			} else if (me->r[i] != 0 || o->r[i] != 0) {
+				run = 0;
+			}
+		}
+		if (best < 32) {
+			continue;
+		}
+		const bool whole = eq + 64 >= me->live;
+		if (whole) {
+			s_dg_whole[where]++;
+		} else {
+			s_dg_part[where]++;
+		}
+		if (s_dg_told[where] < (whole ? 8u : 48u)) {
+			s_dg_told[where]++;
+			LOG("DIAG tear: %s: picture %u: rows %u..%u of %u (%u rows in all, %u with detail) are those of picture %u, "
+			    "%s buffer%s", where ? "the CPP's picture at the scaler" : "VFE0's frame as taken", n, b0, b0 + best - 1, h, eq,
+			    me->live, o->n, o->key == key ? "the same" : "another", whole ? " (the whole picture)" : "");
+		}
+	}
+	me->set = 1;
+}
+
+/* the frame taken last, read again: which rows changed */
+static void
+dg_again(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h, uint32_t seq)
+{
+	const struct dg_sig *const me = &s_dg_sig[0][s_dg_n[0] % DG_KEEP];
+	if (me->set == 0 || me->h != h || h > DG_ROWS) {
+		return;
+	}
+	uint32_t a = ~0u, b = 0, n = 0;
+	for (uint32_t i = 0; i < h; i++) {
+		s_dg_tmp[i] = dg_row(y + (uint64_t)i * bpr, w);
+		if (s_dg_tmp[i] != me->r[i]) {
+			a = MIN(a, i);
+			b = i;
+			n++;
+		}
+	}
+	if (n != 0) {
+		static uint32_t told;
+		s_dg_moved++;
+		if (told < 48) {
+			told++;
+			LOG("DIAG tear: VFE0's frame %u changed while the tick had it: %u rows, %u..%u of %u", seq, n, a, b, h);
+		}
+	}
+}
 '''),
     ('''	if (lv_cam_vfe_frame(&pa, &fw, &fh, &seq) != 0 || fw != sw || fh != sh + spare) {
 		s_vfe_neon++;
@@ -105,9 +225,19 @@ volatile uint32_t lv_diag_cpp_begins, lv_diag_m2s_hits, lv_diag_m2s_reads;
 		s_vfe_neon++;
 		return false;
 	}
+	static uint32_t dg_seq = ~0u;
+	const bool dg_new = dg_seq != seq;
+	dg_seq = seq;
 	uint32_t dg_c0 = 0, dg_st[3];           /* DIAG (mk_diag_tearwho.py) */
 	const uint32_t dg_w0 = lv_cam_vfe_wn(pa, &dg_c0, dg_st);
 	const uint64_t dg_t0 = mach_absolute_time();
+'''),
+    ('''	static uint64_t faded_pa;               /* (mk_darkfade.py) a frame taken twice is done once */
+''', '''	if (dg_new) {                           /* DIAG (mk_diag_tearwho.py): VFE0 wrote it behind the caches */
+		sweet_dcache_flush((vm_offset_t)src, fw * sh);
+		lv_diag_rows(0, pa, src, fw, sw, sh);
+	}
+	static uint64_t faded_pa;               /* (mk_darkfade.py) a frame taken twice is done once */
 '''),
     ('''			cpp = lv_cam_cpp_begin(pl, st, sw, sh, s_cam_dg);
 		} else {
@@ -141,6 +271,9 @@ volatile uint32_t lv_diag_cpp_begins, lv_diag_m2s_hits, lv_diag_m2s_reads;
 		const uint32_t w1 = lv_cam_vfe_wn(pa, &c1, st1);
 		uint64_t ns = 0;
 		absolutetime_to_nanoseconds(mach_absolute_time() - dg_t0, &ns);
+		if (dg_new) {
+			dg_again(src, fw, sw, sh, seq);
+		}
 		if (w1 != dg_w0 || dg_c0 || c1) {
 			dg_hits++;
 			if (dg_told < 40) {
@@ -151,8 +284,12 @@ volatile uint32_t lv_diag_cpp_begins, lv_diag_m2s_hits, lv_diag_m2s_reads;
 		}
 		if (++dg_n % 300 == 0) {
 			LOG("DIAG tear: %u hardware frames: VFE0 under the CPP %u; the scaler read %u camera surfaces, %u of them while "
-			    "the CPP wrote; start of frame with an end %u, odd gaps %u, held buffer begun %u; this one %llu us", dg_n,
-			    dg_hits, lv_diag_m2s_reads, lv_diag_m2s_hits, st1[0], st1[1], st1[2], ns / 1000);
+			    "the CPP wrote; start of frame with an end %u, odd gaps %u, held buffer begun %u; this one %llu us (direct %d, "
+			    "CPP %d)", dg_n, dg_hits, lv_diag_m2s_reads, lv_diag_m2s_hits, st1[0], st1[1], st1[2], ns / 1000, direct, cpp);
+			LOG("DIAG tear: rows: VFE0's frames %u (old rows in %u, whole again %u, changed in the tick's hands %u, %llu "
+			    "rows with detail a frame); the CPP's pictures at the scaler %u (old rows in %u, whole again %u, %llu rows)",
+			    s_dg_n[0], s_dg_part[0], s_dg_whole[0], s_dg_moved, s_dg_n[0] ? s_dg_live[0] / s_dg_n[0] : 0, s_dg_n[1],
+			    s_dg_part[1], s_dg_whole[1], s_dg_n[1] ? s_dg_live[1] / s_dg_n[1] : 0);
 		}
 	}
 '''),
@@ -164,6 +301,13 @@ edit('/iokit/Kernel/arm/LavenderM2Scaler.cpp', [
 /* DIAG (mk_diag_tearwho.py), LavenderIsp.cpp */
 extern "C" volatile uint64_t lv_diag_cpp_dst, lv_diag_cpp_last;
 extern "C" volatile uint32_t lv_diag_cpp_begins, lv_diag_m2s_hits, lv_diag_m2s_reads;
+extern "C" void lv_diag_rows(uint32_t where, uint64_t key, const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h);
+'''),
+    ('''		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
+''', '''		if (dg_cam && cva != NULL && s.s->planeCount >= 2) {    /* DIAG (mk_diag_tearwho.py) */
+			lv_diag_rows(1, dg_sp, cva + s.s->planes[0].offset, s.s->planes[0].bytesPerRow, s.w, s.h);
+		}
+		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
 '''),
     ('''		if (s.s->gpuPool && s.s->scanoutPhys != 0 && s.s->memory != NULL && s.s->memory->getLength() < (1ull << 31)) {
 			cva = (uint8_t *)topaz_gpu_pool_cached(s.s->scanoutPhys);    /* the GPU pool's cacheable view, invalidated */
