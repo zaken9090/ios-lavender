@@ -539,6 +539,9 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   after frame, a snapshot once: the first frame drawn into a surface now goes into its own memory, scanout
   surfaces are used from its second frame on. Frames held 300-500 ms after the tap, five switches: live picture,
   blurred snapshot, cross-fade into the new mode; none black (run q22e58; before, with the lazy textures: 13 of 21 in five runs).
+  The zoom button of Time-lapse (1x <-> 2x restarts the camera) makes the same 1125 x 2000 snapshot: the preview was
+  black 220-360 ms after the tap (run q22e40, the user's "first frame with artifacts" there); now the blurred
+  snapshot, 8 held frames of 8 (run q22e63).
   1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
