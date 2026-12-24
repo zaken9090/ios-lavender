@@ -153,7 +153,9 @@ SpringBoard's IONameMatch "als" finds nothing, as on the iPhone X (no such node 
 Auto-brightness end to end with the sensor alive (2026-12-24, stand-in light levels through `lv:snsfake 1 LUX`, in Camera so
 that the display does not dim for idleness; backlight level of 2047): 0 and 100 lux 0x29, 1000 lux 0x5b, 10000 lux 0x161 within
 3 s, back to 0x5b at 1000 lux; in the dark iOS comes down slowly. (The stand-in is a Q16 number: 32767 lux at most.) Open: the call
-proximity needs the user's check (MANUAL-CHECKS item 10); ADSP power with light/prox always on not measured.
+proximity needs the user's check (MANUAL-CHECKS item 10). The held rail's cost with the display off (run q24p1, one boot, on the
+battery, 2.5 minutes each): 741 and 747 mW with the vote, 727 mW with it dropped (`lv:rpm ldob 3 swen 0`) - 15-20 mW, at the edge
+of what one run resolves; the rail also feeds the fingerprint reader.
 
 ## P3 - GPU stability
 
