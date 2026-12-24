@@ -180,9 +180,17 @@ twice, 22 times in 17 s: the user's "the picture trembles" in Slo-mo on a warm p
 so the conversion's four Silver band threads have nothing to do: the fade's row pairs are shared out among them and the tick's thread
 by the conversion's weights, each band taking its rows out of the caches and writing them out. The fade 3.4 -> 1.4-1.6 ms a frame at
 1920x1080; Slo-mo's tick 12.9 -> 10.3 ms at 1747 MHz and 15.4 -> 13.3 at 1113; pictures shown twice at 1113 MHz: 6 in 21 s.
-`mk_darkfadepar.py`, `lv_vfe_fade_par=0`: as before. Still slow at 1113 MHz is the zoom drag itself (18-46 pictures a second, 43-57
-at full speed): iOS zooms the preview in the scaler's transfer, which then filters two megapixels a frame on five threads (8-13 ms a
-transfer against 4 unzoomed, `lv_m2s_log=3000`). Where the band threads are busy
+`mk_darkfadepar.py`, `lv_vfe_fade_par=0`: as before. Still slow at 1113 MHz is the zoom drag itself (22-38 pictures a second for
+its 2-3 s, 48-61 at full speed). Measured 2026-12-24 (runs q24b1-q24b4): it is not the camera. iOS zooms the preview in the
+scaler's transfer, which then filters two megapixels a frame on five threads (8.3-9.3 ms a transfer at 1113 MHz against 6.6
+unzoomed; 7.2 against 4.4 at full speed), and the scaler still makes 57-60 transfers a second through the whole drag; held at a
+zoom the screen shows 58-61 pictures a second, capped or not. During the drag the window server composes the zoom dial's frames
+(68-71 draws and 4 clears each, the camera's layer stays on its plane) and its render thread fills a core: 98 % at 1113 MHz,
+about 30 ms a frame. Its profile (`sweetprof=backboardd`, 12199 user samples): CoreAnimation 33 % (the layer tree prepared anew
+each frame: Updater::prepare_layer0 / prepare_layer / layer_node, LayerNode::delete_node, the hit-test tree; shapes scan-converted
+on the CPU), Mesa 10 %, our GL layer 4 %, the rest the 125 touch reports a second on their way through backboardd, and a quarter
+of all samples in the kernel. Stock code on a clock the heat has halved: the lever is the camera's own heat, not this path. Where
+the band threads are busy
 themselves (Portrait's second camera, the panorama pipe) the fade waits for them: 4.0-4.7 ms a frame, 5.2-5.6 before.
 
 ## Photos by the second VFE (xnu 1544)

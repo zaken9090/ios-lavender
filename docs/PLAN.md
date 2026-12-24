@@ -149,8 +149,11 @@ waiting the configured time (5.7 ms for this chip) and reading its id once. Andr
 PM660L L3, always on; here the hub was its only voter, so the chip had 5.7 ms from power-on. xnu 1608 (mk_snsrail.py,
 `lv_sns_rail=0` off) votes L3 on at the hub's own 3.0 V before the ADSP starts: 3 of 3 boots at 41-43 C have the sensor
 at the first query (runs q22e97-99). The repeated query of 1292 stays as a net.
-SpringBoard's IONameMatch "als" finds nothing, as on the iPhone X (no such node in D22AP; ALS comes from the AOP). Open: auto-brightness, rotation and the call
-proximity need the user's check (MANUAL-CHECKS item 10); ADSP power with light/prox always on not measured.
+SpringBoard's IONameMatch "als" finds nothing, as on the iPhone X (no such node in D22AP; ALS comes from the AOP).
+Auto-brightness end to end with the sensor alive (2026-12-24, stand-in light levels through `lv:snsfake 1 LUX`, in Camera so
+that the display does not dim for idleness; backlight level of 2047): 0 and 100 lux 0x29, 1000 lux 0x5b, 10000 lux 0x161 within
+3 s, back to 0x5b at 1000 lux; in the dark iOS comes down slowly. (The stand-in is a Q16 number: 32767 lux at most.) Open: the call
+proximity needs the user's check (MANUAL-CHECKS item 10); ADSP power with light/prox always on not measured.
 
 ## P3 - GPU stability
 
@@ -179,6 +182,14 @@ maps scattered pages through its SMMU (gpu_identity=0, as KGSL and Apple's DART 
 identity-mapped pool. DONE 2026-11-29 (xnu 1191-1197, run dm1): SMMU by default, 3392 MB for iOS,
 pool 128 MB for the window server's screens.
 The contiguous "midmem" variant is skipped (wired kernel pages fragment the low RAM).
+
+Power off and restart from iOS (done 2026-12-24, xnu 1609 `mk_haltrestart.py`): reboot(2) - "slide to power off", Settings >
+General > Shut Down - ends in the platform's PE_halt_restart, which no driver had taken: the kernel span for ever under the
+spinner. The USB driver, which resets the phone for `lv:fastboot`, takes it now: the file systems and the card's cache out, then
+the PM660's PS_HOLD reset - type WARM with the restart reason "bootloader" for a restart (iOS starts from the boot loader on this
+phone), type SHUTDOWN for a power off. `lv_halt=0`: as before; `lv_halt=2`: a power off ends in the boot loader too. Checked with
+`lv_halt=2` (run q24d3, Settings > General > Shut Down, the slider): launchd's shutdown takes 11 s, "CPU halted", the handler's
+lines, the phone in fastboot. The SHUTDOWN type itself (the phone dark, and where the next power-on lands) needs the user.
 
 Calls and SMS (user, 2026-11-29): the modem registers; CommCenter allows SOS only because the device is
 not activated. Next big item after graphics: a local activation state (as factory units), test with a

@@ -1,0 +1,97 @@
+From fb26c06d913a705242d6053f220c1afe0f2b06ef Mon Sep 17 00:00:00 2001
+From: lv <lv@localhost>
+Date: Thu, 24 Dec 2026 10:04:05 +0000
+Subject: [PATCH] lavender: iOS's own power off and restart reach the PMIC
+
+---
+ bsd/dev/sweet_usb.c | 41 +++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
+index 7316daa..0da6554 100644
+--- a/bsd/dev/sweet_usb.c
++++ b/bsd/dev/sweet_usb.c
+@@ -39,6 +39,7 @@ extern void thread_set_thread_name(struct thread *th, const char *name);       /
+ #include <vm/vm_kern.h>
+ #include <pexpert/pexpert.h>
+ #include <pexpert/device_tree.h>
++#include <IOKit/IOPlatformExpert.h>     /* lavender (mk_haltrestart.py): PE_halt_restart, kPEHaltCPU */
+ #include <kern/locks.h>
+ #include <kern/cpu_number.h>
+ #include <sys/msgbuf.h>
+@@ -913,6 +914,8 @@ spmi_update(unsigned addr, uint8_t mask, uint8_t bits)
+ 	return r;
+ }
+ 
++static uint8_t ud_pon_type = 1;         /* lavender (mk_haltrestart.py): PS_HOLD reset type, 1 warm reset, 4 shutdown */
++
+ static void
+ ud_reboot_bootloader(void)
+ {
+@@ -922,13 +925,13 @@ ud_reboot_bootloader(void)
+ 		delay(500);
+ 	}
+ 	if (r == 0) {
+-		r = spmi_update(PON_PS_HOLD_RST_CTL, 0x0f, 1);          /* warm reset */
++		r = spmi_update(PON_PS_HOLD_RST_CTL, 0x0f, ud_pon_type);        /* warm reset (mk_haltrestart.py: or shutdown) */
+ 	}
+ 	if (r == 0) {
+ 		r = spmi_update(PON_PS_HOLD_RST_CTL2, 0x80, 0x80);
+ 		delay(500);
+ 	}
+-	printf("LV USB: restart reason bootloader: %s (%d)\n", r == 0 ? "set" : "FAILED", r);
++	printf("LV USB: restart reason bootloader, PS_HOLD type %u: %s (%d)\n", ud_pon_type, r == 0 ? "set" : "FAILED", r);
+ 	vm_offset_t ps = r == 0 ? ml_io_map(PS_HOLD_PA, 0x1000) : 0;
+ 	if (ps != 0) {
+ 		*(volatile uint32_t *)ps = 0;                           /* PS_HOLD low: the PMIC resets the phone */
+@@ -938,6 +941,36 @@ ud_reboot_bootloader(void)
+ 	printf("LV USB: still running, the phone was not reset\n");
+ }
+ 
++/*
++ * lavender (mk_haltrestart.py): iOS's own restart and power off (reboot(2): "slide to power off", Settings > General >
++ * Shut Down). Nobody had taken PE_halt_restart: the kernel span for ever under the spinner. A restart ends in the
++ * boot loader, as lv:fastboot (iOS starts from there on this phone); a power off is PS_HOLD type SHUTDOWN.
++ * lv_halt=0: no handler, as before; lv_halt=2: a power off ends in the boot loader too.
++ */
++static uint32_t lv_halt_mode = 1;
++
++static int
++lv_halt_restart(unsigned int type)
++{
++	if (lv_halt_mode == 0 || (type != kPERestartCPU && type != kPEHaltCPU)) {
++		return -1;                              /* panic stages, paging off: as before */
++	}
++	const bool off = type == kPEHaltCPU && lv_halt_mode != 2;
++	const char *why = off ? "iOS power off" : type == kPEHaltCPU ? "iOS power off (lv_halt=2: into the boot loader)" :
++	    "iOS restart";
++
++	printf("LV USB: %s\n", why);
++	ud_rb_arm(why);
++	ud_reboot_sync(why);
++	if (ud_rb_stage != 0) {
++		ud_rb_stage = 4;
++	}
++	delay(300000);                                  /* the lines above out over USB */
++	ud_pon_type = off ? 4 : 1;
++	ud_reboot_bootloader();
++	return -1;
++}
++
+ /* PSCI SYSTEM_RESET: a cold reset, the phone then boots its installed system. */
+ static void
+ ud_system_reset(void)
+@@ -2083,6 +2116,10 @@ ud_gadget_start(void)
+ 	}
+ 	printf("LV USB: running (DSTS 0x%08x after %d ms), DMA at 0x%llx\n", dwc_rd(DSTS), i, ud.dma_pa);
+ 	lv_stall_prepare();     /* lavender (mk_stall.py) */
++	(void)PE_parse_boot_argn("lv_halt", &lv_halt_mode, sizeof(lv_halt_mode));       /* lavender (mk_haltrestart.py) */
++	if (lv_halt_mode != 0) {
++		PE_halt_restart = lv_halt_restart;
++	}
+ 	ud_guard_start();       /* lavender (mk_rebootguard.py) */
+ 	if (kernel_thread_start(ud_thread, NULL, &thread) == KERN_SUCCESS) {
+ 		thread_set_thread_name(thread, "ud_thread");      /* lavender: mk_kthreadnames.py */
+-- 
+2.53.0
+
