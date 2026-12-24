@@ -38,23 +38,27 @@ edit('/bsd/dev/sweet_cam.c', [
 /* DIAG (mk_diag_tearwho.py): how often each buffer was begun; start-of-frame interrupts together with an end, odd gaps */
 static volatile uint32_t vf_dg_wn[VF_NB], vf_dg_coal, vf_dg_odd, vf_dg_held;
 static uint64_t vf_dg_sof;
-/* marks in the buffer given at a start of frame, in its first and one of its last luma rows; what is left of them at
- * that frame's end: both, the first only (the frame's end went into it: given over in the middle of the frame), none,
- * the last only. The raw path: frames, and those whose given buffer has its end written */
+/* marks in the buffer given at a start of frame, in 16 luma rows from its first to one of its last; at that frame's
+ * end: the first row of them that is written (the frame went over to this buffer there, in its middle): [0] the top
+ * one (all of it written, or the next frame has begun), [1..15], [16] none: the buffer waits for the next frame, as
+ * it should. The raw path: frames, and those whose given buffer has its end written.
+ * lv_cam_poll_us: the live thread's sleep between two looks at the status (2000) */
 #define VF_DG_MARK      0x5aa5c33c0ff0a55aull
-static volatile uint32_t vf_dg_mk[4], cam_dg_rdi[2];
-static uint32_t vf_dg_mkbuf = ~0u;
+#define VF_DG_NM        16u
+static volatile uint32_t vf_dg_mk[VF_DG_NM + 1], cam_dg_rdi[2];
+static uint32_t vf_dg_mkbuf = ~0u, cam_dg_poll = 2000;
+extern void delay_for_interval(uint32_t interval, uint32_t scale_factor);
 
 static vm_offset_t
 vf_dg_at(uint32_t i, uint32_t k)
 {
-	return vf_va[i] + (k ? (vm_offset_t)vf_w * (vf_h - 24) + 64 : 0);
+	return vf_va[i] + (k ? (vm_offset_t)vf_w * ((vf_h - 24) * k / (VF_DG_NM - 1)) + 64 : 0);
 }
 
 static void
 vf_dg_put(uint32_t i)
 {
-	for (uint32_t k = 0; k < 2; k++) {
+	for (uint32_t k = 0; k < VF_DG_NM; k++) {
 		const vm_offset_t p = vf_dg_at(i, k);
 		*(volatile uint64_t *)p = VF_DG_MARK;
 		sweet_dcache_flush(p & ~(vm_offset_t)63, 64);
@@ -68,13 +72,15 @@ vf_dg_look(void)
 	if (vf_dg_mkbuf >= VF_NB) {
 		return;
 	}
-	uint32_t left = 0;
-	for (uint32_t k = 0; k < 2; k++) {
+	uint32_t first = VF_DG_NM;
+	for (uint32_t k = 0; k < VF_DG_NM && first == VF_DG_NM; k++) {
 		const vm_offset_t p = vf_dg_at(vf_dg_mkbuf, k);
 		sweet_dcache_flush(p & ~(vm_offset_t)63, 64);
-		left |= (*(volatile uint64_t *)p == VF_DG_MARK) << k;
+		if (*(volatile uint64_t *)p != VF_DG_MARK) {
+			first = k;
+		}
 	}
-	vf_dg_mk[left == 3 ? 0 : left == 1 ? 1 : left == 0 ? 2 : 3]++;
+	vf_dg_mk[first]++;
 	vf_dg_mkbuf = ~0u;
 }
 '''),
@@ -85,6 +91,23 @@ vf_dg_look(void)
     ('''		vf_wm_next(cr_vfe, 2, vf_pa[vf_prog], vf_w * vf_h);                     /* (mk_vfepp.py) */
 ''', '''		vf_dg_put(vf_prog);                     /* DIAG (mk_diag_tearwho.py) */
 		vf_wm_next(cr_vfe, 2, vf_pa[vf_prog], vf_w * vf_h);                     /* (mk_vfepp.py) */
+'''),
+    ('''		}
+		IOSleep(2);
+	}
+	c2_stop();                              /* lavender (mk_cam2.py) */
+''', '''		}
+		if (cam_dg_poll >= 2000) {              /* DIAG (mk_diag_tearwho.py) */
+			IOSleep(2);
+		} else {
+			delay_for_interval(cam_dg_poll < 100 ? 100 : cam_dg_poll, 1000);
+		}
+	}
+	c2_stop();                              /* lavender (mk_cam2.py) */
+'''),
+    ('''	(void)PE_parse_boot_argn("lv_rdi_pp", &cam_rdi_pp, sizeof(cam_rdi_pp));    /* lavender (mk_vfepp.py) */
+''', '''	(void)PE_parse_boot_argn("lv_rdi_pp", &cam_rdi_pp, sizeof(cam_rdi_pp));    /* lavender (mk_vfepp.py) */
+	(void)PE_parse_boot_argn("lv_cam_poll_us", &cam_dg_poll, sizeof(cam_dg_poll));     /* DIAG (mk_diag_tearwho.py) */
 '''),
     ('''		if (s0 & (1u << 8)) {
 			done++;
@@ -134,18 +157,18 @@ vf_dg_look(void)
 }
 
 /* DIAG (mk_diag_tearwho.py): how often the buffer at pa was begun; *cur: it is written now; st: coalesced, odd, held */
-uint32_t lv_cam_vfe_wn(uint64_t pa, uint32_t *cur, uint32_t st[9]);
+uint32_t lv_cam_vfe_wn(uint64_t pa, uint32_t *cur, uint32_t st[22]);
 uint32_t
-lv_cam_vfe_wn(uint64_t pa, uint32_t *cur, uint32_t st[9])
+lv_cam_vfe_wn(uint64_t pa, uint32_t *cur, uint32_t st[22])
 {
 	st[0] = vf_dg_coal;
 	st[1] = vf_dg_odd;
 	st[2] = vf_dg_held;
-	for (uint32_t i = 0; i < 4; i++) {
-		st[3 + i] = vf_dg_mk[i];
+	for (uint32_t i = 0; i <= VF_DG_NM; i++) {
+		st[5 + i] = vf_dg_mk[i];
 	}
-	st[7] = cam_dg_rdi[0];
-	st[8] = cam_dg_rdi[1];
+	st[3] = cam_dg_rdi[0];
+	st[4] = cam_dg_rdi[1];
 	for (uint32_t i = 0; i < vf_nb && i < VF_NB; i++) {
 		if (vf_pa[i] == pa) {
 			*cur = vf_cur == i;
@@ -162,7 +185,7 @@ edit('/iokit/Kernel/arm/LavenderIsp.cpp', [
     ('''extern "C" int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
 ''', '''extern "C" int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
 /* DIAG (mk_diag_tearwho.py) */
-extern "C" uint32_t lv_cam_vfe_wn(uint64_t pa, uint32_t *cur, uint32_t st[9]);
+extern "C" uint32_t lv_cam_vfe_wn(uint64_t pa, uint32_t *cur, uint32_t st[22]);
 extern "C" {
 volatile uint64_t lv_diag_cpp_dst, lv_diag_cpp_last;   /* the surface the CPP writes now (0: none), wrote last */
 volatile uint32_t lv_diag_cpp_begins, lv_diag_m2s_hits, lv_diag_m2s_reads;
@@ -362,7 +385,7 @@ dg_again(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h, uint32_t seq)
 	static uint32_t dg_seq = ~0u;
 	const bool dg_new = dg_seq != seq;
 	dg_seq = seq;
-	uint32_t dg_c0 = 0, dg_st[9];           /* DIAG (mk_diag_tearwho.py) */
+	uint32_t dg_c0 = 0, dg_st[22];           /* DIAG (mk_diag_tearwho.py) */
 	const uint32_t dg_w0 = lv_cam_vfe_wn(pa, &dg_c0, dg_st);
 	const uint64_t dg_t0 = mach_absolute_time();
 '''),
@@ -421,7 +444,7 @@ dg_again(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h, uint32_t seq)
 	lv_diag_cpp_dst = 0;                    /* DIAG (mk_diag_tearwho.py) */
 	{
 		static uint32_t dg_n, dg_hits, dg_told;
-		uint32_t c1 = 0, st1[9];
+		uint32_t c1 = 0, st1[22];
 		const uint32_t w1 = lv_cam_vfe_wn(pa, &c1, st1);
 		uint64_t ns = 0;
 		absolutetime_to_nanoseconds(mach_absolute_time() - dg_t0, &ns);
@@ -444,9 +467,10 @@ dg_again(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h, uint32_t seq)
 			    "rows with detail a frame); the CPP's pictures at the scaler %u (old rows in %u, whole again %u, %llu rows)",
 			    s_dg_n[0], s_dg_part[0], s_dg_whole[0], s_dg_moved, s_dg_n[0] ? s_dg_live[0] / s_dg_n[0] : 0, s_dg_n[1],
 			    s_dg_part[1], s_dg_whole[1], s_dg_n[1] ? s_dg_live[1] / s_dg_n[1] : 0);
-			LOG("DIAG tear: marks at a frame's end in the buffer given at its start: both left %u, the frame's end in it %u, all "
-			    "of it written %u, its top only %u; raw frames %u, the frame's end in the given buffer %u", st1[3], st1[4], st1[5],
-			    st1[6], st1[7], st1[8]);
+			LOG("DIAG tear: marks: the buffer given at a start of frame, at that frame's end: untouched %u; written from the top %u; "
+			    "from a 16th on: %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u; raw frames %u, the frame's end in the given buffer %u",
+			    st1[21], st1[5], st1[6], st1[7], st1[8], st1[9], st1[10], st1[11], st1[12], st1[13], st1[14], st1[15], st1[16],
+			    st1[17], st1[18], st1[19], st1[20], st1[3], st1[4]);
 			LOG("DIAG tear: steps of the brightness: VFE0's frames %u, the CPP's pictures %u, raw frames %u of %u (old rows in "
 			    "%u, whole again %u)", s_dg_step[0], s_dg_step[1], s_dg_step[2], s_dg_n[2], s_dg_part[2], s_dg_whole[2]);
 		}
