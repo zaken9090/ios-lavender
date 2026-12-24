@@ -191,7 +191,8 @@ spinner. The USB driver, which resets the phone for `lv:fastboot`, takes it now:
 the PM660's PS_HOLD reset - type WARM with the restart reason "bootloader" for a restart (iOS starts from the boot loader on this
 phone), type SHUTDOWN for a power off. `lv_halt=0`: as before; `lv_halt=2`: a power off ends in the boot loader too. Checked with
 `lv_halt=2` (run q24d3, Settings > General > Shut Down, the slider): launchd's shutdown takes 11 s, "CPU halted", the handler's
-lines, the phone in fastboot. The SHUTDOWN type itself (the phone dark, and where the next power-on lands) needs the user.
+lines, the phone in fastboot. The SHUTDOWN type itself needs the user: the phone dark, and where the next power-on lands (the
+restart reason does not survive a cold reset, so probably not a power-down either: Volume Down + Power for the boot loader).
 
 Calls and SMS (user, 2026-11-29): the modem registers; CommCenter allows SOS only because the device is
 not activated. Next big item after graphics: a local activation state (as factory units), test with a
