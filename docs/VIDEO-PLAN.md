@@ -542,6 +542,25 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   The zoom button of Time-lapse (1x <-> 2x restarts the camera) makes the same 1125 x 2000 snapshot: the preview was
   black 220-360 ms after the tap (run q22e40, the user's "first frame with artifacts" there); now the blurred
   snapshot, 8 held frames of 8 (run q22e63).
+  **In a dark room (patch_lumaboost.py, `glluma=1`: as before; the refresh in patch_packedlazy.py):** all of the
+  above was measured with the display bright. Under 20 nits CoreAnimation switches its luma boost on (function 66,
+  a lift of the dark tones for the OLED phones of a list; the last draw of every frame, the whole screen) and then
+  hands the display no layer at all: the window server composes the camera's pictures itself, and a layer comes
+  back to the display only as many frames after an interruption as that lasted. Auto-brightness goes there in a
+  dark room in about 45 s (the backlight's steps in the log, 0x479 down to 0x29). The lazy textures were then drawn
+  after all (program 137/139 into the blur's framebuffers, "made at its draw"), and drawn again when the camera had
+  written its next picture into the same surface: to OpenGL ES an attached texture is the surface's memory, so
+  CoreAnimation attaches once. The copy made at the first draw showed the session's first four pictures over and
+  over. A texture that has its picture now stays in the list with the surface's seed and gets the new contents in
+  place when it is drawn with another seed ("made again at its draw": 10-12 times in four switches, run q22e81).
+  The boost itself does nothing here: CoreAnimation's OpenGL ES renderer has no shader for it, and the panel is an
+  LCD. The window server's environment now has CA_DISABLE_LUMA_BOOST=1, CoreAnimation's own switch. Brightness bar
+  at its minimum, six frames of the fade into Video, four switches: 230 ms with the boost (7 of 8 first pictures
+  drawn by the window server, 11 drawn again), 108 ms without (none drawn; runs q22e90 / q22e91).
+  The build with it by default: 96 ms; `glluma=1`: 204 ms, 7 of 8 drawn, 12 drawn again (runs q22e92 / q22e93).
+  How it was found: the slow fades came only in boots where the sensor hub lists the light sensor (it is missing
+  in most warm boots: an open fault of the sensors), which looked like a matter of temperature or of the time the phone
+  had been off; `lv:snsfake`, iOS's temperature readings and idle time were each tried and ruled out.
   1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the

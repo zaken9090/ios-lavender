@@ -11,7 +11,15 @@ frames took 31 ms each instead of 17 (the worst 68), in the middle of the fade.
 Now the attach only notes the texture and the surface's id (no reference: the camera gets its buffers back) and
 answers as before; the picture is made if the texture is bound for a draw or put into a framebuffer. A texture
 deleted, attached again or given other contents is forgotten. Boot-arg glpackedlazy=0: at once, as before. The
-log says "... its picture is made if it is drawn (N put off so far, M made)".
+log says "... its picture is made if it is drawn (N put off so far, M made, R made again)".
+
+Made again: to OpenGL ES such a texture is the surface's memory, so CoreAnimation attaches it once and draws it
+again after the camera has written its next picture there. It does so whenever it composes the camera layer
+itself (under 20 nits with the luma boost, see patch_lumaboost.py: a dozen pictures out of four or five surfaces
+in the 0.4 s of a mode's fade); the copy made at the first draw showed the session's first pictures over and
+over. A texture that has its picture is kept in the list with the surface's seed; drawn with another seed (looked
+at once a frame), its contents are replaced in place ("made again at its draw": 10-12 times in four switches, run
+q22e81).
 
 usage: python patch_packedlazy.py EAGL_C   (after patch_packedattach.py)
 """
@@ -93,31 +101,49 @@ sub('''static bool
 packed_attach(GLint texture, IOSurfaceRef surface, BOOL inverted)
 {
 	static unsigned said;
-	int32_t one = 1, id = 0;''', '''static bool
+	int32_t one = 1, id = 0;''', '''static bool packed_again;               /* lavender (patch_packedlazy.py): the texture has its memory: new contents only */
+
+static bool
 packed_fill(GLint texture, IOSurfaceRef surface, BOOL inverted)
 {
 	static unsigned said;
 	int32_t one = 1, id = 0;''')
 
+sub('''			glTexImage2D(GL_TEXTURE_2D, 0, (GLint)internal_format(GL_BGRA, GL_BGRA), (GLsizei)w, (GLsizei)h, 0, GL_BGRA,
+			    GL_UNSIGNED_BYTE, out);
+			glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);''', '''			if (packed_again) {
+				glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)w, (GLsizei)h, GL_BGRA, GL_UNSIGNED_BYTE, out);
+			} else {
+				glTexImage2D(GL_TEXTURE_2D, 0, (GLint)internal_format(GL_BGRA, GL_BGRA), (GLsizei)w, (GLsizei)h, 0, GL_BGRA,
+				    GL_UNSIGNED_BYTE, out);
+			}
+			glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);''')
+
 sub('''/* (the "image" is the target, GL_TEXTURE_2D, and means the texture bound to it) */
 static BOOL
 my_attachImage(''', '''/*
- * lavender (patch_packedlazy.py): the textures whose pictures are put off. The surface by its id: a reference would
- * keep the camera's buffer from going back to its pool.
+ * lavender (patch_packedlazy.py): the textures of packed camera surfaces. The surface by its id: a reference would
+ * keep the camera's buffer from going back to its pool. A texture that has its picture stays here: to OpenGL ES it
+ * is the surface's memory, so CoreAnimation attaches once and draws it again after the camera has written the next
+ * picture there; the surface's seed says so.
  */
+#define PACKED_N 16
 static struct packed_wait {
 	GLuint texture;
 	uint32_t surface;
 	BOOL inverted;
 	struct eagl *e;                 /* the context it was attached in: texture names are a context's own */
-} packed_wait[8];
+	bool made;                      /* it has a picture: the surface's of seed `seed` */
+	uint32_t seed;
+	unsigned looked;                /* the frame its seed was last looked at */
+} packed_wait[PACKED_N];
 static struct eagl *packed_e;           /* the context of the attach in hand */
-static unsigned packed_put_off, packed_made;
+static unsigned packed_put_off, packed_made, packed_remade;
 
 static void
 packed_forget(GLuint texture)
 {
-	for (unsigned i = 0; texture != 0 && i < 8; i++) {
+	for (unsigned i = 0; texture != 0 && i < PACKED_N; i++) {
 		if (packed_wait[i].texture == texture) {
 			packed_wait[i].texture = 0;
 			packed_waiting--;
@@ -129,11 +155,12 @@ packed_forget(GLuint texture)
 static void
 packed_due(struct eagl *e, GLuint only)
 {
-	for (unsigned i = 0; i < 8 && packed_waiting != 0; i++) {
+	for (unsigned i = 0; i < PACKED_N && packed_waiting != 0; i++) {
 		const struct packed_wait w = packed_wait[i];
 		bool used = w.texture != 0 && w.texture == only;
 		IOSurfaceRef surface;
 		GLint was = 0;
+		uint32_t seed;
 
 		for (unsigned unit = 0; only == 0 && w.texture != 0 && !used && unit < 8; unit++) {
 			used = e->bound[unit] == w.texture;
@@ -150,12 +177,25 @@ packed_due(struct eagl *e, GLuint only)
 			}
 			continue;
 		}
-		packed_wait[i].texture = 0;
-		packed_waiting--;
+		if (w.made && w.looked == e->frames + 1) {
+			continue;                       /* (looked at in this frame already) */
+		}
+		packed_wait[i].looked = e->frames + 1;
 		surface = IOSurfaceLookup(w.surface);
 		if (surface == NULL) {
-			say("redwood-gl: texture %u is drawn, the packed IOSurface %u it was attached to is gone: no picture@NL@", w.texture,
-			    w.surface);
+			static unsigned told;
+
+			if (!w.made && told++ < 8) {
+				say("redwood-gl: texture %u is drawn, the packed IOSurface %u it was attached to is gone: no picture@NL@",
+				    w.texture, w.surface);
+			}
+			packed_wait[i].texture = 0;
+			packed_waiting--;
+			continue;
+		}
+		seed = IOSurfaceGetSeed(surface);       /* (before the picture is read: one written meanwhile is seen next time) */
+		if (w.made && seed == w.seed) {
+			CFRelease(surface);
 			continue;
 		}
 		glGetIntegerv(GL_TEXTURE_BINDING_2D, &was);
@@ -163,10 +203,23 @@ packed_due(struct eagl *e, GLuint only)
 		if (memo_on) {
 			memo_tex_writing(e, w.texture, MEMO_W_IOSURFACE);
 		}
-		(void)packed_fill((GLint)w.texture, surface, w.inverted);
+		packed_again = w.made;
+		if (packed_fill((GLint)w.texture, surface, w.inverted)) {
+			packed_wait[i].made = true;
+			packed_wait[i].seed = seed;
+		} else {
+			packed_wait[i].texture = 0;     /* (it said why not) */
+			packed_waiting--;
+		}
+		packed_again = false;
 		(glBindTexture)(GL_TEXTURE_2D, (GLuint)was);
 		CFRelease(surface);
-		if (packed_made++ < 8) {
+		if (w.made) {
+			if (packed_remade++ < 12) {
+				say("redwood-gl: texture %u made again at its draw: IOSurface %u has a new picture (seed %u, was %u)@NL@",
+				    w.texture, w.surface, seed, w.seed);
+			}
+		} else if (packed_made++ < 8) {
 			say("redwood-gl: texture %u made at its draw: program %u, into framebuffer %u (texture %u), unit %u active@NL@",
 			    w.texture, e->program, e->framebuffer, e->colour, e->unit);
 		}
@@ -210,18 +263,23 @@ packed_attach(GLint texture, IOSurfaceRef surface, BOOL inverted)
 	if (!fits) {
 		return packed_fill(texture, surface, inverted);         /* (says why not) */
 	}
-	for (at = 0; at < 8 && packed_wait[at].texture != 0; at++) {
+	for (at = 0; at < PACKED_N && packed_wait[at].texture != 0; at++) {
 	}
-	if (at == 8) {
-		at = next++ % 8;                /* (one that was never drawn makes room) */
+	if (at == PACKED_N) {
+		at = next++ % PACKED_N;         /* (one makes room: one that has its picture, the longest not drawn, if any) */
+		for (unsigned i = 0; i < PACKED_N; i++) {
+			if (packed_wait[i].made && (!packed_wait[at].made || packed_wait[i].looked < packed_wait[at].looked)) {
+				at = i;
+			}
+		}
 	} else {
 		packed_waiting++;
 	}
-	packed_wait[at] = (struct packed_wait){ (GLuint)texture, IOSurfaceGetID(surface), inverted, packed_e };
+	packed_wait[at] = (struct packed_wait){ (GLuint)texture, IOSurfaceGetID(surface), inverted, packed_e, false, 0, 0 };
 	packed_put_off++;
 	if (said++ < 8 || packed_put_off % 64 == 0) {
 		say("redwood-gl: -attachImage: texture %d is packed IOSurface %u: its picture is made if it is drawn (%u put off so "
-		    "far, %u made)@NL@", texture, IOSurfaceGetID(surface), packed_put_off, packed_made);
+		    "far, %u made, %u made again)@NL@", texture, IOSurfaceGetID(surface), packed_put_off, packed_made, packed_remade);
 	}
 	return true;
 }
