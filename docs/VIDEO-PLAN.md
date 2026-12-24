@@ -559,7 +559,7 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   drawn by the window server, 11 drawn again), 108 ms without (none drawn; runs q22e90 / q22e91).
   The build with it by default: 96 ms; `glluma=1`: 204 ms, 7 of 8 drawn, 12 drawn again (runs q22e92 / q22e93).
   How it was found: the slow fades came only in boots where the sensor hub lists the light sensor (it is missing
-  in most warm boots: an open fault of the sensors), which looked like a matter of temperature or of the time the phone
+  in most warm boots until xnu 1608, see PLAN.md), which looked like a matter of temperature or of the time the phone
   had been off; `lv:snsfake`, iOS's temperature readings and idle time were each tried and ruled out.
   1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:

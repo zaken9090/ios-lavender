@@ -143,7 +143,12 @@ one per sensor, like Android's sensors.ssc.so). Accel 10-50 Hz and gyro up to 10
 ReportInterval; light and prox run at a fixed lv_sns_lphz (5 Hz) from SMGR's start, because SMGR takes them only in
 the client's first burst right behind an accel add (later adds are refused or silent, LEFTOVERS). Light reads 24-42 lux
 indoors with ALS_FACTOR (registry item 106) set to 100 by tools/mksnsreg.py (0 gave 0 lux); backboardd logs
-"ALS first event" and "Proximity first event". PROX_LIGHT missing from the ADSP's list (1 boot in 6) is asked again.
+"ALS first event" and "Proximity first event". PROX_LIGHT was missing from the ADSP's list in most boots of a warm phone (battery at 41 C and more: 0 of 63
+boots had it; at 38 C and less 7 of 8): the hub finds its sensors anew at every start, switching each one's supply on,
+waiting the configured time (5.7 ms for this chip) and reading its id once. Android's device tree keeps that supply,
+PM660L L3, always on; here the hub was its only voter, so the chip had 5.7 ms from power-on. xnu 1608 (mk_snsrail.py,
+`lv_sns_rail=0` off) votes L3 on at the hub's own 3.0 V before the ADSP starts: 3 of 3 boots at 41-43 C have the sensor
+at the first query (runs q22e97-99). The repeated query of 1292 stays as a net.
 SpringBoard's IONameMatch "als" finds nothing, as on the iPhone X (no such node in D22AP; ALS comes from the AOP). Open: auto-brightness, rotation and the call
 proximity need the user's check (MANUAL-CHECKS item 10); ADSP power with light/prox always on not measured.
 
