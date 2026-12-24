@@ -1,13 +1,13 @@
-From 9f71fa5f4324954c4f12b751f473ade845fcccbf Mon Sep 17 00:00:00 2001
+From 32e634fb2438a4e8f5494ea5574766b138919ff3 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 24 Dec 2026 16:01:26 +0000
+Date: Thu, 24 Dec 2026 16:30:45 +0000
 Subject: [PATCH] lavender DIAG: who reads a camera picture while it is written
 
 ---
  bsd/dev/sweet_cam.c                   | 102 +++++++++-
- iokit/Kernel/arm/LavenderIsp.cpp      | 259 ++++++++++++++++++++++++++
- iokit/Kernel/arm/LavenderM2Scaler.cpp |  25 +++
- 3 files changed, 385 insertions(+), 1 deletion(-)
+ iokit/Kernel/arm/LavenderIsp.cpp      | 269 ++++++++++++++++++++++++++
+ iokit/Kernel/arm/LavenderM2Scaler.cpp |  29 +++
+ 3 files changed, 399 insertions(+), 1 deletion(-)
 
 diff --git a/bsd/dev/sweet_cam.c b/bsd/dev/sweet_cam.c
 index 332dccd..9f8fbae 100644
@@ -166,10 +166,10 @@ index 332dccd..9f8fbae 100644
  	c2_stop();                              /* lavender (mk_cam2.py) */
  	vf_stop();                              /* lavender (mk_vfepix.py) */
 diff --git a/iokit/Kernel/arm/LavenderIsp.cpp b/iokit/Kernel/arm/LavenderIsp.cpp
-index 99b90de..4433e5c 100644
+index 99b90de..2ccca7e 100644
 --- a/iokit/Kernel/arm/LavenderIsp.cpp
 +++ b/iokit/Kernel/arm/LavenderIsp.cpp
-@@ -1186,6 +1186,195 @@ extern "C" uint32_t lv_cam_vfe_enabled(void);
+@@ -1186,6 +1186,201 @@ extern "C" uint32_t lv_cam_vfe_enabled(void);
  extern "C" void lv_cam_vfe_want(uint32_t w, uint32_t h, uint32_t x, uint32_t y, uint32_t cw, uint32_t ch, uint32_t full);
  extern "C" void lv_cam_vfe_colour(const int32_t m[9], uint32_t wr, uint32_t wb, uint32_t dg);
  extern "C" int lv_cam_vfe_frame(uint64_t *pa, uint32_t *w, uint32_t *h, uint32_t *seq);
@@ -187,11 +187,13 @@ index 99b90de..4433e5c 100644
 +	uint32_t r[DG_ROWS];
 +	uint16_t m[DG_ROWS];                    /* the 64 bytes' sum */
 +};
-+static uint32_t s_dg_gain32, s_dg_dgain, s_dg_step[3], s_dg_stold[3];
-+static struct dg_sig s_dg_sig[3][DG_KEEP];
-+static uint32_t s_dg_n[3], s_dg_part[3], s_dg_whole[3], s_dg_told[3], s_dg_tmp[DG_ROWS], s_dg_moved;
-+static uint64_t s_dg_live[3];
-+static const char *const s_dg_name[3] = { "VFE0's frame as taken", "the CPP's picture at the scaler", "the raw frame" };
++static uint32_t s_dg_gain32, s_dg_dgain, s_dg_step[7], s_dg_stold[7];
++static struct dg_sig s_dg_sig[7][DG_KEEP];
++static uint32_t s_dg_n[7], s_dg_part[7], s_dg_whole[7], s_dg_told[7], s_dg_tmp[DG_ROWS], s_dg_moved;
++static uint64_t s_dg_live[7];
++static const char *const s_dg_name[7] = { "VFE0's frame as taken", "the CPP's picture at the scaler", "the raw frame",
++	"the 12 MP picture as made", "the 12 MP picture at the scaler", "the 1008 wide picture at the scaler",
++	"the 504 wide picture at the scaler" };
 +
 +/* 4 x 16 bytes of a row at 1/8, 3/8, 5/8, 7/8 of it; 0: all of them one value */
 +static uint32_t
@@ -229,7 +231,11 @@ index 99b90de..4433e5c 100644
 +extern "C" void
 +lv_diag_rows(uint32_t where, uint64_t key, const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h)
 +{
-+	if (where > 2 || h > DG_ROWS || h < 480 || w < 640) {
++	if (h > DG_ROWS) {                      /* (12 MP: every second row) */
++		h /= 2;
++		bpr *= 2;
++	}
++	if (where > 6 || h > DG_ROWS || h < 256 || w < 320) {
 +		return;
 +	}
 +	const uint32_t n = ++s_dg_n[where];
@@ -365,7 +371,7 @@ index 99b90de..4433e5c 100644
  extern "C" uint32_t lv_cam_cpp_enabled(void);         /* lavender (mk_cpp.py): the camera post processor */
  extern "C" bool lv_cam_cpp_begin(const uint64_t pl[4], const uint32_t st[2], uint32_t W, uint32_t H, uint32_t dg);
  extern "C" bool lv_cam_cpp_end(void);
-@@ -1634,6 +1823,12 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+@@ -1634,6 +1829,12 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
  		s_vfe_neon++;
  		return false;
  	}
@@ -378,7 +384,7 @@ index 99b90de..4433e5c 100644
  	if (seq == s_vfe_lastseq) {                     /* lavender (mk_isplock.py) */
  		s_vfe_dup++;
  	} else if (seq - s_vfe_lastseq < 16) {
-@@ -1668,6 +1863,30 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+@@ -1668,6 +1869,30 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
  	const uint32_t coff = lv_cam_vfe_chroma(fw, fh);
  	const uint8_t *const srcc = src + coff;
  	const bool rot = front && s_front_rot != 0;
@@ -409,7 +415,7 @@ index 99b90de..4433e5c 100644
  	static uint64_t faded_pa;               /* (mk_darkfade.py) a frame taken twice is done once */
  	static uint32_t faded_seq;
  	if (faded_pa != pa || faded_seq != seq) {
-@@ -1690,6 +1909,12 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+@@ -1690,6 +1915,12 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
  			sweet_dcache_flush((vm_offset_t)(va + yp->offset), yp->bytesPerRow * H);
  			sweet_dcache_flush((vm_offset_t)(va + cp->offset), cp->bytesPerRow * H / 2);
  			cpp = lv_cam_cpp_begin(pl, st, sw, sh, s_cam_dg);
@@ -422,7 +428,7 @@ index 99b90de..4433e5c 100644
  		} else {
  			const uint32_t k = s_cpp_cur ^= 1;
  			const uint64_t pl[4] = { pa, pa + coff, s_cpp_pa[k], s_cpp_pa[k] + (uint64_t)sw * sh };
-@@ -1835,6 +2060,40 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
+@@ -1835,6 +2066,43 @@ isp_vfe_fill(const uint8_t *raw, uint32_t rw, uint32_t rh, uint32_t rs, uint32_t
  			sweet_dcache_flush((vm_offset_t)srcc, fw * fh / 2);
  		}
  	}
@@ -452,6 +458,9 @@ index 99b90de..4433e5c 100644
 +			    "rows with detail a frame); the CPP's pictures at the scaler %u (old rows in %u, whole again %u, %llu rows)",
 +			    s_dg_n[0], s_dg_part[0], s_dg_whole[0], s_dg_moved, s_dg_n[0] ? s_dg_live[0] / s_dg_n[0] : 0, s_dg_n[1],
 +			    s_dg_part[1], s_dg_whole[1], s_dg_n[1] ? s_dg_live[1] / s_dg_n[1] : 0);
++			LOG("DIAG tear: 12 MP: made %u (old rows in %u, whole again %u), at the scaler %u (%u, %u); 1008 wide at the scaler %u "
++			    "(%u, %u); 504 wide %u (%u, %u)", s_dg_n[3], s_dg_part[3], s_dg_whole[3], s_dg_n[4], s_dg_part[4], s_dg_whole[4],
++			    s_dg_n[5], s_dg_part[5], s_dg_whole[5], s_dg_n[6], s_dg_part[6], s_dg_whole[6]);
 +			LOG("DIAG tear: marks: the buffer given at a start of frame, at that frame's end: untouched %u; written from the top %u; "
 +			    "from a 16th on: %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u; raw frames %u, the frame's end in the given buffer %u",
 +			    st1[21], st1[5], st1[6], st1[7], st1[8], st1[9], st1[10], st1[11], st1[12], st1[13], st1[14], st1[15], st1[16],
@@ -463,8 +472,16 @@ index 99b90de..4433e5c 100644
  	for (int k = 0; !direct && k < (s_job.va2 != NULL ? 2 : 1); k++) {
  		uint8_t *dva = k ? s_job.va2 : va;
  		const struct sweet_surface_plane *dy = k ? s_job.yp2 : yp, *dc = k ? s_job.cp2 : cp;
+@@ -2464,6 +2732,7 @@ isp_pp_out(uint32_t k, const uint32_t geo[7], uint8_t *dv, const struct sweet_su
+ 	}
+ 	s_pp.f_sum += f1 - f0;
+ 	s_pp.w_sum2 += mach_absolute_time() - f1;
++	lv_diag_rows(3, (uint64_t)(uintptr_t)dv, dv + yp->offset, yp->bytesPerRow, W, H);      /* DIAG (mk_diag_tearwho.py) */
+ 	if (s_pp.n == 1) {
+ 		LOG("pano pipe: %ux%u (%u used) -> %ux%u, %u band threads", w, h, uw, W, H, s_band_threads);
+ 	}
 diff --git a/iokit/Kernel/arm/LavenderM2Scaler.cpp b/iokit/Kernel/arm/LavenderM2Scaler.cpp
-index 6718e34..c62e934 100644
+index 6718e34..b997ae6 100644
 --- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
 +++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
 @@ -20,6 +20,10 @@ extern "C" void lv_m2s_start(void);
@@ -499,7 +516,18 @@ index 6718e34..c62e934 100644
  		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
  			sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);
  		}
-@@ -1139,6 +1151,19 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+@@ -1031,6 +1043,10 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ 			}
+ 			d.va = db;
+ 		}
++		if (s.kind == M2_YUV420 && s.s->planeCount >= 2 && !(s.w >= 1200 && s.h <= 1600)) {     /* DIAG (mk_diag_tearwho.py) */
++			lv_diag_rows(s.h > 1600 ? 4 : s.h > 600 ? 5 : 6, (uint64_t)(uintptr_t)s.s, s.va + s.s->planes[0].offset,
++			    s.s->planes[0].bytesPerRow, s.w, s.h);
++		}
+ 		uint64_t t1 = mach_absolute_time();
+ 		/* the same size, same format, whole surfaces (the camera's rotation): bytes moved, no filter */
+ 		bool plain = s.kind == M2_YUV420 && d.kind == M2_YUV420 &&
+@@ -1139,6 +1155,19 @@ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
  			}
  			d.va = dva;
  		}

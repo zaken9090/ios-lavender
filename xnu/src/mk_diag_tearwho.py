@@ -16,7 +16,8 @@ And a step of the brightness along the rows against the picture before (blocks o
 side, 12 % between the sides): a setting that took hold in the middle of a frame. Every change of the sensor's and the
 digital gain is told with its frame (the first 300).
 
-The raw frame (the RDI's) gets the same two looks.
+The raw frame (the RDI's) gets the same two looks (lv_diag_raw=1), and so do Panorama's 12 MP picture as the pipe
+made it and the pictures the Camera application's reductions read (4032, 1008 and 504 wide).
 
 usage: python mk_diag_tearwho.py XNU_TREE (after mk_vfepp.py)
 """
@@ -198,11 +199,13 @@ struct dg_sig {
 	uint32_t r[DG_ROWS];
 	uint16_t m[DG_ROWS];                    /* the 64 bytes' sum */
 };
-static uint32_t s_dg_gain32, s_dg_dgain, s_dg_step[3], s_dg_stold[3];
-static struct dg_sig s_dg_sig[3][DG_KEEP];
-static uint32_t s_dg_n[3], s_dg_part[3], s_dg_whole[3], s_dg_told[3], s_dg_tmp[DG_ROWS], s_dg_moved;
-static uint64_t s_dg_live[3];
-static const char *const s_dg_name[3] = { "VFE0's frame as taken", "the CPP's picture at the scaler", "the raw frame" };
+static uint32_t s_dg_gain32, s_dg_dgain, s_dg_step[7], s_dg_stold[7];
+static struct dg_sig s_dg_sig[7][DG_KEEP];
+static uint32_t s_dg_n[7], s_dg_part[7], s_dg_whole[7], s_dg_told[7], s_dg_tmp[DG_ROWS], s_dg_moved;
+static uint64_t s_dg_live[7];
+static const char *const s_dg_name[7] = { "VFE0's frame as taken", "the CPP's picture at the scaler", "the raw frame",
+	"the 12 MP picture as made", "the 12 MP picture at the scaler", "the 1008 wide picture at the scaler",
+	"the 504 wide picture at the scaler" };
 
 /* 4 x 16 bytes of a row at 1/8, 3/8, 5/8, 7/8 of it; 0: all of them one value */
 static uint32_t
@@ -240,7 +243,11 @@ dg_row(const uint8_t *p, uint32_t w, uint16_t *sum = NULL)
 extern "C" void
 lv_diag_rows(uint32_t where, uint64_t key, const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h)
 {
-	if (where > 2 || h > DG_ROWS || h < 480 || w < 640) {
+	if (h > DG_ROWS) {                      /* (12 MP: every second row) */
+		h /= 2;
+		bpr *= 2;
+	}
+	if (where > 6 || h > DG_ROWS || h < 256 || w < 320) {
 		return;
 	}
 	const uint32_t n = ++s_dg_n[where];
@@ -467,6 +474,9 @@ dg_again(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h, uint32_t seq)
 			    "rows with detail a frame); the CPP's pictures at the scaler %u (old rows in %u, whole again %u, %llu rows)",
 			    s_dg_n[0], s_dg_part[0], s_dg_whole[0], s_dg_moved, s_dg_n[0] ? s_dg_live[0] / s_dg_n[0] : 0, s_dg_n[1],
 			    s_dg_part[1], s_dg_whole[1], s_dg_n[1] ? s_dg_live[1] / s_dg_n[1] : 0);
+			LOG("DIAG tear: 12 MP: made %u (old rows in %u, whole again %u), at the scaler %u (%u, %u); 1008 wide at the scaler %u "
+			    "(%u, %u); 504 wide %u (%u, %u)", s_dg_n[3], s_dg_part[3], s_dg_whole[3], s_dg_n[4], s_dg_part[4], s_dg_whole[4],
+			    s_dg_n[5], s_dg_part[5], s_dg_whole[5], s_dg_n[6], s_dg_part[6], s_dg_whole[6]);
 			LOG("DIAG tear: marks: the buffer given at a start of frame, at that frame's end: untouched %u; written from the top %u; "
 			    "from a 16th on: %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u; raw frames %u, the frame's end in the given buffer %u",
 			    st1[21], st1[5], st1[6], st1[7], st1[8], st1[9], st1[10], st1[11], st1[12], st1[13], st1[14], st1[15], st1[16],
@@ -478,7 +488,27 @@ dg_again(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h, uint32_t seq)
 '''),
 ])
 
+edit('/iokit/Kernel/arm/LavenderIsp.cpp', [
+    ('''	s_pp.f_sum += f1 - f0;
+	s_pp.w_sum2 += mach_absolute_time() - f1;
+''', '''	s_pp.f_sum += f1 - f0;
+	s_pp.w_sum2 += mach_absolute_time() - f1;
+	lv_diag_rows(3, (uint64_t)(uintptr_t)dv, dv + yp->offset, yp->bytesPerRow, W, H);      /* DIAG (mk_diag_tearwho.py) */
+'''),
+])
+
 edit('/iokit/Kernel/arm/LavenderM2Scaler.cpp', [
+    ('''			d.va = db;
+		}
+		uint64_t t1 = mach_absolute_time();
+''', '''			d.va = db;
+		}
+		if (s.kind == M2_YUV420 && s.s->planeCount >= 2 && !(s.w >= 1200 && s.h <= 1600)) {     /* DIAG (mk_diag_tearwho.py) */
+			lv_diag_rows(s.h > 1600 ? 4 : s.h > 600 ? 5 : 6, (uint64_t)(uintptr_t)s.s, s.va + s.s->planes[0].offset,
+			    s.s->planes[0].bytesPerRow, s.w, s.h);
+		}
+		uint64_t t1 = mach_absolute_time();
+'''),
     ('''extern "C" void *topaz_gpu_pool_cached(uint64_t pa);      /* TopazAdreno.cpp (mk_fbyuv.py) */
 ''', '''extern "C" void *topaz_gpu_pool_cached(uint64_t pa);      /* TopazAdreno.cpp (mk_fbyuv.py) */
 /* DIAG (mk_diag_tearwho.py), LavenderIsp.cpp */
