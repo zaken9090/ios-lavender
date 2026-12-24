@@ -520,7 +520,26 @@ Rules: tunables are boot-args with defaults; the Venus firmware stays on the pho
   the layer at the tap, the stream stops later). The stand-in now asks the kernel which 8-bit picture stands for the
   surface (values "lv-twin-ask" / "lv-twin") and fills the texture from it. Refusals 0; the upside-down picture in
   the first screenshot after the tap: 1 of 9 switches (before: about every second one); screen frames in the second
-  after a start as before but for Slo-mo's (50 against 60, with the Gold cores held at 1113 MHz). 1466 (mk_torchlevel.py): PM660L takes the torch target
+  after a start as before but for Slo-mo's (50 against 60, with the Gold cores held at 1113 MHz).
+  **Userland patch_packedlazy.py (glpackedlazy) and patch_scanfirst.py (glscanfirst), the same transition:**
+  filling such a texture costs 7-11 ms for the BGRA picture and 13-64 ms for the upload, and at every switch into
+  Video, Slo-mo or Time-lapse CoreAnimation attaches the new session's first four pictures - and draws none of them
+  (the full call trace of a switch: each texture bound once, for the attach). What it needs is the answer. An
+  attach now only notes the texture and the surface's id; the picture is made when the texture is found bound at a
+  draw or is put into a framebuffer, and a texture deleted, attached again or given other contents is forgotten.
+  The six frames from a session's first attach, in the middle of the fade: 184 -> 103 ms (31 -> 17 ms a frame, the
+  worst 68 -> 26; four switches each, runs q22e44 / q22e56). The snapshot of the way back is now made from the
+  preview's picture of that moment, not from the first one of the session.
+  That way back (Video -> Photo) then showed black where the blurred snapshot belongs, at most switches; before, at
+  some. The snapshot is a surface the window server makes for itself, 1125 x 2000 out of the 16:9 modes (1125 x
+  1500 out of Photo): big enough for the kernel to give it GPU pool memory when the pool has 9.5 MB in one piece,
+  and a pool surface that big was taken for a display frame - its picture went to a spare scanout surface that
+  nobody shows, and CoreAnimation read the snapshot's own memory: zeroes. (With `glsnaplog=1`, run q22e53: the two
+  snapshots without a copy into their own memory are the two black ones.) The display's surfaces are drawn frame
+  after frame, a snapshot once: the first frame drawn into a surface now goes into its own memory, scanout
+  surfaces are used from its second frame on. Frames held 300-500 ms after the tap, five switches: live picture,
+  blurred snapshot, cross-fade into the new mode; none black (run q22e58; before, with the lazy textures: 13 of 21 in five runs).
+  1466 (mk_torchlevel.py): PM660L takes the torch target
   current only at enable; a new level now switches the channels off, writes it and on again (90 mA after 15 mA:
   sensor gain 0x188 -> 0x9f, as a fresh 90 mA start). 1467 (mk_vencqp.py, lv_venc_qpmin/qpmax): Venus' VBR got the
   bit rate alone and swung to its maximum QP (P frames of 3 KB, an I frame of 25 KB, PSNR ~23 dB against the input,

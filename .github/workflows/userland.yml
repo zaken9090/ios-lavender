@@ -89,6 +89,8 @@ jobs:
           python3 userland/gpu/patch_botrim.py work/gpu/eagl.c
           python3 userland/gpu/patch_ctxref.py work/gpu/eagl.c
           python3 userland/gpu/patch_packedattach.py work/gpu/eagl.c
+          python3 userland/gpu/patch_packedlazy.py work/gpu/eagl.c
+          python3 userland/gpu/patch_scanfirst.py work/gpu/eagl.c
           python3 userland/gpu/patch_planeshare.py work/gpu
           python3 userland/gpu/patch_bbdnano.py work/gpu/bbd_wrap.c
           # Mesa patches of this repo (threaded context for OSMesa + a5xx fixes), applied with the base's by mk-mesa-mac.sh

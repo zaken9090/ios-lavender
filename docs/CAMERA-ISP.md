@@ -423,7 +423,8 @@ From the user's report on the kernel with 1597 (the picture trembles in Slo-mo a
   are now the mode's own; a tap ends that as it ends the keeping.
   The same tour on the patched kernel: 4 moves - the climb the gain is learned from, the tap, and the two starts after
   the tap, whose lock was measured in the tap's window - and none at Portrait; Photo <-> Video kept 7 times of 7, the
-  measured number within 2 % of the expected one. `lv_af_gain=0`: as before.
+  measured number within 2 % of the expected one. Six taps a second after six changes of mode: six climbs, as with
+  1604. `lv_af_gain=0`: as before.
 - **That manual session was a hot one.** It began at a battery temperature of 45-46 C after an hour of test runs: iOS
   cut the package power target from 3.6 to 1.2 W and the Gold cores stood at 1113 MHz in half of the seconds. "The
   camera works worse" was that, not the kernel. A manual check needs a phone that has cooled.
@@ -436,3 +437,7 @@ Regression on 1604 + 1605 (the same three runs, a hot phone: battery 46 C): no r
 of the capture run; the series take 268-277 ms as in older runs, which stayed just under the limit. That run ended in
 Slo-mo, not Time-lapse (two of three mode taps after the second series were not taken), so it has 12 stills and no
 time-lapse ones; not repeated on a cool phone yet.
+
+Regression on 1606 and the userland's lazy packed textures and first-frame rule (docs/VIDEO-PLAN.md; the same three
+runs, battery 44-46 C, at night with the flash badge lit: photos are single flash stills, no series): no restart, no
+tick complaint, Slo-mo at 60.0, Portrait 16.7-17.0 on the screen.
