@@ -78,10 +78,12 @@ extern "C" int lv_chg_icl(unsigned ma);                 /* bsd/dev/sweet_usb.c (
 			kind = external && (done & 1u) ? (uint8_t)(kind & 0x1fu) : 0;
 			warm = fTenths >= (int)hot || (warm && fTenths > (int)hot - 20);
 			const unsigned lim = warm ? 500 : (kind & 0x08u) ? dcp : (kind & 0x04u) ? 1500 : (kind & 0x12u) ? 1000 : 500;
-			if (settle && lv_pmic_byte(0, 0x1607, &got) == 0) {
+			if (kind != 0 && lv_pmic_byte(0, 0x1607, &got) == 0) {   /* what the charger's own search (AICL) allows now */
 				icl_settled = got * 25u;
-				IOLog("SWEET BATTERY: adapter kind %#x, input limit %u mA: the charger settled at %u mA\\n", icl_kind, icl_ma,
-				    icl_settled);
+				if (settle) {
+					IOLog("SWEET BATTERY: adapter kind %#x, input limit %u mA: the charger settled at %u mA\\n", icl_kind, icl_ma,
+					    icl_settled);
+				}
 			}
 			settle = false;
 			if (lim != cur) {

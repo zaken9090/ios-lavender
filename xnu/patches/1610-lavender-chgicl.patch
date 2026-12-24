@@ -1,13 +1,13 @@
-From c2598617fdb0e2f0b6cba1fc6416b49372583250 Mon Sep 17 00:00:00 2001
+From d898ea043c066a37350740b59dd42c155c3e7b16 Mon Sep 17 00:00:00 2001
 From: lv <lv@localhost>
-Date: Thu, 24 Dec 2026 10:35:14 +0000
+Date: Thu, 24 Dec 2026 11:15:18 +0000
 Subject: [PATCH] lavender: the charger's input current follows the kind of
  adapter
 
 ---
  bsd/dev/sweet_usb.c               | 10 +++++++
- iokit/Kernel/arm/SweetBattery.cpp | 45 +++++++++++++++++++++++++++++++
- 2 files changed, 55 insertions(+)
+ iokit/Kernel/arm/SweetBattery.cpp | 47 +++++++++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+)
 
 diff --git a/bsd/dev/sweet_usb.c b/bsd/dev/sweet_usb.c
 index 0da6554..c1ff4a8 100644
@@ -31,7 +31,7 @@ index 0da6554..c1ff4a8 100644
  lv_chg_set(bool suspend)
  {
 diff --git a/iokit/Kernel/arm/SweetBattery.cpp b/iokit/Kernel/arm/SweetBattery.cpp
-index 6a8c5f5..292c016 100644
+index 6a8c5f5..a5b822d 100644
 --- a/iokit/Kernel/arm/SweetBattery.cpp
 +++ b/iokit/Kernel/arm/SweetBattery.cpp
 @@ -16,6 +16,7 @@
@@ -42,7 +42,7 @@ index 6a8c5f5..292c016 100644
  /* bsd/dev/sweet_i2c1.c: topaz battery bus (QUP0 SE1) */
  extern "C" int sweet_i2c1_init(void);
  extern "C" int sweet_cpufreq_max(void);    /* bsd/dev/sweet_cpufreq.c */
-@@ -529,11 +530,55 @@ SweetBattery::pollLavender(void)
+@@ -529,11 +530,57 @@ SweetBattery::pollLavender(void)
  	fTenths = ((kelvin4 + 2) / 4 - 273) * 10;
  	sweet_batt_tenths_now = fTenths;
  	fDesign = 4000;
@@ -66,10 +66,12 @@ index 6a8c5f5..292c016 100644
 +			kind = external && (done & 1u) ? (uint8_t)(kind & 0x1fu) : 0;
 +			warm = fTenths >= (int)hot || (warm && fTenths > (int)hot - 20);
 +			const unsigned lim = warm ? 500 : (kind & 0x08u) ? dcp : (kind & 0x04u) ? 1500 : (kind & 0x12u) ? 1000 : 500;
-+			if (settle && lv_pmic_byte(0, 0x1607, &got) == 0) {
++			if (kind != 0 && lv_pmic_byte(0, 0x1607, &got) == 0) {   /* what the charger's own search (AICL) allows now */
 +				icl_settled = got * 25u;
-+				IOLog("SWEET BATTERY: adapter kind %#x, input limit %u mA: the charger settled at %u mA\n", icl_kind, icl_ma,
-+				    icl_settled);
++				if (settle) {
++					IOLog("SWEET BATTERY: adapter kind %#x, input limit %u mA: the charger settled at %u mA\n", icl_kind, icl_ma,
++					    icl_settled);
++				}
 +			}
 +			settle = false;
 +			if (lim != cur) {
