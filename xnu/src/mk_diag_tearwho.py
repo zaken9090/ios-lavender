@@ -12,6 +12,9 @@ Also: start-of-frame interrupts that came with the end of frame in one status wo
 And what the picture holds, whoever is at fault: a signature of every row (64 bytes of it; the noise makes it one of a
 kind) of the hardware frame as the tick takes it, of the same buffer when the CPP is done, and of the CPP's picture
 as the scaler reads it. Rows whose signature is that of one of the six pictures before: an old picture's rows.
+And a step of the brightness along the rows against the picture before (blocks of 16 rows; four blocks alike on each
+side, 12 % between the sides): a setting that took hold in the middle of a frame. Every change of the sensor's and the
+digital gain is told with its frame (the first 300).
 
 usage: python mk_diag_tearwho.py XNU_TREE (after mk_bandjob.py)
 """
@@ -105,16 +108,19 @@ struct dg_sig {
 	uint64_t key;
 	uint32_t n, h, set, live;
 	uint32_t r[DG_ROWS];
+	uint16_t m[DG_ROWS];                    /* the 64 bytes' sum */
 };
+static uint32_t s_dg_gain32, s_dg_dgain, s_dg_step[2], s_dg_stold[2];
 static struct dg_sig s_dg_sig[2][DG_KEEP];
 static uint32_t s_dg_n[2], s_dg_part[2], s_dg_whole[2], s_dg_told[2], s_dg_tmp[DG_ROWS], s_dg_moved;
 static uint64_t s_dg_live[2];
 
 /* 4 x 16 bytes of a row at 1/8, 3/8, 5/8, 7/8 of it; 0: all of them one value */
 static uint32_t
-dg_row(const uint8_t *p, uint32_t w)
+dg_row(const uint8_t *p, uint32_t w, uint16_t *sum = NULL)
 {
 	uint64_t h = 0x9e3779b97f4a7c15ull, first = 0;
+	uint32_t sm = 0;
 	bool flat = true;
 	for (uint32_t k = 0; k < 4; k++) {
 		const uint8_t *q = p + (((uint64_t)(w - 16) * (2 * k + 1) / 8) & ~15ull);
@@ -125,10 +131,16 @@ dg_row(const uint8_t *p, uint32_t w)
 			first = a;
 		}
 		flat = flat && a == first && b == first;
+		for (uint32_t i = 0; i < 16; i++) {
+			sm += q[i];
+		}
 		h = (h ^ a) * 0xff51afd7ed558ccdull;
 		h ^= h >> 29;
 		h = (h ^ b) * 0xc4ceb9fe1a85ec53ull;
 		h ^= h >> 31;
+	}
+	if (sum != NULL) {
+		*sum = (uint16_t)sm;
 	}
 	if (flat && first == (first & 0xff) * 0x0101010101010101ull) {
 		return 0;
@@ -150,10 +162,67 @@ lv_diag_rows(uint32_t where, uint64_t key, const uint8_t *y, uint32_t bpr, uint3
 	me->h = h;
 	me->live = 0;
 	for (uint32_t i = 0; i < h; i++) {
-		me->r[i] = dg_row(y + (uint64_t)i * bpr, w);
+		me->r[i] = dg_row(y + (uint64_t)i * bpr, w, &me->m[i]);
 		me->live += me->r[i] != 0;
 	}
 	s_dg_live[where] += me->live;
+	{
+		/* the brightness of blocks of 16 rows against the picture before, x1024 */
+		const struct dg_sig *const o = &s_dg_sig[where][(n + DG_KEEP - 1) % DG_KEEP];
+		const uint32_t nb = h / 16;
+		static uint32_t q[DG_ROWS / 16];
+		for (uint32_t k = 0; o->set != 0 && o->h == h && k < nb; k++) {
+			uint32_t a = 0, b = 0;
+			for (uint32_t i = 16 * k; i < 16 * k + 16; i++) {
+				a += me->m[i];
+				b += o->m[i];
+			}
+			q[k] = a < 4096 || b < 4096 ? 0 : (uint32_t)(((uint64_t)a << 10) / b);  /* (darker than 4 of 255: no say) */
+		}
+		uint32_t bk = 0, bd = 0, ba = 0, bb = 0;
+		for (uint32_t k = 4; o->set != 0 && o->h == h && k + 4 <= nb; k++) {
+			uint32_t sa = 0, sb = 0, lo_a = ~0u, hi_a = 0, lo_b = ~0u, hi_b = 0;
+			for (uint32_t i = 0; i < 4; i++) {
+				const uint32_t x = q[k - 4 + i], z = q[k + i];
+				sa += x;
+				sb += z;
+				lo_a = MIN(lo_a, x);
+				hi_a = MAX(hi_a, x);
+				lo_b = MIN(lo_b, z);
+				hi_b = MAX(hi_b, z);
+			}
+			if (lo_a == 0 || lo_b == 0) {
+				continue;
+			}
+			sa /= 4;
+			sb /= 4;
+			const uint32_t d = sa > sb ? sa - sb : sb - sa;
+			if (d * 100 > 12 * MIN(sa, sb) && (hi_a - lo_a) * 100 < 5 * sa && (hi_b - lo_b) * 100 < 5 * sb && d > bd) {
+				bd = d;
+				bk = k;
+				ba = sa;
+				bb = sb;
+			}
+		}
+		if (bd != 0) {
+			s_dg_step[where]++;
+			if (s_dg_stold[where] < 60) {
+				s_dg_stold[where]++;
+				LOG("DIAG tear: %s: picture %u: a step of the brightness at row %u of %u: x%u.%02u above, x%u.%02u below "
+				    "(against the picture before); sensor gain %u/32, digital %u/256", where ? "the CPP's picture at the scaler" :
+				    "VFE0's frame as taken", n, bk * 16, h, ba >> 10, (ba & 1023) * 100 / 1024, bb >> 10, (bb & 1023) * 100 / 1024,
+				    s_dg_gain32, s_dg_dgain);
+				if (s_dg_stold[where] <= 16) {
+					char t[400];
+					uint32_t at = 0;
+					for (uint32_t k = 0; k < nb && at + 5 < sizeof(t); k++) {
+						at += (uint32_t)snprintf(t + at, sizeof(t) - at, "%u ", q[k] * 100 / 1024);
+					}
+					LOG("DIAG tear:   blocks of 16 rows, %% of the picture before: %s", t);
+				}
+			}
+		}
+	}
 	for (uint32_t k = 1; k < DG_KEEP; k++) {
 		const struct dg_sig *const o = &s_dg_sig[where][(n + DG_KEEP - k) % DG_KEEP];
 		if (o->set == 0 || o->h != h) {
@@ -233,7 +302,18 @@ dg_again(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h, uint32_t seq)
 	const uint64_t dg_t0 = mach_absolute_time();
 '''),
     ('''	static uint64_t faded_pa;               /* (mk_darkfade.py) a frame taken twice is done once */
-''', '''	if (dg_new) {                           /* DIAG (mk_diag_tearwho.py): VFE0 wrote it behind the caches */
+''', '''	{                                       /* DIAG (mk_diag_tearwho.py): the gains' changes */
+		static uint32_t told;
+		const uint32_t g32 = lv_cam_gain32();
+		if ((g32 != s_dg_gain32 || s_cam_dg != s_dg_dgain) && told < 300) {
+			told++;
+			LOG("DIAG tear: frame %u (VFE0's %u): sensor gain %u -> %u /32, digital %u -> %u /256", s_dg_n[0] + 1, seq,
+			    s_dg_gain32, g32, s_dg_dgain, (uint32_t)s_cam_dg);
+		}
+		s_dg_gain32 = g32;
+		s_dg_dgain = (uint32_t)s_cam_dg;
+	}
+	if (dg_new) {                           /* DIAG (mk_diag_tearwho.py): VFE0 wrote it behind the caches */
 		sweet_dcache_flush((vm_offset_t)src, fw * sh);
 		lv_diag_rows(0, pa, src, fw, sw, sh);
 	}
@@ -290,6 +370,7 @@ dg_again(const uint8_t *y, uint32_t bpr, uint32_t w, uint32_t h, uint32_t seq)
 			    "rows with detail a frame); the CPP's pictures at the scaler %u (old rows in %u, whole again %u, %llu rows)",
 			    s_dg_n[0], s_dg_part[0], s_dg_whole[0], s_dg_moved, s_dg_n[0] ? s_dg_live[0] / s_dg_n[0] : 0, s_dg_n[1],
 			    s_dg_part[1], s_dg_whole[1], s_dg_n[1] ? s_dg_live[1] / s_dg_n[1] : 0);
+			LOG("DIAG tear: steps of the brightness: VFE0's frames %u, the CPP's pictures %u", s_dg_step[0], s_dg_step[1]);
 		}
 	}
 '''),
