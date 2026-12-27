@@ -1,0 +1,25 @@
+lavender: default IOSurfaceBytesPerElement to 1 for '420f'/'420v' (1614)
+
+com.apple.photos.ImageConversion creates 3024x4032 '420f' (0x34323066)
+IOSurfaces with IOSurfaceBytesPerRow=3024 and no explicit
+IOSurfaceBytesPerElement. SweetSurface.cpp defaulted bytesPerElement to 4,
+so the single-plane check rejected them (3024 < 3024*4 -> 0xe00002c2,
+47 refusals in one session). Read pixelFormat first and default bpe to 1
+for '420f' and '420v'.
+
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -979,10 +979,11 @@ sweet_surface_layout(SweetSurface *s, OSDictionary *props)
+ 	s->width = sweet_dict_u32(props, "IOSurfaceWidth", 0);
+ 	s->height = sweet_dict_u32(props, "IOSurfaceHeight", 0);
+-	s->bytesPerElement = (uint16_t)sweet_dict_u32(props, "IOSurfaceBytesPerElement", 4);
++	s->pixelFormat = sweet_dict_u32(props, "IOSurfacePixelFormat", 0);
++	s->bytesPerElement = (uint16_t)sweet_dict_u32(props, "IOSurfaceBytesPerElement",
++	    (s->pixelFormat == 0x34323066u || s->pixelFormat == 0x34323076u) ? 1 : 4);
+ 	s->elementWidth = (uint8_t)sweet_dict_u32(props, "IOSurfaceElementWidth", 1);
+ 	s->elementHeight = (uint8_t)sweet_dict_u32(props, "IOSurfaceElementHeight", 1);
+-	s->pixelFormat = sweet_dict_u32(props, "IOSurfacePixelFormat", 0);
+ 	/*
+ 	 * (from HackiOS) 10-bit formats a wide-gamut iPhone asks for ('w30r', 'l10r', 'w30R' and
+ 	 * 'b3a8' with its separate alpha plane): neither these surfaces nor the software renderer
