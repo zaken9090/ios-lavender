@@ -1,0 +1,41 @@
+lavender: run 128 MB memcpy benchmark only when lv_ddr_bench=1
+
+Previously 1138/1141 ran IOSleep(2000) and lavender_memcpy_speed() whenever
+lv_ddr_khz or lv_rpm_scale was set, so every boot with lv_rpm_scale=1
+lv_ddr_khz=1804800 spent >2 s running memcpy benchmarks. Gate all three
+measurements strictly on lv_ddr_bench=1 while keeping the RPM bus/clock
+scaling and DDR vote unchanged.
+
+diff --git a/iokit/Kernel/arm/TopazRpm.cpp b/iokit/Kernel/arm/TopazRpm.cpp
+--- a/iokit/Kernel/arm/TopazRpm.cpp
++++ b/iokit/Kernel/arm/TopazRpm.cpp
+@@ -1129,7 +1129,7 @@ lavender_perf_thread(void *arg __unused, wait_result_t wr __unused)
+ 	PE_parse_boot_argn("lv_ddr_khz", &khz, sizeof(khz));
+ 	PE_parse_boot_argn("lv_ddr_bench", &bench, sizeof(bench));
+ 	PE_parse_boot_argn("lv_rpm_scale", &scale, sizeof(scale));
+-	if (bench != 0 || khz != 0 || scale != 0) {
++	if (bench != 0) {
+ 		IOSleep(2000);
+ 		lavender_memcpy_speed("before");
+ 	}
+@@ -1151,14 +1151,16 @@ lavender_perf_thread(void *arg __unused, wait_result_t wr __unused)
+ 		bool sok = bok && topaz_rpm_write(1, 0x306b6c63u /* clk0 */, 2, 0x62616e45u /* Enab */, 1) &&
+ 		    topaz_rpm_write(0, 0x306b6c63u /* clk0 */, 2, 0x62616e45u /* Enab */, 1);
+ 		LOG("LVDDR bus votes %s, RPM clock scaling %s", bok ? "ok" : "FAILED", sok ? "ON" : "not on");
+-		if (khz == 0) {
++		if (bench != 0 && khz == 0) {
+ 			IOSleep(100);
+ 			lavender_memcpy_speed("after scaling on");
+ 		}
+ 	}
+ 	if (khz != 0) {
+ 		bool ok = topaz_rpm_write(0, RPM_MEM_CLK, 0, RPM_KEY_KHZ, khz);
+ 		LOG("LVDDR vote %u kHz -> %s", khz, ok ? "acked" : "FAILED");
+-		IOSleep(100);
+-		lavender_memcpy_speed("after");
++		if (bench != 0) {
++			IOSleep(100);
++			lavender_memcpy_speed("after");
++		}
+ 	}
+ }
