@@ -512,3 +512,9 @@ Estimates (research): stage 1 one to two weeks, stage 2 three to six weeks, stag
   (`lv_bo_trim`, 3000 ms; 0: never); backboardd, which draws all the time and has no memory limit, only with
   `gl_bo_trim=MS`. mediaserverd's footprint before the camera 302 -> 52 MB, after it 108 -> 67 MB; with the camera on as
   before (Photo 295, Portrait 345, Video 126-168). Photos, a Portrait photo, video and the mode tour as before.
+- The photo conversion service (2026-12-27). `com.apple.photos.ImageConversion` aborted in a loop (31 `sig 6` crashes in
+  one live session on `q24f23.img`, spiking `ReportCrash` to 99 % CPU, Gold to 2208 MHz and 44 C) in the same
+  `NeutrinoCore -[NUDevice_iOS initWithName:] + 612` -> `__NUAssertFailHandler` path as `assetsd` and `PhotosPosterProvider`.
+  `~ImageConversion` is in the default `lv_metal_procs` now (`LVMetal.m`). A/B test (`imgconv1.img`, exact same payload as
+  `q24f23.img` with only `cmdline` changed to append `~ImageConversion`): `exec com.apple.photos.ImageConversion` at
+  `t=412270 ms` with 0 crashes across the session (before: 31 aborts).
