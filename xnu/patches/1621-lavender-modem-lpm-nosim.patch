@@ -1,0 +1,90 @@
+lavender: keep modem in LPM (1) when no SIM/USIM is present, ONLINE (0) when SIM is present
+
+With no SIM inserted, modem_mode=0 forces the modem online and keeps CommCenter
+in an endless "Searching..." status-bar animation at 60 fps (~20-24% backboardd
+idle CPU, 7-12% GPU). Defer modem_mode=0 until UIM reports card status:
+set LPM (1) when no SIM/USIM application is present (Wi-Fi stays on, idle Home
+drops to 0 fps / 0% GPU), and ONLINE (0) when a SIM is active or present.
+Boot-arg modem_auto_lpm=0 restores unconditional modem_mode=0.
+
+--- a/iokit/Kernel/arm/TopazModem.cpp
++++ b/iokit/Kernel/arm/TopazModem.cpp
+@@ -1082,6 +1082,29 @@
+ static uint32_t uim_node, uim_port;
+ static uint32_t diag_msgs[3], diag_bytes[3];
+ static bool dms_mode_sent;
++static bool dms_have;
++static uint32_t dms_node, dms_port;
++static int dms_want_mode = -1;
++static const char *dms_want_why;
++
++static void
++dms_set_mode(uint32_t mode, const char *why)
++{
++	if (dms_mode_sent) {
++		return;
++	}
++	if (!dms_have) {
++		dms_want_mode = (int)mode;
++		dms_want_why = why;
++		return;
++	}
++	dms_mode_sent = true;
++	uint8_t set[11] = { 0, 1, 0, 0x2e, 0, 4, 0, 1, 1, 0, (uint8_t)mode };
++	uint8_t get[7] = { 0, 2, 0, 0x2d, 0, 0, 0 };
++	LOG("dms mode: SET_OPERATING_MODE %u (%s) to %u:%x", mode, why, dms_node, dms_port);
++	qrtr_send(QRTR_TYPE_DATA, PORT_DMSC, dms_node, dms_port, set, sizeof(set));
++	qrtr_send(QRTR_TYPE_DATA, PORT_DMSC, dms_node, dms_port, get, sizeof(get));
++}
+ 
+ static void
+ qrtr_rx(const uint8_t *p, uint32_t len)
+@@ -1138,15 +1161,18 @@
+ 				diag_nv_maybe_ask();
+ 			}
+ 		}
+-		if (c->a == 2 && !dms_mode_sent) {              /* DMS: the wanted operating mode, once (mk_modemmode.py) */
+-			uint32_t mode = 0;
+-			dms_mode_sent = true;
+-			if (PE_parse_boot_argn("modem_mode", &mode, sizeof(mode))) {
+-				uint8_t set[11] = { 0, 1, 0, 0x2e, 0, 4, 0, 1, 1, 0, (uint8_t)mode };
+-				uint8_t get[7] = { 0, 2, 0, 0x2d, 0, 0, 0 };
+-				LOG("dms mode: SET_OPERATING_MODE %u to %u:%x", mode, c->c, c->d);
+-				qrtr_send(QRTR_TYPE_DATA, PORT_DMSC, c->c, c->d, set, sizeof(set));
+-				qrtr_send(QRTR_TYPE_DATA, PORT_DMSC, c->c, c->d, get, sizeof(get));
++		if (c->a == 2 && !dms_have) {                   /* DMS: remember endpoint; defer mode=0 until UIM reports SIM */
++			uint32_t mode = 0, auto_lpm = 1;
++			dms_node = c->c;
++			dms_port = c->d;
++			dms_have = true;
++			(void)PE_parse_boot_argn("modem_auto_lpm", &auto_lpm, sizeof(auto_lpm));
++			if (dms_want_mode >= 0) {
++				dms_set_mode((uint32_t)dms_want_mode, dms_want_why);
++			} else if (PE_parse_boot_argn("modem_mode", &mode, sizeof(mode))) {
++				if (mode != 0 || auto_lpm == 0) {
++					dms_set_mode(mode, "boot-arg");
++				}
+ 			}
+ 		}
+ 		if (c->a == 0x0b && !uim_prov_asked) {         /* UIM: activate the GW session if nobody did (mk_uimprov.py) */
+@@ -6982,10 +7008,12 @@
+ 	}
+ 	if (gw != 0xffff) {
+ 		LOG("uim prov: GW primary session already on application %#x", gw);
++		dms_set_mode(0, "SIM active");
+ 		return;
+ 	}
+ 	if (best_slot < 0) {
+ 		LOG("uim prov: no SIM/USIM application on a present card");
++		dms_set_mode(1, "no SIM");
+ 		return;
+ 	}
+ 	uint8_t req[7 + 5 + 3 + 2 + 32];
+@@ -7002,6 +7030,7 @@
+ 	memcpy(req + 5, &body, 2);
+ 	LOG("uim prov: activating the %s application of slot %d as GW primary", best_type == 2 ? "USIM" : "SIM", best_slot);
+ 	qrtr_send(QRTR_TYPE_DATA, PORT_UIMC, uim_node, uim_port, req, n);
++	dms_set_mode(0, "SIM present");
+ }
+ 
+ static bool
