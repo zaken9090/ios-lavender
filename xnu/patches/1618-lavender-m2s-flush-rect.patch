@@ -1,0 +1,65 @@
+lavender: flush only written BGRA row band and skip redundant partial copy in M2S (1618)
+
+CollectionsPoster copies 512x512 and 302x512 tiles into 1326x1326 'BGRA' surfaces
+(9.4 MB allocSize). M2S unconditionally flushed the entire allocSize at the end of
+every transfer and also flushed+memcpy'd the full destination before writing when
+m2s_rect_back() already copies only the modified rectangle back. Add m2s_flush_dest()
+(boot-arg lv_m2s_flush_rect=0 disables) to flush only the written row band and skip
+the redundant pre-copy when m2s_rect_back() handles the partial destination.
+
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -883,6 +883,29 @@
+ 	}
+ }
+ 
++/* lavender (1618): flush only the written row band for partial BGRA destinations (avoids 9.4 MB flush on 512x512 tiles) */
++static void
++m2s_flush_dest(const struct m2pic *d, uint8_t *base, uint32_t dy, uint32_t dh)
++{
++	static int flush_rect = -1;
++	if (flush_rect < 0) {
++		flush_rect = 1;
++		PE_parse_boot_argn("lv_m2s_flush_rect", &flush_rect, sizeof(flush_rect));
++	}
++	if (flush_rect != 0 && d->kind == M2_BGRA && dh > 0 && dh < d->h && d->s->allocSize > 0) {
++		const uint32_t bpr = d->s->planeCount ? d->s->planes[0].bytesPerRow : d->s->bytesPerRow;
++		const uint32_t off = d->s->planeCount ? d->s->planes[0].offset : d->s->offset;
++		const uint64_t start = (uint64_t)off + (uint64_t)dy * bpr;
++		const uint64_t len = (uint64_t)dh * bpr;
++		if (bpr > 0 && start < d->s->allocSize) {
++			const uint64_t clamped = (start + len <= d->s->allocSize) ? len : (d->s->allocSize - start);
++			sweet_dcache_flush((vm_offset_t)(base + start), (unsigned)clamped);
++			return;
++		}
++	}
++	sweet_dcache_flush((vm_offset_t)base, d->s->allocSize);
++}
++
+ static IOReturn
+ m2s_transfer(const uint8_t *rq, const char *who, uint32_t n)
+ {
+@@ -1026,12 +1049,13 @@
+ 				memcpy(sb, s.va, s.s->allocSize);
+ 				s.va = sb;
+ 			}
+-			if (!din && (dx != 0 || dy != 0 || dw != d.w || dh != d.h)) {
++			if (!din && part && !(inplace != 0 && pk == NULL)) {
+ 				sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
+ 				memcpy(db, d.va, d.s->allocSize);       /* what is outside the rectangle stays */
+ 			}
+ 			d.va = db;
+ 		}
++		const uint32_t ody = dy, odh = dh;
+ 		uint64_t t1 = mach_absolute_time();
+ 		/* the same size, same format, whole surfaces (the camera's rotation): bytes moved, no filter */
+ 		bool plain = s.kind == M2_YUV420 && d.kind == M2_YUV420 &&
+@@ -1185,7 +1209,7 @@
+ 			}
+ 			d.va = dva;
+ 		}
+-		sweet_dcache_flush((vm_offset_t)d.va, d.s->allocSize);
++		m2s_flush_dest(&d, d.va, ody, odh);
+ 		if (pk == NULL && s.kind != M2_BGRA && d.kind != M2_BGRA) {
+ 			sweet_surface_label(d.s, s.s);  /* (mk_vidsolo.py) */
+ 		}
