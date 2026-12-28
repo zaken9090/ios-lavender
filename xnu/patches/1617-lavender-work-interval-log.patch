@@ -1,0 +1,50 @@
+lavender: log first ENOTSUP calls in work_interval_ctl (1617, diag)
+
+mediaserverd prints HALS_IOThread.mm:611 Failed to start the workgroup with
+code: -1 - Operation not supported thousands of times per boot. Log the
+first CREATE and unknown operation codes returning ENOTSUP in
+work_interval_ctl to identify whether iOS 16 uses an unhandled op (0x6-0x8).
+
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -39,7 +39,7 @@
+ #include <libkern/libkern.h>
+ 
+ int
+-work_interval_ctl(__unused proc_t p, struct work_interval_ctl_args *uap,
++work_interval_ctl(proc_t p, struct work_interval_ctl_args *uap,
+     __unused int32_t *retval)
+ {
+ 	uint32_t        operation = uap->operation;
+@@ -55,6 +55,15 @@
+ 
+ 	switch (operation) {
+ 	case WORK_INTERVAL_OPERATION_CREATE:
++		{
++			static uint32_t wi_log_c1 = 0;
++			if (wi_log_c1 < 5) {
++				wi_log_c1++;
++				printf("LV WI: ENOTSUP CREATE by %s[%d] id=0x%llx len=%llu\n",
++				    p ? p->p_comm : "?", p ? p->p_pid : -1,
++				    (unsigned long long)uap->work_interval_id, (unsigned long long)uap->len);
++			}
++		}
+ 		return ENOTSUP;
+ 	case WORK_INTERVAL_OPERATION_CREATE2:
+ 		if (uap->arg == USER_ADDR_NULL || uap->work_interval_id != 0) {
+@@ -266,6 +275,15 @@
+ 		break;
+ 
+ 	default:
++		{
++			static uint32_t wi_log_def = 0;
++			if (wi_log_def < 10) {
++				wi_log_def++;
++				printf("LV WI: ENOTSUP op=0x%x by %s[%d] id=0x%llx len=%llu\n",
++				    operation, p ? p->p_comm : "?", p ? p->p_pid : -1,
++				    (unsigned long long)uap->work_interval_id, (unsigned long long)uap->len);
++			}
++		}
+ 		return ENOTSUP;
+ 	}
+ 
