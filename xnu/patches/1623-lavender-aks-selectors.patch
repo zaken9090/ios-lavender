@@ -1,0 +1,73 @@
+lavender: handle AKS selectors 8, 31, 32, and 57 (no-passcode semantics)
+
+iOS 16.7.16 MobileKeyBag maps these four remaining 0xe00002c7 calls to:
+- sel 8  (_aks_lock_device, flag=0) and sel 32 (_aks_lock_device, flag!=0):
+  called by SpringBoard with in 1/0 out 0/0; accept as no-op like
+  kAKSLockBag / kAKSUnlockDevice on a passcode-free unlocked device.
+- sel 31 (_aks_get_configuration / _aks_prederived_is_enabled):
+  called by profiled with in 1/0 out 0/32768; return an empty DER SET
+  (0x31 0x00) so _der_dict_iterate succeeds with no optional keys set.
+- sel 57 (_aks_remote_peer_get_state):
+  called by sharingd with in 1/0 out 0/4096; return an empty DER SET
+  (0x31 0x00) leaving the caller's zeroed state struct intact.
+
+--- a/iokit/Kernel/arm/SweetKeyStore.cpp
++++ b/iokit/Kernel/arm/SweetKeyStore.cpp
+@@ -35,6 +35,7 @@
+ 	kAKSSetSystem        = 5,
+ 	kAKSLoadBag          = 6,
+ 	kAKSGetLockState     = 7,
++	kAKSLockDevice       = 8,
+ 	kAKSUnlockDevice     = 9,
+ 	kAKSWrapKey          = 10,
+ 	kAKSUnwrapKey        = 11,
+@@ -42,10 +43,13 @@
+ 	kAKSLockBag          = 13,
+ 	kAKSGetSystem        = 14,
+ 	kAKSGetDeviceState   = 17,
++	kAKSGetConfiguration = 31,     /* aks_get_configuration / prederived_is_enabled */
++	kAKSLockDeviceNow    = 32,     /* aks_lock_device(..., flag != 0) */
+ 	kAKSGetExtDeviceState = 35,     /* aks_get_extended_device_state */
+ 	kAKSAssertHold       = 26,
+ 	kAKSAssertDrop       = 27,
+ 	kAKSUnloadSessionBags = 55,
++	kAKSRemotePeerGetState = 57,   /* aks_remote_peer_get_state */
+ 	kAKSNotifyStateSet   = 102,
+ 	kAKSNotifyStateIsSet = 103,
+ 	kAKSAssertConsume    = 101,     /* aks_assert_consume */
+@@ -164,6 +168,14 @@
+ 	return sweet_aks_struct_out(args, buf, n);
+ }
+ 
++/* Empty DER SET (0 key/value pairs) for dictionary-returning AKS selectors. */
++static IOReturn
++sweet_aks_empty_dict(IOExternalMethodArguments *args)
++{
++	static const uint8_t empty[2] = { 0x31, 0x00 };
++	return sweet_aks_struct_out(args, empty, sizeof(empty));
++}
++
+ static uint32_t
+ sweet_aks_struct_out_size(IOExternalMethodArguments *args)
+ {
+@@ -188,6 +200,8 @@
+ 	case kAKSOpen:
+ 	case kAKSUnloadBag:
+ 	case kAKSSetSystem:
++	case kAKSLockDevice:
++	case kAKSLockDeviceNow:
+ 	case kAKSUnlockDevice:
+ 	case kAKSUnlockBag:
+ 	case kAKSLockBag:
+@@ -227,6 +241,11 @@
+ 	case kAKSGetExtDeviceState:
+ 		args->scalarOutputCount = 0;
+ 		ret = sweet_aks_device_state(args);
++		break;
++	case kAKSGetConfiguration:
++	case kAKSRemotePeerGetState:
++		args->scalarOutputCount = 0;
++		ret = sweet_aks_empty_dict(args);
+ 		break;
+ 	/*
+ 	 * (from HackiOS) kAKSWrapKey / kAKSUnwrapKey: securityd wraps each keychain item's key with
