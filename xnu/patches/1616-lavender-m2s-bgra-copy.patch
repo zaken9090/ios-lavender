@@ -1,0 +1,46 @@
+lavender: direct row copy for 1:1 unrotated BGRA -> BGRA in M2S (1616)
+
+CollectionsPoster transfers 3 and 7 copy 302x512 'BGRA' -> 'BGRA' rectangles
+through the scalar 64x64 tiled m2s_fetch loop, which converts RGB -> YUV ->
+RGB per pixel and takes ~6.8-6.9 ms work (~10.7 ms total) each. Add a direct
+row-wise memmove fast path for exact 1:1 unrotated BGRA -> BGRA copies.
+
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -1077,6 +1077,27 @@
+ 			}
+ 			dh = 0;
+ 		}
++		/* lavender (1616): 1:1 unrotated BGRA -> BGRA row copy (avoids lossy RGB->YUV->RGB m2s_fetch loop) */
++		bool bgra_copy = dh != 0 && s.kind == M2_BGRA && d.kind == M2_BGRA &&
++		    rot == 0 && tf == 0 && stepx == 0x10000 && stepy == 0x10000 &&
++		    (x0 & 0xffff) == 0 && (y0 & 0xffff) == 0 &&
++		    (x0 >> 16) + dw <= s.w && (y0 >> 16) + dh <= s.h;
++		if (bgra_copy) {
++			const struct sweet_surface_plane *sp = &s.s->planes[0];
++			const uint32_t sbpr = s.s->planeCount ? sp->bytesPerRow : s.s->bytesPerRow;
++			const uint32_t soff = s.s->planeCount ? sp->offset : s.s->offset;
++			const struct sweet_surface_plane *dp = &d.s->planes[0];
++			const uint32_t dbpr = d.s->planeCount ? dp->bytesPerRow : d.s->bytesPerRow;
++			const uint32_t doff = d.s->planeCount ? dp->offset : d.s->offset;
++			const uint32_t sx = x0 >> 16, sy = y0 >> 16;
++			const size_t rowbytes = (size_t)dw * 4;
++			for (uint32_t j = 0; j < dh; j++) {
++				const uint8_t *srow = s.va + soff + (uint64_t)(sy + j) * sbpr + (uint64_t)sx * 4;
++				uint8_t *brow = d.va + doff + (uint64_t)(dy + j) * dbpr + (uint64_t)dx * 4;
++				memmove(brow, srow, rowbytes);
++			}
++			dh = 0;
++		}
+ 		/* 64x64 tiles: a rotation walks the source down a column */
+ 		for (uint32_t tj = 0; tj < dh; tj += 64) {
+ 		for (uint32_t ti = 0; ti < dw; ti += 64) {
+@@ -1170,7 +1191,7 @@
+ 		}
+ 		t_in = t1 - t0;
+ 		t_work = t2 - t1;
+-		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (neon_bgra ? (s.va == cva ? "neon bgra, pool view" : "neon bgra") : (s.va == cva ? "filtered, pool view" : "filtered"));
++		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (neon_bgra ? (s.va == cva ? "neon bgra, pool view" : "neon bgra") : (bgra_copy ? (s.va == cva ? "bgra copy, pool view" : "bgra copy") : (s.va == cva ? "filtered, pool view" : "filtered")));
+ 		if (pk != NULL) {
+ 			pk->showID = d.s->id;           /* (mk_showdone.py) written: now the packed surface is shown as it */
+ 		}
