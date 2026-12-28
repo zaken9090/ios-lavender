@@ -1,0 +1,142 @@
+lavender: NEON fast path for 1:1 full-range NV12 ('420f') -> 'BGRA' in M2S (1615)
+
+CollectionsPoster/EmojiPosterExten/PridePosterExten trigger 512x512 '420f' ->
+'BGRA' 1:1 unrotated copies during boot burst. The scalar 64x64 tiled bilinear
++ BT.601 loop takes ~12.1 ms (~46 ns/px) per tile, causing extension check-in
+timeouts (sig 9, reason ns 7 code 0x3). Add lv_neon_nv12_to_bgra() processing
+16 pixels/iteration with exact integer BT.601/BT.709 coefficients (>> 8, 0xff
+alpha) and scalar tail, gated by s_m2s_neon (boot-arg lv_m2s_neon=0 disables).
+--- a/iokit/Kernel/arm/LavenderM2Neon.h
++++ b/iokit/Kernel/arm/LavenderM2Neon.h
+@@ -71,4 +71,58 @@
+ 	}
+ 	return x;
+ }
++/* 1:1 full-range NV12 ('420f') -> BGRA with caller matrix coefficients (matches m2s_fetch + scalar loop bit-for-bit) */
++static inline void
++lv_neon_nv12_to_bgra(uint8_t *dst, const uint8_t *yrow, const uint8_t *crow, uint32_t w,
++    int kr, int kgu, int kgv, int kb)
++{
++	const uint8x8_t c128 = vdup_n_u8(128);
++	const uint8x16_t a255 = vdupq_n_u8(0xff);
++	const int16_t skr = (int16_t)kr, skgu = (int16_t)kgu, skgv = (int16_t)kgv, skb = (int16_t)kb;
++	uint32_t x = 0;
++	for (; x + 16 <= w; x += 16) {
++		const uint8x16_t yv = vld1q_u8(yrow + x);
++		const uint8x8x2_t uv = vld2_u8(crow + x);
++		const int16x8_t cu = vreinterpretq_s16_u16(vsubl_u8(uv.val[0], c128));
++		const int16x8_t cv = vreinterpretq_s16_u16(vsubl_u8(uv.val[1], c128));
++
++		const int32x4_t db_lo = vshrq_n_s32(vmull_n_s16(vget_low_s16(cu), skb), 8);
++		const int32x4_t db_hi = vshrq_n_s32(vmull_n_s16(vget_high_s16(cu), skb), 8);
++		const int16x8_t db = vcombine_s16(vmovn_s32(db_lo), vmovn_s32(db_hi));
++
++		const int32x4_t dg_lo = vshrq_n_s32(vmlal_n_s16(vmull_n_s16(vget_low_s16(cu), skgu), vget_low_s16(cv), skgv), 8);
++		const int32x4_t dg_hi = vshrq_n_s32(vmlal_n_s16(vmull_n_s16(vget_high_s16(cu), skgu), vget_high_s16(cv), skgv), 8);
++		const int16x8_t dg = vcombine_s16(vmovn_s32(dg_lo), vmovn_s32(dg_hi));
++
++		const int32x4_t dr_lo = vshrq_n_s32(vmull_n_s16(vget_low_s16(cv), skr), 8);
++		const int32x4_t dr_hi = vshrq_n_s32(vmull_n_s16(vget_high_s16(cv), skr), 8);
++		const int16x8_t dr = vcombine_s16(vmovn_s32(dr_lo), vmovn_s32(dr_hi));
++
++		const int16x8x2_t db2 = vzipq_s16(db, db);
++		const int16x8x2_t dg2 = vzipq_s16(dg, dg);
++		const int16x8x2_t dr2 = vzipq_s16(dr, dr);
++
++		const int16x8_t ylo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(yv)));
++		const int16x8_t yhi = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(yv)));
++
++		uint8x16x4_t out;
++		out.val[0] = vcombine_u8(vqmovun_s16(vaddq_s16(ylo, db2.val[0])), vqmovun_s16(vaddq_s16(yhi, db2.val[1])));
++		out.val[1] = vcombine_u8(vqmovun_s16(vsubq_s16(ylo, dg2.val[0])), vqmovun_s16(vsubq_s16(yhi, dg2.val[1])));
++		out.val[2] = vcombine_u8(vqmovun_s16(vaddq_s16(ylo, dr2.val[0])), vqmovun_s16(vaddq_s16(yhi, dr2.val[1])));
++		out.val[3] = a255;
++		vst4q_u8(dst + x * 4, out);
++	}
++	for (; x < w; x++) {
++		const int Y = yrow[x];
++		const int cu = crow[(x & ~1u)] - 128;
++		const int cv = crow[(x & ~1u) + 1] - 128;
++		int b = Y + ((kb * cu) >> 8);
++		int g = Y - ((kgu * cu + kgv * cv) >> 8);
++		int r = Y + ((kr * cv) >> 8);
++		dst[x * 4 + 0] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
++		dst[x * 4 + 1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
++		dst[x * 4 + 2] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
++		dst[x * 4 + 3] = 0xff;
++	}
++}
+ #endif
+--- a/iokit/Kernel/arm/LavenderNeon.cpp
++++ b/iokit/Kernel/arm/LavenderNeon.cpp
+@@ -236,6 +236,7 @@
+ 
+ uint32_t lv_neon_row_pack10(uint32_t *dst, const uint8_t *src, uint32_t n, bool full);
+ uint32_t lv_neon_row_p3(uint8_t *y0, uint8_t *y1, uint8_t *c, uint32_t w, int ka, int kb, int lo, int hi);
++void lv_neon_row_nv12_bgra(uint8_t *dst, const uint8_t *yrow, const uint8_t *crow, uint32_t w, int kr, int kgu, int kgv, int kb);
+ 
+ uint32_t
+ lv_neon_row_pack10(uint32_t *dst, const uint8_t *src, uint32_t n, bool full)
+@@ -247,6 +248,12 @@
+ lv_neon_row_p3(uint8_t *y0, uint8_t *y1, uint8_t *c, uint32_t w, int ka, int kb, int lo, int hi)
+ {
+ 	return lv_neon_p3(y0, y1, c, w, ka, kb, lo, hi);
++}
++
++void
++lv_neon_row_nv12_bgra(uint8_t *dst, const uint8_t *yrow, const uint8_t *crow, uint32_t w, int kr, int kgu, int kgv, int kb)
++{
++	lv_neon_nv12_to_bgra(dst, yrow, crow, w, kr, kgu, kgv, kb);
+ }
+ }
+ 
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -455,6 +455,7 @@
+ /* lavender (mk_m2sneon.py), LavenderNeon.cpp: each returns the samples done from the row's start */
+ extern "C" uint32_t lv_neon_row_pack10(uint32_t *dst, const uint8_t *src, uint32_t n, bool full);
+ extern "C" uint32_t lv_neon_row_p3(uint8_t *y0, uint8_t *y1, uint8_t *c, uint32_t w, int ka, int kb, int lo, int hi);
++extern "C" void lv_neon_row_nv12_bgra(uint8_t *dst, const uint8_t *yrow, const uint8_t *crow, uint32_t w, int kr, int kgu, int kgv, int kb);
+ static uint32_t s_m2s_neon = 1;         /* lv_m2s_neon=0: the scalar loops */
+ 
+ /* one row of 8-bit samples as 10-bit, three a word, low bits first */
+@@ -1052,6 +1053,30 @@
+ 			(void)sweet_surface_colour(d.s);
+ 		}
+ 		const int kr = m709 ? 403 : 359, kgu = m709 ? 48 : 88, kgv = m709 ? 120 : 183, kb = m709 ? 475 : 454;
++		/* lavender (1615): 1:1 unrotated full-range NV12 ('420f') -> 'BGRA' row-wise via NEON */
++		bool neon_bgra = dh != 0 && s_m2s_neon != 0 && s.kind == M2_YUV420 && s.full && d.kind == M2_BGRA &&
++		    rot == 0 && tf == 0 && stepx == 0x10000 && stepy == 0x10000 &&
++		    (x0 & 0x1ffff) == 0 && (y0 & 0x1ffff) == 0 &&
++		    (x0 >> 16) + dw <= s.w && (y0 >> 16) + dh <= s.h && s.s->planes[1].height > 0;
++		if (neon_bgra) {
++			const struct sweet_surface_plane *yp = &s.s->planes[0], *cp = &s.s->planes[1];
++			const struct sweet_surface_plane *dp = &d.s->planes[0];
++			const uint32_t dbpr = d.s->planeCount ? dp->bytesPerRow : d.s->bytesPerRow;
++			const uint32_t doff = d.s->planeCount ? dp->offset : d.s->offset;
++			const uint32_t sx = x0 >> 16, sy = y0 >> 16;
++			for (uint32_t j = 0; j < dh; j++) {
++				const uint32_t syj = sy + j;
++				uint32_t cy = syj / 2;
++				if (cy >= cp->height) {
++					cy = cp->height - 1;
++				}
++				const uint8_t *yrow = s.va + yp->offset + (uint64_t)syj * yp->bytesPerRow + sx;
++				const uint8_t *crow = s.va + cp->offset + (uint64_t)cy * cp->bytesPerRow + sx;
++				uint8_t *brow = d.va + doff + (uint64_t)(dy + j) * dbpr + (uint64_t)dx * 4;
++				lv_neon_row_nv12_bgra(brow, yrow, crow, dw, kr, kgu, kgv, kb);
++			}
++			dh = 0;
++		}
+ 		/* 64x64 tiles: a rotation walks the source down a column */
+ 		for (uint32_t tj = 0; tj < dh; tj += 64) {
+ 		for (uint32_t ti = 0; ti < dw; ti += 64) {
+@@ -1145,7 +1170,7 @@
+ 		}
+ 		t_in = t1 - t0;
+ 		t_work = t2 - t1;
+-		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (s.va == cva ? "filtered, pool view" : "filtered");
++		path = plain ? (s.va == cva ? "moved, pool view" : "moved") : (neon_bgra ? (s.va == cva ? "neon bgra, pool view" : "neon bgra") : (s.va == cva ? "filtered, pool view" : "filtered"));
+ 		if (pk != NULL) {
+ 			pk->showID = d.s->id;           /* (mk_showdone.py) written: now the packed surface is shown as it */
+ 		}
