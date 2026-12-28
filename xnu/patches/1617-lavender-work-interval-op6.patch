@@ -1,0 +1,29 @@
+lavender: accept iOS 16 work_interval_ctl op=0x6 as no-op (1617)
+
+Diagnostic run widiag (diag/work-interval cfe4f1e) confirmed that both
+backboardd[57] (id=0x2, len=56) and mediaserverd[28] (id=0x7, len=56) hit
+ENOTSUP exclusively on op=0x6, triggering 500-5163 HALS_IOThread.mm:611
+error lines per boot. Accept op=0x6 as a no-op for non-zero
+work_interval_id so mediaserverd and backboardd stop spamming errors.
+
+--- a/bsd/kern/sys_work_interval.c
++++ b/bsd/kern/sys_work_interval.c
+@@ -265,6 +265,18 @@
+ 
+ 		break;
+ 
++	case 0x00000006:
++		/*
++		 * lavender (1617): iOS 16 backboardd and mediaserverd call work_interval_ctl
++		 * with op=0x6 (len=56, private start/notify op absent from public darwin-xnu).
++		 * Returning ENOTSUP caused ~5000 HALS_IOThread.mm:611 log lines per boot.
++		 * Accept as a safe no-op when a valid work_interval_id is supplied.
++		 */
++		if (uap->work_interval_id == 0) {
++			return EINVAL;
++		}
++		break;
++
+ 	default:
+ 		return ENOTSUP;
+ 	}
