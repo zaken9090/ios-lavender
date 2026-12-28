@@ -1,0 +1,38 @@
+lavender: skip 200 us busy-spin and poll at 2 ms for long CPP frame waits (1620)
+
+Real CPP frames take 9.4-10.8 ms on Portrait/Photo preview, yet cp_word()
+always spun 20 x delay(10) (200 us) before falling into IOSleep(1) every 1 ms.
+In sweetsample=kernel_task under Portrait (prof-km2), thread call high #2
+spent 436-1883 ms per sample inside lv_cam_cpp_end -> cp_answer -> cp_word ->
+delay_for_interval.
+
+For long waits (ms >= 20, i.e. waiting for a full frame answer), skip the
+initial busy-spin and sleep lv_cpp_wait_ms (default 2 ms; 0 restores old
+behavior). Short FIFO reads (ms < 20) keep the immediate spin path.
+
+--- a/bsd/dev/sweet_cam.c
++++ b/bsd/dev/sweet_cam.c
+@@ -2624,12 +2624,22 @@
+ cp_word(uint32_t *v, uint32_t ms)
+ {
++	static int wait_ms = -1;
++	if (wait_ms < 0) {
++		wait_ms = 2;
++		(void)PE_parse_boot_argn("lv_cpp_wait_ms", &wait_ms, sizeof(wait_ms));
++		if (wait_ms < 0) {
++			wait_ms = 0;
++		}
++	}
+ 	uint64_t t0 = mach_absolute_time(), ns = 0;
+ 	for (unsigned i = 0; ns < ms * 1000000ull; i++) {
+ 		if (rd(cp_mc, 0x14) & 2) {
+ 			*v = rd(cp_mc, 0x10);
+ 			return true;
+ 		}
+-		if (i < 20) {
++		if (wait_ms > 0 && ms >= 20) {
++			IOSleep((uint32_t)wait_ms);
++		} else if (i < 20) {
+ 			delay(10);
+ 		} else {
+ 			IOSleep(1);
