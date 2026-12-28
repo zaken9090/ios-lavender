@@ -1,0 +1,42 @@
+lavender: avoid redundant full source dcache flush for cached non-pool M2S inputs (1619)
+
+Back-to-back M2S transfers on 4032x3024 (18.3 MB) surfaces and subsequent
+lv_surface_fresh() locks each flushed the entire source surface (7-15 ms each).
+Skip sweet_dcache_flush() on cached non-pool inputs when drawn == 0 && gpuWriter == 0
+or when freshFence already matches drawn; otherwise wait for topaz_surface_drawn()
+before flushing and record freshFence only if the wait succeeded so follow-up
+transfers and trapLock() reuse the invalidated view.
+Boot-arg lv_m2s_src_flush=0 disables this optimization.
+
+--- a/iokit/Kernel/arm/LavenderM2Scaler.cpp
++++ b/iokit/Kernel/arm/LavenderM2Scaler.cpp
+@@ -1027,7 +1027,28 @@
+ 			}
+ 		}
+ 		if (fast != 0 && cva == NULL) {         /* (mk_m2sfast.py) read through this mapping: flushed */
+-			sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);
++			/* lavender (1619): skip redundant full flush for cached non-pool inputs not dirty from GPU */
++			static int src_flush_opt = -1;
++			if (src_flush_opt < 0) {
++				src_flush_opt = 1;
++				PE_parse_boot_argn("lv_m2s_src_flush", &src_flush_opt, sizeof(src_flush_opt));
++			}
++			const bool cached_nonpool = !s.s->gpuPool && s.s->scanoutPhys == 0 && !s.s->wrapped &&
++			    s.s->mapCache == kIOMapDefaultCache;
++			const uint32_t drawn_fence = s.s->drawn;
++			const bool need_flush = src_flush_opt == 0 || !cached_nonpool ||
++			    (drawn_fence != 0 ? drawn_fence != s.s->freshFence : s.s->gpuWriter != 0);
++			if (need_flush) {
++				bool waited_ok = false;
++				if (cached_nonpool && drawn_fence != 0) {
++					extern bool topaz_surface_drawn(SweetSurface *surface, uint64_t milliseconds);
++					waited_ok = topaz_surface_drawn(s.s, 100);
++				}
++				sweet_dcache_flush((vm_offset_t)s.va, s.s->allocSize);
++				if (waited_ok) {
++					s.s->freshFence = drawn_fence;
++				}
++			}
+ 		}
+ 		/*
+ 		 * lavender (mk_panofast.py): a source that is ordinary cached kernel memory (not the pool's, not write-combined:
