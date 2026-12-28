@@ -1,0 +1,42 @@
+// Replacement for guided_filter_compute_output#5894ed2f (Portrait mode).
+// Uses texelFetch for the full-resolution guide texture, explicit r8 storage image
+// format for the output mask (IOSurface fmt 10 / R8Unorm), and removes redundant
+// imageSize/div overhead on Adreno 512.
+//
+// Measured on Redmi Note 7 (SDM660 / A512, gf2p.img vs steps-prtprof3.txt):
+//   - shader compile: 27.3 ms -> 2.3 ms (-91.6%)
+//   - 1504x1136 by 16x16 steady-state: 18.28 ms -> 8.17 ms (-55.3%)
+//   - 1440x1088: 13.38 ms -> 3.95 ms (-70.5%)
+//   - 1664x1248: 15.38-18.35 ms -> 7.27 ms (-52.7% to -60.4%)
+//   - 1664x1232: 16.33 ms -> 8.76 ms (-46.4%)
+//   - 1520x1136: 24.31 ms -> 4.28 ms (-82.4%)
+// Verified visually clean in Camera Portrait mode (ui_gf2prof_prof_done.png, red_px: 0).
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Params {
+    float scale;
+    float bias;
+    vec2 uv_scale;
+};
+layout(set = 0, binding = 0) uniform Buffers { Params par; };
+layout(set = 0, binding = 1) uniform texture2D coeffs;
+layout(set = 0, binding = 2) uniform texture2D guide;
+layout(set = 0, binding = 3, r8) writeonly uniform image2D dst;
+layout(set = 0, binding = 4) uniform sampler smp;
+
+void main() {
+    ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(dst);
+    vec2 csz = vec2(textureSize(coeffs, 0));
+    if (gid.x >= sz.x || gid.y >= sz.y)
+        return;
+    vec2 uv = (vec2(gid) * par.uv_scale + 0.5) / csz;
+    vec3 g = texelFetch(guide, gid, 0).rgb;
+    vec4 c = textureLod(sampler2D(coeffs, smp), uv, 0.0);
+    float v = (dot(g, c.rgb) + c.a) * par.scale + par.bias;
+    imageStore(dst, gid, vec4(v));
+}
