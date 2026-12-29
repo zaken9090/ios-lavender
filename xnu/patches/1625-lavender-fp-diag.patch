@@ -6,14 +6,13 @@ com_apple_driver_FairPlayIOKit. Logs client opens and externalMethod selectors,
 and honestly returns kIOReturnUnsupported (0xe00002c7) with no DRM bypass or
 fake keys/signatures.
 ---
- iokit/Kernel/arm/LavenderMetrics.cpp | 94 ++++++++++++++++++++++++++++++++++++
- 1 file changed, 94 insertions(+)
+ iokit/Kernel/arm/LavenderMetrics.cpp | 98 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 98 insertions(+)
 
 diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
-index 4c94097..0000000 100644
 --- a/iokit/Kernel/arm/LavenderMetrics.cpp
 +++ b/iokit/Kernel/arm/LavenderMetrics.cpp
-@@ -1680,6 +1680,103 @@ extern "C" volatile uint32_t lv_gpu_ios_hot;    /* TopazRpm.cpp: 1 = hold 300 MH
+@@ -1680,6 +1680,103 @@
  extern "C" volatile uint32_t lv_gpu_ios_pm;     /* TopazRpm.cpp (mk_gpugrade.py): the top clock's limit, 1/1000 */
  static uint32_t ta_gpu_grade = 1;               /* lv_therm_gpu_grade=0: under the line 300 MHz, as before */
  static uint32_t ta_gpu_top_mw = 1200;           /* lv_therm_gpu_top_mw: what the GPU takes at its top clock */
@@ -117,7 +116,7 @@ index 4c94097..0000000 100644
 +	OSSafeReleaseNULL(svc);
 +}
 +
-@@ -1828,6 +1921,7 @@ lv_therm_act_publish(IOService *provider)
+@@ -1831,6 +1928,7 @@
  	(void)PE_parse_boot_argn("lv_therm_gpu_mw", &ta_gpu_min_mw, sizeof(ta_gpu_min_mw));
  	(void)PE_parse_boot_argn("lv_therm_gpu_grade", &ta_gpu_grade, sizeof(ta_gpu_grade));    /* (mk_gpugrade.py) */
  	(void)PE_parse_boot_argn("lv_therm_gpu_top_mw", &ta_gpu_top_mw, sizeof(ta_gpu_top_mw));
