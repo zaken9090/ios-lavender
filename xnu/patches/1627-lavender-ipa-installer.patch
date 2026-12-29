@@ -1,0 +1,36 @@
+lavender: install /Applications/LavenderIPA.app from userland payload
+
+diff --git a/bsd/dev/topaz_fw.c b/bsd/dev/topaz_fw.c
+index c1c854c..aabbccd 100644
+--- a/bsd/dev/topaz_fw.c
++++ b/bsd/dev/topaz_fw.c
+@@ -440,5 +440,29 @@ lavender_userland_install(void)
+ 				printf("LVINSTALL LVMetal.bundle: shader cache %d (%u bytes)\n", wc, csz);
+ 			}
+ 		}
+ 	}
++	{
++		/* lavender: LavenderIPA.app sideloader (userland/lavender-ipa/) */
++		uint32_t bsz = 0, psz = 0;
++		const uint8_t *bin = lavender_fw("LavenderIPA", &bsz), *plist = lavender_fw("LavenderIPA.plist", &psz);
++		if (bin != NULL && plist != NULL) {
++			static const char dir[] = "/Applications/LavenderIPA.app";
++			int md = lv_mkdirs(dir);
++			int wb = lv_write("/Applications/LavenderIPA.app/LavenderIPA", bin, bsz);
++			int wp = lv_write("/Applications/LavenderIPA.app/Info.plist", plist, psz);
++			changed += wb == 0;
++			printf("LVINSTALL LavenderIPA.app: dir %d, binary %d (%u bytes), Info.plist %d\n", md, wb, bsz, wp);
++			static const char l1[] = "/private/var/installd/Library/MobileInstallation/LastBuildInfo.plist";
++			static const char l2[] = "/private/var/mobile/Library/MobileInstallation/LastBuildInfo.plist";
++			static const char mk[] = "/private/var/db/.lavender-ipa-v1";
++			if (lv_exists("/Applications/LavenderIPA.app/LavenderIPA") && !lv_exists(mk)) {
++				vfs_context_t ctx = vfs_context_kernel();
++				int u1 = lv_exists(l1) ? unlink1(ctx, NULLVP, CAST_USER_ADDR_T(l1), UIO_SYSSPACE, 0) : -1;
++				int u2 = lv_exists(l2) ? unlink1(ctx, NULLVP, CAST_USER_ADDR_T(l2), UIO_SYSSPACE, 0) : -1;
++				static const uint8_t ok[1] = { 49 };
++				lv_write(mk, ok, 1);
++				printf("LVINSTALL LavenderIPA rescan: %d %d\n", u1, u2);
++			}
++		}
++	}
+ 	/* lavender: root files from the payload, the old one kept once as <path>.lv-orig (xnu/src/mk_rootfiles.py) */
