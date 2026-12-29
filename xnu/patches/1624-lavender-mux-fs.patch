@@ -1,0 +1,357 @@
+From: lv <lv@localhost>
+Subject: [PATCH] lavender 1624 mux fs
+
+Add direct VFS file service on TCP port 7000 inside sweet_mux.c (gated by lv_usb_mux=1)
+so host tools can upload, verify, and manage files and developer .app bundles over USB
+without lockdownd.
+---
+ bsd/dev/sweet_mux.c | 290 +
+ 1 file changed, 288 insertions(+), 2 deletions(-)
+
+diff --git a/bsd/dev/sweet_mux.c b/bsd/dev/sweet_mux.c
+index 433dedb..0000000 100644
+--- a/bsd/dev/sweet_mux.c
++++ b/bsd/dev/sweet_mux.c
+@@ -27,9 +27,17 @@
+ #include <kern/clock.h>
+ #include <kern/kalloc.h>
+ #include <pexpert/pexpert.h>
++#include <sys/fcntl.h>
++#include <sys/mount.h>
++#include <sys/proc.h>
++#include <sys/uio.h>
++#include <sys/vnode.h>
++#include <sys/vnode_if.h>
+ 
+ extern void thread_set_thread_name(struct thread *th, const char *name);
+ extern void sweet_usb_kick(void);               /* bsd/dev/sweet_usb.c */
++extern int sweet_mkdir(const char *path, int mode);
++extern int unlink1(vfs_context_t, vnode_t, user_addr_t, enum uio_seg, int);
+ void lv_mux_start(void);
+ uint32_t lv_mux_rx_room(void);
+ void lv_mux_rx(const uint8_t *data, uint32_t len);
+@@ -46,6 +54,14 @@
+ #define MUX_INBUF       0x10000u        /* per connection: from the host, not yet in the socket */
+ #define MUX_CHUNK       8000u           /* data in one packet to the host */
+ #define MUX_ECHO_PORT   7
++#define MUX_FS_PORT     7000            /* lavender direct USB file service (no lockdownd) */
++#define FS_OP_PING      1
++#define FS_OP_MKDIR     2
++#define FS_OP_PUT       3
++#define FS_OP_GET       4
++#define FS_OP_UNLINK    5
++#define FS_OP_STAT      6
++#define FS_PATH_MAX     512
+ #define MUX_F_SYN       0x02
+ #define MUX_F_RST       0x04
+ #define MUX_F_ACK       0x10
+@@ -64,7 +80,14 @@
+ 	uint32_t  in_len, in_off;
+ 	int       carry;                /* a byte held back so that no packet is a multiple of 512 long */
+ 	bool      echo;                 /* port 7: answered here, every byte goes back (a test of the cable path) */
++	bool      fs;                   /* port 7000: direct VFS file service */
+ 	bool      ack_owed;
++	int       fs_state;             /* 0 idle, 1 put data, 2 get data */
++	vnode_t   fs_vp;
++	int       fs_mode;              /* FWRITE or FREAD */
++	uint32_t  fs_rem, fs_off;
++	uint8_t   fs_resp[5];
++	uint32_t  fs_resp_len, fs_resp_off;
+ 	uint64_t  t0, to_dev, to_host;
+ };
+ 
+@@ -282,6 +305,10 @@
+ static void
+ mux_close(struct mux_conn *c, const char *why)
+ {
++	if (c->fs_vp != NULL) {
++		vnode_close(c->fs_vp, c->fs_mode, vfs_context_kernel());
++		c->fs_vp = NULL;
++	}
+ 	if (c->so != NULL) {
+ 		(void)sock_shutdown(c->so, SHUT_RDWR);
+ 		sock_close(c->so);
+@@ -340,8 +367,9 @@
+ 	c->carry = -1;
+ 	c->t0 = mach_absolute_time();
+ 	c->in = kalloc_data(MUX_INBUF, Z_WAITOK);
+-	if (dport == MUX_ECHO_PORT && c->in != NULL) {
+-		c->echo = true;
++	if ((dport == MUX_ECHO_PORT || dport == MUX_FS_PORT) && c->in != NULL) {
++		c->echo = (dport == MUX_ECHO_PORT);
++		c->fs = (dport == MUX_FS_PORT);
+ 		c->state = 2;
+ 		mux_active++;
+ 		(void)mux_tcp(c, MUX_F_SYN | MUX_F_ACK, NULL, 0);
+@@ -451,6 +479,261 @@
+ 	}
+ }
+ 
++static void
++fs_reply(struct mux_conn *c, uint8_t status, uint32_t val)
++{
++	c->fs_resp[0] = status;
++	put32(c->fs_resp + 1, val);
++	c->fs_resp_off = 0;
++	c->fs_resp_len = 5;
++}
++
++static int
++fs_mkdirs(const char *path, int mode)
++{
++	char part[FS_PATH_MAX];
++	size_t n = strlen(path);
++	vnode_t vp = NULLVP;
++	vfs_context_t ctx = vfs_context_kernel();
++
++	if (n == 0 || n >= sizeof(part) || path[0] != '/') {
++		return EINVAL;
++	}
++	for (size_t i = 1; i <= n; i++) {
++		if (path[i] == '/' || path[i] == 0) {
++			if (i == 1) {
++				continue;
++			}
++			memcpy(part, path, i);
++			part[i] = 0;
++			vp = NULLVP;
++			if (vnode_lookup(part, 0, &vp, ctx) == 0) {
++				vnode_put(vp);
++				continue;
++			}
++			int err = sweet_mkdir(part, mode ? mode : 0755);
++			if (err != 0 && err != EEXIST) {
++				return err;
++			}
++		}
++	}
++	return 0;
++}
++
++static bool
++fs_service(struct mux_conn *c, uint8_t *buf)
++{
++	bool moved = false;
++	vfs_context_t ctx = vfs_context_kernel();
++
++	/* flush pending 5-byte reply header first */
++	if (c->fs_resp_off < c->fs_resp_len) {
++		if (mux_tx_room() && c->seq - c->host_acked < c->host_win) {
++			uint32_t n = c->fs_resp_len - c->fs_resp_off;
++			(void)mux_tcp(c, MUX_F_ACK, c->fs_resp + c->fs_resp_off, n);
++			c->fs_resp_off += n;
++			c->seq += n;
++			c->to_host += n;
++			c->ack_owed = false;
++			moved = true;
++		}
++		return moved;
++	}
++
++	/* streaming OP_GET payload out to host */
++	if (c->fs_state == 2 && c->fs_vp != NULL) {
++		if (c->fs_rem == 0) {
++			vnode_close(c->fs_vp, c->fs_mode, ctx);
++			c->fs_vp = NULL;
++			c->fs_state = 0;
++			return true;
++		}
++		if (mux_tx_room() && c->seq - c->host_acked < c->host_win) {
++			uint32_t want = c->fs_rem > MUX_CHUNK ? MUX_CHUNK : c->fs_rem;
++			if (want > 1 && ((mux_v2 ? 16u : 8u) + 20 + want) % 512 == 0) {
++				want--;
++			}
++			int resid = 0;
++			int err = vn_rdwr(UIO_READ, c->fs_vp, (caddr_t)buf, (int)want, (off_t)c->fs_off,
++			    UIO_SYSSPACE, IO_NOAUTH, vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++			uint32_t got = err == 0 ? (want - (uint32_t)resid) : 0;
++			if (err != 0 || got == 0) {
++				vnode_close(c->fs_vp, c->fs_mode, ctx);
++				c->fs_vp = NULL;
++				c->fs_state = 0;
++				(void)mux_tcp(c, MUX_F_RST, NULL, 0);
++				mux_close(c, "fs read error");
++				return true;
++			}
++			(void)mux_tcp(c, MUX_F_ACK, buf, got);
++			c->seq += got;
++			c->to_host += got;
++			c->fs_off += got;
++			c->fs_rem -= got;
++			c->ack_owed = false;
++			if (c->fs_rem == 0) {
++				vnode_close(c->fs_vp, c->fs_mode, ctx);
++				c->fs_vp = NULL;
++				c->fs_state = 0;
++			}
++			moved = true;
++		}
++		return moved;
++	}
++
++	/* streaming OP_PUT payload into file */
++	if (c->fs_state == 1 && c->fs_vp != NULL) {
++		uint32_t avail = c->in_len - c->in_off;
++		if (avail != 0) {
++			uint32_t chunk = avail > c->fs_rem ? c->fs_rem : avail;
++			int resid = 0;
++			int err = vn_rdwr(UIO_WRITE, c->fs_vp, (caddr_t)(c->in + c->in_off), (int)chunk,
++			    (off_t)c->fs_off, UIO_SYSSPACE, IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx),
++			    &resid, vfs_context_proc(ctx));
++			c->in_off += chunk;
++			c->to_dev += chunk;
++			c->fs_off += chunk;
++			c->fs_rem -= chunk;
++			moved = true;
++			if (err != 0 || resid != 0) {
++				vnode_close(c->fs_vp, c->fs_mode, ctx);
++				c->fs_vp = NULL;
++				c->fs_state = 0;
++				fs_reply(c, (uint8_t)(err ? err : EIO), c->fs_off);
++			} else if (c->fs_rem == 0) {
++				int serr = VNOP_FSYNC(c->fs_vp, MNT_WAIT, ctx);
++				vnode_close(c->fs_vp, c->fs_mode, ctx);
++				c->fs_vp = NULL;
++				c->fs_state = 0;
++				fs_reply(c, (uint8_t)(serr < 0 ? EIO : serr), c->fs_off);
++			}
++		}
++		if (c->in_off != 0 && c->in_off == c->in_len) {
++			c->in_off = c->in_len = 0;
++			c->ack_owed = true;
++		}
++		if (c->ack_owed && mux_tx_room()) {
++			c->ack_owed = false;
++			(void)mux_tcp(c, MUX_F_ACK, NULL, 0);
++			moved = true;
++		}
++		return moved;
++	}
++
++	/* idle: parse next 8-byte request header */
++	uint32_t avail = c->in_len - c->in_off;
++	if (avail >= 8) {
++		const uint8_t *h = c->in + c->in_off;
++		uint8_t op = h[0];
++		uint16_t mode = be16(h + 2);
++		uint16_t plen = be16(h + 4);
++		uint32_t need = 8u + (op == FS_OP_PUT ? 4u : 0u) + plen;
++		if (plen >= FS_PATH_MAX) {
++			c->in_off = c->in_len = 0;
++			fs_reply(c, ENAMETOOLONG, 0);
++			return true;
++		}
++		if (avail >= need) {
++			char path[FS_PATH_MAX];
++			uint32_t fsize = 0;
++			uint32_t poff = 8u;
++			if (op == FS_OP_PUT) {
++				fsize = be32(h + 8);
++				poff = 12u;
++			}
++			if (plen != 0) {
++				memcpy(path, h + poff, plen);
++			}
++			path[plen] = 0;
++			c->in_off += need;
++			c->to_dev += need;
++			if (c->in_off == c->in_len) {
++				c->in_off = c->in_len = 0;
++			}
++			moved = true;
++
++			if (op == FS_OP_PING) {
++				fs_reply(c, 0, 0x4c564653u);
++			} else if (plen == 0 || path[0] != '/') {
++				fs_reply(c, EINVAL, 0);
++			} else if (op == FS_OP_MKDIR) {
++				int err = fs_mkdirs(path, mode);
++				fs_reply(c, (uint8_t)err, 0);
++			} else if (op == FS_OP_UNLINK) {
++				int err = unlink1(ctx, NULLVP, CAST_USER_ADDR_T(path), UIO_SYSSPACE, 0);
++				fs_reply(c, (uint8_t)err, 0);
++			} else if (op == FS_OP_STAT) {
++				vnode_t vp = NULLVP;
++				int err = vnode_lookup(path, 0, &vp, ctx);
++				if (err != 0) {
++					fs_reply(c, (uint8_t)err, 0);
++				} else {
++					struct vnode_attr va;
++					VATTR_INIT(&va);
++					VATTR_WANTED(&va, va_data_size);
++					err = vnode_getattr(vp, &va, ctx);
++					vnode_put(vp);
++					fs_reply(c, (uint8_t)err, err == 0 ? (uint32_t)va.va_data_size : 0);
++				}
++			} else if (op == FS_OP_PUT) {
++				vnode_t vp = NULLVP;
++				(void)unlink1(ctx, NULLVP, CAST_USER_ADDR_T(path), UIO_SYSSPACE, 0);
++				int err = vnode_open(path, O_CREAT | O_TRUNC | FWRITE, mode ? mode : 0644, 0, &vp, ctx);
++				if (err != 0) {
++					fs_reply(c, (uint8_t)err, 0);
++				} else if (fsize == 0) {
++					(void)VNOP_FSYNC(vp, MNT_WAIT, ctx);
++					vnode_close(vp, FWRITE, ctx);
++					fs_reply(c, 0, 0);
++				} else {
++					c->fs_vp = vp;
++					c->fs_mode = FWRITE;
++					c->fs_rem = fsize;
++					c->fs_off = 0;
++					c->fs_state = 1;
++					c->ack_owed = true;
++				}
++			} else if (op == FS_OP_GET) {
++				vnode_t vp = NULLVP;
++				int err = vnode_open(path, FREAD, 0, 0, &vp, ctx);
++				if (err != 0) {
++					fs_reply(c, (uint8_t)err, 0);
++				} else {
++					struct vnode_attr va;
++					VATTR_INIT(&va);
++					VATTR_WANTED(&va, va_data_size);
++					err = vnode_getattr(vp, &va, ctx);
++					if (err != 0) {
++						vnode_close(vp, FREAD, ctx);
++						fs_reply(c, (uint8_t)err, 0);
++					} else {
++						uint32_t sz = (uint32_t)va.va_data_size;
++						fs_reply(c, 0, sz);
++						if (sz == 0) {
++							vnode_close(vp, FREAD, ctx);
++						} else {
++							c->fs_vp = vp;
++							c->fs_mode = FREAD;
++							c->fs_rem = sz;
++							c->fs_off = 0;
++							c->fs_state = 2;
++						}
++					}
++				}
++			} else {
++				fs_reply(c, EINVAL, 0);
++			}
++			return true;
++		}
++	}
++	if (c->ack_owed && mux_tx_room()) {
++		c->ack_owed = false;
++		(void)mux_tcp(c, MUX_F_ACK, NULL, 0);
++		moved = true;
++	}
++	return moved;
++}
++
+ /* true when something moved */
+ static bool
+ mux_service(struct mux_conn *c, uint8_t *buf)
+@@ -475,6 +758,9 @@
+ 	}
+ 	if (c->state != 2) {
+ 		return false;
++	}
++	if (c->fs) {
++		return fs_service(c, buf);
+ 	}
+ 	if (c->echo) {
+ 		while (c->in_off < c->in_len && mux_tx_room() && c->seq - c->host_acked < c->host_win) {
