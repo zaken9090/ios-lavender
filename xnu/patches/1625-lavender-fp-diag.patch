@@ -104,7 +104,7 @@ diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMet
 +	com_apple_driver_FairPlayIOKit *svc = OSTypeAlloc(com_apple_driver_FairPlayIOKit);
 +	if (svc != NULL && svc->init()) {
 +		svc->setName("FairPlayIOKit");
-+		svc->setProperty(kIOUserClientClassKey, "com_apple_driver_FairPlayIOKitUserClient");
++		svc->setProperty("IOUserClientClass", "com_apple_driver_FairPlayIOKitUserClient");
 +		if (svc->attach(provider)) {
 +			svc->registerService();
 +			IOLog("LVFP: registered com_apple_driver_FairPlayIOKit (diag kIOReturnUnsupported)\n");
