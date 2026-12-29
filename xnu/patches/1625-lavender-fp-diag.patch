@@ -1,0 +1,127 @@
+From: lv <lv@localhost>
+Subject: [PATCH] lavender 1625 fairplay diag stub
+
+Opt-in (lv_fp_diag=1) minimal IOService/IOUserClient diagnostic stub for
+com_apple_driver_FairPlayIOKit. Logs client opens and externalMethod selectors,
+and honestly returns kIOReturnUnsupported (0xe00002c7) with no DRM bypass or
+fake keys/signatures.
+---
+ iokit/Kernel/arm/LavenderMetrics.cpp | 94 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 94 insertions(+)
+
+diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
+index 4c94097..0000000 100644
+--- a/iokit/Kernel/arm/LavenderMetrics.cpp
++++ b/iokit/Kernel/arm/LavenderMetrics.cpp
+@@ -1680,6 +1680,103 @@ extern "C" volatile uint32_t lv_gpu_ios_hot;    /* TopazRpm.cpp: 1 = hold 300 MH
+ extern "C" volatile uint32_t lv_gpu_ios_pm;     /* TopazRpm.cpp (mk_gpugrade.py): the top clock's limit, 1/1000 */
+ static uint32_t ta_gpu_grade = 1;               /* lv_therm_gpu_grade=0: under the line 300 MHz, as before */
+ static uint32_t ta_gpu_top_mw = 1200;           /* lv_therm_gpu_top_mw: what the GPU takes at its top clock */
+ extern "C" IOReturn lv_therm_act_props(const char *svc, OSObject *properties);
+ extern "C" void lv_therm_act_publish(IOService *provider);
+ 
++/* ---- lavender (1625): opt-in diagnostic FairPlayIOKit stub (lv_fp_diag=1) ----
++ * Logs open/externalMethod calls and returns kIOReturnUnsupported honestly.
++ */
++#include <IOKit/IOUserClient.h>
++
++extern "C" void proc_selfname(char *buf, int size);
++static uint32_t lv_fp_logs;
++
++class com_apple_driver_FairPlayIOKitUserClient : public IOUserClient {
++	OSDeclareDefaultStructors(com_apple_driver_FairPlayIOKitUserClient);
++public:
++	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	virtual IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++	    IOExternalMethodDispatch *dispatch, OSObject *target, void *reference) APPLE_KEXT_OVERRIDE;
++};
++OSDefineMetaClassAndStructors(com_apple_driver_FairPlayIOKitUserClient, IOUserClient);
++
++bool
++com_apple_driver_FairPlayIOKitUserClient::start(IOService *provider)
++{
++	return IOUserClient::start(provider);
++}
++
++IOReturn
++com_apple_driver_FairPlayIOKitUserClient::clientClose(void)
++{
++	terminate();
++	return kIOReturnSuccess;
++}
++
++IOReturn
++com_apple_driver_FairPlayIOKitUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
++    IOExternalMethodDispatch *dispatch __unused, OSObject *target __unused, void *reference __unused)
++{
++	if (lv_fp_logs < 100) {
++		char name[32];
++		name[0] = 0;
++		proc_selfname(name, sizeof(name));
++		lv_fp_logs++;
++		IOLog("LVFP: %s sel %u in %u/%u out %u/%u -> kIOReturnUnsupported\n",
++		    name, selector,
++		    args ? (unsigned)args->scalarInputCount : 0,
++		    args ? (unsigned)args->structureInputSize : 0,
++		    args ? (unsigned)args->scalarOutputCount : 0,
++		    args ? (unsigned)args->structureOutputSize : 0);
++	}
++	return kIOReturnUnsupported;
++}
++
++class com_apple_driver_FairPlayIOKit : public IOService {
++	OSDeclareDefaultStructors(com_apple_driver_FairPlayIOKit);
++public:
++	virtual IOReturn newUserClient(task_t owningTask, void *securityID, UInt32 type,
++	    OSDictionary *properties, IOUserClient **handler) APPLE_KEXT_OVERRIDE;
++};
++OSDefineMetaClassAndStructors(com_apple_driver_FairPlayIOKit, IOService);
++
++IOReturn
++com_apple_driver_FairPlayIOKit::newUserClient(task_t owningTask, void *securityID, UInt32 type,
++    OSDictionary *properties, IOUserClient **handler)
++{
++	char name[32];
++	name[0] = 0;
++	proc_selfname(name, sizeof(name));
++	IOLog("LVFP: open by %s type %u\n", name, (unsigned)type);
++	com_apple_driver_FairPlayIOKitUserClient *uc = OSTypeAlloc(com_apple_driver_FairPlayIOKitUserClient);
++	if (uc == NULL) {
++		return kIOReturnNoMemory;
++	}
++	if (!uc->initWithTask(owningTask, securityID, type, properties) || !uc->attach(this) || !uc->start(this)) {
++		uc->release();
++		return kIOReturnInternalError;
++	}
++	*handler = uc;
++	return kIOReturnSuccess;
++}
++
++static void
++lv_fp_diag_publish(IOService *provider)
++{
++	uint32_t on = 0;
++	if (!PE_parse_boot_argn("lv_fp_diag", &on, sizeof(on)) || on == 0) {
++		return;
++	}
++	com_apple_driver_FairPlayIOKit *svc = OSTypeAlloc(com_apple_driver_FairPlayIOKit);
++	if (svc != NULL && svc->init()) {
++		svc->setName("FairPlayIOKit");
++		svc->setProperty(kIOUserClientClassKey, "com_apple_driver_FairPlayIOKitUserClient");
++		if (svc->attach(provider)) {
++			svc->registerService();
++			IOLog("LVFP: registered com_apple_driver_FairPlayIOKit (diag kIOReturnUnsupported)\n");
++		}
++	}
++	OSSafeReleaseNULL(svc);
++}
++
+@@ -1828,6 +1921,7 @@ lv_therm_act_publish(IOService *provider)
+ 	(void)PE_parse_boot_argn("lv_therm_gpu_mw", &ta_gpu_min_mw, sizeof(ta_gpu_min_mw));
+ 	(void)PE_parse_boot_argn("lv_therm_gpu_grade", &ta_gpu_grade, sizeof(ta_gpu_grade));    /* (mk_gpugrade.py) */
+ 	(void)PE_parse_boot_argn("lv_therm_gpu_top_mw", &ta_gpu_top_mw, sizeof(ta_gpu_top_mw));
++	lv_fp_diag_publish(provider);
+ 	if (ta_mode == 0) {
+ 		return;
+ 	}
