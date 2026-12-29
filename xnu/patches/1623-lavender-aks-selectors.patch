@@ -1,4 +1,4 @@
-lavender: handle AKS selectors 8, 31, 32, and 57 (no-passcode semantics)
+lavender: handle AKS selectors 8, 31, 32, and 57 (prepare output descriptor)
 
 iOS 16.7.16 MobileKeyBag maps these four remaining 0xe00002c7 calls to:
 - sel 8  (_aks_lock_device, flag=0) and sel 32 (_aks_lock_device, flag!=0):
@@ -10,6 +10,10 @@ iOS 16.7.16 MobileKeyBag maps these four remaining 0xe00002c7 calls to:
 - sel 57 (_aks_remote_peer_get_state):
   called by sharingd with in 1/0 out 0/4096; return an empty DER SET
   (0x31 0x00) leaving the caller's zeroed state struct intact.
+
+Out-of-line outputs > 4 KB (such as sel 31's 32 KB buffer) arrive as an
+unwired IOMemoryDescriptor; prepare()/complete() around writeBytes() to
+prevent "IOGMD: not wired for the IODMACommand" panics.
 
 --- a/iokit/Kernel/arm/SweetKeyStore.cpp
 +++ b/iokit/Kernel/arm/SweetKeyStore.cpp
@@ -35,7 +39,26 @@ iOS 16.7.16 MobileKeyBag maps these four remaining 0xe00002c7 calls to:
  	kAKSNotifyStateSet   = 102,
  	kAKSNotifyStateIsSet = 103,
  	kAKSAssertConsume    = 101,     /* aks_assert_consume */
-@@ -164,6 +168,14 @@
+@@ -105,10 +109,16 @@
+ sweet_aks_struct_out(IOExternalMethodArguments *args, const void *buf, uint32_t len)
+ {
+ 	if (args->structureOutputDescriptor != NULL) {
+-		if (len > args->structureOutputDescriptor->getLength()) {
++		IOMemoryDescriptor *md = args->structureOutputDescriptor;
++		if (len > md->getLength()) {
+ 			return kIOReturnNoSpace;
+ 		}
+-		args->structureOutputDescriptor->writeBytes(0, buf, len);
++		IOReturn pr = md->prepare(kIODirectionIn);
++		if (pr != kIOReturnSuccess) {
++			return pr;
++		}
++		md->writeBytes(0, buf, len);
++		md->complete(kIODirectionIn);
+ 		args->structureOutputDescriptorSize = len;
+ 		return kIOReturnSuccess;
+ 	}
+@@ -164,6 +174,14 @@
  	return sweet_aks_struct_out(args, buf, n);
  }
  
@@ -50,7 +73,7 @@ iOS 16.7.16 MobileKeyBag maps these four remaining 0xe00002c7 calls to:
  static uint32_t
  sweet_aks_struct_out_size(IOExternalMethodArguments *args)
  {
-@@ -188,6 +200,8 @@
+@@ -188,6 +206,8 @@
  	case kAKSOpen:
  	case kAKSUnloadBag:
  	case kAKSSetSystem:
@@ -59,7 +82,7 @@ iOS 16.7.16 MobileKeyBag maps these four remaining 0xe00002c7 calls to:
  	case kAKSUnlockDevice:
  	case kAKSUnlockBag:
  	case kAKSLockBag:
-@@ -227,6 +241,11 @@
+@@ -227,6 +247,11 @@
  	case kAKSGetExtDeviceState:
  		args->scalarOutputCount = 0;
  		ret = sweet_aks_device_state(args);
