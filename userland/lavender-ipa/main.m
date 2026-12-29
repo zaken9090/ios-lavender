@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <arpa/inet.h>
+#import <errno.h>
 #import <fcntl.h>
 #import <ifaddrs.h>
 #import <mach/mach.h>
@@ -308,26 +309,60 @@ static void handleClient(int fd) {
     close(fd);
 }
 
+static int openListenSocket(void) {
+    int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+    if (s < 0) {
+        NSString *msg = [NSString stringWithFormat:@"socket() failed: %s\n", strerror(errno)];
+        wlog(msg);
+        FILE *cf = fopen("/dev/console", "w"); if (cf) { fprintf(cf, "LAVENDER_IPA_WEB %s", msg.UTF8String); fclose(cf); }
+        return -1;
+    }
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons(8080);
+    a.sin_addr.s_addr = INADDR_ANY;
+    if (bind(s, (struct sockaddr *)&a, sizeof(a)) != 0 || listen(s, 8) != 0) {
+        NSString *msg = [NSString stringWithFormat:@"bind/listen :8080 failed: %s\n", strerror(errno)];
+        wlog(msg);
+        FILE *cf = fopen("/dev/console", "w"); if (cf) { fprintf(cf, "LAVENDER_IPA_WEB %s", msg.UTF8String); fclose(cf); }
+        close(s);
+        return -1;
+    }
+    NSString *msg = [NSString stringWithFormat:@"Web UI listening: http://%@:8080\n", wifiIP()];
+    wlog(msg);
+    FILE *cf = fopen("/dev/console", "w"); if (cf) { fprintf(cf, "LAVENDER_IPA_WEB %s", msg.UTF8String); fclose(cf); }
+    return s;
+}
+
 static void startWebServer(void) {
     if (!gWebLog) gWebLog = [NSMutableString string];
+    static BOOL started = NO;
+    if (started) return;
+    started = YES;
     dispatch_async(dispatch_get_global_queue(0, 0), ^{
-        int s = socket(AF_INET, SOCK_STREAM, 0), one = 1;
-        if (s < 0) return;
-        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        struct sockaddr_in a = {0};
-        a.sin_family = AF_INET;
-        a.sin_port = htons(8080);
-        a.sin_addr.s_addr = INADDR_ANY;
-        if (bind(s, (struct sockaddr *)&a, sizeof(a)) || listen(s, 8)) { close(s); return; }
-        wlog([NSString stringWithFormat:@"Web UI listening: http://%@:8080\n", wifiIP()]);
+        int s = -1;
         for (;;) {
+            if (s < 0) {
+                s = openListenSocket();
+                if (s < 0) { usleep(1000000); continue; }
+            }
             int c = accept(s, NULL, NULL);
             if (c >= 0) {
                 dispatch_async(dispatch_get_global_queue(0, 0), ^{
                     markPcConnected();
                     handleClient(c);
                 });
+                continue;
             }
+            int err = errno;
+            if (err == EINTR) continue;
+            NSString *msg = [NSString stringWithFormat:@"accept() err %d (%s), reopening socket\n", err, strerror(err)];
+            wlog(msg);
+            FILE *cf = fopen("/dev/console", "w"); if (cf) { fprintf(cf, "LAVENDER_IPA_WEB %s", msg.UTF8String); fclose(cf); }
+            close(s);
+            s = -1;
+            usleep(500000);
         }
     });
 }
@@ -540,6 +575,7 @@ static UIButton *mkBtn(NSString *t, UIColor *bg, id tgt, SEL act) {
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     self.window.rootViewController = [VC new];
+    a.idleTimerDisabled = YES;
     [self.window makeKeyAndVisible];
     return YES;
 }
