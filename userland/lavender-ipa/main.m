@@ -132,7 +132,42 @@ static NSString *installIPA(NSURL *url, NSMutableString *log) {
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[appRoot stringByAppendingPathComponent:@"Info.plist"]];
     NSString *exe = info[@"CFBundleExecutable"];
     NSString *bid = info[@"CFBundleIdentifier"] ?: @"?";
-    if (exe) chmod([appRoot stringByAppendingPathComponent:exe].fileSystemRepresentation, 0755);
+    if (exe) {
+        NSString *exePath = [appRoot stringByAppendingPathComponent:exe];
+        chmod(exePath.fileSystemRepresentation, 0755);
+        NSData *hdr = [NSData dataWithContentsOfFile:exePath options:NSDataReadingMappedIfSafe error:nil];
+        if (hdr.length >= 32) {
+            const uint32_t *m = hdr.bytes;
+            if (m[0] == 0xfeedfacf) {
+                uint32_t cputype = m[1], subtype = m[2] & 0x00ffffffu;
+                if (cputype == 0x0100000cu && subtype == 2) {
+                    [log appendString:@"WARN: executable is arm64e (this device runs plain arm64)\n"];
+                } else if (cputype != 0x0100000cu) {
+                    [log appendFormat:@"WARN: unexpected cputype 0x%x\n", cputype];
+                }
+                uint32_t ncmds = m[4];
+                size_t p = 32;
+                for (uint32_t i = 0; i < ncmds && p + 8 <= hdr.length; i++) {
+                    const uint32_t *lc = (const uint32_t *)((const uint8_t *)hdr.bytes + p);
+                    uint32_t cmd = lc[0], cmdsize = lc[1];
+                    if (cmdsize < 8 || p + cmdsize > hdr.length) break;
+                    if (cmd == 0x2c && cmdsize >= 24 && lc[4] != 0) {
+                        [log appendString:@"WARN: binary reports encrypted LC_ENCRYPTION_INFO_64 (cryptid != 0)\n"];
+                    }
+                    p += cmdsize;
+                }
+            }
+        }
+    }
+    NSString *fwDir = [appRoot stringByAppendingPathComponent:@"Frameworks"];
+    for (NSString *entry in [fm contentsOfDirectoryAtPath:fwDir error:nil]) {
+        if ([entry hasSuffix:@".framework"]) {
+            NSString *fd = [fwDir stringByAppendingPathComponent:entry];
+            NSDictionary *fi = [NSDictionary dictionaryWithContentsOfFile:[fd stringByAppendingPathComponent:@"Info.plist"]];
+            NSString *fexe = fi[@"CFBundleExecutable"];
+            if (fexe) chmod([fd stringByAppendingPathComponent:fexe].fileSystemRepresentation, 0755);
+        }
+    }
     [fm removeItemAtPath:[appRoot stringByAppendingPathComponent:@"embedded.mobileprovision"] error:nil];
     BOOL ok = registerApp(appRoot, @"System");
     [log appendFormat:@"Extracted %zu files -> %@\nBundleID: %@\nRegister: %@\n", files, appRoot, bid, ok ? @"OK" : @"FAIL"];
@@ -197,9 +232,21 @@ static NSData *apiApps(void) {
 }
 
 static NSData *apiLogs(void) {
+    NSMutableString *out = [NSMutableString string];
     @synchronized(gWebLog) {
-        return [(gWebLog ?: @"") dataUsingEncoding:NSUTF8StringEncoding];
+        [out appendString:@"=== LavenderIPA Log ===\n"];
+        [out appendString:(gWebLog ?: @"")];
     }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *cd = @"/private/var/mobile/Library/Logs/CrashReporter";
+    NSArray *cs = [[fm contentsOfDirectoryAtPath:cd error:nil] sortedArrayUsingSelector:@selector(compare:)];
+    if (cs.count) {
+        NSString *last = cs.lastObject;
+        [out appendFormat:@"\n=== Latest Crash: %@ ===\n", last];
+        NSString *t = [NSString stringWithContentsOfFile:[cd stringByAppendingPathComponent:last] encoding:NSUTF8StringEncoding error:nil];
+        if (t) [out appendString:(t.length > 4000 ? [t substringToIndex:4000] : t)];
+    }
+    return [out dataUsingEncoding:NSUTF8StringEncoding];
 }
 
 static const char *kWebHTML =
