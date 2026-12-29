@@ -1,0 +1,243 @@
+From: lv <lv@localhost>
+Subject: [PATCH] lavender 1626 mux fs ext
+
+Extend direct USB VFS file service on port 7000 (1624) with:
+- FS_OP_RMDIR (7): remove an empty directory via standard namei + VNOP_RMDIR KPI.
+- FS_OP_LIST  (8): list directory entries via VNOP_READDIR as "<type>\t<name>\n".
+---
+ bsd/dev/sweet_mux.c | 179 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 179 insertions(+)
+
+diff --git a/bsd/dev/sweet_mux.c b/bsd/dev/sweet_mux.c
+--- a/bsd/dev/sweet_mux.c
++++ b/bsd/dev/sweet_mux.c
+@@ -27,8 +27,10 @@
+ #include <kern/clock.h>
+ #include <kern/kalloc.h>
+ #include <pexpert/pexpert.h>
++#include <sys/dirent.h>
+ #include <sys/fcntl.h>
+ #include <sys/mount.h>
++#include <sys/namei.h>
+ #include <sys/proc.h>
+ #include <sys/uio.h>
+ #include <sys/vnode.h>
+@@ -60,6 +62,9 @@
+ #define FS_OP_GET       4
+ #define FS_OP_UNLINK    5
+ #define FS_OP_STAT      6
++#define FS_OP_RMDIR     7
++#define FS_OP_LIST      8
++#define FS_LIST_MAX     (64u * 1024u)
+ #define FS_PATH_MAX     512
+ #define MUX_F_SYN       0x02
+ #define MUX_F_RST       0x04
+@@ -85,6 +90,8 @@
+ 	uint32_t  fs_rem, fs_off;
+ 	uint8_t   fs_resp[5];
+ 	uint32_t  fs_resp_len, fs_resp_off;
++	uint8_t  *fs_buf;               /* OP_LIST heap buffer */
++	uint32_t  fs_buf_cap;
+ 	uint64_t  t0, to_dev, to_host;
+ };
+ 
+@@ -309,6 +316,11 @@
+ 		vnode_close(c->fs_vp, c->fs_mode, vfs_context_kernel());
+ 		c->fs_vp = NULL;
+ 	}
++	if (c->fs_buf != NULL) {
++		kfree_data(c->fs_buf, c->fs_buf_cap);
++		c->fs_buf = NULL;
++		c->fs_buf_cap = 0;
++	}
+ 	if (c->so != NULL) {
+ 		(void)sock_shutdown(c->so, SHUT_RDWR);
+ 		sock_close(c->so);
+@@ -510,6 +522,121 @@
+ 	return 0;
+ }
+ 
++static int
++fs_rmdir(const char *path)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	struct nameidata nd;
++	int err;
++
++	NDINIT(&nd, DELETE, OP_RMDIR, WANTPARENT | NOFOLLOW, UIO_SYSSPACE,
++	    CAST_USER_ADDR_T(path), ctx);
++	err = namei(&nd);
++	if (err != 0) {
++		return err;
++	}
++	if (nd.ni_vp == NULLVP || nd.ni_dvp == NULLVP) {
++		err = EINVAL;
++	} else if (!vnode_isdir(nd.ni_vp)) {
++		err = ENOTDIR;
++	} else {
++		err = VNOP_RMDIR(nd.ni_dvp, nd.ni_vp, &nd.ni_cnd, ctx);
++	}
++	if (nd.ni_vp != NULLVP) {
++		vnode_put(nd.ni_vp);
++	}
++	if (nd.ni_dvp != NULLVP) {
++		vnode_put(nd.ni_dvp);
++	}
++	nameidone(&nd);
++	return err;
++}
++
++static int
++fs_list(const char *path, uint8_t **out_buf, uint32_t *out_cap, uint32_t *out_len)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	uint8_t *out = NULL;
++	uint8_t *raw = NULL;
++	const uint32_t raw_cap = 8192u;
++	uint32_t pos = 0;
++	int eofflag = 0;
++	int err;
++
++	err = vnode_open(path, FREAD, 0, 0, &vp, ctx);
++	if (err != 0) {
++		return err;
++	}
++	if (!vnode_isdir(vp)) {
++		vnode_close(vp, FREAD, ctx);
++		return ENOTDIR;
++	}
++	out = kalloc_data(FS_LIST_MAX, Z_WAITOK);
++	raw = kalloc_data(raw_cap, Z_WAITOK);
++	if (out == NULL || raw == NULL) {
++		if (out != NULL) kfree_data(out, FS_LIST_MAX);
++		if (raw != NULL) kfree_data(raw, raw_cap);
++		vnode_close(vp, FREAD, ctx);
++		return ENOMEM;
++	}
++	off_t off = 0;
++	while (!eofflag && pos + 256u < FS_LIST_MAX) {
++		uio_t uio = uio_create(1, off, UIO_SYSSPACE, UIO_READ);
++		if (uio == NULL) {
++			err = ENOMEM;
++			break;
++		}
++		(void)uio_addiov(uio, CAST_USER_ADDR_T(raw), raw_cap);
++		int num = 0;
++		err = VNOP_READDIR(vp, uio, 0, &eofflag, &num, ctx);
++		uint32_t got = raw_cap - (uint32_t)uio_resid(uio);
++		off = uio_offset(uio);
++		uio_free(uio);
++		if (err != 0 || got == 0) {
++			break;
++		}
++		uint32_t cur = 0;
++		while (cur + sizeof(struct dirent) - sizeof(((struct dirent *)0)->d_name) <= got) {
++			const struct dirent *de = (const struct dirent *)(raw + cur);
++			if (de->d_reclen == 0 || cur + de->d_reclen > got) {
++				break;
++			}
++			cur += de->d_reclen;
++			if (de->d_namlen == 0 || de->d_ino == 0) {
++				continue;
++			}
++			if ((de->d_namlen == 1 && de->d_name[0] == '.') ||
++			    (de->d_namlen == 2 && de->d_name[0] == '.' && de->d_name[1] == '.')) {
++				continue;
++			}
++			char t = '?';
++			if (de->d_type == DT_DIR) t = 'd';
++			else if (de->d_type == DT_REG) t = 'f';
++			else if (de->d_type == DT_LNK) t = 'l';
++			if (pos + de->d_namlen + 3u > FS_LIST_MAX) {
++				eofflag = 1;
++				break;
++			}
++			out[pos++] = (uint8_t)t;
++			out[pos++] = '\t';
++			memcpy(out + pos, de->d_name, de->d_namlen);
++			pos += de->d_namlen;
++			out[pos++] = '\n';
++		}
++	}
++	kfree_data(raw, raw_cap);
++	vnode_close(vp, FREAD, ctx);
++	if (err != 0) {
++		kfree_data(out, FS_LIST_MAX);
++		return err;
++	}
++	*out_buf = out;
++	*out_cap = FS_LIST_MAX;
++	*out_len = pos;
++	return 0;
++}
++
+ static bool
+ fs_service(struct mux_conn *c, uint8_t *buf)
+ {
+@@ -527,6 +654,37 @@
+ 			moved = true;
+ 		}
+ 		return moved;
++	}
++
++	/* streaming OP_LIST payload out to host */
++	if (c->fs_state == 3 && c->fs_buf != NULL) {
++		if (c->fs_rem == 0) {
++			kfree_data(c->fs_buf, c->fs_buf_cap);
++			c->fs_buf = NULL;
++			c->fs_buf_cap = 0;
++			c->fs_state = 0;
++			return true;
++		}
++		if (mux_tx_room() && c->seq - c->host_acked < c->host_win) {
++			uint32_t want = c->fs_rem > MUX_CHUNK ? MUX_CHUNK : c->fs_rem;
++			if (want > 1 && ((mux_v2 ? 16u : 8u) + 20 + want) % 512 == 0) {
++				want--;
++			}
++			(void)mux_tcp(c, MUX_F_ACK, c->fs_buf + c->fs_off, want);
++			c->seq += want;
++			c->to_host += want;
++			c->fs_off += want;
++			c->fs_rem -= want;
++			c->ack_owed = false;
++			if (c->fs_rem == 0) {
++				kfree_data(c->fs_buf, c->fs_buf_cap);
++				c->fs_buf = NULL;
++				c->fs_buf_cap = 0;
++				c->fs_state = 0;
++			}
++			moved = true;
++		}
++		return moved;
+ 	}
+ 
+ 	/* streaming OP_GET payload out to host */
+@@ -645,6 +803,27 @@
+ 			} else if (op == FS_OP_UNLINK) {
+ 				int err = unlink1(ctx, NULLVP, CAST_USER_ADDR_T(path), UIO_SYSSPACE, 0);
+ 				fs_reply(c, (uint8_t)err, 0);
++			} else if (op == FS_OP_RMDIR) {
++				int err = fs_rmdir(path);
++				fs_reply(c, (uint8_t)err, 0);
++			} else if (op == FS_OP_LIST) {
++				uint8_t *lbuf = NULL;
++				uint32_t lcap = 0, llen = 0;
++				int err = fs_list(path, &lbuf, &lcap, &llen);
++				if (err != 0) {
++					fs_reply(c, (uint8_t)err, 0);
++				} else {
++					fs_reply(c, 0, llen);
++					if (llen == 0) {
++						kfree_data(lbuf, lcap);
++					} else {
++						c->fs_buf = lbuf;
++						c->fs_buf_cap = lcap;
++						c->fs_off = 0;
++						c->fs_rem = llen;
++						c->fs_state = 3;
++					}
++				}
+ 			} else if (op == FS_OP_STAT) {
+ 				vnode_t vp = NULLVP;
+ 				int err = vnode_lookup(path, 0, &vp, ctx);
