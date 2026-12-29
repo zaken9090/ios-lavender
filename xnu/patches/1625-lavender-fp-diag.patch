@@ -12,10 +12,7 @@ fake keys/signatures.
 diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMetrics.cpp
 --- a/iokit/Kernel/arm/LavenderMetrics.cpp
 +++ b/iokit/Kernel/arm/LavenderMetrics.cpp
-@@ -1680,6 +1680,103 @@
- extern "C" volatile uint32_t lv_gpu_ios_pm;     /* TopazRpm.cpp (mk_gpugrade.py): the top clock's limit, 1/1000 */
- static uint32_t ta_gpu_grade = 1;               /* lv_therm_gpu_grade=0: under the line 300 MHz, as before */
- static uint32_t ta_gpu_top_mw = 1200;           /* lv_therm_gpu_top_mw: what the GPU takes at its top clock */
+@@ -1683,6 +1683,103 @@
  extern "C" IOReturn lv_therm_act_props(const char *svc, OSObject *properties);
  extern "C" void lv_therm_act_publish(IOService *provider);
  
@@ -116,6 +113,9 @@ diff --git a/iokit/Kernel/arm/LavenderMetrics.cpp b/iokit/Kernel/arm/LavenderMet
 +	OSSafeReleaseNULL(svc);
 +}
 +
+ #define TA_DVD_KEY      "AppleARMPerformanceControllerDVDFactor1-"
+ #define TA_KEYS         8
+ static IOLock *ta_lock;
 @@ -1831,6 +1928,7 @@
  	(void)PE_parse_boot_argn("lv_therm_gpu_mw", &ta_gpu_min_mw, sizeof(ta_gpu_min_mw));
  	(void)PE_parse_boot_argn("lv_therm_gpu_grade", &ta_gpu_grade, sizeof(ta_gpu_grade));    /* (mk_gpugrade.py) */
