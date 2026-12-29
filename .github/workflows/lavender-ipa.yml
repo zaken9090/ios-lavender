@@ -1,0 +1,21 @@
+name: lavender-ipa
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["userland/lavender-ipa/**", ".github/workflows/lavender-ipa.yml"]
+jobs:
+  build:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p out
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
+            -fobjc-arc -Os -Wall userland/lavender-ipa/main.m \
+            -framework UIKit -framework Foundation -framework UniformTypeIdentifiers -lz -o out/LavenderIPA
+          codesign -f -s - --entitlements userland/lavender-ipa/entitlements.plist out/LavenderIPA
+          cp userland/lavender-ipa/Info.plist out/LavenderIPA.plist
+      - uses: actions/upload-artifact@v4
+        with: { name: lavender-ipa, path: out/ }
